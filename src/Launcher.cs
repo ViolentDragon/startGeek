@@ -245,7 +245,7 @@ namespace Qige
         }
         private List<CategoryItem> Groups()
         {
-            var groups = new List<CategoryItem> { new CategoryItem { Key=null, Name="全部收纳", Count=data.Entries.Count } };
+            var groups = new List<CategoryItem>();
             var byName = data.Entries.GroupBy(entry => entry.Category, StringComparer.CurrentCultureIgnoreCase)
                 .ToDictionary(g => g.Key, g => new CategoryItem { Key = g.Key, Name = g.Key == "" ? "未分类" : g.Key, Count = g.Count() },
                     StringComparer.CurrentCultureIgnoreCase);
@@ -266,13 +266,14 @@ namespace Qige
         {
             var tabs = Get<ListBox>("Groups");
             var groups = Groups();
-            groupCount = groups.Count - 1;
+            groupCount = groups.Count;
             buildingTabs = true;
             try
             {
                 tabs.ItemsSource = groups;
-                var selected = groups.FirstOrDefault(g => String.Equals(g.Key,group,StringComparison.CurrentCultureIgnoreCase)) ?? groups[0];
-                group = selected.Key; tabs.SelectedItem = selected;
+                var selected = groups.FirstOrDefault(g => String.Equals(g.Key,group,StringComparison.CurrentCultureIgnoreCase));
+                group = selected == null ? null : selected.Key;
+                tabs.SelectedItem = selected;
             }
             finally { buildingTabs = false; }
             UpdateTabs();
@@ -742,9 +743,11 @@ namespace Qige
             options.Checked+=(s,e)=>showTab();
             appearanceTab.Checked+=(s,e)=>showTab();
             Action fillGroups=()=>{
-                var groups=Groups();groupChoice.ItemsSource=groups;
+                var groups=Groups();
+                manageGroups.IsEnabled = groups.Count > 0;
+                groups.Insert(0, new CategoryItem { Key=null, Name="全部收纳", Count=data.Entries.Count });
+                groupChoice.ItemsSource=groups;
                 groupChoice.SelectedItem=groups.FirstOrDefault(g=>String.Equals(g.Key,data.Settings.DisplayCategory,StringComparison.CurrentCultureIgnoreCase))??groups[0];
-                manageGroups.IsEnabled = groups.Count > 1;
             };
             Action updateSelection=()=>{
                 int selected = entries.SelectedItems.Count;

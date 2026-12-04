@@ -125,7 +125,7 @@ class Test
                 index.IsChecked=true;await Task.Delay(850);
                 var match=list.Items.Cast<Row>().First(r=>!r.Saved);match.Action.Execute(null);
                 Find<RadioButton>(w,"LibraryScope").IsChecked=true;
-                var groups=Find<ListBox>(w,"Groups");groups.SelectedIndex=0;
+                var groups=Find<ListBox>(w,"Groups");
                 Assert(list.Items.Count==1 && lib.Load().Entries.Count==4,"collect directly from Everything result");
                 var catalog=await Discovery.StartMenu(CancellationToken.None);
                 Assert(catalog.Entries.Count>0,"read actual Windows Start Menu");
@@ -149,7 +149,9 @@ class Test
                 var save=typeof(Launcher).GetMethod("Save",BindingFlags.NonPublic|BindingFlags.Instance);
                 save.Invoke(launcher,new object[]{showcase,data.Settings});
                 typeof(Launcher).GetMethod("RebuildGroups",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(launcher,null);
-                search.Clear();groups.SelectedIndex=0;
+                search.Clear();
+                Assert(groups.Items.Count>1 && groups.Items.Cast<CategoryItem>().All(item=>item.Key!=null) && groups.SelectedItem==null,
+                    "only real groups appear as tabs while the startup view shows all collected apps");
                 w.Width=1180;w.Height=686;await Task.Delay(1700);w.UpdateLayout();
                 var firstTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
                 var secondTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1);

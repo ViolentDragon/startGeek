@@ -18,7 +18,6 @@ namespace Qige
             Window.Height = 500;
             Window.MinWidth = 445;
             Window.MinHeight = 420;
-            Fields.Children.Add(new TextBlock { Text = "「全部收纳」固定在首位。", Foreground = (Brush)Window.Resources["Muted"] });
             var name = Field("所选分组的名称", "", 40);
             name.Name = "GroupName";
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 6) };
@@ -35,7 +34,6 @@ namespace Qige
             ListBoxItem selected = null;
             foreach (var category in groups)
             {
-                if (category.Key == null) continue;
                 var item = new ListBoxItem { Content = category.Name, Tag = category.Key };
                 items.Add(item);
                 if (String.Equals(category.Key, current, StringComparison.CurrentCultureIgnoreCase)) selected = item;

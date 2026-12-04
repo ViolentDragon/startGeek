@@ -1,5 +1,6 @@
-﻿$ErrorActionPreference='Stop'
-$testing = Join-Path $PSScriptRoot 'verify'
+﻿param([string]$Testing = (Join-Path $PSScriptRoot 'verify'))
+$ErrorActionPreference='Stop'
+
 $fixture = Join-Path $testing 'fixture'
 $sub = Join-Path $fixture '工具'
 $extra = Join-Path $testing 'extra'
@@ -9,6 +10,13 @@ $csc = Join-Path $framework 'csc.exe'
 & $csc /nologo /target:winexe /codepage:65001 "/out:$fixture\QigeMarker.exe" "$PSScriptRoot\Fixture.cs"
 if ($LASTEXITCODE -ne 0) {throw 'fixture compile failed'}
 Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination "$extra\QigeUncollected.exe" -Force
+Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination "$extra\QigeUncollectedUpdater.exe" -Force
+Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination "$fixture\QigeUpdater.exe" -Force
+& $csc /nologo /target:exe /codepage:65001 "/out:$fixture\QigeCLI.exe" "$PSScriptRoot\Fixture.cs"
+if ($LASTEXITCODE -ne 0) {throw 'console fixture compile failed'}
+$dependencies = Join-Path $sub 'node_modules'
+[void][IO.Directory]::CreateDirectory($dependencies)
+Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination "$dependencies\Dependency.exe" -Force
 [IO.File]::WriteAllText((Join-Path $sub '中文安装包.msi'),'fixture')
 Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination (Join-Path $sub 'QigeStudio.exe') -Force
 $shell = New-Object -ComObject WScript.Shell

@@ -1,6 +1,6 @@
-﻿param([string]$EverythingPath = $env:EVERYTHING_EXE)
+﻿param([string]$EverythingPath = $env:EVERYTHING_EXE, [string]$Testing = (Join-Path $PSScriptRoot 'verify'))
 $ErrorActionPreference='Stop'
-$testing=Join-Path $PSScriptRoot 'verify'
+
 $instance='QigeVerification'+$PID
 $engine=$EverythingPath
 if (!$engine) {

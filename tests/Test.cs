@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Interop;
@@ -48,9 +49,16 @@ class Test
             var full=Discovery.Scan(dir,true,CancellationToken.None);
             Assert(shallow.Entries.Count==1 && full.Entries.Count==3 &&
                 full.Entries.All(entry=>!entry.Target.EndsWith(".msi") && !entry.Target.EndsWith("损坏的快捷方式.lnk")),
-                "recursive scan imports launchable applications and skips installer packages and broken shortcuts");
+                "recursive scan keeps launchers and skips installers, broken shortcuts, helpers, console tools and dependencies");
+            Assert(AlphabetBar.Initial("微信")=='W'-'A'+1 && AlphabetBar.Initial("Éditeur")=='E'-'A'+1, "Latin and common Chinese initials");
             var lib=new LibraryStore(Path.Combine(root,"data-"+Guid.NewGuid().ToString("N")));
-            var data=lib.Load();data.Settings.EverythingInstance=instance;data.Settings.Key=119;data.Settings.Modifiers=1;
+            var data=lib.Load();data.Settings.EverythingInstance=instance;
+            foreach (var combo in new[] { new uint[]{3,81}, new uint[]{6,32}, new uint[]{1,119}, new uint[]{3,32} })
+            {
+                if(!RegisterHotKey(IntPtr.Zero,7240,combo[0]|0x4000,combo[1]))continue;
+                UnregisterHotKey(IntPtr.Zero,7240);
+                data.Settings.Modifiers=combo[0];data.Settings.Key=combo[1];break;
+            }
             lib.Save(data);Assert(lib.Load().Entries.Count==0,"empty library persistence");
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
@@ -94,7 +102,8 @@ class Test
                 await Task.Delay(160);Assert(w.IsVisible,"hotkey message restores hidden launcher");
                 var index=Find<RadioButton>(w,"EverythingScope");index.IsChecked=true;search.Text="QigeUncollected";
                 for(int i=0;i<65 && list.Items.Count==0;i++)await Task.Delay(100);
-                Assert(list.Items.Cast<Row>().Any(r=>r.Entry.Target.EndsWith("QigeUncollected.exe",StringComparison.OrdinalIgnoreCase)),"real Everything IPC indexed result");
+                Assert(list.Items.Count==1 && list.Items.Cast<Row>().Any(r=>r.Entry.Target.EndsWith("QigeUncollected.exe",StringComparison.OrdinalIgnoreCase)),
+                    "real Everything IPC returns the launcher and filters the updater");
                 Find<RadioButton>(w,"LibraryScope").IsChecked=true;
                 Assert(list.Items.Count==0,"only-collected scope excludes indexed-only result");
                 index.IsChecked=true;await Task.Delay(850);
@@ -133,6 +142,16 @@ class Test
                 Assert(((Row)list.Items[0]).Name!=initial,"next page updates icon grid");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.PageUp){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(((Row)list.Items[0]).Name==initial,"previous page restores icons");
+                var scrollbar=Find<ScrollBar>(w,"TileScroll");
+                scrollbar.Value=scrollbar.Maximum;
+                Assert(scrollbar.IsEnabled && ((Row)list.Items[0]).Name!=initial,"scrollbar displays later launcher rows");
+                scrollbar.Value=0;
+                var alphabet=(AlphabetBar)Find<ContentControl>(w,"TileAlphabet").Content;
+                var jump=alphabet.Children.Cast<Button>().Last(item=>item.IsEnabled);
+                Click(jump);
+                Assert(alphabet.Children.Count==26 && ((Row)list.SelectedItem).SortInitial==((string)jump.Content)[0]-'A'+1,
+                    "alphabet rail jumps to matching launcher and selects it");
+                scrollbar.Value=0;
                 Render(w,"compact-grid");
                 var appEntry=lib.Load().Entries.First();
                 string png=CustomIcons.Import(Path.Combine(root,"library.png"));
@@ -150,6 +169,22 @@ class Test
                 Assert(lib.Load().Settings.TabMode==2 && DockPanel.GetDock(groups)==Dock.Left,"save left-side grouping tabs");
                 groups.SelectedItem=groups.Items.Cast<CategoryItem>().First(g=>g.Key=="新建分组");
                 Assert(list.Items.Count==1 && ((Row)list.Items[0]).Name=="自定义软件名","group tab filters software");
+                var extraPrefs=lib.Load();
+                extraPrefs.Settings.Appearance=new AppearanceSettings { BackgroundColor="#254260", AccentColor="#D7CAFF",
+                    BackgroundPng=CustomIcons.Import(Path.Combine(root,"library.png"),1920), Fit=1, Opacity=45 };
+                save.Invoke(launcher,new object[]{extraPrefs.Entries,extraPrefs.Settings});
+                typeof(Launcher).GetMethod("ApplyAppearance",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(launcher,null);
+                var image=(ImageBrush)Find<Border>(w,"CustomBackdropImage").Background;
+                Assert(image.Stretch==Stretch.Uniform && image.Opacity==0.45 && lib.Load().Settings.Appearance.BackgroundPng!=null,
+                    "custom background is embedded, persisted and applied with fit and opacity");
+                Task manageCheck=null;
+                var manageDriver=w.Dispatcher.BeginInvoke(new Action(()=>manageCheck=CheckLibraryActions(w,lib)));
+                Click(Find<Button>(w,"SettingsButton"));
+                await manageDriver.Task; await manageCheck;
+                var newData=lib.Load();
+                Assert(newData.CategoryOrder.First()=="创意工具" && newData.Settings.DisplayCategory=="创意工具" &&
+                    ((CategoryItem)groups.SelectedItem).Key=="创意工具" && newData.Entries.Any(e=>e.Category=="创意工具"),
+                    "group name, order, startup group and active tab persist together");
                 var left=lib.Load();left.Settings.TabMode=3;save.Invoke(launcher,new object[]{left.Entries,left.Settings});
                 Assert(groups.Visibility==Visibility.Collapsed,"hide grouping tabs");
                 w.Closed+=(sender,args)=>exitClosedWindow=true;
@@ -167,10 +202,72 @@ class Test
             Render(settings,"settings-library");
             Find<RadioButton>(settings,"OptionsTab").IsChecked=true;
             Find<ComboBox>(settings,"TabStyle").SelectedIndex=2;
+            var defaultGroup=Find<ComboBox>(settings,"DefaultGroup");
+            defaultGroup.SelectedItem=defaultGroup.Items.Cast<CategoryItem>().Single(item=>item.Key=="新建分组");
             Render(settings,"settings-options");
             Find<Button>(settings,"Apply").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }finally{if(settings.IsVisible)settings.Close();}
     }
+    static async Task CheckLibraryActions(Window owner,LibraryStore lib)
+    {
+        await Task.Delay(100);
+        var settings=owner.OwnedWindows.Cast<Window>().Single(w=>w.Title=="启格设置");
+        try
+        {
+            var editGroup=settings.Dispatcher.BeginInvoke(new Action(()=>{
+                var dialog=settings.OwnedWindows.Cast<Window>().Single(w=>w.Title=="管理分组");
+                var order=FindVisual<ListBox>(dialog,"GroupOrder");
+                order.SelectedItem=order.Items.Cast<ListBoxItem>().Single(item=>(string)item.Tag=="新建分组");
+                FindVisual<TextBox>(dialog,"GroupName").Text="创意工具";
+                for(int i=0;i<order.Items.Count && order.SelectedIndex>0;i++) Click(FindVisual<Button>(dialog,"MoveGroupUp"));
+                Render(dialog,"groups");
+                Click(FindVisual<Button>(dialog,"SaveGroups"));
+            }),DispatcherPriority.Background);
+            Click(Find<Button>(settings,"ManageGroups"));
+            await editGroup.Task;
+
+            var entries=Find<ListBox>(settings,"Entries");
+            var selectedGroup=entries.Items.Cast<Row>().Where(row=>row.Entry.Category!="创意工具")
+                .GroupBy(row=>row.Entry.Category).OrderByDescending(group=>group.Count()).First().Key;
+            Find<TextBox>(settings,"Filter").Text=selectedGroup;
+            Click(Find<Button>(settings,"SelectEntries"));
+            var targets=entries.SelectedItems.Cast<Row>().Select(row=>row.Entry.Target).ToList();
+            var onDisk=targets.Where(File.Exists).ToList();
+            Assert(targets.Count>=2 && targets.Count<lib.Load().Entries.Count && !Find<Button>(settings,"EditEntry").IsEnabled,
+                "filtered select-all enables batch removal and disables single editing");
+            Render(settings,"settings-batch");
+            var remove=settings.Dispatcher.BeginInvoke(new Action(()=>{
+                var dialog=settings.OwnedWindows.Cast<Window>().Single(w=>w.Title=="移出软件");
+                var buttons=((DockPanel)dialog.Content).Children.OfType<StackPanel>().First();
+                Click(buttons.Children.OfType<Button>().Single(button=>(string)button.Content=="移出收纳库"));
+            }),DispatcherPriority.Background);
+            Click(Find<Button>(settings,"RemoveEntry"));
+            await remove.Task;
+            Assert(!lib.Load().Entries.Any(entry=>targets.Contains(entry.Target)) && onDisk.All(File.Exists),
+                "batch removal persists and preserves original files");
+            Find<RadioButton>(settings,"AppearanceTab").IsChecked=true;
+            Assert(Find<Slider>(settings,"BackgroundOpacity").Value==45,"appearance settings reload saved opacity");
+            Click(Find<Button>(settings,"ResetAppearance"));
+            Render(settings,"settings-appearance");
+            Click(Find<Button>(settings,"Apply"));
+            Assert(lib.Load().Settings.Appearance.BackgroundPng==null,"restore default appearance through settings");
+        }
+        finally{if(settings.IsVisible)settings.Close();}
+    }
+    static void Click(Button button) { button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+    static T FindVisual<T>(DependencyObject node,string name) where T:FrameworkElement
+    {
+        var element=node as T;
+        if(element!=null && element.Name==name)return element;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+        {
+            var child=FindVisual<T>(VisualTreeHelper.GetChild(node,i),name);
+            if(child!=null)return child;
+        }
+        return null;
+    }
+    [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr hwnd,int id,uint modifiers,uint key);
+    [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr hwnd,int id);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]static extern bool PostMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
     static Button FindLaunch(DependencyObject node)
     {

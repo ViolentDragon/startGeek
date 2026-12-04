@@ -1,6 +1,6 @@
 # 启格 · startGeek
 
-Windows 软件收纳与快捷启动器。默认按 **Ctrl + Alt + 空格** 呼出，单击图标启动软件，直接打字即可搜索。支持文件夹扫描、自定义图标、分组标签和 Everything 全盘检索。
+Windows 软件收纳与快捷启动器。默认按 **Ctrl + Alt + 空格** 呼出，单击图标启动软件，直接打字即可搜索。支持文件夹扫描、分组标签和 Everything 全盘检索。启动面板自带极光山景壁纸，软件图标可以从 12 款内置样式中选择，也可以使用自己的图片。
 
 [下载最新版 Qige.exe](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige.exe) · [所有版本](https://github.com/ViolentDragon/startGeek/releases) · [使用说明](src/README.md)
 

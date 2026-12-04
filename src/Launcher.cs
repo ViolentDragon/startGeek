@@ -144,9 +144,7 @@ namespace Qige
             Main.DragOver += (s,e) => { e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; };
             Main.Drop += (s,e) => { if(e.Data.GetDataPresent(DataFormats.FileDrop)) ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop)); };
             On("SettingsButton",Settings);
-            On("HideButton", () => Main.Hide());
             On("SearchTrigger", () => { RevealSearch(); QueueSearch(); search.Focus(); });
-            On("ExitButton",ExitLauncher);
             Get<Grid>("TileArea").SizeChanged += (sender, args) => LayoutTiles();
             On("PrevPage", () => TurnPage(-1)); On("NextPage", () => TurnPage(1));
             results.PreviewMouseWheel += (sender, args) =>
@@ -175,11 +173,6 @@ namespace Qige
             SetupTray();
             group = data.Settings.DisplayCategory;
             var tabs = Get<ListBox>("Groups");
-            var groupMenu = new ContextMenu();
-            var manageGroups = new MenuItem { Header = "管理分组…" };
-            groupMenu.Items.Add(manageGroups);
-            tabs.ContextMenu = groupMenu;
-            manageGroups.Click += (sender, args) => ManageGroups();
             tabs.SelectionChanged += (s,e) =>
             {
                 var item = Get<ListBox>("Groups").SelectedItem as CategoryItem;
@@ -192,6 +185,7 @@ namespace Qige
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
         private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
         private bool Global { get { return searching && Get<RadioButton>("EverythingScope").IsChecked == true; } }
+        private bool QuickIdle { get { return openedByHotkey && !searching; } }
         private void ScopeChanged()
         {
             Get<TextBlock>("SearchHint").Text = Global ? "输入文件名，在 Everything 索引中搜索" : "搜索软件名称、文件名或分类";
@@ -210,6 +204,16 @@ namespace Qige
             // Keep the editor in the visual tree so the first keystroke and IME pre-edit both reach it.
             bar.Opacity = visible ? 1 : 0;
             bar.IsHitTestVisible = visible;
+            search.IsTabStop = visible;
+            var chrome = openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
+            Get<StackPanel>("Brand").Visibility = chrome;
+            Get<Border>("ToolbarRule").Visibility = chrome;
+            Get<DockPanel>("WorkspaceHeading").Visibility = chrome;
+            Get<RowDefinition>("ToolbarRow").Height = new GridLength(QuickIdle ? 40 : 65);
+            var navigation = QuickIdle ? Visibility.Collapsed : Visibility.Visible;
+            tileScroll.Visibility = navigation;
+            Get<Border>("AlphabetFrame").Visibility = navigation;
+            bar.Margin = openedByHotkey ? new Thickness(24,0,64,0) : new Thickness(126,0,144,0);
             Get<Button>("SearchTrigger").Visibility = visible || openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
             Get<RadioButton>("LibraryScope").IsTabStop = visible;
             Get<RadioButton>("EverythingScope").IsTabStop = visible;
@@ -278,7 +282,7 @@ namespace Qige
             var tabs = Get<ListBox>("Groups");
             int mode = data.Settings.TabMode;
             bool side = mode == 2 || mode == 0;
-            bool show = groupCount > 0 && !Global && mode != 3 && (mode != 0 || groupCount > 1);
+            bool show = !QuickIdle && groupCount > 0 && !Global && mode != 3 && (mode != 0 || groupCount > 1);
             tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             DockPanel.SetDock(tabs,side ? Dock.Left : Dock.Top);
             tabs.Width = side ? 148 : Double.NaN;
@@ -306,9 +310,9 @@ namespace Qige
                     .Select(e=>MakeRow(e,true)));
                 ShowRows(rows,rows.Count+" 项");
                 if(searching && rows.Count==0)
-                    Empty("没有找到匹配的软件","换个关键词，或在设置中管理收纳库。","打开设置",Settings);
-                else if (rows.Count == 0)
-                    Empty("还没有收纳软件","扫描安装目录，或从开始菜单添加常用软件。","打开软件管理",Settings);
+                    Empty("没有找到匹配的软件","换个关键词，或点击右上角齿轮管理软件。",null,null);
+                else if (rows.Count == 0 && !QuickIdle)
+                    Empty("还没有收纳软件","点击右上角齿轮，扫描目录或从开始菜单添加软件。",null,null);
                 return;
             }
             UpdateIndex();
@@ -464,27 +468,50 @@ namespace Qige
         private void Edit(AppEntry entry)
         {
             var d=new Dialog(Owner,"编辑软件","保存");
-            d.Window.Height=485;
+            d.Window.Height=Math.Min(522, SystemParameters.WorkArea.Height - 12);
+            d.Body.Children.Remove(d.Fields);
+            d.Body.Children.Add(new ScrollViewer { Content=d.Fields, VerticalScrollBarVisibility=ScrollBarVisibility.Auto });
+            d.Status.MaxHeight=46;
+            d.Status.ToolTip=entry.Detail;
             var name=d.Field("软件名称",entry.Name);
             name.Name="AppName";
             d.Fields.Children.Add(new TextBlock{Text="分组（可输入新名称）",Margin=new Thickness(0,10,0,4)});
             var category=new ComboBox{ Name="AppGroup", IsEditable=true, ItemsSource=Groups().Where(g=>!String.IsNullOrEmpty(g.Key)).Select(g=>g.Key).ToList(), Text=entry.Category, Padding=new Thickness(6,4,6,4) };
             d.Fields.Children.Add(category);
             var line=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,16,0,10)};
-            var preview=new Image{Width=48,Height=48,Margin=new Thickness(0,0,12,0)};
+            var preview=new Image{Name="IconPreview",Width=48,Height=48,Margin=new Thickness(0,0,12,0)};
+            var palette=new UniformGrid { Name="IconPalette", Columns=6 };
             string icon=entry.IconPng;
             var original=Discovery.LoadIcon(entry);
             Action updatePreview=async () =>
             {
                 var expected=icon;
+                foreach(RadioButton option in palette.Children)
+                    option.IsChecked=((BuiltInIcon)option.Tag).Png==expected;
                 BitmapSource bitmap=CustomIcons.Read(expected);
                 if(bitmap==null)try{bitmap=await original;}catch(Exception){bitmap=null;}
                 if(icon==expected) preview.Source=bitmap;
             };
-            updatePreview(); line.Children.Add(preview);
-            var change=d.MakeButton("更换图标","Outline");
+            line.Children.Add(preview);
+            var change=d.MakeButton("从文件选择…","Outline");
             var reset=d.MakeButton("恢复软件图标","Outline");
+            reset.Name="ResetIcon";
             line.Children.Add(change);line.Children.Add(reset);d.Fields.Children.Add(line);
+            d.Fields.Children.Add(new TextBlock { Text="内置图标", Margin=new Thickness(0,1,0,5) });
+            d.Fields.Children.Add(palette);
+            foreach(var preset in BuiltInIcon.All)
+            {
+                var label=new StackPanel { HorizontalAlignment=HorizontalAlignment.Center };
+                label.Children.Add(new Image { Source=preset.Image, Width=29, Height=29 });
+                label.Children.Add(new TextBlock { Text=preset.Name, FontSize=11, Margin=new Thickness(0,2,0,0),
+                    HorizontalAlignment=HorizontalAlignment.Center });
+                var option=new RadioButton { Content=label, GroupName="IconPresets", Tag=preset,
+                    Style=(Style)d.Window.Resources["ScopeStyle"], Padding=new Thickness(2,4,2,4), Margin=new Thickness(1) };
+                System.Windows.Automation.AutomationProperties.SetName(option,preset.Name);
+                option.Checked+=(s,e)=>{ if(icon!=preset.Png) { icon=preset.Png; updatePreview(); } };
+                palette.Children.Add(option);
+            }
+            updatePreview();
             change.Click+=(sender,args)=>{
                 var picker=new OpenFileDialog{Title="选择图标图片",Filter="图标与图片|*.ico;*.png;*.jpg;*.jpeg;*.bmp"};
                 if(picker.ShowDialog(d.Window)!=true)return;
@@ -493,6 +520,7 @@ namespace Qige
             };
             reset.Click+=(sender,args)=>{icon=null;updatePreview();};
             d.Status.Text=entry.Detail;
+            d.Accept.Name="SaveEntry";
             d.Accept.Click+=(sender,args)=>{
                 if(String.IsNullOrWhiteSpace(name.Text)){d.Status.Text="请输入软件名称。";return;}
                 if(category.Text.Trim().Length>40){d.Status.Text="分组名称最多可包含 40 个字符。";return;}
@@ -564,9 +592,11 @@ namespace Qige
         }
         private void OnKey(object sender,KeyEventArgs e)
         {
-            if (!searching && !search.IsKeyboardFocusWithin && !Keyboard.Modifiers.HasFlag(ModifierKeys.Control) &&
-                ((e.Key>=Key.A && e.Key<=Key.Z) || (e.Key>=Key.D0 && e.Key<=Key.D9) || e.Key==Key.ImeProcessed))
+            if (!searching && StartsTextEntry(e.Key, Keyboard.Modifiers))
+            {
+                RevealSearch();
                 search.Focus();
+            }
             if (composing || e.Key == Key.ImeProcessed || e.Key == Key.DeadCharProcessed) return;
             if(e.Key==Key.Escape)
             {
@@ -593,6 +623,16 @@ namespace Qige
             // Keep Enter bound to the selected tile while the user navigates from the search box.
             search.Focus();
         }
+        private static bool StartsTextEntry(Key key, ModifierKeys modifiers)
+        {
+            if (key == Key.ImeProcessed || key == Key.DeadCharProcessed) return true;
+            if (modifiers == ModifierKeys.Control && key == Key.V) return true;
+            if (modifiers == ModifierKeys.Shift && key == Key.Insert) return true;
+            if ((modifiers & ~ModifierKeys.Shift) != 0) return false;
+            if (key == Key.Space) return !(Keyboard.FocusedElement is ButtonBase);
+            return (key >= Key.A && key <= Key.Z) || (key >= Key.D0 && key <= Key.D9) ||
+                (key >= Key.NumPad0 && key <= Key.Divide) || (key >= Key.Oem1 && key <= Key.Oem102);
+        }
         public void Show()
         {
             Show(false);
@@ -600,12 +640,12 @@ namespace Qige
         public void Show(bool fromHotkey)
         {
             if(!Main.IsEnabled) {foreach(Window child in Main.OwnedWindows) if(child.IsVisible) child.Activate();return;}
+            bool modeChanged = openedByHotkey != fromHotkey;
             openedByHotkey = fromHotkey;
-            if(Main.IsVisible && !Main.IsActive) ResetSearch();
-            else if(Main.IsVisible) SetSearchVisible(searching);
+            if(!Main.IsVisible || !Main.IsActive || fromHotkey || modeChanged) ResetSearch();
             if(!Main.IsVisible)
             {
-                ResetSearch(); Main.Show();
+                Main.Show();
                 Main.UpdateLayout(); LayoutTiles();
             }
             if(Main.WindowState==WindowState.Minimized) Main.WindowState=WindowState.Normal;
@@ -648,11 +688,13 @@ namespace Qige
             Dialog.UseDarkTitleBar(w);
             settingsWindow=w;
             try{ConfigureSettings(w);w.ShowDialog();}
-            finally{settingsWindow=null;search.Focus();}
+            finally{settingsWindow=null;if(Main.IsVisible && !exiting)search.Focus();}
         }
 
         private void ConfigureSettings(Window w)
         {
+            ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
+            ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
             var entries=(ListBox)w.FindName("Entries");
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");

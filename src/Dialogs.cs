@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -12,6 +14,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
 namespace Qige
@@ -115,8 +118,8 @@ namespace Qige
         private readonly CheckBox recursive = new CheckBox { Content = "包含子文件夹", IsChecked = true };
         private readonly ListBox list = new ListBox();
         private readonly AlphabetBar alphabet;
-        private List<Candidate> candidates = new List<Candidate>();
-        private List<Candidate> visible = new List<Candidate>();
+        private readonly ObservableCollection<Candidate> candidates = new ObservableCollection<Candidate>();
+        private readonly ListCollectionView visible;
         private CancellationTokenSource scan;
         private bool bulk;
         private int selected, duplicates, skipped;
@@ -148,9 +151,16 @@ namespace Qige
             list.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = Window.Resources["RailScroll"];
             list.ItemTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse(
                 @"<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><CheckBox Foreground='#F2F3FC' HorizontalContentAlignment='Stretch' VerticalContentAlignment='Center' IsChecked='{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}' AutomationProperties.Name='{Binding Name}'><StackPanel Margin='5,0,0,0' ToolTip='{Binding Detail}'><TextBlock Text='{Binding Name}' FontWeight='SemiBold' TextTrimming='CharacterEllipsis'/><TextBlock Text='{Binding Detail}' Foreground='#ADB3CD' FontSize='11' TextTrimming='CharacterEllipsis'/></StackPanel></CheckBox></DataTemplate>");
+            visible = new ListCollectionView(candidates);
+            visible.CustomSort = Comparer<Candidate>.Create((left, right) =>
+            {
+                int initial = left.SortInitial.CompareTo(right.SortInitial);
+                return initial != 0 ? initial : StringComparer.CurrentCultureIgnoreCase.Compare(left.Name, right.Name);
+            });
+            list.ItemsSource = visible;
             alphabet = new AlphabetBar((Style)Window.Resources["LetterButton"], initial =>
             {
-                var item = visible.FirstOrDefault(candidate => candidate.SortInitial == initial);
+                var item = visible.Cast<Candidate>().FirstOrDefault(candidate => candidate.SortInitial == initial);
                 if (item != null) AlphabetBar.JumpTo(list, item);
             });
             DockPanel.SetDock(alphabet, Dock.Right);
@@ -169,52 +179,91 @@ namespace Qige
         private void SetSelection(bool value)
         {
             bulk = true;
-            foreach(var item in visible) item.Selected = value;
+            foreach(Candidate item in visible) item.Selected = value;
             bulk = false; UpdateStatus();
         }
         private void ApplyFilter()
         {
-            visible = candidates.Where(c => c.Entry.Matches(filter.Text)).ToList();
-            list.ItemsSource = visible;
-            alphabet.SetAvailable(visible.Select(candidate => candidate.SortInitial));
-            if (scan == null) UpdateStatus();
+            string query = filter.Text;
+            if (String.IsNullOrWhiteSpace(query)) visible.Filter = null;
+            else visible.Filter = item => ((Candidate)item).Entry.Matches(query);
+            UpdateResults();
+        }
+        private void UpdateResults()
+        {
+            alphabet.SetAvailable(visible.Cast<Candidate>().Select(candidate => candidate.SortInitial));
+            UpdateStatus();
+        }
+        private void AddCandidate(AppEntry entry, HashSet<string> seen)
+        {
+            if (!seen.Add(entry.Target)) { duplicates++; return; }
+            var item = new Candidate { Entry = entry, SortInitial = AlphabetBar.Initial(entry.Name), Selected = folder != null };
+            if (item.Selected) selected++;
+            item.PropertyChanged += (s,e) => { selected += item.Selected ? 1 : -1; if (!bulk) UpdateStatus(); };
+            candidates.Add(item);
+        }
+        private void DrainCandidates(ConcurrentQueue<AppEntry> pending, HashSet<string> seen)
+        {
+            AppEntry entry;
+            while (pending.TryDequeue(out entry)) AddCandidate(entry, seen);
         }
         private async Task Refresh()
         {
             if (scan != null) scan.Cancel();
             var operation = new CancellationTokenSource();
             scan = operation;
-            candidates.Clear(); visible.Clear(); list.ItemsSource = null; selected = 0;
-            alphabet.SetAvailable(new int[0]);
-            Accept.IsEnabled = false; Status.Text = "正在查找软件启动器…";
+            candidates.Clear(); selected = duplicates = skipped = 0;
+            UpdateResults();
+            DispatcherTimer updates = null;
             try
             {
-                bool deep = recursive.IsChecked == true;
-                var found = folder == null ? await Discovery.StartMenu(operation.Token) :
-                    await Task.Run(() => Discovery.Scan(folder,deep,operation.Token));
-                if(operation.IsCancellationRequested) return;
                 var seen = new HashSet<string>(known, StringComparer.OrdinalIgnoreCase);
-                duplicates = 0; skipped = found.Skipped;
-                var ordered = found.Entries.Select(entry => new Candidate { Entry = entry, SortInitial = AlphabetBar.Initial(entry.Name) })
-                    .OrderBy(item => item.SortInitial).ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase);
-                foreach(var item in ordered)
+                Discovery found;
+                if (folder == null)
                 {
-                    if (!seen.Add(item.Entry.Target)) { duplicates++; continue; }
-                    item.Selected = folder != null;
-                    if(item.Selected) selected++;
-                    item.PropertyChanged += (s,e) => { selected += ((Candidate)s).Selected ? 1 : -1; if(!bulk) UpdateStatus(); };
-                    candidates.Add(item);
+                    found = await Discovery.StartMenu(operation.Token);
+                    if (operation.IsCancellationRequested) return;
+                    foreach (var entry in found.Entries) AddCandidate(entry, seen);
                 }
-                scan = null; ApplyFilter();
+                else
+                {
+                    bool deep = recursive.IsChecked == true;
+                    var pending = new ConcurrentQueue<AppEntry>();
+                    updates = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
+                    updates.Tick += (s,e) =>
+                    {
+                        if (operation.IsCancellationRequested || pending.IsEmpty) return;
+                        DrainCandidates(pending, seen);
+                        UpdateResults();
+                    };
+                    updates.Start();
+                    found = await Task.Run(() => Discovery.Scan(folder, deep, operation.Token, pending.Enqueue));
+                    if (operation.IsCancellationRequested) return;
+                    DrainCandidates(pending, seen);
+                }
+                skipped = found.Skipped;
+                scan = null;
+                UpdateResults();
             }
             catch(OperationCanceledException) { }
             catch(Exception error) { if (!operation.IsCancellationRequested) Status.Text = "扫描失败。 " + error.Message; }
-            finally { if(scan == operation) scan = null; operation.Dispose(); }
+            finally
+            {
+                if (updates != null) updates.Stop();
+                if (scan == operation) scan = null;
+                operation.Dispose();
+            }
         }
         private void UpdateStatus()
         {
-            Accept.IsEnabled = selected > 0 && scan == null;
+            Accept.IsEnabled = selected > 0;
+            if (scan != null && candidates.Count == 0)
+            {
+                Status.Text = "正在查找软件启动器…";
+                return;
+            }
             Status.Text = (candidates.Count == 0 ? "没有可收纳的软件启动器" : String.Format("可收纳 {0} 项   ·   已选 {1} 项",candidates.Count,selected))
+                + (scan != null ? "   ·   正在扫描…" : "")
                 + (duplicates > 0 ? "   ·   已跳过重复项 " + duplicates : "")
                 + (skipped > 0 ? "   ·   无法读取 " + skipped + " 项" : "");
         }

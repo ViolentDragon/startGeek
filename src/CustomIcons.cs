@@ -15,13 +15,18 @@ namespace Qige
                 double scale = Math.Min(1.0, (double)maximumSide / Math.Max(frame.PixelWidth, frame.PixelHeight));
                 BitmapSource bitmap = scale == 1.0 ? (BitmapSource)frame :
                     new TransformedBitmap(frame, new System.Windows.Media.ScaleTransform(scale, scale));
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                using (var encoded = new MemoryStream())
-                {
-                    encoder.Save(encoded);
-                    return Convert.ToBase64String(encoded.ToArray());
-                }
+                return Encode(bitmap);
+            }
+        }
+
+        public static string Encode(BitmapSource bitmap)
+        {
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var encoded = new MemoryStream())
+            {
+                encoder.Save(encoded);
+                return Convert.ToBase64String(encoded.ToArray());
             }
         }
         public static BitmapSource Read(string png)

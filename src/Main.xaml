@@ -6,7 +6,7 @@
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework">
   <shell:WindowChrome.WindowChrome>
-    <shell:WindowChrome CaptionHeight="65" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="18" />
+    <shell:WindowChrome CaptionHeight="36" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="18" />
   </shell:WindowChrome.WindowChrome>
   <Window.Resources>
     <SolidColorBrush x:Key="Ink" Color="#F2F3FC" />
@@ -189,7 +189,7 @@
   </Window.Resources>
   <Border x:Name="Frame" CornerRadius="18" BorderThickness="1" BorderBrush="#555A80" Background="#12131E">
     <Grid Margin="1" ClipToBounds="True">
-      <Grid.RowDefinitions><RowDefinition Height="65"/><RowDefinition Height="69"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition x:Name="ToolbarRow" Height="65"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <Border x:Name="BackdropFrame" Grid.RowSpan="4" CornerRadius="16" IsHitTestVisible="False"/>
       <Border x:Name="CustomBackdrop" Grid.RowSpan="4" CornerRadius="16" IsHitTestVisible="False">
         <Border x:Name="CustomBackdropImage" CornerRadius="15"/>
@@ -199,8 +199,8 @@
           <GradientStop Color="#4010101C" Offset="0"/><GradientStop Color="#1610101C" Offset="0.56"/><GradientStop Color="#3510101C" Offset="1"/>
         </LinearGradientBrush></Border.Background>
       </Border>
-      <Border VerticalAlignment="Bottom" Height="1" Margin="25,0" Background="#663C415A"/>
-      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="26,0,0,0" HorizontalAlignment="Left">
+      <Border x:Name="ToolbarRule" VerticalAlignment="Bottom" Height="1" Margin="25,0" Background="#663C415A"/>
+      <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="26,0,0,0" HorizontalAlignment="Left">
         <Border Width="30" Height="30" CornerRadius="8" Margin="0,0,10,0" Background="#2D3561" BorderBrush="#6371AE" BorderThickness="1">
           <TextBlock Text="&#xE80A;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
@@ -237,12 +237,10 @@
               </StackPanel>
             </Border>
       </Grid>
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,23,0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-        <Button x:Name="SettingsButton" FontSize="17" Content="&#xE713;" Style="{StaticResource WindowButton}" ToolTip="设置与软件管理" AutomationProperties.Name="设置"/>
-        <Button x:Name="HideButton" FontSize="13" Content="&#xE921;" Style="{StaticResource WindowButton}" ToolTip="隐藏面板" AutomationProperties.Name="隐藏面板"/>
-        <Button x:Name="ExitButton" FontSize="15" Content="&#xE7E8;" Style="{StaticResource WindowButton}" ToolTip="退出启格（结束托盘运行）" AutomationProperties.Name="退出启格"/>
-      </StackPanel>
-      <DockPanel Grid.Row="1" VerticalAlignment="Center" Margin="29,0,36,2" LastChildFill="True">
+      <Button x:Name="SettingsButton" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0"
+              FontSize="17" Content="&#xE713;" Style="{StaticResource WindowButton}" ToolTip="设置与软件管理"
+              AutomationProperties.Name="设置" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+      <DockPanel x:Name="WorkspaceHeading" Grid.Row="1" Height="67" VerticalAlignment="Center" Margin="29,0,36,2" LastChildFill="True">
         <TextBlock x:Name="ResultSummary" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="12,0,0,0"/>
         <TextBlock x:Name="WorkspaceTitle" FontSize="29" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
       </DockPanel>
@@ -287,7 +285,7 @@
             </Border>
           </Grid>
           <ScrollBar x:Name="TileScroll" Grid.Column="1" Style="{StaticResource RailScroll}" Orientation="Vertical" SmallChange="1" Margin="5,0,0,0" AutomationProperties.Name="滚动软件网格"/>
-          <Border Grid.Column="2" Background="#C8151727" BorderBrush="#5A444966" BorderThickness="1" CornerRadius="9" Padding="1">
+          <Border x:Name="AlphabetFrame" Grid.Column="2" Background="#C8151727" BorderBrush="#5A444966" BorderThickness="1" CornerRadius="9" Padding="1">
             <ContentControl x:Name="TileAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
           </Border>
         </Grid>

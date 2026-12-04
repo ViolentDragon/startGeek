@@ -13,6 +13,8 @@ namespace Qige
     internal static class LauncherFiles
     {
         public const string Extensions = "exe;lnk;appref-ms";
+        private static readonly HashSet<string> LaunchExtensions = new HashSet<string>(
+            Array.ConvertAll(Extensions.Split(';'), extension => "." + extension), StringComparer.OrdinalIgnoreCase);
         private static readonly HashSet<string> Dependencies = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "node_modules", "app.asar.unpacked", "redist", "_redist", "_CommonRedist", "redistributables", ".git"
@@ -24,13 +26,12 @@ namespace Qige
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         public static bool IsDependencyDirectory(string path) { return Dependencies.Contains(Path.GetFileName(path)); }
+        public static bool IsLaunchFile(string path) { return LaunchExtensions.Contains(Path.GetExtension(path)); }
 
         public static AppEntry Read(string path)
         {
             string extension = Path.GetExtension(path);
-            if (!extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) &&
-                !extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) &&
-                !extension.Equals(".appref-ms", StringComparison.OrdinalIgnoreCase)) return null;
+            if (!LaunchExtensions.Contains(extension)) return null;
 
             string name = Path.GetFileNameWithoutExtension(path);
             if (Maintenance.IsMatch(name)) return null;

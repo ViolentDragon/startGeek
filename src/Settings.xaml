@@ -83,6 +83,11 @@
   <Grid>
     <Grid.ColumnDefinitions><ColumnDefinition Width="160"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Border Background="#10121D" BorderBrush="#292D44" BorderThickness="0,0,1,0">
+      <DockPanel>
+      <StackPanel DockPanel.Dock="Bottom" Margin="13,0,13,15">
+        <Button x:Name="HideButton" Content="隐藏面板" Style="{DynamicResource Outline}" Margin="0,0,0,6"/>
+        <Button x:Name="ExitButton" Content="退出启格" Style="{DynamicResource Outline}"/>
+      </StackPanel>
       <StackPanel Margin="13,21,13,0">
         <TextBlock Text="设置" FontSize="22" FontWeight="SemiBold" Margin="8,0,0,22"/>
         <RadioButton x:Name="LibraryTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" IsChecked="True" AutomationProperties.Name="软件管理">
@@ -95,6 +100,7 @@
           <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE790;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="外观"/></StackPanel>
         </RadioButton>
       </StackPanel>
+      </DockPanel>
     </Border>
     <Grid Grid.Column="1" Margin="22,19,22,15">
       <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -143,7 +149,7 @@
       <StackPanel Orientation="Horizontal" Margin="0,7,0,8"><TextBlock x:Name="Connection" VerticalAlignment="Center" Margin="0,0,12,0"/><Button x:Name="StartIndex" Style="{DynamicResource Outline}" Content="启动 Everything"/></StackPanel>
       <CheckBox x:Name="AutoStart" Content="登录 Windows 时立即在后台启动" Foreground="#F2F3FC" Margin="0,6,0,4"/>
       <TextBlock x:Name="StartState" FontSize="12" TextWrapping="Wrap" Foreground="#ADB3CD"/>
-      <TextBlock Text="面板呼出后直接打字即可搜索。使用滚轮或滚动条浏览，右侧字母可跳转。Esc 先收起搜索，再隐藏面板。" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#ADB3CD"/>
+      <TextBlock Text="快捷键呼出软件网格后，直接打字即可搜索。滚轮翻动网格，Esc 收起搜索，再按一次隐藏面板。" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#ADB3CD"/>
     </StackPanel></ScrollViewer>
     <ScrollViewer Grid.Row="1" x:Name="AppearancePane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
       <StackPanel Margin="0,0,12,0">

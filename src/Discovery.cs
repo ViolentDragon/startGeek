@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -16,43 +17,60 @@ namespace Qige
         public readonly List<AppEntry> Entries = new List<AppEntry>();
         public int Skipped;
 
-        public static Discovery Scan(string folder, bool recursive, CancellationToken cancellation)
+        public static Discovery Scan(string folder, bool recursive, CancellationToken cancellation, Action<AppEntry> report = null)
         {
             var result = new Discovery();
-            var remaining = new Stack<string>();
-            remaining.Push(folder);
+            var paths = EnumerateLaunchers(folder, recursive, cancellation, result);
+            var options = new ParallelOptions { CancellationToken = cancellation, MaxDegreeOfParallelism = 8 };
+            Parallel.ForEach(Partitioner.Create(paths, EnumerablePartitionerOptions.NoBuffering), options, path =>
+            {
+                var entry = result.ReadLauncher(path);
+                if (entry == null) return;
+                lock (result.Entries) result.Entries.Add(entry);
+                if (report != null) report(entry);
+            });
+            return result;
+        }
+
+        private static IEnumerable<string> EnumerateLaunchers(string folder, bool recursive, CancellationToken cancellation, Discovery result)
+        {
+            var remaining = new Queue<DirectoryInfo>();
+            remaining.Enqueue(new DirectoryInfo(folder));
             while (remaining.Count > 0)
             {
                 cancellation.ThrowIfCancellationRequested();
-                string current = remaining.Pop();
+                var current = remaining.Dequeue();
+                FileSystemInfo[] items;
                 try
                 {
-                    foreach (string item in Directory.EnumerateFileSystemEntries(current))
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        try
-                        {
-                            var attributes = File.GetAttributes(item);
-                            if ((attributes & FileAttributes.Directory) != 0)
-                            {
-                                // Junctions and symbolic directories may point outside the selected tree or loop back.
-                                if (recursive && (attributes & FileAttributes.ReparsePoint) == 0 && !LauncherFiles.IsDependencyDirectory(item))
-                                    remaining.Push(item);
-                            }
-                            else
-                            {
-                                var entry = LauncherFiles.Read(item);
-                                if (entry != null) result.Entries.Add(entry);
-                            }
-                        }
-                        catch (IOException) { result.Skipped++; }
-                        catch (UnauthorizedAccessException) { result.Skipped++; }
-                    }
+                    // Reuse the attributes returned by enumeration.
+                    items = current.GetFileSystemInfos();
                 }
-                catch (IOException) { result.Skipped++; }
-                catch (UnauthorizedAccessException) { result.Skipped++; }
+                catch (IOException) { Interlocked.Increment(ref result.Skipped); continue; }
+                catch (UnauthorizedAccessException) { Interlocked.Increment(ref result.Skipped); continue; }
+
+                foreach (var item in items)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    var directory = item as DirectoryInfo;
+                    if (directory != null)
+                    {
+                        // Junctions and symbolic directories may point outside the selected tree or loop back.
+                        if (recursive && !LauncherFiles.IsDependencyDirectory(directory.Name) &&
+                            (directory.Attributes & FileAttributes.ReparsePoint) == 0)
+                            remaining.Enqueue(directory);
+                    }
+                    else if (LauncherFiles.IsLaunchFile(item.Name)) yield return item.FullName;
+                }
             }
-            return result;
+        }
+
+        private AppEntry ReadLauncher(string path)
+        {
+            try { return LauncherFiles.Read(path); }
+            catch (IOException) { Interlocked.Increment(ref Skipped); }
+            catch (UnauthorizedAccessException) { Interlocked.Increment(ref Skipped); }
+            return null;
         }
 
         public static Task<Discovery> StartMenu(CancellationToken cancellation)
@@ -77,9 +95,11 @@ namespace Qige
             {
                 string folder = Environment.GetFolderPath(location);
                 if (String.IsNullOrEmpty(folder) || !Directory.Exists(folder)) continue;
-                var scan = Scan(folder, true, cancellation);
-                result.Entries.AddRange(scan.Entries);
-                result.Skipped += scan.Skipped;
+                foreach (string path in EnumerateLaunchers(folder, true, cancellation, result))
+                {
+                    var entry = result.ReadLauncher(path);
+                    if (entry != null) result.Entries.Add(entry);
+                }
             }
 
             // AppsFolder supplies packaged apps without ordinary Start Menu shortcuts.

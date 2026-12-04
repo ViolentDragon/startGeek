@@ -102,8 +102,20 @@ class Test
                 await Task.Delay(160);Assert(w.IsVisible,"hotkey message restores hidden launcher");
                 Assert(Find<Button>(w,"SearchTrigger").Visibility==Visibility.Collapsed && Find<Grid>(w,"SearchBar").Opacity==0,
                     "hotkey opens the collection without a search prompt");
+                Assert(!Find<DockPanel>(w,"WorkspaceHeading").IsVisible && !Find<ListBox>(w,"Groups").IsVisible &&
+                    !Find<Border>(w,"AlphabetFrame").IsVisible && !Find<ScrollBar>(w,"TileScroll").IsVisible &&
+                    !Find<StackPanel>(w,"Brand").IsVisible && Find<Button>(w,"SettingsButton").IsVisible &&
+                    w.FindName("HideButton")==null && w.FindName("ExitButton")==null,
+                    "quick launcher shows only software and the settings gear");
+                search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Down){RoutedEvent=Keyboard.PreviewKeyDownEvent});
+                Assert(Find<Grid>(w,"SearchBar").Opacity==0,"arrow navigation keeps the grid in quick mode");
+                search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Q){RoutedEvent=Keyboard.PreviewKeyDownEvent});
+                Assert(Find<Grid>(w,"SearchBar").Opacity==1 && search.Text.Length==0,"first printable keydown reveals search before character delivery");
                 PostMessage(hwnd,0x0102,new IntPtr('Q'),IntPtr.Zero);await Task.Delay(120);
                 Assert(search.Text=="Q" && Find<Grid>(w,"SearchBar").Opacity==1,"typing after hotkey activation opens search with the first character");
+                search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});
+                Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0 && !Find<Border>(w,"AlphabetFrame").IsVisible && search.Text=="",
+                    "escape restores the quick grid after a search");
                 var index=Find<RadioButton>(w,"EverythingScope");index.IsChecked=true;search.Text="QigeUncollected";
                 for(int i=0;i<65 && list.Items.Count==0;i++)await Task.Delay(100);
                 Assert(list.Items.Count==1 && list.Items.Cast<Row>().Any(r=>r.Entry.Target.EndsWith("QigeUncollected.exe",StringComparison.OrdinalIgnoreCase)),
@@ -126,7 +138,13 @@ class Test
                 foreach(var names in groupsForPreview) foreach(var label in names.Skip(1))
                 {
                     var entry=catalog.Entries.FirstOrDefault(c=>c.Name.Equals(label,StringComparison.OrdinalIgnoreCase));
-                    if(entry!=null){entry.Category=names[0];showcase.Add(entry);}
+                    if(entry!=null){
+                        entry.Category=names[0];
+                        if(label=="Git Bash") entry.IconPng=BuiltInIcon.All.Single(i=>i.Name=="终端").Png;
+                        if(label=="7-Zip File Manager") entry.IconPng=BuiltInIcon.All.Single(i=>i.Name=="文件夹").Png;
+                        if(label=="QQ音乐") entry.IconPng=BuiltInIcon.All.Single(i=>i.Name=="音乐").Png;
+                        showcase.Add(entry);
+                    }
                 }
                 var save=typeof(Launcher).GetMethod("Save",BindingFlags.NonPublic|BindingFlags.Instance);
                 save.Invoke(launcher,new object[]{showcase,data.Settings});
@@ -136,6 +154,11 @@ class Test
                 var firstTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
                 var secondTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1);
                 Assert(secondTile.TranslatePoint(new Point(),list).X > firstTile.TranslatePoint(new Point(),list).X+60,"application icons laid out in columns");
+                Render(w,"quick-launch");
+                launcher.Show();
+                Assert(groups.IsVisible && Find<Border>(w,"AlphabetFrame").IsVisible,"regular opening restores grouping and alphabetical navigation");
+                for(int i=0;i<30 && list.Items.Cast<Row>().Any(r=>r.Icon==null);i++)await Task.Delay(100);
+                w.UpdateLayout();
                 Render(w,"showcase");
                 w.Width=720;w.Height=510;await Task.Delay(350);
                 var pager=Find<StackPanel>(w,"Pager");
@@ -191,8 +214,11 @@ class Test
                     "group name, order, startup group and active tab persist together");
                 var left=lib.Load();left.Settings.TabMode=3;save.Invoke(launcher,new object[]{left.Entries,left.Settings});
                 Assert(groups.Visibility==Visibility.Collapsed,"hide grouping tabs");
+                ClickSettingsAction(w,"HideButton");
+                Assert(!w.IsVisible,"hide from settings closes the dialog and hides the launcher");
+                launcher.Show(true);
                 w.Closed+=(sender,args)=>exitClosedWindow=true;
-                Find<Button>(w,"ExitButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ClickSettingsAction(w,"ExitButton");
             }
         }catch(Exception e){Console.WriteLine(e.ToString());app.Shutdown(1);}
     }
@@ -231,6 +257,35 @@ class Test
             await editGroup.Task;
 
             var entries=Find<ListBox>(settings,"Entries");
+            var example=(Row)entries.Items[0];
+            Func<AppEntry> reload=()=>lib.Load().Entries.Single(e=>e.Target==example.Entry.Target);
+            Action selectExample=()=>entries.SelectedItem=entries.Items.Cast<Row>().Single(r=>r.Entry.Target==example.Entry.Target);
+            selectExample();
+            await EditIcon(settings, dialog=>{
+                var palette=FindVisual<UniformGrid>(dialog,"IconPalette");
+                Assert(palette.Children.Count==12 && BuiltInIcon.All.Select(i=>i.Png).Distinct().Count()==12,
+                    "twelve distinct built-in icons are available");
+                ((RadioButton)palette.Children[0]).IsChecked=true;
+                Assert(CustomIcons.Encode((BitmapSource)FindVisual<Image>(dialog,"IconPreview").Source)==
+                    CustomIcons.Encode(CustomIcons.Read(BuiltInIcon.All[0].Png)),"choosing a preset updates its preview");
+                Render(dialog,"icon-palette");
+                Click(FindVisual<Button>(dialog,"SaveEntry"));
+            });
+            Assert(reload().IconPng==BuiltInIcon.All[0].Png,"chosen built-in icon persists");
+            selectExample();
+            await EditIcon(settings, dialog=>{
+                var palette=FindVisual<UniformGrid>(dialog,"IconPalette");
+                Assert(((RadioButton)palette.Children[0]).IsChecked==true,"reopening editor marks saved preset");
+                ((RadioButton)palette.Children[1]).IsChecked=true;
+                dialog.DialogResult=false;
+            });
+            Assert(reload().IconPng==BuiltInIcon.All[0].Png,"cancel keeps the saved icon");
+            selectExample();
+            await EditIcon(settings, dialog=>{
+                Click(FindVisual<Button>(dialog,"ResetIcon"));
+                Click(FindVisual<Button>(dialog,"SaveEntry"));
+            });
+            Assert(reload().IconPng==null,"restore original icon clears a saved preset");
             var selectedGroup=entries.Items.Cast<Row>().Where(row=>row.Entry.Category!="创意工具")
                 .GroupBy(row=>row.Entry.Category).OrderByDescending(group=>group.Count()).First().Key;
             Find<TextBox>(settings,"Filter").Text=selectedGroup;
@@ -258,7 +313,25 @@ class Test
         }
         finally{if(settings.IsVisible)settings.Close();}
     }
+    static async Task EditIcon(Window settings,Action<Window> action)
+    {
+        var driver=settings.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+            var dialog=settings.OwnedWindows.Cast<Window>().Single(w=>w.Title=="编辑软件");
+            try{dialog.UpdateLayout();action(dialog);}
+            finally{if(dialog.IsVisible)dialog.Close();}
+        }));
+        Click(Find<Button>(settings,"EditEntry"));
+        await driver.Task;
+    }
     static void Click(Button button) { button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+    static void ClickSettingsAction(Window owner, string action)
+    {
+        owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(()=>{
+            var settings=owner.OwnedWindows.Cast<Window>().Single(window=>window.Title=="启格设置");
+            Click(Find<Button>(settings,action));
+        }));
+        Click(Find<Button>(owner,"SettingsButton"));
+    }
     static T FindVisual<T>(DependencyObject node,string name) where T:FrameworkElement
     {
         var element=node as T;

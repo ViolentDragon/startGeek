@@ -129,13 +129,16 @@ class Test
                 later.Start();dup.Window.ShowDialog();later.Stop();
                 Assert(dup.Status.Text.Contains("重复项 3") && !dup.Accept.IsEnabled,"rescan skips existing entries");
                 var search=Find<TextBox>(w,"Search");var list=Find<ListBox>(w,"Results");
-                Assert(Find<Grid>(w,"SearchBar").Opacity==0,"idle launcher shows icons without search controls");
+                Assert(Find<Grid>(w,"SearchBar").Opacity==0 && !Find<DockPanel>(w,"SearchStatus").IsVisible &&
+                    Find<Button>(w,"SearchTrigger").IsVisible,"idle launcher keeps search available through a compact button");
                 search.Focus();var hwnd=new WindowInteropHelper(w).Handle;
                 PostMessage(hwnd,0x0102,new IntPtr('M'),IntPtr.Zero);await Task.Delay(120);
                 Assert(search.Text=="M" && Find<Grid>(w,"SearchBar").Opacity==1,"first native keyboard character reveals search exactly once");
                 search.Clear();PostMessage(hwnd,0x0102,new IntPtr('中'),IntPtr.Zero);await Task.Delay(100);
                 Assert(search.Text=="中","first Unicode input is preserved");
-                search.Text="Marker";Assert(list.Items.Count==1,"collection search");
+                search.Text="Marker";
+                Assert(list.Items.Count==1 && Find<DockPanel>(w,"SearchStatus").IsVisible && Find<TextBlock>(w,"ResultSummary").Text=="1 项",
+                    "collection search shows the result count");
                 search.Text="absent";Assert(list.Items.Count==0,"zero matches");search.Clear();
                 await Task.Delay(300);Render(w,"library");
                 w.Width=720;w.Height=510;await Task.Delay(160);Render(w,"compact");
@@ -154,7 +157,7 @@ class Test
                     "hotkey opens the collection without a search prompt");
                 var settingsButton=Find<Button>(w,"SettingsButton");
                 var closeButton=Find<Button>(w,"CloseButton");
-                Assert(!Find<DockPanel>(w,"WorkspaceHeading").IsVisible && !Find<ListBox>(w,"Groups").IsVisible &&
+                Assert(!Find<DockPanel>(w,"SearchStatus").IsVisible && !Find<ListBox>(w,"Groups").IsVisible &&
                     !Find<Border>(w,"AlphabetFrame").IsVisible && !Find<ScrollBar>(w,"TileScroll").IsVisible &&
                     !Find<StackPanel>(w,"Brand").IsVisible && settingsButton.IsVisible && closeButton.IsVisible,
                     "quick launcher shows the software, settings and close button");
@@ -211,7 +214,9 @@ class Test
                 Assert(secondTile.TranslatePoint(new Point(),list).X > firstTile.TranslatePoint(new Point(),list).X+60,"application icons laid out in columns");
                 Render(w,"quick-launch");
                 launcher.Show();
-                Assert(groups.IsVisible && Find<Border>(w,"AlphabetFrame").IsVisible,"regular opening restores grouping and alphabetical navigation");
+                w.UpdateLayout();
+                Assert(groups.IsVisible && groups.ActualHeight < list.ActualHeight && !Find<Border>(w,"AlphabetFrame").IsVisible,
+                    "side groups fit their content and the alphabet stays hidden when the grid fits");
                 for(int i=0;i<30 && list.Items.Cast<Row>().Any(r=>r.Icon==null);i++)await Task.Delay(100);
                 w.UpdateLayout();
                 Render(w,"showcase");
@@ -226,7 +231,8 @@ class Test
                 Assert(((Row)list.Items[0]).Name==initial,"previous page restores icons");
                 var scrollbar=Find<ScrollBar>(w,"TileScroll");
                 scrollbar.Value=scrollbar.Maximum;
-                Assert(scrollbar.IsEnabled && ((Row)list.Items[0]).Name!=initial,"scrollbar displays later launcher rows");
+                Assert(scrollbar.IsEnabled && Find<Border>(w,"AlphabetFrame").IsVisible && ((Row)list.Items[0]).Name!=initial,
+                    "scrollbar and alphabet navigation appear when more rows are available");
                 scrollbar.Value=0;
                 var alphabet=(AlphabetBar)Find<ContentControl>(w,"TileAlphabet").Content;
                 var jump=alphabet.Children.Cast<Button>().Last(item=>item.IsEnabled);

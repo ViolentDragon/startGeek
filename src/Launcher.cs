@@ -215,15 +215,10 @@ namespace Qige
             bar.Opacity = visible ? 1 : 0;
             bar.IsHitTestVisible = visible;
             search.IsTabStop = visible;
-            var chrome = openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
-            Get<StackPanel>("Brand").Visibility = chrome;
-            Get<Border>("ToolbarRule").Visibility = chrome;
-            Get<DockPanel>("WorkspaceHeading").Visibility = chrome;
-            Get<RowDefinition>("ToolbarRow").Height = new GridLength(QuickIdle ? 40 : 65);
-            var navigation = QuickIdle ? Visibility.Collapsed : Visibility.Visible;
-            tileScroll.Visibility = navigation;
-            Get<Border>("AlphabetFrame").Visibility = navigation;
-            bar.Margin = openedByHotkey ? new Thickness(24,0,92,0) : new Thickness(126,0,144,0);
+            Get<StackPanel>("Brand").Visibility = openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
+            Get<RowDefinition>("ToolbarRow").Height = new GridLength(QuickIdle ? 40 : 48);
+            Get<DockPanel>("SearchStatus").Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            bar.Margin = new Thickness(openedByHotkey ? 24 : 104,0,102,0);
             Get<Button>("SearchTrigger").Visibility = visible || openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
             Get<RadioButton>("LibraryScope").IsTabStop = visible;
             Get<RadioButton>("EverythingScope").IsTabStop = visible;
@@ -325,14 +320,14 @@ namespace Qige
             bool show = !QuickIdle && tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
             tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             DockPanel.SetDock(tabs,side ? Dock.Left : Dock.Top);
-            tabs.Width = side ? 148 : Double.NaN;
-            tabs.Height = side ? Double.NaN : 50;
-            tabs.Margin = side ? new Thickness(22,3,5,16) : new Thickness(26,0,22,1);
+            tabs.Width = side ? 164 : Double.NaN;
+            tabs.Height = Double.NaN;
+            tabs.HorizontalAlignment = side ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+            tabs.VerticalAlignment = side ? VerticalAlignment.Top : VerticalAlignment.Stretch;
+            tabs.Margin = side ? new Thickness(14,5,4,12) : new Thickness(14,4,14,4);
             tabs.ItemsPanel = (ItemsPanelTemplate)Main.Resources[side ? "VerticalTabs" : "HorizontalTabs"];
             ScrollViewer.SetHorizontalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
             ScrollViewer.SetVerticalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
-            var selected = tabs.SelectedItem as CategoryItem;
-            Get<TextBlock>("WorkspaceTitle").Text = Global ? "全盘搜索" : selected == null ? "全部收纳" : selected.Name;
         }
         private bool UpdateIndex()
         {
@@ -448,6 +443,9 @@ namespace Qige
                 tileScroll.IsEnabled = last > 0;
             }
             finally { updatingScroll = false; }
+            var navigation = QuickIdle ? Visibility.Collapsed : last > 0 ? Visibility.Visible : Visibility.Hidden;
+            tileScroll.Visibility = navigation;
+            Get<Border>("AlphabetFrame").Visibility = navigation;
             int pages = Math.Max(1, (matches.Count + columns * visibleRows - 1) / (columns * visibleRows));
             Get<StackPanel>("Pager").Visibility = searching && last > 0 ? Visibility.Visible : Visibility.Collapsed;
             Get<TextBlock>("PageNumber").Text = (topRow == last ? pages : topRow / visibleRows + 1) + " / " + pages;

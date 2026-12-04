@@ -1,0 +1,23 @@
+# Only publish project sources, documentation and the release tool.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/publish.ps1
+!/界面预览.png
+!/src/
+/src/*
+!/src/*.cs
+!/src/*.xaml
+!/src/*.ps1
+!/src/*.ico
+!/src/*.png
+!/src/*.jpg
+!/src/*.jpeg
+!/src/*.manifest
+!/src/*.md
+!/tests/
+/tests/*
+!/tests/*.cs
+!/tests/*.ps1
+

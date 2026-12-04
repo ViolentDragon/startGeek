@@ -1,0 +1,34 @@
+﻿$ErrorActionPreference='Stop'
+$testing = Join-Path $PSScriptRoot 'verify'
+$fixture = Join-Path $testing 'fixture'
+$sub = Join-Path $fixture '工具'
+$extra = Join-Path $testing 'extra'
+foreach ($folder in @($testing,$fixture,$sub,$extra)) { [void][IO.Directory]::CreateDirectory($folder) }
+$framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$csc = Join-Path $framework 'csc.exe'
+& $csc /nologo /target:winexe /codepage:65001 "/out:$fixture\QigeMarker.exe" "$PSScriptRoot\Fixture.cs"
+if ($LASTEXITCODE -ne 0) {throw 'fixture compile failed'}
+Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination "$extra\QigeUncollected.exe" -Force
+[IO.File]::WriteAllText((Join-Path $sub '中文安装包.msi'),'fixture')
+Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination (Join-Path $sub 'QigeStudio.exe') -Force
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut((Join-Path $sub '软件快捷方式.lnk'))
+$shortcut.TargetPath = Join-Path $sub 'QigeStudio.exe'
+$shortcut.Save()
+[IO.File]::WriteAllText((Join-Path $sub '损坏的快捷方式.lnk'),'fixture')
+[IO.File]::WriteAllText((Join-Path $fixture 'notes.txt'),'fixture')
+$source=Join-Path (Split-Path $PSScriptRoot -Parent) 'src'
+$refs = @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Runtime.Serialization.dll','System.Windows.Forms.dll','System.Drawing.dll','Microsoft.CSharp.dll')
+$arguments=@('/nologo','/target:exe','/main:Test','/codepage:65001',"/out:$testing\Test.exe","/resource:$source\Main.xaml,Main.xaml","/resource:$source\Settings.xaml,Settings.xaml","/win32icon:$source\Qige.ico","/win32manifest:$source\app.manifest")
+foreach($ref in $refs){$arguments += '/r:'+(Join-Path $framework $ref)}
+$arguments += (Get-ChildItem -LiteralPath $source -Filter '*.cs').FullName
+$arguments += (Join-Path $PSScriptRoot 'Test.cs')
+$arguments += "/resource:$source\Orbit.png,Orbit.png"
+$arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationProvider.dll')
+$arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationTypes.dll')
+& $csc @arguments
+if ($LASTEXITCODE -ne 0) {throw 'test compile failed'}
+$ini=@('[Everything]','run_as_admin=0','run_in_background=1','show_tray_icon=0','auto_include_fixed_volumes=0','auto_include_removable_volumes=0','auto_include_fixed_refs_volumes=0','auto_include_removable_refs_volumes=0','show_ntfs_service_dialog=0','show_indexing_progress=0','check_for_updates_on_startup=0','app_data=0',('folders="'+$extra+'"'))
+$ini[-1] = 'folders="' + $extra.Replace('\','\\') + '"'
+[IO.File]::WriteAllLines((Join-Path $testing 'test.ini'),$ini,[Text.UTF8Encoding]::new($false))
+

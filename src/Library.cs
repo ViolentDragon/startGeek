@@ -1,0 +1,182 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+
+namespace Qige
+{
+    [DataContract]
+    public sealed class AppEntry
+    {
+        [DataMember] public string Target { get; set; }
+        [DataMember] public string Name { get; set; }
+        [DataMember] public string Category { get; set; }
+        [DataMember(EmitDefaultValue=false)] public string IconPng { get; set; }
+
+        public string Detail { get { return IsShellApp ? "开始菜单" : Target; } }
+        public bool IsShellApp { get { return Target.StartsWith(ShellPrefix, StringComparison.OrdinalIgnoreCase); } }
+        public const string ShellPrefix = @"shell:AppsFolder\";
+        public const string FileExtensions = "exe;lnk;appref-ms;msi;msix;msixbundle;appx;appxbundle";
+
+        public static AppEntry FromFile(string path, string category, bool useFileDescription = true)
+        {
+            string target = Path.GetFullPath(path);
+            string extension = Path.GetExtension(target);
+            if (!IsLaunchFile(target)) throw new ArgumentException("请选择程序、快捷方式或 Windows 安装包。");
+
+            string name = Path.GetFileNameWithoutExtension(target);
+            if (useFileDescription && extension.Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var info = FileVersionInfo.GetVersionInfo(target);
+                    if (!String.IsNullOrWhiteSpace(info.FileDescription)) name = info.FileDescription.Trim();
+                }
+                catch (IOException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return new AppEntry { Target = target, Name = name, Category = category ?? "" };
+        }
+
+        public static bool IsLaunchFile(string path)
+        {
+            try { return AllowedExtensions.Contains(Path.GetExtension(path)); }
+            catch (ArgumentException) { return false; }
+        }
+
+        private static readonly HashSet<string> AllowedExtensions = new HashSet<string>(
+            FileExtensions.Split(';').Select(extension => "." + extension), StringComparer.OrdinalIgnoreCase);
+
+        public bool Matches(string query)
+        {
+            var terms = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            var text = Name + "\n" + Target + "\n" + Category;
+            return terms.All(term => text.IndexOf(term, StringComparison.CurrentCultureIgnoreCase) >= 0);
+        }
+
+        public void Launch()
+        {
+            if (!IsShellApp && !File.Exists(Target)) throw new FileNotFoundException("找不到这个程序或快捷方式。", Target);
+            var start = new ProcessStartInfo(Target) { UseShellExecute = true };
+            if (!IsShellApp)
+            {
+                start.WorkingDirectory = Path.GetDirectoryName(Target);
+                Process.Start(start);
+                return;
+            }
+            // Explorer opens AppsFolder application IDs in the current user's session.
+            if (Target.IndexOf('"') >= 0) throw new InvalidOperationException("开始菜单应用标识有误。");
+            Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                "\"" + Target + "\"") { UseShellExecute = false });
+        }
+    }
+
+    [DataContract]
+    public sealed class Preferences
+    {
+        [DataMember] public uint Modifiers { get; set; }
+        [DataMember] public uint Key { get; set; }
+        [DataMember] public string EverythingInstance { get; set; }
+        [DataMember] public bool SearchEntireIndex { get; set; }
+        [DataMember] public string DisplayCategory { get; set; }
+        [DataMember] public int TabMode { get; set; }
+        [DataMember(EmitDefaultValue=false)] public AppearanceSettings Appearance { get; set; }
+
+        public Preferences Copy() { return (Preferences)MemberwiseClone(); }
+
+        public static Preferences Default()
+        {
+            return new Preferences { Modifiers = 3, Key = 32, EverythingInstance = "" };
+        }
+    }
+
+    [DataContract]
+    public sealed class LibraryData
+    {
+        [DataMember] public List<AppEntry> Entries { get; set; }
+        [DataMember] public Preferences Settings { get; set; }
+        [DataMember(EmitDefaultValue=false)] public List<string> CategoryOrder { get; set; }
+    }
+
+    internal sealed class LibraryStore
+    {
+        private readonly string file;
+        private bool recovered;
+        private readonly DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(LibraryData));
+        public string Warning { get; private set; }
+
+        public LibraryStore(string folder) { file = Path.Combine(folder, "library.json"); }
+
+        public LibraryData Load()
+        {
+            if (File.Exists(file) || File.Exists(file + ".bak"))
+            {
+                try { return Read(file); }
+                catch (Exception ex)
+                {
+                    if (!CanRecover(ex)) throw;
+                    recovered = true;
+                    try
+                    {
+                        var backup = Read(file + ".bak");
+                        Warning = "主收纳库无法读取，已打开上一次备份。";
+                        return backup;
+                    }
+                    catch (Exception backupError)
+                    {
+                        if (!CanRecover(backupError)) throw;
+                        Warning = "收纳库和备份都无法读取。首次保存时会另存原文件。";
+                    }
+                }
+            }
+            return new LibraryData { Entries = new List<AppEntry>(), Settings = Preferences.Default() };
+        }
+
+        private static bool CanRecover(Exception error)
+        {
+            return error is SerializationException || error is IOException || error is UnauthorizedAccessException;
+        }
+
+        private LibraryData Read(string source)
+        {
+            using (var stream = File.OpenRead(source))
+            {
+                var data = serializer.ReadObject(stream) as LibraryData;
+                if (data == null || data.Entries == null) throw new SerializationException("收纳库格式不正确。");
+                data.Entries = data.Entries.Where(entry => entry != null && !String.IsNullOrWhiteSpace(entry.Target) &&
+                    !String.IsNullOrWhiteSpace(entry.Name)).ToList();
+                foreach (var entry in data.Entries) entry.Category = entry.Category ?? "";
+                if (data.Settings == null || data.Settings.Key == 0 || (data.Settings.Modifiers & 15) == 0)
+                    data.Settings = Preferences.Default();
+                data.Settings.EverythingInstance = data.Settings.EverythingInstance ?? "";
+                return data;
+            }
+        }
+
+        public void Save(LibraryData data)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            string temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
+                {
+                    serializer.WriteObject(stream, data);
+                    stream.Flush(true);
+                }
+                string backup = recovered ? file + ".recovered-" + Guid.NewGuid().ToString("N") : file + ".bak";
+                if (File.Exists(file)) File.Replace(temporary, file, backup);
+                else File.Move(temporary, file);
+                recovered = false;
+            }
+            finally
+            {
+                if (File.Exists(temporary)) try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+}

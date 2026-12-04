@@ -1,0 +1,49 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Windows;
+
+[assembly: AssemblyTitle("启格 · 软件收纳")]
+[assembly: AssemblyProduct("启格")]
+[assembly: AssemblyVersion("1.2.0.0")]
+
+namespace Qige
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            try
+            {
+                bool startup=args.Length>0 && args[0]=="--startup";
+                bool first;
+                using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Qige.Launcher.Show.15B62A",out first))
+                {
+                    if(!first) {if(!startup)wake.Set();return;}
+                    uint mods=3,key=32;
+                    if(startup && args.Length==3){ uint m,k;if(UInt32.TryParse(args[1],out m) && UInt32.TryParse(args[2],out k) && m>0 && m<16 && k>0 && k<256){mods=m;key=k;} }
+                    using(var early=startup?new EarlyHotkey(mods,key):null)
+                    {
+                    var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+                    string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QigeLauncher");
+                    using(var launcher=new Launcher(folder,early))
+                    {
+                        app.MainWindow=launcher.Main;
+                        var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
+                            if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(launcher.Show));
+                        },null,Timeout.Infinite,false);
+                        try {if(early!=null)early.Activate=launcher.Show; if(!startup || early.Queued)launcher.Show(); app.Run();}
+                        finally {signal.Unregister(null);}
+                    }
+                    }
+                }
+            }
+            catch(Exception error)
+            {
+                MessageBox.Show(error.GetBaseException().Message,"启格无法启动",MessageBoxButton.OK,MessageBoxImage.Error);
+            }
+        }
+    }
+}

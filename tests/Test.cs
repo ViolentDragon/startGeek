@@ -1,0 +1,181 @@
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Input;
+using System.Runtime.InteropServices;
+using Qige;
+
+class Test
+{
+    static string root, dir, instance;
+    static Application app;
+    static bool exitClosedWindow;
+    static void Assert(bool ok, string msg){if(!ok)throw new Exception(msg);Console.WriteLine("PASS "+msg);}
+    [STAThread] static int Main(string[] args)
+    {
+        root=args[0]; dir=Path.Combine(root,"fixture"); instance=args[1];
+        app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        app.DispatcherUnhandledException+=(s,e)=>{Console.WriteLine(e.Exception);e.Handled=true;app.Shutdown(1);};
+        app.Dispatcher.BeginInvoke(new Action(Run));
+        int status=app.Run();
+        if(status==0)Assert(exitClosedWindow,"exit button closes launcher and ends the message loop");
+        return status;
+    }
+    static T Find<T>(Window w,string name) where T:class {return (T)w.FindName(name);}
+    static void Render(Window w,string name)
+    {
+        w.UpdateLayout();var v=(FrameworkElement)w;
+        var bmp=new RenderTargetBitmap((int)Math.Ceiling(v.ActualWidth),(int)Math.Ceiling(v.ActualHeight),96,96,PixelFormats.Pbgra32);
+        bmp.Render(v); var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
+        using(var f=File.Create(Path.Combine(root,name+".png"))) enc.Save(f);
+    }
+    static async void Run()
+    {
+        try{
+            var shallow=Discovery.Scan(dir,false,CancellationToken.None);
+            var full=Discovery.Scan(dir,true,CancellationToken.None);
+            Assert(shallow.Entries.Count==1 && full.Entries.Count==3 &&
+                full.Entries.All(entry=>!entry.Target.EndsWith(".msi") && !entry.Target.EndsWith("损坏的快捷方式.lnk")),
+                "recursive scan imports launchable applications and skips installer packages and broken shortcuts");
+            var lib=new LibraryStore(Path.Combine(root,"data-"+Guid.NewGuid().ToString("N")));
+            var data=lib.Load();data.Settings.EverythingInstance=instance;data.Settings.Key=119;data.Settings.Modifiers=1;
+            lib.Save(data);Assert(lib.Load().Entries.Count==0,"empty library persistence");
+            using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
+            {
+                Window w=launcher.Main;
+                w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
+                launcher.Show();await Task.Delay(300);Render(w,"empty");
+                var preview=new ImportDialog(w,dir,data.Entries,"下载软件");
+                var timer = new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
+                timer.Tick+=(s,e)=>{if(preview.Accept.IsEnabled){timer.Stop();Render(preview.Window,"import");preview.Accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}};
+                timer.Start();bool? confirmed=preview.Window.ShowDialog();timer.Stop();
+                Assert(confirmed==true && preview.Chosen.Count==3,"preview and confirm all scan results");
+                var add=typeof(Launcher).GetMethod("Add",BindingFlags.NonPublic|BindingFlags.Instance);
+                add.Invoke(launcher,new object[]{preview.Chosen});
+                Assert(lib.Load().Entries.Count==3,"persist selected applications");
+                var dup=new ImportDialog(w,dir,lib.Load().Entries,"");
+                var later=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(350)};
+                later.Tick+=(s,e)=>{if(!dup.Status.Text.Contains("重复项"))return;later.Stop();dup.Window.Close();};
+                later.Start();dup.Window.ShowDialog();later.Stop();
+                Assert(dup.Status.Text.Contains("重复项 3") && !dup.Accept.IsEnabled,"rescan skips existing entries");
+                var search=Find<TextBox>(w,"Search");var list=Find<ListBox>(w,"Results");
+                Assert(Find<Grid>(w,"SearchBar").Opacity==0,"idle launcher shows icons without search controls");
+                search.Focus();var hwnd=new WindowInteropHelper(w).Handle;
+                PostMessage(hwnd,0x0102,new IntPtr('M'),IntPtr.Zero);await Task.Delay(120);
+                Assert(search.Text=="M" && Find<Grid>(w,"SearchBar").Opacity==1,"first native keyboard character reveals search exactly once");
+                search.Clear();PostMessage(hwnd,0x0102,new IntPtr('中'),IntPtr.Zero);await Task.Delay(100);
+                Assert(search.Text=="中","first Unicode input is preserved");
+                search.Text="Marker";Assert(list.Items.Count==1,"collection search");
+                search.Text="absent";Assert(list.Items.Count==0,"zero matches");search.Clear();
+                await Task.Delay(300);Render(w,"library");
+                w.Width=720;w.Height=510;await Task.Delay(160);Render(w,"compact");
+                search.Text="Marker";list.UpdateLayout();
+                var row=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+                var button=FindLaunch(row);
+                var peer=new ButtonAutomationPeer(button);
+                ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+                await Task.Delay(650);
+                Assert(!w.IsVisible && File.ReadAllText(Path.Combine(dir,"opened.ok"))=="ok","click result launches marker application");
+                var bound=(bool)typeof(Launcher).GetField("hotkey",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
+                Assert(bound,"Windows global hotkey registration");
+                PostMessage(new WindowInteropHelper(w).Handle,0x0312,new IntPtr(7270),IntPtr.Zero);
+                await Task.Delay(160);Assert(w.IsVisible,"hotkey message restores hidden launcher");
+                var index=Find<RadioButton>(w,"EverythingScope");index.IsChecked=true;search.Text="QigeUncollected";
+                for(int i=0;i<65 && list.Items.Count==0;i++)await Task.Delay(100);
+                Assert(list.Items.Cast<Row>().Any(r=>r.Entry.Target.EndsWith("QigeUncollected.exe",StringComparison.OrdinalIgnoreCase)),"real Everything IPC indexed result");
+                Find<RadioButton>(w,"LibraryScope").IsChecked=true;
+                Assert(list.Items.Count==0,"only-collected scope excludes indexed-only result");
+                index.IsChecked=true;await Task.Delay(850);
+                var match=list.Items.Cast<Row>().First(r=>!r.Saved);match.Action.Execute(null);
+                Find<RadioButton>(w,"LibraryScope").IsChecked=true;
+                var groups=Find<ListBox>(w,"Groups");groups.SelectedIndex=0;
+                Assert(list.Items.Count==1 && lib.Load().Entries.Count==4,"collect directly from Everything result");
+                var catalog=await Discovery.StartMenu(CancellationToken.None);
+                Assert(catalog.Entries.Count>0,"read actual Windows Start Menu");
+                var groupsForPreview=new [] {
+                    new []{"开发工具","Visual Studio Code","Cursor","Trae","Git Bash","Git GUI","Python 3.14 (64-bit)","微信开发者工具"},
+                    new []{"办公协作","Excel","OneNote","PowerPoint","Word","WPS Office","Xmind","微信","腾讯会议"},
+                    new []{"常用工具","Everything","7-Zip File Manager","Google Chrome","Microsoft Edge","Snipaste","PotPlayer","网易云音乐","QQ音乐"}
+                };
+                var showcase=new System.Collections.Generic.List<AppEntry>();
+                foreach(var names in groupsForPreview) foreach(var label in names.Skip(1))
+                {
+                    var entry=catalog.Entries.FirstOrDefault(c=>c.Name.Equals(label,StringComparison.OrdinalIgnoreCase));
+                    if(entry!=null){entry.Category=names[0];showcase.Add(entry);}
+                }
+                var save=typeof(Launcher).GetMethod("Save",BindingFlags.NonPublic|BindingFlags.Instance);
+                save.Invoke(launcher,new object[]{showcase,data.Settings});
+                typeof(Launcher).GetMethod("RebuildGroups",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(launcher,null);
+                search.Clear();groups.SelectedIndex=0;
+                w.Width=1180;w.Height=686;await Task.Delay(1700);w.UpdateLayout();
+                var firstTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+                var secondTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1);
+                Assert(secondTile.TranslatePoint(new Point(),list).X > firstTile.TranslatePoint(new Point(),list).X+60,"application icons laid out in columns");
+                Render(w,"showcase");
+                w.Width=720;w.Height=510;await Task.Delay(350);
+                var pager=Find<StackPanel>(w,"Pager");
+                Assert(pager.Visibility==Visibility.Collapsed,"idle launcher hides paging controls");
+                search.Focus();var reveal=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.PageDown){RoutedEvent=Keyboard.PreviewKeyDownEvent};
+                var initial=((Row)list.Items[0]).Name;
+                search.RaiseEvent(reveal);
+                Assert(((Row)list.Items[0]).Name!=initial,"next page updates icon grid");
+                search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.PageUp){RoutedEvent=Keyboard.PreviewKeyDownEvent});
+                Assert(((Row)list.Items[0]).Name==initial,"previous page restores icons");
+                Render(w,"compact-grid");
+                var appEntry=lib.Load().Entries.First();
+                string png=CustomIcons.Import(Path.Combine(root,"library.png"));
+                appEntry.IconPng=png;
+                var custom=CustomIcons.Read(png);
+                Assert(custom!=null && custom.PixelWidth<=96 && custom.PixelHeight<=96,"custom icon import and normalization");
+                var updated=lib.Load();updated.Entries[0]=appEntry;updated.Entries[0].Name="自定义软件名";updated.Entries[0].Category="新建分组";
+                save.Invoke(launcher,new object[]{updated.Entries,updated.Settings});
+                var restored=lib.Load().Entries[0];
+                Assert(restored.IconPng==png && restored.Name=="自定义软件名" && restored.Category=="新建分组","rename, custom icon and group persist");
+                Task settingsCheck=null;
+                var settingsDriver=w.Dispatcher.BeginInvoke(new Action(()=>settingsCheck=CheckSettings(w,launcher,root)));
+                Find<Button>(w,"SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await settingsDriver.Task; await settingsCheck;
+                Assert(lib.Load().Settings.TabMode==2 && DockPanel.GetDock(groups)==Dock.Left,"save left-side grouping tabs");
+                groups.SelectedItem=groups.Items.Cast<CategoryItem>().First(g=>g.Key=="新建分组");
+                Assert(list.Items.Count==1 && ((Row)list.Items[0]).Name=="自定义软件名","group tab filters software");
+                var left=lib.Load();left.Settings.TabMode=3;save.Invoke(launcher,new object[]{left.Entries,left.Settings});
+                Assert(groups.Visibility==Visibility.Collapsed,"hide grouping tabs");
+                w.Closed+=(sender,args)=>exitClosedWindow=true;
+                Find<Button>(w,"ExitButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+        }catch(Exception e){Console.WriteLine(e.ToString());app.Shutdown(1);}
+    }
+    static async Task CheckSettings(Window owner,Launcher launcher,string root)
+    {
+        await Task.Delay(100);
+        var settings=owner.OwnedWindows.Cast<Window>().Single(w=>w.Title=="启格设置");
+        try{
+            foreach(var id in new[]{"ScanFolder","AddFile","ImportMenu","EditEntry","RemoveEntry","Hotkey","DefaultScope","AutoStart"})
+                Assert(settings.FindName(id)!=null,"settings entry "+id);
+            Render(settings,"settings-library");
+            Find<RadioButton>(settings,"OptionsTab").IsChecked=true;
+            Find<ComboBox>(settings,"TabStyle").SelectedIndex=2;
+            Render(settings,"settings-options");
+            Find<Button>(settings,"Apply").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }finally{if(settings.IsVisible)settings.Close();}
+    }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]static extern bool PostMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
+    static Button FindLaunch(DependencyObject node)
+    {
+        if(node is Button)return (Button)node;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++){var b=FindLaunch(VisualTreeHelper.GetChild(node,i));if(b!=null)return b;}
+        return null;
+    }
+}

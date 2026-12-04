@@ -1,0 +1,817 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Forms = System.Windows.Forms;
+
+namespace Qige
+{
+    public sealed class Row : INotifyPropertyChanged
+    {
+        public AppEntry Entry { get; set; }
+        public bool Saved { get; set; }
+        public string Name { get { return Entry.Name; } }
+        public string Detail { get { return Entry.Detail; } }
+        public string Initial { get { return System.Globalization.StringInfo.GetNextTextElement(Name); } }
+        internal int SortInitial { get; set; }
+        public string Label { get { return Saved ? (String.IsNullOrEmpty(Entry.Category) ? "已收纳" : Entry.Category) : "全盘结果"; } }
+        public string ActionLabel { get { return Saved ? "编辑或移出收纳库" : "收纳此软件"; } }
+        public string ActionGlyph { get { return Saved ? "\uE712" : "\uE710"; } }
+        public ICommand Action { get; set; }
+        public ICommand Open { get; set; }
+        private bool loading;
+        private BitmapSource image;
+        public BitmapSource Icon { get { if(!loading) { loading = true; Fetch(); } return image; } }
+        public Visibility Placeholder { get { return image == null ? Visibility.Visible : Visibility.Hidden; } }
+        public event PropertyChangedEventHandler PropertyChanged;
+        private async void Fetch()
+        {
+            try { image = CustomIcons.Read(Entry.IconPng) ?? await Discovery.LoadIcon(Entry); }
+            catch(Exception) { return; } // Windows may not expose an icon for every shell item.
+            if (image != null && PropertyChanged != null)
+            {
+                PropertyChanged(this,new PropertyChangedEventArgs("Icon"));
+                PropertyChanged(this,new PropertyChangedEventArgs("Placeholder"));
+            }
+        }
+    }
+    internal class ClickCommand : ICommand
+    {
+        private readonly Action action;
+        public ClickCommand(Action callback) { action = callback; }
+        public event EventHandler CanExecuteChanged { add {} remove {} }
+        public bool CanExecute(object parameter) { return true; }
+        public void Execute(object parameter) { action(); }
+    }
+    public class CategoryItem
+    {
+        public string Key { get; set; }
+        public string Name { get; set; }
+        public int Count { get; set; }
+        public override string ToString() { return Name; }
+    }
+
+    internal sealed class Launcher : IDisposable
+    {
+        public readonly Window Main;
+        private readonly LibraryStore store;
+        private LibraryData data;
+        private readonly Everything everything;
+        private readonly TextBox search;
+        private readonly ListBox results;
+        private readonly ScrollBar tileScroll;
+        private readonly AlphabetBar tileAlphabet;
+        private readonly ImageSource defaultBackdrop;
+        private Window settingsWindow;
+        private Window Owner { get { return settingsWindow ?? Main; } }
+        private readonly DispatcherTimer debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+        private readonly DispatcherTimer checkIndex = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
+        private readonly HwndSource source;
+        private readonly IntPtr handle;
+        private int keyId = 7270, revision;
+        private bool hotkey, searching, composing, exiting, available, disposed;
+        private string group;
+        private bool buildingTabs;
+        private int groupCount;
+        private Action emptyAction;
+        private List<Row> matches = new List<Row>();
+        private int columns = 6, visibleRows = 4, topRow;
+        private bool updatingScroll;
+        public Launcher(string directory, EarlyHotkey early = null)
+        {
+            store = new LibraryStore(directory);
+            data = store.Load();
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
+                Main = (Window)XamlReader.Load(stream);
+            defaultBackdrop = DefaultBackdrop.Load();
+            ApplyAppearance();
+            Main.Width = Math.Min(Main.Width, Math.Max(Main.MinWidth, SystemParameters.WorkArea.Width - 36));
+            Main.Height = Math.Min(Main.Height, Math.Max(Main.MinHeight, SystemParameters.WorkArea.Height - 36));
+            search = Get<TextBox>("Search"); results = Get<ListBox>("Results");
+            tileScroll = Get<ScrollBar>("TileScroll");
+            tileScroll.ValueChanged += (sender, args) =>
+            {
+                if (!updatingScroll) ScrollTiles((int)Math.Round(args.NewValue), topRow * columns + Math.Max(0, results.SelectedIndex));
+            };
+            tileAlphabet = new AlphabetBar((Style)Main.Resources["LetterButton"], initial =>
+            {
+                int index = matches.FindIndex(row => row.SortInitial == initial);
+                if (index >= 0) ScrollTiles(index / columns, index);
+            });
+            Get<ContentControl>("TileAlphabet").Content = tileAlphabet;
+            handle = new WindowInteropHelper(Main).EnsureHandle();
+            source = HwndSource.FromHwnd(handle); source.AddHook(Messages);
+            everything = new Everything();
+            if(early!=null)early.ReleaseBinding();
+            hotkey = BindHotkey(keyId,data.Settings);
+
+            Main.Closing += (s,e) => { if(!exiting) {e.Cancel=true; Main.Hide();} };
+            Main.Loaded += (s,e) => { search.Focus(); if(store.Warning != null) Notify(store.Warning); };
+            Main.PreviewKeyDown += OnKey;
+            TextCompositionManager.AddPreviewTextInputStartHandler(search, (s,e) => { composing = true; RevealSearch(); });
+            TextCompositionManager.AddPreviewTextInputUpdateHandler(search, (s,e) => { composing = true; RevealSearch(); });
+            Main.PreviewTextInput += (s,e) =>
+            {
+                composing = false;
+                if (!String.IsNullOrEmpty(e.Text) && !e.Text.Any(Char.IsControl))
+                {
+                    RevealSearch();
+                    if (!search.IsKeyboardFocusWithin)
+                    {
+                        search.Focus(); search.SelectedText = e.Text; search.Select(search.SelectionStart + search.SelectionLength, 0); e.Handled = true;
+                    }
+                }
+                else DispatcherAfterComposition();
+            };
+            Main.AllowDrop = true;
+            Main.DragOver += (s,e) => { e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; };
+            Main.Drop += (s,e) => { if(e.Data.GetDataPresent(DataFormats.FileDrop)) ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop)); };
+            On("SettingsButton",Settings);
+            On("HideButton", () => Main.Hide());
+            On("SearchTrigger", () => { RevealSearch(); QueueSearch(); search.Focus(); });
+            On("ExitButton",ExitLauncher);
+            Get<Grid>("TileArea").SizeChanged += (sender, args) => LayoutTiles();
+            On("PrevPage", () => TurnPage(-1)); On("NextPage", () => TurnPage(1));
+            results.PreviewMouseWheel += (sender, args) =>
+            {
+                if (LastTopRow == 0 || args.Delta == 0) return;
+                int scrollLines = SystemParameters.WheelScrollLines;
+                int step = scrollLines < 0 ? visibleRows : Math.Max(1, scrollLines);
+                int row = topRow + (args.Delta < 0 ? step : -step);
+                ScrollTiles(row, topRow * columns + Math.Max(0, results.SelectedIndex));
+                args.Handled = true;
+            };
+            On("EmptyAction",() => { if(emptyAction != null) emptyAction(); });
+            On("ClearButton",() => { search.Clear(); search.Focus(); });
+            Get<RadioButton>("LibraryScope").Checked += (s,e) => ScopeChanged();
+            Get<RadioButton>("EverythingScope").Checked += (s,e) => ScopeChanged();
+            search.TextChanged += (s,e) =>
+            {
+                if(search.Text.Length > 0) RevealSearch();
+                else if(!composing) SetSearchVisible(false);
+                QueueSearch();
+            };
+            search.GotKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];
+            search.LostKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Stroke"];
+            debounce.Tick += (s,e) => {debounce.Stop(); Refresh();};
+            checkIndex.Tick += (s,e) => { if(Main.IsVisible && UpdateIndex() && Global) QueueSearch(); };
+            SetupTray();
+            group = data.Settings.DisplayCategory;
+            var tabs = Get<ListBox>("Groups");
+            var groupMenu = new ContextMenu();
+            var manageGroups = new MenuItem { Header = "管理分组…" };
+            groupMenu.Items.Add(manageGroups);
+            tabs.ContextMenu = groupMenu;
+            manageGroups.Click += (sender, args) => ManageGroups();
+            tabs.SelectionChanged += (s,e) =>
+            {
+                var item = Get<ListBox>("Groups").SelectedItem as CategoryItem;
+                if(buildingTabs || item == null) return;
+                group = item.Key; QueueSearch(); search.Focus();
+            };
+            RebuildGroups(); ResetSearch();
+            UpdateIndex(); checkIndex.Start();
+        }
+        private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
+        private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
+        private bool Global { get { return searching && Get<RadioButton>("EverythingScope").IsChecked == true; } }
+        private void ScopeChanged()
+        {
+            Get<TextBlock>("SearchHint").Text = Global ? "输入文件名，在 Everything 索引中搜索" : "搜索软件名称、文件名或分类";
+            QueueSearch(); search.Focus();
+        }
+        private void RevealSearch()
+        {
+            if (searching) return;
+            SetSearchVisible(true);
+        }
+        private void SetSearchVisible(bool visible)
+        {
+            searching = visible;
+            UpdateTabs();
+            var bar = Get<Grid>("SearchBar");
+            // Keep the editor in the visual tree so the first keystroke and IME pre-edit both reach it.
+            bar.Opacity = visible ? 1 : 0;
+            bar.IsHitTestVisible = visible;
+            Get<Button>("SearchTrigger").Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+            Get<RadioButton>("LibraryScope").IsTabStop = visible;
+            Get<RadioButton>("EverythingScope").IsTabStop = visible;
+        }
+        private void DispatcherAfterComposition()
+        {
+            Main.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                if(!composing && search.Text.Length == 0) { SetSearchVisible(false); QueueSearch(); }
+            }));
+        }
+        private void ResetSearch()
+        {
+            composing = false;
+            SetSearchVisible(false);
+            search.Clear();
+            Get<RadioButton>(data.Settings.SearchEntireIndex ? "EverythingScope" : "LibraryScope").IsChecked = true;
+            QueueSearch();
+        }
+        private void QueueSearch()
+        {
+            UpdateTabs();
+            revision++; debounce.Stop();
+            bool empty = search.Text.Length == 0;
+            Get<TextBlock>("SearchHint").Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+            Get<Button>("ClearButton").Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+            if (Global && !empty) { ShowRows(new List<Row>(), "搜索中…"); debounce.Start(); }
+            else Refresh();
+        }
+        private List<CategoryItem> Groups()
+        {
+            var groups = new List<CategoryItem> { new CategoryItem { Key=null, Name="全部收纳", Count=data.Entries.Count } };
+            var byName = data.Entries.GroupBy(entry => entry.Category, StringComparer.CurrentCultureIgnoreCase)
+                .ToDictionary(g => g.Key, g => new CategoryItem { Key = g.Key, Name = g.Key == "" ? "未分类" : g.Key, Count = g.Count() },
+                    StringComparer.CurrentCultureIgnoreCase);
+            if (data.CategoryOrder != null)
+            {
+                foreach (var key in data.CategoryOrder)
+                {
+                    CategoryItem item;
+                    if (key == null || !byName.TryGetValue(key, out item)) continue;
+                    groups.Add(item);
+                    byName.Remove(key);
+                }
+            }
+            groups.AddRange(byName.Values.OrderBy(item => item.Key, StringComparer.CurrentCultureIgnoreCase));
+            return groups;
+        }
+        private void RebuildGroups()
+        {
+            var tabs = Get<ListBox>("Groups");
+            var groups = Groups();
+            groupCount = groups.Count - 1;
+            buildingTabs = true;
+            try
+            {
+                tabs.ItemsSource = groups;
+                var selected = groups.FirstOrDefault(g => String.Equals(g.Key,group,StringComparison.CurrentCultureIgnoreCase)) ?? groups[0];
+                group = selected.Key; tabs.SelectedItem = selected;
+            }
+            finally { buildingTabs = false; }
+            UpdateTabs();
+        }
+        private void UpdateTabs()
+        {
+            var tabs = Get<ListBox>("Groups");
+            int mode = data.Settings.TabMode;
+            bool side = mode == 2 || mode == 0;
+            bool show = groupCount > 0 && !Global && mode != 3 && (mode != 0 || groupCount > 1);
+            tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            DockPanel.SetDock(tabs,side ? Dock.Left : Dock.Top);
+            tabs.Width = side ? 148 : Double.NaN;
+            tabs.Height = side ? Double.NaN : 50;
+            tabs.Margin = side ? new Thickness(22,3,5,16) : new Thickness(26,0,22,1);
+            tabs.ItemsPanel = (ItemsPanelTemplate)Main.Resources[side ? "VerticalTabs" : "HorizontalTabs"];
+            ScrollViewer.SetHorizontalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+            ScrollViewer.SetVerticalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
+            var selected = tabs.SelectedItem as CategoryItem;
+            Get<TextBlock>("WorkspaceTitle").Text = Global ? "全盘搜索" : selected == null ? "全部收纳" : selected.Name;
+        }
+        private bool UpdateIndex()
+        {
+            bool now=Everything.IsAvailable(data.Settings.EverythingInstance);
+            bool changed=now!=available; available=now;
+            return changed;
+        }
+        private async void Refresh()
+        {
+            int request=revision;
+            string query=search.Text.Trim();
+            if(!Global)
+            {
+                var rows = SortRows(data.Entries.Where(e=>(group==null || String.Equals(e.Category,group,StringComparison.CurrentCultureIgnoreCase)) && e.Matches(query))
+                    .Select(e=>MakeRow(e,true)));
+                ShowRows(rows,rows.Count+" 项");
+                if(searching && rows.Count==0)
+                    Empty("没有找到匹配的软件","换个关键词，或在设置中管理收纳库。","打开设置",Settings);
+                else if (rows.Count == 0)
+                    Empty("还没有收纳软件","扫描安装目录，或从开始菜单添加常用软件。","打开软件管理",Settings);
+                return;
+            }
+            UpdateIndex();
+            if(!available)
+            {
+                ShowRows(new List<Row>(),"未连接");
+                Empty("连接 Everything 后搜索全盘软件","请启动 Everything。使用命名实例时，可在设置中填写实例名。","启动 Everything",()=>StartEverything()); return;
+            }
+            if(query.Length==0) {ShowRows(new List<Row>(),"");Empty("查找电脑上的软件","输入名称，搜索已索引的软件启动器。",null,null); return;}
+            var found=await everything.Search("ext:"+LauncherFiles.Extensions+" "+query,data.Settings.EverythingInstance);
+            if(request!=revision || disposed) return;
+            if(found.Error!=null) {ShowRows(new List<Row>(),"搜索失败"); Empty("暂时无法搜索",found.Error,"重试",QueueSearch);return;}
+            var launchers = await Task.Run(() =>
+            {
+                var apps = new List<AppEntry>();
+                foreach (string path in found.Paths)
+                {
+                    try
+                    {
+                        var entry = LauncherFiles.Read(path);
+                        if (entry != null) apps.Add(entry);
+                        if (apps.Count > Everything.Limit) break;
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    catch (ArgumentException) { }
+                }
+                return apps;
+            });
+            if (request != revision || disposed) return;
+            var collected=data.Entries.ToDictionary(e=>e.Target,StringComparer.OrdinalIgnoreCase);
+            var hits=new List<Row>();
+            foreach(var foundEntry in launchers.Take(Everything.Limit))
+            {
+                AppEntry entry;
+                bool saved=collected.TryGetValue(foundEntry.Target,out entry);
+                hits.Add(MakeRow(saved ? entry : foundEntry,saved));
+            }
+            ShowRows(SortRows(hits), launchers.Count > Everything.Limit ? "显示前 "+Everything.Limit+" 项" : hits.Count+" 项");
+            if(hits.Count==0) Empty("没有找到匹配的软件","试试更短的文件名，并确认目标目录已被 Everything 索引。","清除搜索",()=>search.Clear());
+        }
+        private Row MakeRow(AppEntry entry,bool saved)
+        {
+            var row=new Row{Entry=entry,Saved=saved,SortInitial=AlphabetBar.Initial(entry.Name)};
+            row.Open=new ClickCommand(()=>Launch(row));
+            row.Action=new ClickCommand(()=>{if(saved) Edit(entry); else Add(new[]{entry});}); return row;
+        }
+        private static List<Row> SortRows(IEnumerable<Row> rows)
+        {
+            return rows.OrderBy(row => row.SortInitial).ThenBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+        private void ShowRows(List<Row> rows,string summary)
+        {
+            matches = rows; topRow = 0; DisplayTiles(0);
+            tileAlphabet.SetAvailable(rows.Select(row => row.SortInitial));
+            Get<TextBlock>("ResultSummary").Text=summary; Get<Border>("EmptyView").Visibility=Visibility.Collapsed;
+        }
+        private int LastTopRow { get { return Math.Max(0, (matches.Count + columns - 1) / columns - visibleRows); } }
+        private void LayoutTiles()
+        {
+            var area = Get<Grid>("TileArea");
+            if (area.ActualWidth < 1 || area.ActualHeight < 1) return;
+            int anchor = topRow * columns + Math.Max(results.SelectedIndex, 0);
+            columns = Math.Max(1, (int)(area.ActualWidth / 128));
+            visibleRows = Math.Max(1, (int)((area.ActualHeight - 2) / 110));
+            results.Tag = columns;
+            topRow = Math.Min(anchor / columns, LastTopRow);
+            DisplayTiles(anchor);
+        }
+        private void DisplayTiles(int index)
+        {
+            results.ItemsSource = matches.Skip(topRow * columns).Take(visibleRows * columns).ToList();
+            SelectTile(index);
+            UpdateTileScroll();
+        }
+        private void SelectTile(int index)
+        {
+            if (results.Items.Count > 0)
+                results.SelectedIndex = Math.Max(0, Math.Min(index - topRow * columns, results.Items.Count - 1));
+        }
+        private void UpdateTileScroll()
+        {
+            int last = LastTopRow;
+            updatingScroll = true;
+            try
+            {
+                tileScroll.Maximum = last;
+                tileScroll.ViewportSize = tileScroll.LargeChange = visibleRows;
+                tileScroll.Value = topRow;
+                tileScroll.IsEnabled = last > 0;
+            }
+            finally { updatingScroll = false; }
+            int pages = Math.Max(1, (matches.Count + columns * visibleRows - 1) / (columns * visibleRows));
+            Get<StackPanel>("Pager").Visibility = searching && last > 0 ? Visibility.Visible : Visibility.Collapsed;
+            Get<TextBlock>("PageNumber").Text = (topRow == last ? pages : topRow / visibleRows + 1) + " / " + pages;
+            Get<Button>("PrevPage").IsEnabled = topRow > 0;
+            Get<Button>("NextPage").IsEnabled = topRow < last;
+        }
+        private void ScrollTiles(int row, int index)
+        {
+            int next = Math.Max(0, Math.Min(LastTopRow, row));
+            if (next == topRow) { SelectTile(index); return; }
+            topRow = next;
+            DisplayTiles(index);
+        }
+        private void TurnPage(int direction)
+        {
+            if ((direction < 0 && topRow == 0) || (direction > 0 && topRow == LastTopRow)) return;
+            int row = direction > 0 ? (topRow / visibleRows + 1) * visibleRows : (topRow - 1) / visibleRows * visibleRows;
+            ScrollTiles(row, Math.Min(row, LastTopRow) * columns);
+        }
+        private void Empty(string title,string description,string action,Action callback)
+        {
+            Get<Border>("EmptyView").Visibility=Visibility.Visible; Get<TextBlock>("EmptyTitle").Text=title;
+            Get<TextBlock>("EmptyDescription").Text=description; var button=Get<Button>("EmptyAction"); button.Content=action;
+            button.Visibility=action==null?Visibility.Collapsed:Visibility.Visible; emptyAction=callback;
+        }
+        private void PickFiles()
+        {
+            var dialog=new OpenFileDialog{Title="添加软件",Multiselect=true,DereferenceLinks=false,
+                Filter="程序、快捷方式及安装包|"+String.Join(";",AppEntry.FileExtensions.Split(';').Select(ext=>"*."+ext))};
+            if(dialog.ShowDialog(Owner)==true) ImportFiles(dialog.FileNames);
+        }
+        private void ChooseFolder()
+        {
+            string folder=Dialog.PickFolder(Owner); if(folder!=null) Import(folder);
+        }
+        private void Import(string folder)
+        {
+            string category = group ?? (folder == null ? "" : new DirectoryInfo(folder).Name);
+            var dialog = new ImportDialog(Owner,folder,data.Entries,category);
+            if(dialog.Window.ShowDialog()==true) Add(dialog.Chosen);
+        }
+        private void ImportFiles(string[] paths)
+        {
+            try
+            {
+                var files=paths.Where(p=>File.Exists(p) && AppEntry.IsLaunchFile(p)).Select(p=>AppEntry.FromFile(p,group??"")).ToList();
+                if(files.Count>0) Add(files);
+                foreach(var folder in paths.Where(Directory.Exists)) Import(folder);
+                if(files.Count==0 && !paths.Any(Directory.Exists)) Notify("请选择程序、快捷方式、安装包或文件夹。");
+            }
+            catch(Exception ex){Notify(ex.Message);}
+        }
+        private void Add(IEnumerable<AppEntry> items)
+        {
+            var known=new HashSet<string>(data.Entries.Select(e=>e.Target),StringComparer.OrdinalIgnoreCase);
+            var additions=items.Where(e=>known.Add(e.Target)).ToList();
+            if(additions.Count==0) {Notify("所选软件已在收纳库中。");return;}
+            if(!Save(data.Entries.Concat(additions).ToList(),data.Settings)) return;
+            QueueSearch();
+        }
+        private void Edit(AppEntry entry)
+        {
+            var d=new Dialog(Owner,"编辑软件","保存");
+            d.Window.Height=485;
+            var name=d.Field("软件名称",entry.Name);
+            name.Name="AppName";
+            d.Fields.Children.Add(new TextBlock{Text="分组（可输入新名称）",Margin=new Thickness(0,10,0,4)});
+            var category=new ComboBox{ Name="AppGroup", IsEditable=true, ItemsSource=Groups().Where(g=>!String.IsNullOrEmpty(g.Key)).Select(g=>g.Key).ToList(), Text=entry.Category, Padding=new Thickness(6,4,6,4) };
+            d.Fields.Children.Add(category);
+            var line=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,16,0,10)};
+            var preview=new Image{Width=48,Height=48,Margin=new Thickness(0,0,12,0)};
+            string icon=entry.IconPng;
+            var original=Discovery.LoadIcon(entry);
+            Action updatePreview=async () =>
+            {
+                var expected=icon;
+                BitmapSource bitmap=CustomIcons.Read(expected);
+                if(bitmap==null)try{bitmap=await original;}catch(Exception){bitmap=null;}
+                if(icon==expected) preview.Source=bitmap;
+            };
+            updatePreview(); line.Children.Add(preview);
+            var change=d.MakeButton("更换图标","Outline");
+            var reset=d.MakeButton("恢复软件图标","Outline");
+            line.Children.Add(change);line.Children.Add(reset);d.Fields.Children.Add(line);
+            change.Click+=(sender,args)=>{
+                var picker=new OpenFileDialog{Title="选择图标图片",Filter="图标与图片|*.ico;*.png;*.jpg;*.jpeg;*.bmp"};
+                if(picker.ShowDialog(d.Window)!=true)return;
+                try{icon=CustomIcons.Import(picker.FileName);updatePreview();d.Status.Text=entry.Detail;}
+                catch(Exception ex){d.Status.Text="无法读取图片。 "+ex.Message;}
+            };
+            reset.Click+=(sender,args)=>{icon=null;updatePreview();};
+            d.Status.Text=entry.Detail;
+            d.Accept.Click+=(sender,args)=>{
+                if(String.IsNullOrWhiteSpace(name.Text)){d.Status.Text="请输入软件名称。";return;}
+                if(category.Text.Trim().Length>40){d.Status.Text="分组名称最多可包含 40 个字符。";return;}
+                var replacement=new AppEntry{Target=entry.Target,Name=name.Text.Trim(),Category=category.Text.Trim(),IconPng=icon};
+                if(Save(data.Entries.Select(x=>x==entry?replacement:x).ToList(),data.Settings))d.Window.DialogResult=true;
+            };
+            if(d.Window.ShowDialog()==true)QueueSearch();
+        }
+        private bool Save(List<AppEntry> entries,Preferences prefs)
+        {
+            return SaveLibrary(entries, prefs, data.CategoryOrder, group);
+        }
+        private bool SaveLibrary(List<AppEntry> entries, Preferences prefs, List<string> order, string current)
+        {
+            if(prefs.DisplayCategory != null && !entries.Any(entry => String.Equals(entry.Category,prefs.DisplayCategory,StringComparison.CurrentCultureIgnoreCase)))
+            {
+                prefs = prefs.Copy();
+                prefs.DisplayCategory = null;
+            }
+            var proposed = new LibraryData { Entries = entries, Settings = prefs, CategoryOrder = order };
+            try { store.Save(proposed); }
+            catch(Exception ex){Notify("无法保存收纳库。 "+ex.Message);return false;}
+            data = proposed;
+            group = current;
+            RebuildGroups();
+            return true;
+        }
+        private void ManageGroups()
+        {
+            var dialog = new GroupDialog(Owner, Groups(), group, (renames, order) =>
+            {
+                var entries = data.Entries.Select(entry =>
+                {
+                    string name = renames[entry.Category];
+                    return name == entry.Category ? entry : new AppEntry
+                    {
+                        Target = entry.Target, Name = entry.Name, Category = name, IconPng = entry.IconPng
+                    };
+                }).ToList();
+                var prefs = data.Settings.Copy();
+                string renamed;
+                if (prefs.DisplayCategory != null)
+                    prefs.DisplayCategory = renames.TryGetValue(prefs.DisplayCategory, out renamed) ? renamed : null;
+                string current = group != null && renames.TryGetValue(group, out renamed) ? renamed : null;
+                if (!SaveLibrary(entries, prefs, order, current)) return false;
+                QueueSearch();
+                return true;
+            });
+            dialog.Window.ShowDialog();
+        }
+        private void ApplyAppearance()
+        {
+            var appearance = data.Settings.Appearance ?? AppearanceSettings.Default();
+            var image = CustomIcons.Read(appearance.BackgroundPng);
+            bool custom = image != null || appearance.BackgroundColor != null;
+            Get<Border>("BackdropFrame").Background = custom ? null : new ImageBrush(defaultBackdrop) { Stretch = Stretch.UniformToFill };
+            Get<Border>("BackdropTint").Visibility = custom ? Visibility.Collapsed : Visibility.Visible;
+            Get<Border>("CustomBackdrop").Background = custom ? new SolidColorBrush(appearance.BaseColor) : null;
+            Get<Border>("CustomBackdropImage").Background = appearance.ImageBrush(image);
+            Main.Resources["Accent"] = new SolidColorBrush(appearance.Accent);
+            if (search != null && search.IsKeyboardFocusWithin)
+                Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];
+        }
+        private void Launch(Row row)
+        {
+            if(row==null) return;
+            try {row.Entry.Launch();Main.Hide();}
+            catch(Exception ex){Notify("无法打开「"+row.Name+"」。 "+ex.Message);}
+        }
+        private void OnKey(object sender,KeyEventArgs e)
+        {
+            if (!searching && !search.IsKeyboardFocusWithin && !Keyboard.Modifiers.HasFlag(ModifierKeys.Control) &&
+                ((e.Key>=Key.A && e.Key<=Key.Z) || (e.Key>=Key.D0 && e.Key<=Key.D9) || e.Key==Key.ImeProcessed))
+                search.Focus();
+            if (composing || e.Key == Key.ImeProcessed || e.Key == Key.DeadCharProcessed) return;
+            if(e.Key==Key.Escape)
+            {
+                e.Handled=true;
+                if(searching) { ResetSearch(); search.Focus(); } else Main.Hide();
+                return;
+            }
+            if(e.Key==Key.O && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;PickFiles();return;}
+            if(e.Key==Key.F && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;RevealSearch(); QueueSearch(); search.Focus();search.SelectAll();return;}
+            if(e.Key==Key.Enter && (search.IsKeyboardFocusWithin || (results.IsKeyboardFocusWithin && !(Keyboard.FocusedElement is Button))))
+            {e.Handled=true;Launch(results.SelectedItem as Row);return;}
+            if (!(search.IsKeyboardFocusWithin || results.IsKeyboardFocusWithin) || matches.Count == 0) return;
+            if (e.Key == Key.PageDown || e.Key == Key.PageUp)
+            { e.Handled = true; TurnPage(e.Key == Key.PageDown ? 1 : -1); return; }
+            bool horizontal = e.Key == Key.Left || e.Key == Key.Right;
+            if (horizontal && search.IsKeyboardFocusWithin && search.Text.Length > 0) return;
+            if (!horizontal && e.Key != Key.Up && e.Key != Key.Down) return;
+            e.Handled = true;
+            int current = topRow * columns + Math.Max(0, results.SelectedIndex);
+            int step = horizontal ? (e.Key == Key.Right ? 1 : -1) : (e.Key == Key.Down ? columns : -columns);
+            int next = Math.Max(0, Math.Min(matches.Count - 1, current + step));
+            int row = Math.Max(next / columns - visibleRows + 1, Math.Min(topRow, next / columns));
+            ScrollTiles(row, next);
+            // Keep Enter bound to the selected tile while the user navigates from the search box.
+            search.Focus();
+        }
+        public void Show()
+        {
+            if(!Main.IsEnabled) {foreach(Window child in Main.OwnedWindows) if(child.IsVisible) child.Activate();return;}
+            if(Main.IsVisible && !Main.IsActive) ResetSearch();
+            if(!Main.IsVisible)
+            {
+                ResetSearch(); Main.Show();
+                Main.UpdateLayout(); LayoutTiles();
+            }
+            if(Main.WindowState==WindowState.Minimized) Main.WindowState=WindowState.Normal;
+            Main.Activate(); SetForegroundWindow(handle); search.Focus();search.SelectAll();
+            if(UpdateIndex() && Global) QueueSearch();
+        }
+        private void ExitLauncher()
+        {
+            exiting = true;
+            Application.Current.Shutdown();
+        }
+
+        private void SetupTray()
+        {
+            tray.Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location) ?? System.Drawing.SystemIcons.Application;
+            tray.Text="启格 · 软件收纳"; tray.Visible=true;
+            var menu=new Forms.ContextMenuStrip();
+            menu.Items.Add("打开启格",null,(s,e)=>Show());
+            menu.Items.Add("退出",null,(s,e)=>ExitLauncher());
+            tray.ContextMenuStrip=menu;
+            tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) Show();};
+        }
+        private IntPtr Messages(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled)
+        {
+            if(message==0x312 && w.ToInt32()==keyId)
+            {handled=true;if(Main.IsVisible && Main.IsActive && Main.IsEnabled) Main.Hide();else Show();}
+            return IntPtr.Zero;
+        }
+        private bool BindHotkey(int id, Preferences prefs)
+        {return RegisterHotKey(handle,id,prefs.Modifiers|0x4000,prefs.Key);}
+        private static readonly string[] KeyNames={"Ctrl + Alt + 空格","Ctrl + Shift + 空格","Alt + F8","Ctrl + Alt + Q"};
+        private static readonly uint[] Mods={3,6,1,3}, Keys={32,32,119,81};
+        private int KeyIndex(){return Array.FindIndex(Enumerable.Range(0,Keys.Length).ToArray(),i=>Keys[i]==data.Settings.Key && Mods[i]==data.Settings.Modifiers);}
+        private void Settings()
+        {
+            if(settingsWindow!=null){settingsWindow.Activate();return;}
+            Window w;
+            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) w=(Window)XamlReader.Load(stream);
+            w.Resources.MergedDictionaries.Add(Main.Resources); w.Owner=Main;
+            Dialog.UseDarkTitleBar(w);
+            settingsWindow=w;
+            try{ConfigureSettings(w);w.ShowDialog();}
+            finally{settingsWindow=null;search.Focus();}
+        }
+
+        private void ConfigureSettings(Window w)
+        {
+            var entries=(ListBox)w.FindName("Entries");
+            entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
+            var filter=(TextBox)w.FindName("Filter");
+            var edit=(Button)w.FindName("EditEntry");
+            var remove=(Button)w.FindName("RemoveEntry");
+            var selectAll=(Button)w.FindName("SelectEntries");
+            var manageGroups=(Button)w.FindName("ManageGroups");
+            var count=(TextBlock)w.FindName("EntryCount");
+            var alphabet = new AlphabetBar((Style)w.Resources["LetterButton"], initial =>
+            {
+                var row = entries.Items.Cast<Row>().FirstOrDefault(item => item.SortInitial == initial);
+                if (row != null) AlphabetBar.JumpTo(entries, row);
+            });
+            ((ContentControl)w.FindName("EntryAlphabet")).Content = alphabet;
+            var groupChoice=(ComboBox)w.FindName("DefaultGroup");
+            var modes=(ComboBox)w.FindName("TabStyle");
+            modes.ItemsSource=new[]{"自动（多个分组时显示在左侧）","顶部标签","左侧标签","隐藏标签"};
+            modes.SelectedIndex=Math.Max(0,Math.Min(3,data.Settings.TabMode));
+            var shortcut=(ComboBox)w.FindName("Hotkey");shortcut.ItemsSource=KeyNames;shortcut.SelectedIndex=Math.Max(0,KeyIndex());
+            var scope=(ComboBox)w.FindName("DefaultScope");scope.ItemsSource=new[]{"仅已收纳","Everything 全盘搜索"};scope.SelectedIndex=data.Settings.SearchEntireIndex?1:0;
+            var instance=(TextBox)w.FindName("Instance");instance.Text=data.Settings.EverythingInstance;
+            var connection=(TextBlock)w.FindName("Connection");
+            Action indexState=()=>{connection.Text=Everything.IsAvailable(instance.Text.Trim())?"Everything 已连接":"Everything 未连接";};
+            var status=(TextBlock)w.FindName("Feedback");
+            var autoStart=(CheckBox)w.FindName("AutoStart");
+            bool scheduled=false;
+            try{scheduled=LoginTask.IsEnabled();autoStart.IsChecked=scheduled;}
+            catch(Exception ex){autoStart.IsEnabled=false;((TextBlock)w.FindName("StartState")).Text="无法读取登录任务。 "+ex.Message;}
+            if(autoStart.IsEnabled)((TextBlock)w.FindName("StartState")).Text="登录任务无延迟，后台先注册快捷键。";
+            if(!hotkey)status.Text="快捷键被占用，可在「面板与启动」中更换。";
+            var apply=(Button)w.FindName("Apply");
+            var library=(RadioButton)w.FindName("LibraryTab");
+            var options=(RadioButton)w.FindName("OptionsTab");
+            var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
+            var appearance=new AppearanceEditor(w, data.Settings.Appearance, defaultBackdrop, Get<Border>("Frame").Background);
+            Action showTab=()=>{
+                ((Grid)w.FindName("LibraryPane")).Visibility=library.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+                ((ScrollViewer)w.FindName("OptionsPane")).Visibility=options.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+                ((ScrollViewer)w.FindName("AppearancePane")).Visibility=appearanceTab.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+                ((TextBlock)w.FindName("PageTitle")).Text=options.IsChecked==true?"面板与启动":appearanceTab.IsChecked==true?"外观":"软件管理";
+                apply.Visibility=library.IsChecked==true?Visibility.Collapsed:Visibility.Visible;
+                if(options.IsChecked==true)indexState();
+            };
+            library.Checked+=(s,e)=>showTab();
+            options.Checked+=(s,e)=>showTab();
+            appearanceTab.Checked+=(s,e)=>showTab();
+            Action fillGroups=()=>{
+                var groups=Groups();groupChoice.ItemsSource=groups;
+                groupChoice.SelectedItem=groups.FirstOrDefault(g=>String.Equals(g.Key,data.Settings.DisplayCategory,StringComparison.CurrentCultureIgnoreCase))??groups[0];
+                manageGroups.IsEnabled = groups.Count > 1;
+            };
+            Action updateSelection=()=>{
+                int selected = entries.SelectedItems.Count;
+                edit.IsEnabled = selected == 1;
+                remove.IsEnabled = selected > 0;
+                selectAll.IsEnabled = entries.Items.Count > 0 && selected < entries.Items.Count;
+                count.Text = entries.Items.Count + " 项" + (selected == 0 ? "" : "  ·  已选 " + selected + " 项");
+            };
+            Action<bool> fillList=keepSelection=>{
+                var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (keepSelection) previous.UnionWith(entries.SelectedItems.Cast<Row>().Select(row => row.Entry.Target));
+                var rows = SortRows(data.Entries.Where(item=>item.Matches(filter.Text)).Select(item=>MakeRow(item,true)));
+                entries.ItemsSource=rows;
+                foreach (var row in rows.Where(row => previous.Contains(row.Entry.Target))) entries.SelectedItems.Add(row);
+                alphabet.SetAvailable(rows.Select(row => row.SortInitial));
+                updateSelection();
+            };
+            Action refresh=()=>{fillGroups();fillList(true);};
+            refresh();
+            filter.TextChanged+=(s,e)=>fillList(false);
+            entries.SelectionChanged+=(s,e)=>updateSelection();
+            selectAll.Click+=(s,e)=>{entries.SelectAll();entries.Focus();};
+            manageGroups.Click+=(s,e)=>{ManageGroups();refresh();};
+            edit.Click+=(s,e)=>{var row=entries.SelectedItem as Row;if(entries.SelectedItems.Count==1 && row!=null){Edit(row.Entry);refresh();}};
+            remove.Click+=(s,e)=>{
+                var selected = entries.SelectedItems.Cast<Row>().ToList();
+                if (selected.Count == 0) return;
+                var confirm = new Dialog(w, "移出软件", "移出收纳库");
+                confirm.Window.Height = 280;
+                string selection = selected.Count == 1 ? "「" + selected[0].Name + "」" : selected.Count + " 项软件";
+                confirm.Fields.Children.Add(new TextBlock { Text = "将" + selection + "移出收纳库？原文件将保留。", TextWrapping = TextWrapping.Wrap });
+                var targets = new HashSet<string>(selected.Select(row => row.Entry.Target), StringComparer.OrdinalIgnoreCase);
+                confirm.Accept.Click += (sender,args) =>
+                {
+                    if (Save(data.Entries.Where(item => !targets.Contains(item.Target)).ToList(), data.Settings))
+                        confirm.Window.DialogResult = true;
+                };
+                if (confirm.Window.ShowDialog() == true)
+                {
+                    refresh();
+                    QueueSearch();
+                    status.Text = "已移出" + selection + "。";
+                }
+            };
+            ((Button)w.FindName("ScanFolder")).Click+=(s,e)=>{ChooseFolder();refresh();};
+            ((Button)w.FindName("AddFile")).Click+=(s,e)=>{PickFiles();refresh();};
+            ((Button)w.FindName("ImportMenu")).Click+=(s,e)=>{Import(null);refresh();};
+            ((Button)w.FindName("StartIndex")).Click+=(s,e)=>{StartEverything(instance.Text.Trim());indexState();};
+            apply.Click+=(s,e)=>{
+                if (appearanceTab.IsChecked == true)
+                {
+                    var updated = data.Settings.Copy();
+                    updated.Appearance = appearance.Settings;
+                    if (Save(data.Entries, updated)) { ApplyAppearance(); w.DialogResult = true; }
+                    return;
+                }
+                int i=shortcut.SelectedIndex;var selected=(CategoryItem)groupChoice.SelectedItem;
+                var prefs=data.Settings.Copy();
+                prefs.Key=Keys[i];prefs.Modifiers=Mods[i];prefs.EverythingInstance=instance.Text.Trim();prefs.DisplayCategory=selected.Key;
+                prefs.TabMode=modes.SelectedIndex;prefs.SearchEntireIndex=scope.SelectedIndex==1;
+                if(prefs.EverythingInstance.IndexOfAny(new[]{'"','\\'})>=0){status.Text="实例名不能包含引号或反斜杠。";return;}
+                bool rebind=!hotkey || i!=KeyIndex();
+                int altId=keyId==7270?7271:7270;
+                if(rebind && !BindHotkey(altId,prefs)){status.Text="快捷键已被占用，请更换组合。";return;}
+                bool desired=autoStart.IsChecked==true;
+                bool changeTask=autoStart.IsEnabled && (desired!=scheduled || (desired && rebind));
+                bool appliedTask=false;
+                try
+                {
+                    if(changeTask){LoginTask.Configure(desired,prefs);appliedTask=true;}
+                    if(!Save(data.Entries,prefs))
+                    {
+                        if(appliedTask)LoginTask.Configure(scheduled,data.Settings);
+                        return;
+                    }
+                    if(rebind){if(hotkey)UnregisterHotKey(handle,keyId);keyId=altId;hotkey=true;rebind=false;}
+                    group=prefs.DisplayCategory;RebuildGroups();ResetSearch();w.DialogResult=true;
+                }
+                catch(Exception ex){status.Text="保存启动设置失败。 "+ex.GetBaseException().Message;}
+                finally{if(rebind)UnregisterHotKey(handle,altId);}
+            };
+        }
+        private void StartEverything(string requestedInstance = null)
+        {
+            try{
+                var paths=new List<string>();
+                foreach(var hive in new[]{RegistryHive.LocalMachine,RegistryHive.CurrentUser})
+                foreach(var view in new[]{RegistryView.Registry64,RegistryView.Registry32})
+                using(var root=RegistryKey.OpenBaseKey(hive,view))
+                using(var key=root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Everything"))
+                {
+                    string folder=key==null?null:key.GetValue("InstallLocation") as string;
+                    if(!String.IsNullOrEmpty(folder))paths.Add(Path.Combine(folder,"Everything.exe"));
+                }
+                paths.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Everything","Everything.exe"));
+                string exe=paths.FirstOrDefault(File.Exists);
+                if(exe==null){
+                    var picker=new OpenFileDialog{Title="选择已安装的 Everything.exe",Filter="Everything|Everything.exe",FileName="Everything.exe"};
+                    if(picker.ShowDialog(Owner)!=true)return;exe=picker.FileName;
+                }
+                string instance=requestedInstance ?? data.Settings.EverythingInstance;
+                if(instance.Contains("\"") || instance.Contains("\\")){Notify("实例名不能包含引号或反斜杠。");return;}
+                Process.Start(new ProcessStartInfo(exe,"-startup"+(instance==""?"":" -instance \""+instance+"\"")){UseShellExecute=true});
+                Get<TextBlock>("EmptyDescription").Text="已请求启动 Everything，连接就绪后将自动刷新。";
+            }catch(Exception ex){Notify("无法启动 Everything。 "+ex.Message);}
+        }
+        private void Notify(string message){MessageBox.Show(Owner,message,"启格",MessageBoxButton.OK,MessageBoxImage.Information);}
+        public void Dispose()
+        {
+            disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();
+            if(hotkey)UnregisterHotKey(handle,keyId);
+            tray.Visible=false;tray.Dispose();everything.Dispose();
+            if(!source.IsDisposed) source.RemoveHook(Messages);
+        }
+        [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);
+        [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd,int id);
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+    }
+}

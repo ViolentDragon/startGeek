@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Diagnostics;
 using System.Linq;
@@ -96,7 +97,8 @@ class Test
                 data.Settings.Modifiers=combo[0];data.Settings.Key=combo[1];break;
             }
             lib.Save(data);Assert(lib.Load().Entries.Count==0,"empty library persistence");
-            CheckGroupDrops();
+            CheckGroupDrops(data.Settings);
+            CheckGroupDeletion(data.Settings);
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
@@ -388,10 +390,13 @@ class Test
         }
         finally{if(settings.IsVisible)settings.Close();}
     }
-    static void CheckGroupDrops()
+    static void CheckGroupDrops(Preferences testSettings)
     {
         var folder=Path.Combine(root,"group-drop-"+Guid.NewGuid().ToString("N"));
         var store=new LibraryStore(folder);
+        var seed=store.Load();
+        seed.Settings=testSettings.Copy();
+        store.Save(seed);
         var launcher=new Launcher(folder);
         try
         {
@@ -460,6 +465,61 @@ class Test
             WithDialog(w,"扫描文件夹",()=>FileDrag(w,DragDrop.PreviewDropEvent,folderDrop,DragDropEffects.Copy),
                 dialog=>dialog.DialogResult=false);
             Assert(store.Load().Entries.Count==3,"folder drop opens a cancellable scan preview");
+        }
+        finally{launcher.Dispose();launcher.Main.Close();}
+    }
+    static void CheckGroupDeletion(Preferences testSettings)
+    {
+        string folder=Path.Combine(root,"group-delete-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var seed=store.Load();
+        seed.Settings=testSettings.Copy();
+        seed.CategoryOrder=new List<string>{"空组","工具"};
+        seed.Settings.DisplayCategory="工具";
+        var entry=AppEntry.FromFile(Path.Combine(dir,"QigeMarker.exe"),"工具");
+        entry.Name="我的软件";entry.IconPng=BuiltInIcon.All[0].Png;entry.KeepOnPanel=true;
+        seed.Entries.Add(entry);
+        store.Save(seed);
+        var launcher=new Launcher(folder);
+        try
+        {
+            var w=launcher.Main;
+            w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.ShowInTaskbar=false;
+            launcher.Show();
+            WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),settings=>{
+                Action openGroups=()=>Click(Find<Button>(settings,"ManageGroups"));
+                WithDialog(settings,"管理分组",openGroups,dialog=>{
+                    Click(FindVisual<Button>(dialog,"DeleteGroup"));
+                    dialog.DialogResult=false;
+                });
+                Assert(store.Load().Entries.Single().Category=="工具" && store.Load().CategoryOrder.Count==2,
+                    "cancelling deletion preserves the populated group and its membership");
+                WithDialog(settings,"管理分组",openGroups,dialog=>{
+                    var list=FindVisual<ListBox>(dialog,"GroupOrder");
+                    var remove=FindVisual<Button>(dialog,"DeleteGroup");
+                    FindVisual<TextBox>(dialog,"GroupName").Text="修改中的名称";
+                    Click(remove);
+                    Assert(list.Items.Count==1 && (string)((ListBoxItem)list.SelectedItem).Tag=="空组",
+                        "deleting a renamed draft selects the remaining group");
+                    Click(remove);
+                    var save=FindVisual<Button>(dialog,"SaveGroups");
+                    Assert(list.Items.Count==0 && !remove.IsEnabled && save.IsEnabled,"last named group can be deleted");
+                    Click(save);
+                });
+                var persisted=store.Load();
+                var appEntry=persisted.Entries.Single();
+                Assert(persisted.CategoryOrder.Count==0 && appEntry.Category=="" && appEntry.Target==entry.Target &&
+                    appEntry.Name==entry.Name && appEntry.IconPng==entry.IconPng && appEntry.KeepOnPanel && File.Exists(entry.Target),
+                    "saving deletion moves the app to uncategorized with all its settings intact");
+                var tabs=Find<ListBox>(w,"Groups");
+                var startup=(CategoryItem)Find<ComboBox>(settings,"DefaultGroup").SelectedItem;
+                Assert(tabs.Items.Cast<CategoryItem>().Single().Key=="" && tabs.SelectedItem==null &&
+                    startup.Key==null && persisted.Settings.DisplayCategory==null,
+                    "deleted active and startup group fall back to the full collection");
+                WithDialog(settings,"管理分组",openGroups,dialog=>{
+                    Assert(!FindVisual<Button>(dialog,"DeleteGroup").IsEnabled,"the uncategorized destination is protected");
+                });
+            });
         }
         finally{launcher.Dispose();launcher.Main.Close();}
     }

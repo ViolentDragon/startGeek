@@ -31,12 +31,18 @@ namespace Qige
             down.Name = "MoveGroupDown";
             actions.Children.Add(up);
             actions.Children.Add(down);
+            var remove = MakeButton("删除分组", "Outline");
+            remove.Name = "DeleteGroup";
+            remove.Margin = new Thickness(16, 2, 0, 2);
+            remove.ToolTip = "保存后，组内软件会移到「未分类」。";
+            actions.Children.Add(remove);
             Fields.Children.Add(actions);
             Accept.Name = "SaveGroups";
 
             var items = new ObservableCollection<ListBoxItem>();
             ListBoxItem selected = null;
-            foreach (var category in groups)
+            var originalGroups = groups.ToList();
+            foreach (var category in originalGroups)
             {
                 var item = new ListBoxItem { Content = category.Name, Tag = category.Key };
                 items.Add(item);
@@ -56,8 +62,9 @@ namespace Qige
                 int index = list.SelectedIndex;
                 up.IsEnabled = index > 0;
                 down.IsEnabled = index >= 0 && index < items.Count - 1;
+                remove.IsEnabled = index >= 0 && (string)items[index].Tag != "";
                 name.IsEnabled = index >= 0;
-                Accept.IsEnabled = items.Count > 0;
+                Accept.IsEnabled = items.Count > 0 || originalGroups.Count > 0;
             };
             list.SelectionChanged += (sender, args) =>
             {
@@ -94,6 +101,19 @@ namespace Qige
             };
             up.Click += (sender, args) => move(-1);
             down.Click += (sender, args) => move(1);
+            remove.Click += (sender, args) =>
+            {
+                int index = list.SelectedIndex;
+                var item = list.SelectedItem as ListBoxItem;
+                if (item == null || (string)item.Tag == "") return;
+                var original = originalGroups.FirstOrDefault(category => category.Key == (string)item.Tag);
+                items.RemoveAt(index);
+                list.SelectedIndex = Math.Min(index, items.Count - 1);
+                updateActions();
+                if (original != null)
+                    Status.Text = original.Count == 0 ? "保存后将删除空分组「" + original.Name + "」。" :
+                        "保存后，「" + original.Name + "」中的 " + original.Count + " 个软件将移到「未分类」。";
+            };
             if (items.Count > 0) list.SelectedItem = selected ?? items[0];
             updateActions();
 

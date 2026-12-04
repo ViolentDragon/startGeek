@@ -628,7 +628,8 @@ namespace Qige
             {
                 var entries = data.Entries.Select(entry =>
                 {
-                    string name = renames[entry.Category];
+                    string name;
+                    if (!renames.TryGetValue(entry.Category, out name)) name = "";
                     return name == entry.Category ? entry : new AppEntry
                     {
                         Target = entry.Target, Name = entry.Name, Category = name, IconPng = entry.IconPng, KeepOnPanel = entry.KeepOnPanel

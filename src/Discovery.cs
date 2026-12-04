@@ -17,22 +17,112 @@ namespace Qige
         public readonly List<AppEntry> Entries = new List<AppEntry>();
         public int Skipped;
 
-        public static Discovery Scan(string folder, bool recursive, CancellationToken cancellation, Action<AppEntry> report = null)
+        public static Discovery Scan(string folder, bool recursive, CancellationToken cancellation, Action<AppEntry> report = null,
+            bool includeUnverified = false)
         {
             var result = new Discovery();
-            var paths = EnumerateLaunchers(folder, recursive, cancellation, result);
+            var index = new FolderEntryIndex(folder, cancellation, result);
+            var paths = EnumerateLaunchers(folder, recursive, cancellation, result, true);
+            var verifiedTargets = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            var pending = new ConcurrentBag<string>();
+            var identities = new HashSet<string>(StringComparer.Ordinal);
+            Action<AppEntry, string, string, string> publish = (entry, target, arguments, directory) =>
+            {
+                string identity = target.ToUpperInvariant() + "\0" + arguments + "\0" + directory.ToUpperInvariant();
+                lock (result.Entries)
+                {
+                    if (!identities.Add(identity)) return;
+                    if (!entry.Unverified) verifiedTargets.TryAdd(target, 0);
+                    if (arguments.Length == 0 && directory.Length == 0) entry.ScanTarget = target;
+                    result.Entries.Add(entry);
+                }
+                if (report != null) report(entry);
+            };
+            Action<LauncherFiles.Shortcut> publishLink = link =>
+            {
+                string name;
+                // Squirrel's Update.exe is an app launcher only with the arguments checked in ReadShortcut.
+                if (link.Target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                    !Path.GetFileName(link.Target).Equals("Update.exe", StringComparison.OrdinalIgnoreCase) &&
+                    !LauncherFiles.ReadApplicationName(link.Target, out name)) return;
+                publish(AppEntry.FromFile(link.Path, "", false), link.Target, link.Arguments, link.WorkingDirectory);
+            };
             var options = new ParallelOptions { CancellationToken = cancellation, MaxDegreeOfParallelism = 8 };
             Parallel.ForEach(Partitioner.Create(paths, EnumerablePartitionerOptions.NoBuffering), options, path =>
             {
-                var entry = result.ReadLauncher(path);
-                if (entry == null) return;
-                lock (result.Entries) result.Entries.Add(entry);
-                if (report != null) report(entry);
+                try
+                {
+                    if (path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var link = LauncherFiles.ReadShortcut(path, true);
+                        if (link != null) publishLink(link);
+                        return;
+                    }
+                    List<LauncherFiles.Shortcut> links;
+                    if (index.Shortcuts.TryGetValue(path, out links))
+                    {
+                        foreach (var link in links) publishLink(link);
+                    }
+                    else if (index.Registered.Contains(path) || path.EndsWith(".appref-ms", StringComparison.OrdinalIgnoreCase) ||
+                        LauncherFiles.IsPortableMain(path))
+                    {
+                        var entry = result.ReadLauncher(path);
+                        if (entry != null) publish(entry, path, "", "");
+                    }
+                    else if (includeUnverified) pending.Add(path);
+                }
+                catch (IOException) { Interlocked.Increment(ref result.Skipped); }
+                catch (UnauthorizedAccessException) { Interlocked.Increment(ref result.Skipped); }
             });
+            Parallel.ForEach(pending, options, path =>
+            {
+                if (verifiedTargets.ContainsKey(path)) return;
+                var candidate = result.ReadLauncher(path);
+                if (candidate == null) return;
+                candidate.Unverified = true;
+                publish(candidate, path, "", "");
+            });
+            result.RemoveCopies();
             return result;
         }
 
-        private static IEnumerable<string> EnumerateLaunchers(string folder, bool recursive, CancellationToken cancellation, Discovery result)
+        private void RemoveCopies()
+        {
+            var unique = ApplicationCopy.Unique(Entries);
+            Entries.Clear();
+            Entries.AddRange(unique);
+        }
+
+        private static readonly HashSet<string> ExtensionFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "plugins", "plug-ins", "desktop-plugins", "extensions", "addons", "add-ins", "ApplicationPlugins"
+        };
+
+        internal static HashSet<string> FindUnconfirmed(IEnumerable<AppEntry> entries, CancellationToken token)
+        {
+            var index = new FolderEntryIndex(null, token, new Discovery());
+            var unconfirmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries)
+            {
+                token.ThrowIfCancellationRequested();
+                string path = entry.Target;
+                try
+                {
+                    string name;
+                    bool registered = index.Shortcuts.ContainsKey(path) || index.Registered.Contains(path);
+                    if (!(registered && LauncherFiles.ReadApplicationName(path, out name)) && !LauncherFiles.IsPortableMain(path))
+                        unconfirmed.Add(path);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+                catch (ArgumentException) { }
+            }
+            return unconfirmed;
+        }
+
+        internal static IEnumerable<string> EnumerateLaunchers(string folder, bool recursive, CancellationToken cancellation,
+            Discovery result, bool skipExtensions = false)
         {
             var remaining = new Queue<DirectoryInfo>();
             remaining.Enqueue(new DirectoryInfo(folder));
@@ -57,6 +147,7 @@ namespace Qige
                     {
                         // Junctions and symbolic directories may point outside the selected tree or loop back.
                         if (recursive && !LauncherFiles.IsDependencyDirectory(directory.Name) &&
+                            !(skipExtensions && ExtensionFolders.Contains(directory.Name)) &&
                             (directory.Attributes & FileAttributes.ReparsePoint) == 0)
                             remaining.Enqueue(directory);
                     }
@@ -78,7 +169,12 @@ namespace Qige
             var completion = new TaskCompletionSource<Discovery>();
             var worker = new Thread(() =>
             {
-                try { completion.SetResult(ReadStartMenu(cancellation)); }
+                try
+                {
+                    var result = ReadStartMenu(cancellation);
+                    result.RemoveCopies();
+                    completion.SetResult(result);
+                }
                 catch (OperationCanceledException) { completion.SetCanceled(); }
                 catch (Exception error) { completion.SetException(error); }
             });

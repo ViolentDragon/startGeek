@@ -45,11 +45,47 @@ class Test
     static async void Run()
     {
         try{
+            var copies = Path.Combine(root,"copies");
+            string latest = Path.Combine(copies,@"current\TwinApp\TwinApp.exe");
+            string older = Path.Combine(copies,@"old\TwinApp\TwinApp.exe");
+            string independent = Path.Combine(copies,@"other-publisher\TwinApp\TwinApp.exe");
+            var scanCopies = Discovery.Scan(copies,true,CancellationToken.None).Entries;
+            Assert(scanCopies.Count == 2 && scanCopies.Any(e=>e.Target==latest) && scanCopies.Any(e=>e.Target==independent),
+                "scan keeps the newest copy and the same-name app from an independent publisher");
+            var oldEntry = AppEntry.FromFile(older,"我的工具");
+            oldEntry.Name = "我的快捷入口"; oldEntry.KeepOnPanel = true;
+            var newEntry = AppEntry.FromFile(latest,"");
+            Assert(ApplicationCopy.Unique(new[]{newEntry,oldEntry}).Single().Target == latest &&
+                ApplicationCopy.Unique(new[]{oldEntry,newEntry}).Single().Target == latest,
+                "numeric version winner is independent of enumeration order");
+            string runtime = Path.Combine(root,@"OtherTool\git-runtime\TwinApp.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(runtime));
+            File.Copy(latest,runtime,true);
+            Assert(ApplicationCopy.Unique(new[]{oldEntry,AppEntry.FromFile(runtime,"")}).Count == 2,
+                "a newer bundled runtime cannot displace a standalone installation");
+            var migrationDir = Path.Combine(root,"migration-"+Guid.NewGuid().ToString("N"));
+            var migration = new LibraryStore(migrationDir);
+            var legacy = migration.Load();
+            legacy.Entries.AddRange(new[]{oldEntry,newEntry});
+            migration.Save(legacy);
+            var kept = migration.Load().Entries.Single();
+            Assert(kept.Target==latest && kept.Name==oldEntry.Name && kept.Category==oldEntry.Category && kept.KeepOnPanel,
+                "existing library keeps its customized entry and launches the latest copy");
+            Assert(File.Exists(Path.Combine(migrationDir,"library.json.bak")) &&
+                !File.ReadAllText(Path.Combine(migrationDir,"library.json")).Contains("old\\\\TwinApp") &&
+                File.Exists(older) && File.Exists(latest), "deduplication saves once with a backup and leaves both executables on disk");
             var shallow=Discovery.Scan(dir,false,CancellationToken.None);
             var full=Discovery.Scan(dir,true,CancellationToken.None);
             Assert(shallow.Entries.Count==1 && full.Entries.Count==3 &&
-                full.Entries.All(entry=>!entry.Target.EndsWith(".msi") && !entry.Target.EndsWith("损坏的快捷方式.lnk")),
-                "recursive scan keeps launchers and skips installers, broken shortcuts, helpers, console tools and dependencies");
+                full.Entries.All(entry=>entry.Target.EndsWith(".lnk")) && full.Entries.Any(entry=>entry.Name=="独立工作区"),
+                "default scan keeps explicit shortcuts including a separate launch profile and excludes unregistered executables");
+            var expanded=Discovery.Scan(dir,true,CancellationToken.None,null,true);
+            Assert(expanded.Entries.Count==4 && expanded.Entries.Single(entry=>entry.Unverified).Name=="PortableStudio",
+                "optional scan adds an unverified portable app once and excludes extensions, helpers and duplicate shortcut targets");
+            foreach(var name in new[]{"BaiduNetdiskHost","BaiduNetdiskRender","BaiduNetdiskUnite","BaiduNetdiskUpdate","BugReport","Autodesk Hardcopy component"})
+                Assert(LauncherFiles.IsAuxiliaryEntry(new AppEntry{Target=Path.Combine(dir,name+".exe"),Name=name}),
+                    "hide legacy auxiliary entry "+name);
+            Assert(!LauncherFiles.IsAuxiliaryEntry(new AppEntry{Target=Path.Combine(dir,"BaiduNetdisk.exe"),Name="BaiduNetdisk"}),"keep Baidu's main app on the panel");
             Assert(AlphabetBar.Initial("微信")=='W'-'A'+1 && AlphabetBar.Initial("Éditeur")=='E'-'A'+1, "Latin and common Chinese initials");
             var lib=new LibraryStore(Path.Combine(root,"data-"+Guid.NewGuid().ToString("N")));
             var data=lib.Load();data.Settings.EverythingInstance=instance;
@@ -60,11 +96,23 @@ class Test
                 data.Settings.Modifiers=combo[0];data.Settings.Key=combo[1];break;
             }
             lib.Save(data);Assert(lib.Load().Entries.Count==0,"empty library persistence");
+            CheckGroupDrops();
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
                 w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
                 launcher.Show();await Task.Delay(300);Render(w,"empty");
+                var upgrade = new ImportDialog(w,copies,new[]{oldEntry,AppEntry.FromFile(independent,"")},"");
+                var upgradeWait = new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
+                upgradeWait.Tick += (s,e)=>{
+                    if (upgrade.Status.Text.Contains("正在")) return;
+                    upgradeWait.Stop();
+                    if (upgrade.Accept.IsEnabled) upgrade.Accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    else upgrade.Window.Close();
+                };
+                upgradeWait.Start();upgrade.Window.ShowDialog();upgradeWait.Stop();
+                Assert(upgrade.Chosen.Count==1 && upgrade.Chosen[0].Target==latest,
+                    "import preview offers only the upgrade when the older version is already collected");
                 var preview=new ImportDialog(w,dir,data.Entries,"下载软件");
                 var timer = new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
                 timer.Tick+=(s,e)=>{if(preview.Accept.IsEnabled){timer.Stop();Render(preview.Window,"import");preview.Accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}};
@@ -291,12 +339,14 @@ class Test
                 Assert(palette.Children.Count==12 && BuiltInIcon.All.Select(i=>i.Png).Distinct().Count()==12,
                     "twelve distinct built-in icons are available");
                 ((RadioButton)palette.Children[0]).IsChecked=true;
+                FindVisual<CheckBox>(dialog,"KeepOnPanel").IsChecked=true;
                 Assert(CustomIcons.Encode((BitmapSource)FindVisual<Image>(dialog,"IconPreview").Source)==
                     CustomIcons.Encode(CustomIcons.Read(BuiltInIcon.All[0].Png)),"choosing a preset updates its preview");
                 Render(dialog,"icon-palette");
                 Click(FindVisual<Button>(dialog,"SaveEntry"));
             });
             Assert(reload().IconPng==BuiltInIcon.All[0].Png,"chosen built-in icon persists");
+            Assert(reload().KeepOnPanel,"manual panel override persists");
             selectExample();
             await EditIcon(settings, dialog=>{
                 var palette=FindVisual<UniformGrid>(dialog,"IconPalette");
@@ -337,6 +387,100 @@ class Test
             Assert(lib.Load().Settings.Appearance.BackgroundPng==null,"restore default appearance through settings");
         }
         finally{if(settings.IsVisible)settings.Close();}
+    }
+    static void CheckGroupDrops()
+    {
+        var folder=Path.Combine(root,"group-drop-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var launcher=new Launcher(folder);
+        try
+        {
+            var w=launcher.Main;
+            w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
+            launcher.Show();
+            WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),settings=>{
+                var manage=Find<Button>(settings,"ManageGroups");
+                Assert(manage.IsEnabled,"an empty library can open group management");
+                WithDialog(settings,"管理分组",()=>Click(manage),dialog=>{
+                    Click(FindVisual<Button>(dialog,"AddGroup"));
+                    FindVisual<TextBox>(dialog,"GroupName").Text="桌面软件";
+                    Click(FindVisual<Button>(dialog,"SaveGroups"));
+                });
+                var firstTab=Find<ListBox>(w,"Groups");
+                Assert(firstTab.IsVisible && ((CategoryItem)firstTab.SelectedItem).Key=="桌面软件",
+                    "first new group becomes an immediately usable drop target");
+                WithDialog(settings,"管理分组",()=>Click(manage),dialog=>{
+                    var add=FindVisual<Button>(dialog,"AddGroup");
+                    var name=FindVisual<TextBox>(dialog,"GroupName");
+                    var save=FindVisual<Button>(dialog,"SaveGroups");
+                    Click(add);name.Text=" 桌面软件 ";Click(save);
+                    Assert(dialog.IsVisible,"duplicate group name is rejected before saving");
+                    name.Text="其他工具";Click(save);
+                });
+                WithDialog(settings,"管理分组",()=>Click(manage),dialog=>{
+                    Click(FindVisual<Button>(dialog,"AddGroup"));
+                    dialog.DialogResult=false;
+                });
+                Find<RadioButton>(settings,"OptionsTab").IsChecked=true;
+                var startup=Find<ComboBox>(settings,"DefaultGroup");
+                startup.SelectedItem=startup.Items.Cast<CategoryItem>().Single(g=>g.Key=="桌面软件");
+                Click(Find<Button>(settings,"Apply"));
+            });
+        }
+        finally{launcher.Dispose();launcher.Main.Close();}
+        var saved=store.Load();
+        Assert(saved.Entries.Count==0 && saved.CategoryOrder.SequenceEqual(new[]{"桌面软件","其他工具"}) &&
+            saved.Settings.DisplayCategory=="桌面软件","empty named groups and startup choice persist, cancelled group is discarded");
+        launcher=new Launcher(folder);
+        try
+        {
+            var w=launcher.Main;
+            w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
+            launcher.Show();w.UpdateLayout();
+            var tabs=Find<ListBox>(w,"Groups");
+            var other=tabs.Items.Cast<CategoryItem>().Single(g=>g.Key=="其他工具");
+            var tab=(ListBoxItem)tabs.ItemContainerGenerator.ContainerFromItem(other);
+            Assert(tabs.IsVisible && other.Count==0 && ((CategoryItem)tabs.SelectedItem).Key=="桌面软件","empty group tabs survive launcher restart");
+            string exe=Path.Combine(dir,"QigeCLI.exe"), link=Path.Combine(dir,"工具","独立工作区.lnk");
+            var files=new DataObject(DataFormats.FileDrop,new[]{exe,link,exe,Path.Combine(dir,"notes.txt")});
+            Assert(FileDrag(tab,DragDrop.PreviewDragOverEvent,files,DragDropEffects.Move)==DragDropEffects.None,"external drag never promises to move the original");
+            Assert(FileDrag(tab,DragDrop.PreviewDropEvent,files,DragDropEffects.Copy|DragDropEffects.Link)==DragDropEffects.Link,
+                "group tab accepts an Explorer file drop");
+            var imported=store.Load().Entries;
+            Assert(imported.Count==2 && imported.All(e=>e.Category=="其他工具" && File.Exists(e.Target)) &&
+                imported.Any(e=>e.Target==exe) && imported.Any(e=>e.Target==link),"tab drop imports multiple launch files once into the target group");
+            WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),settings=>{
+                string desktopLink=Path.Combine(dir,"QigeMarker.lnk");
+                var shortcut=new DataObject(DataFormats.FileDrop,new[]{desktopLink});
+                Assert(FileDrag(Find<TextBox>(settings,"Filter"),DragDrop.PreviewDropEvent,shortcut,DragDropEffects.Copy)==DragDropEffects.Copy &&
+                    store.Load().Entries.Any(e=>e.Target==desktopLink && e.Category=="桌面软件") &&
+                    Find<ListBox>(settings,"Entries").Items.Count==3,"desktop shortcut drop over a settings child control refreshes the current group");
+            });
+            var folderDrop=new DataObject(DataFormats.FileDrop,new[]{dir});
+            WithDialog(w,"扫描文件夹",()=>FileDrag(w,DragDrop.PreviewDropEvent,folderDrop,DragDropEffects.Copy),
+                dialog=>dialog.DialogResult=false);
+            Assert(store.Load().Entries.Count==3,"folder drop opens a cancellable scan preview");
+        }
+        finally{launcher.Dispose();launcher.Main.Close();}
+    }
+    static DragDropEffects FileDrag(UIElement target,RoutedEvent route,IDataObject data,DragDropEffects allowed)
+    {
+        var constructor=typeof(DragEventArgs).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
+        var args=(DragEventArgs)constructor.Invoke(new object[]{data,DragDropKeyStates.None,allowed,target,new Point()});
+        args.RoutedEvent=route;
+        target.RaiseEvent(args);
+        target.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.Background);
+        return args.Effects;
+    }
+    static void WithDialog(Window owner,string title,Action open,Action<Window> inspect)
+    {
+        var driver=owner.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+            var dialog=owner.OwnedWindows.Cast<Window>().Single(w=>w.Title==title);
+            try{dialog.UpdateLayout();inspect(dialog);}
+            finally{if(dialog.IsVisible)dialog.Close();}
+        }));
+        open();
+        driver.Task.GetAwaiter().GetResult();
     }
     static async Task EditIcon(Window settings,Action<Window> action)
     {

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -11,7 +12,7 @@ namespace Qige
     internal sealed class GroupDialog : Dialog
     {
         public GroupDialog(Window owner, IEnumerable<CategoryItem> groups, string current,
-            Func<Dictionary<string, string>, List<string>, bool> save)
+            Func<Dictionary<string, string>, List<string>, string, bool> save)
             : base(owner, "管理分组", "保存分组", true)
         {
             Window.Width = 510;
@@ -21,6 +22,9 @@ namespace Qige
             var name = Field("所选分组的名称", "", 40);
             name.Name = "GroupName";
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 6) };
+            var add = MakeButton("新增分组", "Primary");
+            add.Name = "AddGroup";
+            actions.Children.Add(add);
             var up = MakeButton("上移", "Outline");
             var down = MakeButton("下移", "Outline");
             up.Name = "MoveGroupUp";
@@ -65,6 +69,19 @@ namespace Qige
             {
                 var item = list.SelectedItem as ListBoxItem;
                 if (item != null) item.Content = name.Text;
+                Status.Text = "";
+            };
+            add.Click += (sender, args) =>
+            {
+                var names = new HashSet<string>(items.Select(i => ((string)i.Content).Trim()), StringComparer.CurrentCultureIgnoreCase);
+                string label = "新分组";
+                for (int suffix = 2; names.Contains(label); suffix++) label = "新分组 " + suffix;
+                var item = new ListBoxItem { Content = label };
+                items.Add(item);
+                list.SelectedItem = item;
+                list.ScrollIntoView(item);
+                name.Focus();
+                name.SelectAll();
             };
             Action<int> move = direction =>
             {
@@ -92,23 +109,25 @@ namespace Qige
                     bool unchangedUncategorized = original == "" && label == "未分类";
                     if (label == "" || label == "全部收纳" || (label == "未分类" && !unchangedUncategorized && original != label))
                     {
-                        Status.Text = "请输入分组名称。「全部收纳」和「未分类」为保留名称。";
                         list.SelectedItem = item;
+                        Status.Text = "请输入分组名称。「全部收纳」和「未分类」为保留名称。";
                         name.Focus();
                         return;
                     }
                     string key = unchangedUncategorized ? "" : label;
                     if (!seen.Add(key))
                     {
-                        Status.Text = "分组名称重复，请换一个名称。";
                         list.SelectedItem = item;
+                        Status.Text = "分组名称重复，请换一个名称。";
                         name.Focus();
                         return;
                     }
-                    renames.Add(original, key);
+                    if (original != null) renames.Add(original, key);
                     order.Add(key);
                 }
-                if (save(renames, order)) Window.DialogResult = true;
+                var active = list.SelectedItem as ListBoxItem;
+                string created = active != null && active.Tag == null ? ((string)active.Content).Trim() : null;
+                if (save(renames, order, created)) Window.DialogResult = true;
             };
         }
     }

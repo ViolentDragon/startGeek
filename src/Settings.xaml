@@ -105,11 +105,11 @@
     <Grid Grid.Column="1" Margin="22,19,22,15">
       <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <TextBlock x:Name="PageTitle" Text="软件管理" FontSize="25" FontWeight="SemiBold"/>
-    <Grid Grid.Row="1" x:Name="LibraryPane">
+    <Grid Grid.Row="1" x:Name="LibraryPane" Background="Transparent">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <WrapPanel>
         <Button x:Name="ScanFolder" Style="{DynamicResource Primary}" Content="扫描文件夹" Margin="0,0,6,0"/>
-        <Button x:Name="AddFile" Style="{DynamicResource Outline}" Content="添加软件" Margin="0,0,6,0"/>
+        <Button x:Name="AddFile" Style="{DynamicResource Outline}" Content="添加软件" Margin="0,0,6,0" ToolTip="选择软件，或从桌面、资源管理器拖入软件管理页"/>
         <Button x:Name="ImportMenu" Style="{DynamicResource Outline}" Content="从开始菜单添加" Margin="0,0,6,0"/>
         <Button x:Name="ManageGroups" Style="{DynamicResource Outline}" Content="管理分组"/>
       </WrapPanel>
@@ -152,6 +152,7 @@
       </Grid>
       <Label Content="Everything 实例名（留空自动连接）" Target="{Binding ElementName=Instance}"/><TextBox x:Name="Instance" MaxLength="180"/>
       <StackPanel Orientation="Horizontal" Margin="0,7,0,8"><TextBlock x:Name="Connection" VerticalAlignment="Center" Margin="0,0,12,0"/><Button x:Name="StartIndex" Style="{DynamicResource Outline}" Content="启动 Everything"/></StackPanel>
+      <CheckBox x:Name="ShowAuxiliary" Content="在面板显示辅助程序和待核对的旧收纳项" Foreground="#F2F3FC" Margin="0,6,0,4"/>
       <CheckBox x:Name="AutoStart" Content="登录 Windows 时立即在后台启动" Foreground="#F2F3FC" Margin="0,6,0,4"/>
       <TextBlock x:Name="StartState" FontSize="12" TextWrapping="Wrap" Foreground="#ADB3CD"/>
       <TextBlock Text="快捷键呼出软件网格后，直接打字即可搜索。滚轮翻动网格，Esc 收起搜索，再按一次隐藏面板。" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#ADB3CD"/>

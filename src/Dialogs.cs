@@ -99,7 +99,13 @@ namespace Qige
     {
         public AppEntry Entry { get; set; }
         public string Name { get { return Entry.Name; } }
-        public string Detail { get { return Entry.Detail; } }
+        public string Detail { get { return Entry.Unverified ? "待核对  ·  " + Entry.Detail : Entry.Detail; } }
+        internal void ReplaceEntry(AppEntry entry)
+        {
+            Entry = entry;
+            SortInitial = AlphabetBar.Initial(entry.Name);
+            if (PropertyChanged != null) PropertyChanged(this,new PropertyChangedEventArgs(""));
+        }
         internal int SortInitial { get; set; }
         private bool selected;
         public bool Selected
@@ -113,9 +119,11 @@ namespace Qige
     internal sealed class ImportDialog : Dialog
     {
         private readonly HashSet<string> known;
+        private readonly ILookup<string, AppEntry> savedByFilename;
         private readonly string folder;
         private readonly TextBox category, filter;
         private readonly CheckBox recursive = new CheckBox { Content = "包含子文件夹", IsChecked = true };
+        private readonly CheckBox unverified = new CheckBox { Content = "包含未登记程序（手动勾选）", Margin = new Thickness(16,8,0,0) };
         private readonly ListBox list = new ListBox();
         private readonly AlphabetBar alphabet;
         private readonly ObservableCollection<Candidate> candidates = new ObservableCollection<Candidate>();
@@ -130,11 +138,17 @@ namespace Qige
         {
             folder = path;
             known = new HashSet<string>(existing.Select(x => x.Target), StringComparer.OrdinalIgnoreCase);
+            savedByFilename = existing.ToLookup(ApplicationCopy.FileName, StringComparer.OrdinalIgnoreCase);
             if (path != null)
             {
                 Fields.Children.Add(new TextBlock {Text=path, TextTrimming=TextTrimming.CharacterEllipsis,ToolTip=path, Foreground=(Brush)Window.Resources["Muted"]});
                 recursive.Foreground = Window.Foreground; recursive.Margin = new Thickness(0,8,0,0);
-                Fields.Children.Add(recursive); recursive.Click += async (s,e) => await Refresh();
+                unverified.Foreground = Window.Foreground;
+                var options = new WrapPanel();
+                options.Children.Add(recursive); options.Children.Add(unverified);
+                Fields.Children.Add(options);
+                recursive.Click += async (s,e) => await Refresh();
+                unverified.Click += async (s,e) => await Refresh();
             }
             category = Field("收纳到分类（可留空）", group, 40);
             filter = Field("筛选扫描结果", "");
@@ -194,15 +208,33 @@ namespace Qige
             alphabet.SetAvailable(visible.Cast<Candidate>().Select(candidate => candidate.SortInitial));
             UpdateStatus();
         }
-        private void AddCandidate(AppEntry entry, HashSet<string> seen)
+        private void AddCandidate(AppEntry entry, Dictionary<string, Candidate> seen)
         {
-            if (!seen.Add(entry.Target)) { duplicates++; return; }
-            var item = new Candidate { Entry = entry, SortInitial = AlphabetBar.Initial(entry.Name), Selected = folder != null };
+            if (known.Contains(entry.Target) || savedByFilename[ApplicationCopy.FileName(entry)].Any(saved =>
+                String.Equals(saved.Copy.Key, entry.Copy.Key, StringComparison.OrdinalIgnoreCase) &&
+                entry.Copy.Version.CompareTo(saved.Copy.Version) <= 0)) { duplicates++; return; }
+            Candidate prior;
+            if (seen.TryGetValue(entry.Copy.Key, out prior))
+            {
+                duplicates++;
+                if (ApplicationCopy.Prefer(entry, prior.Entry))
+                {
+                    prior.ReplaceEntry(entry);
+                    visible.Refresh();
+                }
+                return;
+            }
+            var item = new Candidate { Entry = entry, SortInitial = AlphabetBar.Initial(entry.Name), Selected = folder != null && !entry.Unverified };
             if (item.Selected) selected++;
-            item.PropertyChanged += (s,e) => { selected += item.Selected ? 1 : -1; if (!bulk) UpdateStatus(); };
+            item.PropertyChanged += (s,e) => {
+                if (e.PropertyName != "Selected") return;
+                selected += item.Selected ? 1 : -1;
+                if (!bulk) UpdateStatus();
+            };
+            seen.Add(entry.Copy.Key, item);
             candidates.Add(item);
         }
-        private void DrainCandidates(ConcurrentQueue<AppEntry> pending, HashSet<string> seen)
+        private void DrainCandidates(ConcurrentQueue<AppEntry> pending, Dictionary<string, Candidate> seen)
         {
             AppEntry entry;
             while (pending.TryDequeue(out entry)) AddCandidate(entry, seen);
@@ -217,7 +249,7 @@ namespace Qige
             DispatcherTimer updates = null;
             try
             {
-                var seen = new HashSet<string>(known, StringComparer.OrdinalIgnoreCase);
+                var seen = new Dictionary<string, Candidate>(StringComparer.OrdinalIgnoreCase);
                 Discovery found;
                 if (folder == null)
                 {
@@ -228,6 +260,7 @@ namespace Qige
                 else
                 {
                     bool deep = recursive.IsChecked == true;
+                    bool includeUnverified = unverified.IsChecked == true;
                     var pending = new ConcurrentQueue<AppEntry>();
                     updates = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
                     updates.Tick += (s,e) =>
@@ -237,7 +270,7 @@ namespace Qige
                         UpdateResults();
                     };
                     updates.Start();
-                    found = await Task.Run(() => Discovery.Scan(folder, deep, operation.Token, pending.Enqueue));
+                    found = await Task.Run(() => Discovery.Scan(folder, deep, operation.Token, pending.Enqueue, includeUnverified));
                     if (operation.IsCancellationRequested) return;
                     DrainCandidates(pending, seen);
                 }
@@ -262,7 +295,9 @@ namespace Qige
                 Status.Text = "正在查找软件启动器…";
                 return;
             }
-            Status.Text = (candidates.Count == 0 ? "没有可收纳的软件启动器" : String.Format("可收纳 {0} 项   ·   已选 {1} 项",candidates.Count,selected))
+            Status.Text = (candidates.Count == 0 && folder != null && !unverified.IsChecked.GetValueOrDefault() && duplicates == 0
+                    ? "没有找到主程序入口。可勾选「包含未登记程序」手动核对。"
+                    : candidates.Count == 0 ? "没有可收纳的软件启动器" : String.Format("可收纳 {0} 项   ·   已选 {1} 项",candidates.Count,selected))
                 + (scan != null ? "   ·   正在扫描…" : "")
                 + (duplicates > 0 ? "   ·   已跳过重复项 " + duplicates : "")
                 + (skipped > 0 ? "   ·   无法读取 " + skipped + " 项" : "");

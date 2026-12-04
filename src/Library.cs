@@ -15,6 +15,50 @@ namespace Qige
         [DataMember] public string Name { get; set; }
         [DataMember] public string Category { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IconPng { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool KeepOnPanel { get; set; }
+        internal bool Unverified { get; set; }
+        internal string ScanTarget { get; set; }
+        private string comparisonTarget;
+        private ApplicationCopy copy;
+        private DateTime copyWriteTime;
+        internal string ComparisonTarget
+        {
+            get
+            {
+                if (comparisonTarget == null)
+                {
+                    string target = ScanTarget ?? Target;
+                    if (ScanTarget == null && Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var link = LauncherFiles.ReadShortcut(Target, false);
+                        if (link != null && link.Arguments.Length == 0 && link.WorkingDirectory.Length == 0) target = link.Target;
+                    }
+                    comparisonTarget = target;
+                }
+                return comparisonTarget;
+            }
+        }
+        internal ApplicationCopy Copy
+        {
+            get
+            {
+                string path = ComparisonTarget;
+                DateTime stamp = DateTime.MinValue;
+                if (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { stamp = File.GetLastWriteTimeUtc(path); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    catch (ArgumentException) { }
+                }
+                if (copy == null || stamp != copyWriteTime)
+                {
+                    copy = new ApplicationCopy(path);
+                    copyWriteTime = stamp;
+                }
+                return copy;
+            }
+        }
 
         public string Detail { get { return IsShellApp ? "开始菜单" : Target; } }
         public bool IsShellApp { get { return Target.StartsWith(ShellPrefix, StringComparison.OrdinalIgnoreCase); } }
@@ -84,6 +128,7 @@ namespace Qige
         [DataMember] public bool SearchEntireIndex { get; set; }
         [DataMember] public string DisplayCategory { get; set; }
         [DataMember] public int TabMode { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool ShowAuxiliary { get; set; }
         [DataMember(EmitDefaultValue=false)] public AppearanceSettings Appearance { get; set; }
 
         public Preferences Copy() { return (Preferences)MemberwiseClone(); }
@@ -121,7 +166,22 @@ namespace Qige
         {
             if (File.Exists(file) || File.Exists(file + ".bak"))
             {
-                try { return Read(file); }
+                try
+                {
+                    var current = Read(file);
+                    int previousCount = current.Entries.Count;
+                    current.Entries = ApplicationCopy.Unique(current.Entries, true);
+                    if (current.Entries.Count < previousCount)
+                    {
+                        try { Save(current); }
+                        catch (Exception error)
+                        {
+                            if (!CanRecover(error)) throw;
+                            Warning = "本次已合并重复入口，保存收纳库时遇到问题。" + error.Message;
+                        }
+                    }
+                    return current;
+                }
                 catch (Exception ex)
                 {
                     if (!CanRecover(ex)) throw;
@@ -129,6 +189,7 @@ namespace Qige
                     try
                     {
                         var backup = Read(file + ".bak");
+                        backup.Entries = ApplicationCopy.Unique(backup.Entries, true);
                         Warning = "主收纳库无法读取，已打开上一次备份。";
                         return backup;
                     }

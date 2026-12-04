@@ -20,9 +20,31 @@ Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination "$dependencies\Dep
 [IO.File]::WriteAllText((Join-Path $sub '中文安装包.msi'),'fixture')
 Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination (Join-Path $sub 'QigeStudio.exe') -Force
 $shell = New-Object -ComObject WScript.Shell
+$markerLink = $shell.CreateShortcut((Join-Path $fixture 'QigeMarker.lnk'))
+$markerLink.TargetPath = Join-Path $fixture 'QigeMarker.exe'
+$markerLink.Save()
+Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination "$fixture\PortableStudio.exe" -Force
+$plugins = Join-Path $sub 'plugins'
+[void][IO.Directory]::CreateDirectory($plugins)
+Copy-Item -LiteralPath "$fixture\QigeMarker.exe" -Destination "$plugins\Embedded.exe" -Force
 $shortcut = $shell.CreateShortcut((Join-Path $sub '软件快捷方式.lnk'))
 $shortcut.TargetPath = Join-Path $sub 'QigeStudio.exe'
 $shortcut.Save()
+$profileShortcut = $shell.CreateShortcut((Join-Path $sub '独立工作区.lnk'))
+$profileShortcut.TargetPath = Join-Path $sub 'QigeStudio.exe'
+$profileShortcut.Arguments = '--workspace test'
+$profileShortcut.Save()
+$copies = Join-Path $testing 'copies'
+foreach ($edition in @('old','current','other-publisher')) {
+  $productDir = Join-Path (Join-Path $copies $edition) 'TwinApp'
+  [void][IO.Directory]::CreateDirectory($productDir)
+  $company = if ($edition -eq 'other-publisher') { 'Independent Studio' } else { 'Fixture Studio' }
+  $version = if ($edition -eq 'current') { '0.10.1.0' } else { '0.9.9.0' }
+  $metadata = Join-Path $productDir 'Version.cs'
+  [IO.File]::WriteAllText($metadata, ('using System.Reflection; [assembly:AssemblyProduct("TwinApp")][assembly:AssemblyTitle("TwinApp")][assembly:AssemblyCompany("'+$company+'")][assembly:AssemblyFileVersion("'+$version+'")]'))
+  & $csc /nologo /target:winexe "/out:$productDir\TwinApp.exe" "$PSScriptRoot\Fixture.cs" $metadata
+  if ($LASTEXITCODE -ne 0) { throw 'copy fixture compile failed' }
+}
 [IO.File]::WriteAllText((Join-Path $sub '损坏的快捷方式.lnk'),'fixture')
 [IO.File]::WriteAllText((Join-Path $fixture 'notes.txt'),'fixture')
 $source=Join-Path (Split-Path $PSScriptRoot -Parent) 'src'

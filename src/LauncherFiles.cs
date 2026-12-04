@@ -22,7 +22,7 @@ namespace Qige
         private static readonly Regex Maintenance = new Regex(
             @"(^|[\s._-])(setup\d*|install\d*|installer\d*|uninst\d*|unins\d*|uninstall\w*|update\d*|updater|helper|service|crashpad\w*|crashreport\w*)(?=$|[\s._-])" +
             @"|(?:uninstaller|updater|helper|service|serverhost|crashreporter|crashhandler)(?:32|64)?$" +
-            @"|卸载|安装程序|更新程序|崩溃报告",
+            @"|卸载|安装程序|更新程序|服务程序|崩溃报告",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         public static bool IsDependencyDirectory(string path) { return Dependencies.Contains(Path.GetFileName(path)); }

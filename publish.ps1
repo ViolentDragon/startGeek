@@ -53,10 +53,20 @@ function Find-Release([string]$tag, $headers) {
     }
     # GitHub can omit a draft from the lookup by tag. The authenticated list includes drafts.
     for ($n = 1; ; $n++) {
-        $items = @(Invoke-RestMethod -Uri "$api/releases?per_page=100&page=$n" -Headers $headers -TimeoutSec 45 | ForEach-Object { $_ })
+        $pageUri = "$api/releases"
+        if ($n -gt 1) { $pageUri += "?page=$n" }
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                $items = @(Invoke-RestMethod -Uri $pageUri -Headers $headers -TimeoutSec 45 | ForEach-Object { $_ })
+                break
+            } catch {
+                if ($attempt -ge 3) { throw }
+                Start-Sleep -Seconds (2 * $attempt)
+            }
+        }
         $match = $items | Where-Object { $_.tag_name -ceq $tag } | Select-Object -First 1
         if ($match) { return $match }
-        if ($items.Count -lt 100) { return $null }
+        if ($items.Count -lt 30) { return $null }
     }
 }
 
@@ -155,12 +165,17 @@ function Publish-Changes {
     $asset = $release.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' } | Select-Object -First 1
     if (!$asset) { throw "Release $tag has no uploaded Qige.exe." }
     $download = Join-Path $cache "download-$tag.exe"
-    if ($metadata.private) {
+    $useAssetApi = $metadata.private
+    if (!$useAssetApi) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $download -TimeoutSec 300
+            $useAssetApi = ("sha256:$(Get-Sha256 $download)" -ne $asset.digest)
+        } catch { $useAssetApi = $true }
+    }
+    if ($useAssetApi) {
         $downloadHeaders = $headers.Clone()
         $downloadHeaders.Accept = 'application/octet-stream'
-        Invoke-WebRequest -UseBasicParsing -Uri "$api/releases/assets/$($asset.id)" -Headers $downloadHeaders -OutFile $download -TimeoutSec 120
-    } else {
-        Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $download -TimeoutSec 120
+        Invoke-WebRequest -UseBasicParsing -Uri "$api/releases/assets/$($asset.id)" -Headers $downloadHeaders -OutFile $download -TimeoutSec 300
     }
     $verified = Get-Sha256 $download
     if ("sha256:$verified" -ne $asset.digest -or $release.body -notmatch $verified) { throw 'Downloaded release checksum mismatch.' }

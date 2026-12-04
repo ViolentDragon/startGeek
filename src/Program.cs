@@ -6,7 +6,7 @@ using System.Windows;
 
 [assembly: AssemblyTitle("启格 · 软件收纳")]
 [assembly: AssemblyProduct("启格")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
 
 namespace Qige
 {
@@ -34,7 +34,13 @@ namespace Qige
                         var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
                             if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(launcher.Show));
                         },null,Timeout.Infinite,false);
-                        try {if(early!=null)early.Activate=launcher.Show; if(!startup || early.Queued)launcher.Show(); app.Run();}
+                        try
+                        {
+                            if(early!=null) early.Activate=()=>launcher.Show(true);
+                            if(!startup) launcher.Show();
+                            else if(early.Queued) launcher.Show(true);
+                            app.Run();
+                        }
                         finally {signal.Unregister(null);}
                     }
                     }

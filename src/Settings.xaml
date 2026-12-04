@@ -39,6 +39,28 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="Label"><Setter Property="Foreground" Value="#C2C7DF"/><Setter Property="Padding" Value="0,10,0,5"/></Style>
+    <Style TargetType="Slider">
+      <Setter Property="Height" Value="28"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
+        <Grid Background="Transparent">
+          <Border Height="3" VerticalAlignment="Center" Background="#475175" CornerRadius="1.5"/>
+          <Track x:Name="PART_Track">
+            <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+            <Track.Thumb><Thumb>
+              <Thumb.Template><ControlTemplate TargetType="Thumb">
+                <Border Width="14" Height="14" CornerRadius="7" Background="{DynamicResource Accent}" BorderBrush="#232C53" BorderThickness="1"/>
+              </ControlTemplate></Thumb.Template>
+            </Thumb></Track.Thumb>
+            <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+          </Track>
+          <Border x:Name="SliderFocus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" IsHitTestVisible="False"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="SliderFocus" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="SettingsNavigation" TargetType="RadioButton">
       <Setter Property="Foreground" Value="#ADB3CD"/>
       <Setter Property="Cursor" Value="Hand"/>

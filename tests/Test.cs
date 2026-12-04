@@ -100,6 +100,10 @@ class Test
                 Assert(bound,"Windows global hotkey registration");
                 PostMessage(new WindowInteropHelper(w).Handle,0x0312,new IntPtr(7270),IntPtr.Zero);
                 await Task.Delay(160);Assert(w.IsVisible,"hotkey message restores hidden launcher");
+                Assert(Find<Button>(w,"SearchTrigger").Visibility==Visibility.Collapsed && Find<Grid>(w,"SearchBar").Opacity==0,
+                    "hotkey opens the collection without a search prompt");
+                PostMessage(hwnd,0x0102,new IntPtr('Q'),IntPtr.Zero);await Task.Delay(120);
+                Assert(search.Text=="Q" && Find<Grid>(w,"SearchBar").Opacity==1,"typing after hotkey activation opens search with the first character");
                 var index=Find<RadioButton>(w,"EverythingScope");index.IsChecked=true;search.Text="QigeUncollected";
                 for(int i=0;i<65 && list.Items.Count==0;i++)await Task.Delay(100);
                 Assert(list.Items.Count==1 && list.Items.Cast<Row>().Any(r=>r.Entry.Target.EndsWith("QigeUncollected.exe",StringComparison.OrdinalIgnoreCase)),

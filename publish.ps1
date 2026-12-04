@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
 $repo = 'ViolentDragon/startGeek'
 $remoteUrl = 'https://github.com/ViolentDragon/startGeek.git'

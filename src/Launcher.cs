@@ -86,6 +86,7 @@ namespace Qige
         private readonly IntPtr handle;
         private int keyId = 7270, revision;
         private bool hotkey, searching, composing, exiting, available, disposed;
+        private bool openedByHotkey;
         private string group;
         private bool buildingTabs;
         private int groupCount;
@@ -209,7 +210,7 @@ namespace Qige
             // Keep the editor in the visual tree so the first keystroke and IME pre-edit both reach it.
             bar.Opacity = visible ? 1 : 0;
             bar.IsHitTestVisible = visible;
-            Get<Button>("SearchTrigger").Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+            Get<Button>("SearchTrigger").Visibility = visible || openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
             Get<RadioButton>("LibraryScope").IsTabStop = visible;
             Get<RadioButton>("EverythingScope").IsTabStop = visible;
         }
@@ -594,8 +595,14 @@ namespace Qige
         }
         public void Show()
         {
+            Show(false);
+        }
+        public void Show(bool fromHotkey)
+        {
             if(!Main.IsEnabled) {foreach(Window child in Main.OwnedWindows) if(child.IsVisible) child.Activate();return;}
+            openedByHotkey = fromHotkey;
             if(Main.IsVisible && !Main.IsActive) ResetSearch();
+            else if(Main.IsVisible) SetSearchVisible(searching);
             if(!Main.IsVisible)
             {
                 ResetSearch(); Main.Show();
@@ -624,7 +631,7 @@ namespace Qige
         private IntPtr Messages(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled)
         {
             if(message==0x312 && w.ToInt32()==keyId)
-            {handled=true;if(Main.IsVisible && Main.IsActive && Main.IsEnabled) Main.Hide();else Show();}
+            {handled=true;if(Main.IsVisible && Main.IsActive && Main.IsEnabled) Main.Hide();else Show(true);}
             return IntPtr.Zero;
         }
         private bool BindHotkey(int id, Preferences prefs)

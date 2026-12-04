@@ -18,7 +18,7 @@ namespace Qige
             "node_modules", "app.asar.unpacked", "redist", "_redist", "_CommonRedist", "redistributables", ".git"
         };
         private static readonly Regex Maintenance = new Regex(
-            @"(^|[\s._-])(setup\d*|install|installer|uninst\d*|unins\d*|uninstall\w*|update|updater|helper|service|crashpad\w*|crashreport\w*)(?=$|[\s._-])" +
+            @"(^|[\s._-])(setup\d*|install\d*|installer\d*|uninst\d*|unins\d*|uninstall\w*|update\d*|updater|helper|service|crashpad\w*|crashreport\w*)(?=$|[\s._-])" +
             @"|(?:uninstaller|updater|helper|service|serverhost|crashreporter|crashhandler)(?:32|64)?$" +
             @"|卸载|安装程序|更新程序|崩溃报告",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -44,7 +44,12 @@ namespace Qige
             if (!IsWindowsApplication(path)) return null;
 
             string description = null;
-            try { description = FileVersionInfo.GetVersionInfo(path).FileDescription; }
+            try
+            {
+                var version = FileVersionInfo.GetVersionInfo(path);
+                if (IsProductHelper(name, version.ProductName)) return null;
+                description = version.FileDescription;
+            }
             catch (Win32Exception) { }
             if (!String.IsNullOrWhiteSpace(description))
             {
@@ -54,6 +59,14 @@ namespace Qige
             var entry = AppEntry.FromFile(path, "", false);
             entry.Name = name;
             return entry;
+        }
+
+        private static bool IsProductHelper(string name, string product)
+        {
+            return (String.Equals(product, "7-Zip", StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(name, "7zG", StringComparison.OrdinalIgnoreCase)) ||
+                   (String.Equals(product, "AutoCAD", StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(name, "AcTranslators", StringComparison.OrdinalIgnoreCase));
         }
 
         private static bool IsWindowsApplication(string path)

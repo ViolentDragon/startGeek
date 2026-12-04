@@ -31,7 +31,7 @@ class Test
         app.DispatcherUnhandledException+=(s,e)=>{Console.WriteLine(e.Exception);e.Handled=true;app.Shutdown(1);};
         app.Dispatcher.BeginInvoke(new Action(Run));
         int status=app.Run();
-        if(status==0)Assert(exitClosedWindow,"exit button closes launcher and ends the message loop");
+        if(status==0)Assert(exitClosedWindow,"toolbar close button exits the launcher and ends the message loop");
         return status;
     }
     static T Find<T>(Window w,string name) where T:class {return (T)w.FindName(name);}
@@ -102,11 +102,14 @@ class Test
                 await Task.Delay(160);Assert(w.IsVisible,"hotkey message restores hidden launcher");
                 Assert(Find<Button>(w,"SearchTrigger").Visibility==Visibility.Collapsed && Find<Grid>(w,"SearchBar").Opacity==0,
                     "hotkey opens the collection without a search prompt");
+                var settingsButton=Find<Button>(w,"SettingsButton");
+                var closeButton=Find<Button>(w,"CloseButton");
                 Assert(!Find<DockPanel>(w,"WorkspaceHeading").IsVisible && !Find<ListBox>(w,"Groups").IsVisible &&
                     !Find<Border>(w,"AlphabetFrame").IsVisible && !Find<ScrollBar>(w,"TileScroll").IsVisible &&
-                    !Find<StackPanel>(w,"Brand").IsVisible && Find<Button>(w,"SettingsButton").IsVisible &&
-                    w.FindName("HideButton")==null && w.FindName("ExitButton")==null,
-                    "quick launcher shows only software and the settings gear");
+                    !Find<StackPanel>(w,"Brand").IsVisible && settingsButton.IsVisible && closeButton.IsVisible,
+                    "quick launcher shows the software, settings and close button");
+                Assert(closeButton.TranslatePoint(new Point(),w).X >= settingsButton.TranslatePoint(new Point(),w).X+settingsButton.ActualWidth,
+                    "close button is immediately to the right of settings");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Down){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(Find<Grid>(w,"SearchBar").Opacity==0,"arrow navigation keeps the grid in quick mode");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Q){RoutedEvent=Keyboard.PreviewKeyDownEvent});
@@ -191,10 +194,14 @@ class Test
                 save.Invoke(launcher,new object[]{updated.Entries,updated.Settings});
                 var restored=lib.Load().Entries[0];
                 Assert(restored.IconPng==png && restored.Name=="自定义软件名" && restored.Category=="新建分组","rename, custom icon and group persist");
-                Task settingsCheck=null;
+                Task<uint> settingsCheck=null;
                 var settingsDriver=w.Dispatcher.BeginInvoke(new Action(()=>settingsCheck=CheckSettings(w,launcher,root)));
                 Find<Button>(w,"SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                await settingsDriver.Task; await settingsCheck;
+                await settingsDriver.Task;
+                uint customKey=await settingsCheck;
+                var savedShortcut=lib.Load().Settings;
+                Assert(savedShortcut.Key==customKey && savedShortcut.Modifiers==0,"custom shortcut persists after reloading the library");
+                Assert(!RegisterHotKey(IntPtr.Zero,7241,0x4000,customKey),"launcher owns the new global shortcut after saving");
                 Assert(lib.Load().Settings.TabMode==2 && DockPanel.GetDock(groups)==Dock.Left,"save left-side grouping tabs");
                 groups.SelectedItem=groups.Items.Cast<CategoryItem>().First(g=>g.Key=="新建分组");
                 Assert(list.Items.Count==1 && ((Row)list.Items[0]).Name=="自定义软件名","group tab filters software");
@@ -220,11 +227,11 @@ class Test
                 Assert(!w.IsVisible,"hide from settings closes the dialog and hides the launcher");
                 launcher.Show(true);
                 w.Closed+=(sender,args)=>exitClosedWindow=true;
-                ClickSettingsAction(w,"ExitButton");
+                Click(closeButton);
             }
         }catch(Exception e){Console.WriteLine(e.ToString());app.Shutdown(1);}
     }
-    static async Task CheckSettings(Window owner,Launcher launcher,string root)
+    static async Task<uint> CheckSettings(Window owner,Launcher launcher,string root)
     {
         await Task.Delay(100);
         var settings=owner.OwnedWindows.Cast<Window>().Single(w=>w.Title=="启格设置");
@@ -233,11 +240,27 @@ class Test
                 Assert(settings.FindName(id)!=null,"settings entry "+id);
             Render(settings,"settings-library");
             Find<RadioButton>(settings,"OptionsTab").IsChecked=true;
+            // Keep the shortcut test from rewriting the user's Windows login task.
+            Find<CheckBox>(settings,"AutoStart").IsEnabled=false;
             Find<ComboBox>(settings,"TabStyle").SelectedIndex=2;
             var defaultGroup=Find<ComboBox>(settings,"DefaultGroup");
             defaultGroup.SelectedItem=defaultGroup.Items.Cast<CategoryItem>().Single(item=>item.Key=="新建分组");
+            var shortcut=Find<TextBox>(settings,"Hotkey");
+            var customKey=new[]{Key.F9,Key.F10,Key.F11,Key.F13}.First(key=>RegisterHotKey(IntPtr.Zero,7241,0x4000,(uint)KeyInterop.VirtualKeyFromKey(key)));
+            try
+            {
+                shortcut.Focus();
+                shortcut.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(settings),0,customKey)
+                    {RoutedEvent=Keyboard.PreviewKeyDownEvent});
+                Assert(shortcut.Text==customKey.ToString(),"settings records a shortcut outside the old presets");
+                Click(Find<Button>(settings,"Apply"));
+                Assert(settings.IsVisible && Find<TextBlock>(settings,"Feedback").Text.Contains("占用"),
+                    "occupied shortcut leaves settings open with feedback");
+            }
+            finally {UnregisterHotKey(IntPtr.Zero,7241);}
             Render(settings,"settings-options");
             Find<Button>(settings,"Apply").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            return (uint)KeyInterop.VirtualKeyFromKey(customKey);
         }finally{if(settings.IsVisible)settings.Close();}
     }
     static async Task CheckLibraryActions(Window owner,LibraryStore lib)

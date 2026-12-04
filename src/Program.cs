@@ -23,7 +23,15 @@ namespace Qige
                 {
                     if(!first) {if(!startup)wake.Set();return;}
                     uint mods=3,key=32;
-                    if(startup && args.Length==3){ uint m,k;if(UInt32.TryParse(args[1],out m) && UInt32.TryParse(args[2],out k) && m>0 && m<16 && k>0 && k<256){mods=m;key=k;} }
+                    if (startup && args.Length == 3)
+                    {
+                        uint m,k;
+                        if (UInt32.TryParse(args[1],out m) && UInt32.TryParse(args[2],out k) && Preferences.IsValidShortcut(m,k))
+                        {
+                            mods=m;
+                            key=k;
+                        }
+                    }
                     using(var early=startup?new EarlyHotkey(mods,key):null)
                     {
                     var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};

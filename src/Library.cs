@@ -88,6 +88,12 @@ namespace Qige
 
         public Preferences Copy() { return (Preferences)MemberwiseClone(); }
 
+        internal static bool IsValidShortcut(uint modifiers, uint key)
+        {
+            bool functionKey = key >= 0x70 && key <= 0x87;
+            return modifiers <= 15 && key > 0 && key < 255 && key != 0x7B && (modifiers != 0 || functionKey);
+        }
+
         public static Preferences Default()
         {
             return new Preferences { Modifiers = 3, Key = 32, EverythingInstance = "" };
@@ -150,8 +156,13 @@ namespace Qige
                 data.Entries = data.Entries.Where(entry => entry != null && !String.IsNullOrWhiteSpace(entry.Target) &&
                     !String.IsNullOrWhiteSpace(entry.Name)).ToList();
                 foreach (var entry in data.Entries) entry.Category = entry.Category ?? "";
-                if (data.Settings == null || data.Settings.Key == 0 || (data.Settings.Modifiers & 15) == 0)
-                    data.Settings = Preferences.Default();
+                if (data.Settings == null) data.Settings = Preferences.Default();
+                else if (!Preferences.IsValidShortcut(data.Settings.Modifiers, data.Settings.Key))
+                {
+                    var defaults = Preferences.Default();
+                    data.Settings.Key = defaults.Key;
+                    data.Settings.Modifiers = defaults.Modifiers;
+                }
                 data.Settings.EverythingInstance = data.Settings.EverythingInstance ?? "";
                 return data;
             }

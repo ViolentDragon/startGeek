@@ -144,6 +144,7 @@ namespace Qige
             Main.DragOver += (s,e) => { e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; };
             Main.Drop += (s,e) => { if(e.Data.GetDataPresent(DataFormats.FileDrop)) ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop)); };
             On("SettingsButton",Settings);
+            On("CloseButton",ExitLauncher);
             On("SearchTrigger", () => { RevealSearch(); QueueSearch(); search.Focus(); });
             Get<Grid>("TileArea").SizeChanged += (sender, args) => LayoutTiles();
             On("PrevPage", () => TurnPage(-1)); On("NextPage", () => TurnPage(1));
@@ -213,7 +214,7 @@ namespace Qige
             var navigation = QuickIdle ? Visibility.Collapsed : Visibility.Visible;
             tileScroll.Visibility = navigation;
             Get<Border>("AlphabetFrame").Visibility = navigation;
-            bar.Margin = openedByHotkey ? new Thickness(24,0,64,0) : new Thickness(126,0,144,0);
+            bar.Margin = openedByHotkey ? new Thickness(24,0,92,0) : new Thickness(126,0,144,0);
             Get<Button>("SearchTrigger").Visibility = visible || openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
             Get<RadioButton>("LibraryScope").IsTabStop = visible;
             Get<RadioButton>("EverythingScope").IsTabStop = visible;
@@ -677,9 +678,13 @@ namespace Qige
         }
         private bool BindHotkey(int id, Preferences prefs)
         {return RegisterHotKey(handle,id,prefs.Modifiers|0x4000,prefs.Key);}
-        private static readonly string[] KeyNames={"Ctrl + Alt + 空格","Ctrl + Shift + 空格","Alt + F8","Ctrl + Alt + Q"};
-        private static readonly uint[] Mods={3,6,1,3}, Keys={32,32,119,81};
-        private int KeyIndex(){return Array.FindIndex(Enumerable.Range(0,Keys.Length).ToArray(),i=>Keys[i]==data.Settings.Key && Mods[i]==data.Settings.Modifiers);}
+        private static string ShortcutLabel(uint modifiers, uint virtualKey)
+        {
+            var key = KeyInterop.KeyFromVirtualKey((int)virtualKey);
+            var name = key == Key.Space ? "空格" : new KeyConverter().ConvertToInvariantString(key);
+            var prefix = new ModifierKeysConverter().ConvertToInvariantString((ModifierKeys)modifiers);
+            return String.IsNullOrEmpty(prefix) ? name : prefix.Replace("+", " + ") + " + " + name;
+        }
         private void Settings()
         {
             if(settingsWindow!=null){settingsWindow.Activate();return;}
@@ -714,12 +719,32 @@ namespace Qige
             var modes=(ComboBox)w.FindName("TabStyle");
             modes.ItemsSource=new[]{"自动（多个分组时显示在左侧）","顶部标签","左侧标签","隐藏标签"};
             modes.SelectedIndex=Math.Max(0,Math.Min(3,data.Settings.TabMode));
-            var shortcut=(ComboBox)w.FindName("Hotkey");shortcut.ItemsSource=KeyNames;shortcut.SelectedIndex=Math.Max(0,KeyIndex());
+            var shortcut=(TextBox)w.FindName("Hotkey");
+            uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
+            shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
             var scope=(ComboBox)w.FindName("DefaultScope");scope.ItemsSource=new[]{"仅已收纳","Everything 全盘搜索"};scope.SelectedIndex=data.Settings.SearchEntireIndex?1:0;
             var instance=(TextBox)w.FindName("Instance");instance.Text=data.Settings.EverythingInstance;
             var connection=(TextBlock)w.FindName("Connection");
             Action indexState=()=>{connection.Text=Everything.IsAvailable(instance.Text.Trim())?"Everything 已连接":"Everything 未连接";};
             var status=(TextBlock)w.FindName("Feedback");
+            shortcut.PreviewKeyDown+=(sender,args)=>{
+                var pressed = args.Key == Key.System ? args.SystemKey : args.Key;
+                var modifiers = args.KeyboardDevice.Modifiers;
+                if (pressed == Key.Tab && (modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift)) return;
+                if (pressed == Key.Escape && modifiers == ModifierKeys.None) return;
+                args.Handled = true;
+                if (pressed == Key.LWin || pressed == Key.RWin || (pressed >= Key.LeftShift && pressed <= Key.RightAlt)) return;
+                uint virtualKey = (uint)KeyInterop.VirtualKeyFromKey(pressed);
+                if (!Preferences.IsValidShortcut((uint)modifiers,virtualKey))
+                {
+                    status.Text="请按带修饰键的组合，或使用可用的 F 键。";
+                    return;
+                }
+                shortcutKey=virtualKey;
+                shortcutModifiers=(uint)modifiers;
+                shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
+                status.Text="";
+            };
             var autoStart=(CheckBox)w.FindName("AutoStart");
             bool scheduled=false;
             try{scheduled=LoginTask.IsEnabled();autoStart.IsChecked=scheduled;}
@@ -804,14 +829,14 @@ namespace Qige
                     if (Save(data.Entries, updated)) { ApplyAppearance(); w.DialogResult = true; }
                     return;
                 }
-                int i=shortcut.SelectedIndex;var selected=(CategoryItem)groupChoice.SelectedItem;
+                var selected=(CategoryItem)groupChoice.SelectedItem;
                 var prefs=data.Settings.Copy();
-                prefs.Key=Keys[i];prefs.Modifiers=Mods[i];prefs.EverythingInstance=instance.Text.Trim();prefs.DisplayCategory=selected.Key;
+                prefs.Key=shortcutKey;prefs.Modifiers=shortcutModifiers;prefs.EverythingInstance=instance.Text.Trim();prefs.DisplayCategory=selected.Key;
                 prefs.TabMode=modes.SelectedIndex;prefs.SearchEntireIndex=scope.SelectedIndex==1;
                 if(prefs.EverythingInstance.IndexOfAny(new[]{'"','\\'})>=0){status.Text="实例名不能包含引号或反斜杠。";return;}
-                bool rebind=!hotkey || i!=KeyIndex();
+                bool rebind=!hotkey || prefs.Key!=data.Settings.Key || prefs.Modifiers!=data.Settings.Modifiers;
                 int altId=keyId==7270?7271:7270;
-                if(rebind && !BindHotkey(altId,prefs)){status.Text="快捷键已被占用，请更换组合。";return;}
+                if(rebind && !BindHotkey(altId,prefs)){status.Text="无法注册此快捷键，可能已被占用。请更换组合。";return;}
                 bool desired=autoStart.IsChecked==true;
                 bool changeTask=autoStart.IsEnabled && (desired!=scheduled || (desired && rebind));
                 bool appliedTask=false;

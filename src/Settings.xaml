@@ -142,7 +142,12 @@
         <StackPanel Grid.Column="2"><Label Content="启动时显示的分组"/><ComboBox x:Name="DefaultGroup" AutomationProperties.Name="启动时显示的分组"/></StackPanel>
       </Grid>
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <StackPanel><Label Content="全局呼出快捷键"/><ComboBox x:Name="Hotkey" AutomationProperties.Name="全局呼出快捷键"/></StackPanel>
+        <StackPanel>
+          <Label Content="全局呼出快捷键" Target="{Binding ElementName=Hotkey}"/>
+          <TextBox x:Name="Hotkey" IsReadOnly="True" IsReadOnlyCaretVisible="True" MinHeight="34" InputMethod.IsInputMethodEnabled="False"
+                   AutomationProperties.Name="全局呼出快捷键" AutomationProperties.HelpText="选中此输入框后，按下要使用的快捷键。"/>
+          <TextBlock Text="点选输入框后，按下要使用的快捷键。" FontSize="12" Foreground="#ADB3CD" Margin="0,4,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
         <StackPanel Grid.Column="2"><Label Content="默认检索范围"/><ComboBox x:Name="DefaultScope" AutomationProperties.Name="默认检索范围"/></StackPanel>
       </Grid>
       <Label Content="Everything 实例名（留空自动连接）" Target="{Binding ElementName=Instance}"/><TextBox x:Name="Instance" MaxLength="180"/>

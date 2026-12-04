@@ -237,9 +237,12 @@
               </StackPanel>
             </Border>
       </Grid>
-      <Button x:Name="SettingsButton" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0"
-              FontSize="17" Content="&#xE713;" Style="{StaticResource WindowButton}" ToolTip="设置与软件管理"
-              AutomationProperties.Name="设置" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0">
+        <Button x:Name="SettingsButton" FontSize="17" Content="&#xE713;" Style="{StaticResource WindowButton}"
+                ToolTip="设置与软件管理" AutomationProperties.Name="设置" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+        <Button x:Name="CloseButton" FontSize="20" Content="×" FontFamily="Segoe UI" Style="{StaticResource WindowButton}"
+                ToolTip="退出启格" AutomationProperties.Name="退出启格" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+      </StackPanel>
       <DockPanel x:Name="WorkspaceHeading" Grid.Row="1" Height="67" VerticalAlignment="Center" Margin="29,0,36,2" LastChildFill="True">
         <TextBlock x:Name="ResultSummary" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="12,0,0,0"/>
         <TextBlock x:Name="WorkspaceTitle" FontSize="29" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>

@@ -17,10 +17,17 @@ namespace Qige
         [DataMember] public int Fit { get; set; }
         [DataMember] public int Opacity { get; set; }
 
-        public static AppearanceSettings Default() { return new AppearanceSettings { Opacity = 70 }; }
+        public static AppearanceSettings Default() { return new AppearanceSettings { Opacity = 50 }; }
         public AppearanceSettings Copy() { return (AppearanceSettings)MemberwiseClone(); }
         public Color BaseColor { get { return ReadColor(BackgroundColor, Color.FromRgb(18, 19, 30)); } }
         public Color Accent { get { return ReadColor(AccentColor, Color.FromRgb(161, 178, 255)); } }
+
+        public Brush GlassTint()
+        {
+            var color = BaseColor;
+            color.A = SystemParameters.HighContrast ? (byte)255 : (byte)136;
+            return new SolidColorBrush(color);
+        }
 
         public Brush ImageBrush(ImageSource image)
         {
@@ -44,8 +51,7 @@ namespace Qige
     internal sealed class AppearanceEditor
     {
         private readonly Window window;
-        private readonly ImageSource terrain;
-        private readonly Brush defaultBackground;
+        private readonly ImageSource defaultWallpaper;
         private readonly Border backdrop, imagePreview, accentPreview;
         private readonly ComboBox fit;
         private readonly Slider opacity;
@@ -54,11 +60,10 @@ namespace Qige
         private ImageSource image;
         public AppearanceSettings Settings { get; private set; }
 
-        public AppearanceEditor(Window window, AppearanceSettings loaded, ImageSource terrain, Brush defaultBackground)
+        public AppearanceEditor(Window window, AppearanceSettings loaded, ImageSource defaultWallpaper)
         {
             this.window = window;
-            this.terrain = terrain;
-            this.defaultBackground = defaultBackground;
+            this.defaultWallpaper = defaultWallpaper;
             backdrop = Find<Border>("BackdropPreview");
             imagePreview = Find<Border>("ImagePreview");
             accentPreview = Find<Border>("AccentPreview");
@@ -125,12 +130,10 @@ namespace Qige
 
         private void Update()
         {
-            bool custom = image != null || Settings.BackgroundColor != null;
-            backdrop.Background = custom ? new SolidColorBrush(Settings.BaseColor) : defaultBackground;
-            imagePreview.Background = custom ? Settings.ImageBrush(image) : new ImageBrush(terrain) { Stretch = Stretch.UniformToFill };
+            backdrop.Background = Settings.GlassTint();
+            imagePreview.Background = Settings.ImageBrush(image ?? defaultWallpaper);
             accentPreview.BorderBrush = new SolidColorBrush(Settings.Accent);
             clear.IsEnabled = image != null;
-            fit.IsEnabled = opacity.IsEnabled = image != null;
         }
     }
 }

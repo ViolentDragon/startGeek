@@ -14,6 +14,14 @@
     <SolidColorBrush x:Key="Accent" Color="#A1B2FF" />
     <SolidColorBrush x:Key="Stroke" Color="#363B53" />
     <SolidColorBrush x:Key="Panel" Color="#151724" />
+    <LinearGradientBrush x:Key="GlassEdge" StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#ADE0F5FF" Offset="0"/><GradientStop Color="#446D829B" Offset="0.46"/>
+      <GradientStop Color="#779DB5D1" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="GlassSheen" StartPoint="0,0" EndPoint="0.92,1">
+      <GradientStop Color="#29D5F0FF" Offset="0"/><GradientStop Color="#05BCD9EC" Offset="0.38"/>
+      <GradientStop Color="#10182538" Offset="0.73"/><GradientStop Color="#24435B78" Offset="1"/>
+    </LinearGradientBrush>
     <Style TargetType="Button" x:Key="ButtonBase">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="Foreground" Value="{StaticResource Ink}" />
@@ -211,18 +219,11 @@
     <ItemsPanelTemplate x:Key="HorizontalTabs"><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
     <ItemsPanelTemplate x:Key="VerticalTabs"><StackPanel Orientation="Vertical"/></ItemsPanelTemplate>
   </Window.Resources>
-  <Border x:Name="Frame" CornerRadius="18" BorderThickness="1" BorderBrush="#555A80" Background="#12131E">
+  <Border x:Name="Frame" CornerRadius="18" BorderThickness="1" BorderBrush="{StaticResource GlassEdge}">
     <Grid Margin="1" ClipToBounds="True">
       <Grid.RowDefinitions><RowDefinition x:Name="ToolbarRow" Height="48"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <Border x:Name="BackdropFrame" Grid.RowSpan="3" CornerRadius="16" IsHitTestVisible="False"/>
-      <Border x:Name="CustomBackdrop" Grid.RowSpan="3" CornerRadius="16" IsHitTestVisible="False">
-        <Border x:Name="CustomBackdropImage" CornerRadius="15"/>
-      </Border>
-      <Border x:Name="BackdropTint" Grid.RowSpan="3" CornerRadius="16" IsHitTestVisible="False">
-        <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-          <GradientStop Color="#4010101C" Offset="0"/><GradientStop Color="#1610101C" Offset="0.56"/><GradientStop Color="#3510101C" Offset="1"/>
-        </LinearGradientBrush></Border.Background>
-      </Border>
+      <Border x:Name="WallpaperLayer" Grid.RowSpan="3" CornerRadius="16" IsHitTestVisible="False"/>
+      <Border Grid.RowSpan="3" CornerRadius="16" IsHitTestVisible="False" Background="{StaticResource GlassSheen}"/>
       <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="19,0,0,0" HorizontalAlignment="Left">
         <TextBlock Text="&#xE80A;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,7,0"/>
         <TextBlock Text="启格" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center">

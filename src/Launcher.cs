@@ -104,6 +104,7 @@ namespace Qige
             data = store.Load();
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
                 Main = (Window)XamlReader.Load(stream);
+            GlassSurface.ConfigureLauncher(Main);
             defaultBackdrop = DefaultBackdrop.Load();
             ApplyAppearance();
             Main.Width = Math.Min(Main.Width, Math.Max(Main.MinWidth, SystemParameters.WorkArea.Width - 36));
@@ -647,12 +648,9 @@ namespace Qige
         private void ApplyAppearance()
         {
             var appearance = data.Settings.Appearance ?? AppearanceSettings.Default();
-            var image = CustomIcons.Read(appearance.BackgroundPng);
-            bool custom = image != null || appearance.BackgroundColor != null;
-            Get<Border>("BackdropFrame").Background = custom ? null : new ImageBrush(defaultBackdrop) { Stretch = Stretch.UniformToFill };
-            Get<Border>("BackdropTint").Visibility = custom ? Visibility.Collapsed : Visibility.Visible;
-            Get<Border>("CustomBackdrop").Background = custom ? new SolidColorBrush(appearance.BaseColor) : null;
-            Get<Border>("CustomBackdropImage").Background = appearance.ImageBrush(image);
+            var image = CustomIcons.Read(appearance.BackgroundPng) ?? defaultBackdrop;
+            Get<Border>("Frame").Background = appearance.GlassTint();
+            Get<Border>("WallpaperLayer").Background = appearance.ImageBrush(image);
             Main.Resources["Accent"] = new SolidColorBrush(appearance.Accent);
             if (search != null && search.IsKeyboardFocusWithin)
                 Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];
@@ -762,7 +760,7 @@ namespace Qige
             Window w;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) w=(Window)XamlReader.Load(stream);
             w.Resources.MergedDictionaries.Add(Main.Resources); w.Owner=Main;
-            Dialog.UseDarkTitleBar(w);
+            GlassSurface.ConfigureDialog(w);
             settingsWindow=w;
             try{ConfigureSettings(w);w.ShowDialog();}
             finally{settingsWindow=null;if(Main.IsVisible && !exiting)search.Focus();}
@@ -828,7 +826,7 @@ namespace Qige
             var library=(RadioButton)w.FindName("LibraryTab");
             var options=(RadioButton)w.FindName("OptionsTab");
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
-            var appearance=new AppearanceEditor(w, data.Settings.Appearance, defaultBackdrop, Get<Border>("Frame").Background);
+            var appearance=new AppearanceEditor(w, data.Settings.Appearance, defaultBackdrop);
             Action showTab=()=>{
                 ((Grid)w.FindName("LibraryPane")).Visibility=library.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
                 ((ScrollViewer)w.FindName("OptionsPane")).Visibility=options.IsChecked==true?Visibility.Visible:Visibility.Collapsed;

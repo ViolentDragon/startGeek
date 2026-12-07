@@ -104,6 +104,10 @@ class Test
                 Window w=launcher.Main;
                 w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
                 launcher.Show();await Task.Delay(300);Render(w,"empty");
+                var firstWallpaper=(ImageBrush)Find<Border>(w,"WallpaperLayer").Background;
+                var glass=(SolidColorBrush)Find<Border>(w,"Frame").Background;
+                Assert(firstWallpaper.Opacity==0.5 && w.Opacity==1 && (glass.Color.A<255 || SystemParameters.HighContrast),
+                    "default wallpaper is half transparent over the glass surface, foreground stays opaque");
                 var upgrade = new ImportDialog(w,copies,new[]{oldEntry,AppEntry.FromFile(independent,"")},"");
                 var upgradeWait = new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
                 upgradeWait.Tick += (s,e)=>{
@@ -271,13 +275,19 @@ class Test
                     BackgroundPng=CustomIcons.Import(Path.Combine(root,"library.png"),1920), Fit=1, Opacity=45 };
                 save.Invoke(launcher,new object[]{extraPrefs.Entries,extraPrefs.Settings});
                 typeof(Launcher).GetMethod("ApplyAppearance",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(launcher,null);
-                var image=(ImageBrush)Find<Border>(w,"CustomBackdropImage").Background;
+                var image=(ImageBrush)Find<Border>(w,"WallpaperLayer").Background;
                 Assert(image.Stretch==Stretch.Uniform && image.Opacity==0.45 && lib.Load().Settings.Appearance.BackgroundPng!=null,
                     "custom background is embedded, persisted and applied with fit and opacity");
                 Task manageCheck=null;
                 var manageDriver=w.Dispatcher.BeginInvoke(new Action(()=>manageCheck=CheckLibraryActions(w,lib)));
                 Click(Find<Button>(w,"SettingsButton"));
                 await manageDriver.Task; await manageCheck;
+                WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),reopened=>{
+                    Find<RadioButton>(reopened,"AppearanceTab").IsChecked=true;
+                    Assert(Find<Slider>(reopened,"BackgroundOpacity").Value==37,"built-in wallpaper opacity reloads");
+                    Click(Find<Button>(reopened,"ResetAppearance"));Click(Find<Button>(reopened,"Apply"));
+                });
+                Assert(lib.Load().Settings.Appearance.Opacity==50,"restore default appearance through settings");
                 var newData=lib.Load();
                 Assert(newData.CategoryOrder.First()=="创意工具" && newData.Settings.DisplayCategory=="创意工具" &&
                     ((CategoryItem)groups.SelectedItem).Key=="创意工具" && newData.Entries.Any(e=>e.Category=="创意工具"),
@@ -400,9 +410,23 @@ class Test
             Find<RadioButton>(settings,"AppearanceTab").IsChecked=true;
             Assert(Find<Slider>(settings,"BackgroundOpacity").Value==45,"appearance settings reload saved opacity");
             Click(Find<Button>(settings,"ResetAppearance"));
+            var slider=Find<Slider>(settings,"BackgroundOpacity");
+            var fit=Find<ComboBox>(settings,"BackgroundFit");
+            var preview=Find<Border>(settings,"ImagePreview");
+            Assert(slider.IsEnabled && fit.IsEnabled && slider.Value==50 && ((ImageBrush)preview.Background).Opacity==0.5,
+                "restoring appearance enables controls for the built-in wallpaper at fifty percent");
+            slider.Value=0;
+            Assert(((ImageBrush)preview.Background).Opacity==0 && Find<Border>(settings,"AccentPreview").Opacity==1,
+                "zero wallpaper opacity leaves the foreground visible");
+            slider.Value=100;
+            Assert(((ImageBrush)preview.Background).Opacity==1,"wallpaper can be fully opaque");
+            slider.Value=37;fit.SelectedIndex=1;
             Render(settings,"settings-appearance");
             Click(Find<Button>(settings,"Apply"));
-            Assert(lib.Load().Settings.Appearance.BackgroundPng==null,"restore default appearance through settings");
+            var savedAppearance=lib.Load().Settings.Appearance;
+            var actual=(ImageBrush)Find<Border>(owner,"WallpaperLayer").Background;
+            Assert(savedAppearance.BackgroundPng==null && savedAppearance.Opacity==37 &&
+                actual.Opacity==0.37 && actual.Stretch==Stretch.Uniform,"built-in wallpaper preview matches saved settings and launcher");
         }
         finally{if(settings.IsVisible)settings.Close();}
     }

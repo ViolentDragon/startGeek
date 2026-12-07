@@ -5,7 +5,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -35,7 +34,7 @@ namespace Qige
                 Background = (Brush)owner.Resources["Panel"], Foreground = owner.Foreground, FontFamily = owner.FontFamily,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
             Window.Resources.MergedDictionaries.Add(owner.Resources);
-            UseDarkTitleBar(Window);
+            GlassSurface.ConfigureDialog(Window);
             Window.Content = Body;
             Body.Margin = new Thickness(22,16,22,16);
             DockPanel.SetDock(Buttons,Dock.Bottom); Body.Children.Add(Buttons);
@@ -67,18 +66,6 @@ namespace Qige
                 return picker.ShowDialog(new OwnerHandle(handle)) == Forms.DialogResult.OK ? picker.SelectedPath : null;
             }
         }
-        public static void UseDarkTitleBar(Window window)
-        {
-            window.SourceInitialized += (sender, args) =>
-            {
-                IntPtr handle = new WindowInteropHelper(window).Handle;
-                int enabled = 1;
-                if (DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int)) != 0)
-                    DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
-            };
-        }
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
         public static Color? PickColor(Window owner, Color initial)
         {
             using (var picker = new Forms.ColorDialog { FullOpen = true, Color = System.Drawing.Color.FromArgb(initial.R, initial.G, initial.B) })

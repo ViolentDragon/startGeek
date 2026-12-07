@@ -82,7 +82,7 @@
   </Window.Resources>
   <Grid>
     <Grid.ColumnDefinitions><ColumnDefinition Width="160"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-    <Border Background="#10121D" BorderBrush="#292D44" BorderThickness="0,0,1,0">
+    <Border Background="#9C101725" BorderBrush="#505D718A" BorderThickness="0,0,1,0">
       <DockPanel>
       <StackPanel DockPanel.Dock="Bottom" Margin="13,0,13,15">
         <Button x:Name="HideButton" Content="隐藏面板" Style="{DynamicResource Outline}" Margin="0,0,0,6"/>
@@ -160,28 +160,30 @@
     <ScrollViewer Grid.Row="1" x:Name="AppearancePane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
       <StackPanel Margin="0,0,12,0">
         <Label Content="面板预览"/>
-        <Border x:Name="BackdropPreview" Height="148" BorderThickness="1" BorderBrush="#454D76" CornerRadius="8">
-          <Border x:Name="ImagePreview" CornerRadius="7">
+        <Border x:Name="BackdropPreview" Height="148" BorderThickness="1" BorderBrush="{DynamicResource GlassEdge}" CornerRadius="8">
+          <Grid>
+            <Border x:Name="ImagePreview" CornerRadius="7"/>
+            <Border CornerRadius="7" Background="{DynamicResource GlassSheen}" IsHitTestVisible="False"/>
             <Border x:Name="AccentPreview" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="7" BorderThickness="1" Background="#EC171A2E" Padding="14,8">
               <TextBlock Text="启格 · 软件收纳"/>
             </Border>
-          </Border>
+          </Grid>
         </Border>
         <Label Content="面板背景"/>
         <WrapPanel>
           <Button x:Name="PickBackground" Content="选择背景图片" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
-          <Button x:Name="ClearBackground" Content="移除背景图片" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
-          <Button x:Name="PickBackgroundColor" Content="选择背景底色" Style="{DynamicResource Outline}"/>
+          <Button x:Name="ClearBackground" Content="使用内置壁纸" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
+          <Button x:Name="PickBackgroundColor" Content="玻璃底色" Style="{DynamicResource Outline}"/>
         </WrapPanel>
         <Grid Margin="0,4,0,0">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <StackPanel><Label Content="图片显示方式" Target="{Binding ElementName=BackgroundFit}"/><ComboBox x:Name="BackgroundFit"/></StackPanel>
           <StackPanel Grid.Column="2">
             <Label Target="{Binding ElementName=BackgroundOpacity}">
-              <TextBlock Text="{Binding Value, ElementName=BackgroundOpacity, StringFormat='图片不透明度 {0:0}%'}"/>
+              <TextBlock Text="{Binding Value, ElementName=BackgroundOpacity, StringFormat='壁纸不透明度 {0:0}%'}"/>
             </Label>
             <Slider x:Name="BackgroundOpacity" Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
-                    AutomationProperties.Name="图片不透明度" VerticalAlignment="Center" Margin="0,5,0,0"/>
+                    AutomationProperties.Name="壁纸不透明度" VerticalAlignment="Center" Margin="0,5,0,0"/>
           </StackPanel>
         </Grid>
         <Label Content="面板强调色"/>

@@ -32,7 +32,7 @@ class Test
         app.DispatcherUnhandledException+=(s,e)=>{Console.WriteLine(e.Exception);e.Handled=true;app.Shutdown(1);};
         app.Dispatcher.BeginInvoke(new Action(Run));
         int status=app.Run();
-        if(status==0)Assert(exitClosedWindow,"toolbar close button exits the launcher and ends the message loop");
+        if(status==0)Assert(exitClosedWindow,"explicit exit closes the launcher and ends the message loop");
         return status;
     }
     static T Find<T>(Window w,string name) where T:class {return (T)w.FindName(name);}
@@ -163,6 +163,11 @@ class Test
                     "quick launcher shows the software, settings and close button");
                 Assert(closeButton.TranslatePoint(new Point(),w).X >= settingsButton.TranslatePoint(new Point(),w).X+settingsButton.ActualWidth,
                     "close button is immediately to the right of settings");
+                Click(closeButton);
+                Assert(!w.IsVisible && !w.Dispatcher.HasShutdownStarted,"close hides the quick launcher without ending the session");
+                PostMessage(hwnd,0x0312,new IntPtr(7270),IntPtr.Zero);
+                await Task.Delay(160);
+                Assert(w.IsVisible && !Find<StackPanel>(w,"Brand").IsVisible,"hotkey reopens the quick launcher after close");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Down){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(Find<Grid>(w,"SearchBar").Opacity==0,"arrow navigation keeps the grid in quick mode");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Q){RoutedEvent=Keyboard.PreviewKeyDownEvent});
@@ -281,9 +286,14 @@ class Test
                 Assert(groups.Visibility==Visibility.Collapsed,"hide grouping tabs");
                 ClickSettingsAction(w,"HideButton");
                 Assert(!w.IsVisible,"hide from settings closes the dialog and hides the launcher");
-                launcher.Show(true);
+                launcher.Show();
                 w.Closed+=(sender,args)=>exitClosedWindow=true;
                 Click(closeButton);
+                var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
+                Assert(!w.IsVisible && !exitClosedWindow && tray.Visible,"close hides the full panel and keeps its tray icon");
+                tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>().Single(item=>item.Text=="打开启格").PerformClick();
+                Assert(w.IsVisible && Find<StackPanel>(w,"Brand").IsVisible,"open from the tray restores the full panel");
+                ClickSettingsAction(w,"ExitButton");
             }
         }catch(Exception e){Console.WriteLine(e.ToString());app.Shutdown(1);}
     }

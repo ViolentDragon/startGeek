@@ -153,7 +153,7 @@ namespace Qige
                 ImportFiles(paths, destination == null ? group : destination.Key);
             });
             On("SettingsButton",Settings);
-            On("CloseButton",ExitLauncher);
+            On("CloseButton",Main.Hide);
             On("SearchTrigger", () => { RevealSearch(); QueueSearch(); search.Focus(); });
             Get<Grid>("TileArea").SizeChanged += (sender, args) => LayoutTiles();
             On("PrevPage", () => TurnPage(-1)); On("NextPage", () => TurnPage(1));

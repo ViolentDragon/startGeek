@@ -256,7 +256,7 @@
           <Button x:Name="SettingsButton" FontSize="16" Content="&#xE713;" Style="{StaticResource WindowButton}"
                   ToolTip="设置与软件管理" AutomationProperties.Name="设置" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
           <Button x:Name="CloseButton" FontSize="20" Content="×" FontFamily="Segoe UI" Style="{StaticResource WindowButton}"
-                  ToolTip="退出启格" AutomationProperties.Name="退出启格" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+                  ToolTip="收起到系统托盘" AutomationProperties.Name="收起到系统托盘" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
         </StackPanel>
       </Border>
       <DockPanel Grid.Row="1">

@@ -17,7 +17,7 @@ namespace Qige
         [DataMember] public int Fit { get; set; }
         [DataMember] public int Opacity { get; set; }
 
-        public static AppearanceSettings Default() { return new AppearanceSettings { Opacity = 18 }; }
+        public static AppearanceSettings Default() { return new AppearanceSettings { Opacity = 32 }; }
         public AppearanceSettings Copy() { return (AppearanceSettings)MemberwiseClone(); }
         public Color BaseColor { get { return ReadColor(BackgroundColor, Color.FromRgb(12, 19, 24)); } }
         public Color Accent { get { return ReadColor(AccentColor, Color.FromRgb(109, 231, 218)); } }

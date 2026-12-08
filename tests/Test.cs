@@ -106,7 +106,7 @@ class Test
                 launcher.Show();await Task.Delay(300);Render(w,"empty");
                 var firstWallpaper=(ImageBrush)Find<Border>(w,"WallpaperLayer").Background;
                 var glass=(SolidColorBrush)Find<Border>(w,"Frame").Background;
-                Assert(firstWallpaper.Opacity==0.18 && w.Opacity==1 && (glass.Color.A<255 || SystemParameters.HighContrast),
+                Assert(firstWallpaper.Opacity==0.32 && w.Opacity==1 && (glass.Color.A<255 || SystemParameters.HighContrast),
                     "default wallpaper is subdued over the glass surface, foreground stays opaque");
                 var upgrade = new ImportDialog(w,copies,new[]{oldEntry,AppEntry.FromFile(independent,"")},"");
                 var upgradeWait = new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
@@ -290,7 +290,7 @@ class Test
                     Assert(Find<Slider>(reopened,"BackgroundOpacity").Value==37,"built-in wallpaper opacity reloads");
                     Click(Find<Button>(reopened,"ResetAppearance"));Click(Find<Button>(reopened,"Apply"));
                 });
-                Assert(lib.Load().Settings.Appearance.Opacity==18,"restore default appearance through settings");
+                Assert(lib.Load().Settings.Appearance.Opacity==32,"restore default appearance through settings");
                 var newData=lib.Load();
                 Assert(newData.CategoryOrder.First()=="创意工具" && newData.Settings.DisplayCategory=="创意工具" &&
                     ((CategoryItem)groups.SelectedItem).Key=="创意工具" && newData.Entries.Any(e=>e.Category=="创意工具"),
@@ -420,8 +420,8 @@ class Test
             var slider=Find<Slider>(settings,"BackgroundOpacity");
             var fit=Find<ComboBox>(settings,"BackgroundFit");
             var preview=Find<Border>(settings,"ImagePreview");
-            Assert(slider.IsEnabled && fit.IsEnabled && slider.Value==18 && ((ImageBrush)preview.Background).Opacity==0.18,
-                "restoring appearance enables controls for the built-in wallpaper at eighteen percent");
+            Assert(slider.IsEnabled && fit.IsEnabled && slider.Value==32 && ((ImageBrush)preview.Background).Opacity==0.32,
+                "restoring appearance enables controls for the built-in wallpaper at thirty-two percent");
             slider.Value=0;
             Assert(((ImageBrush)preview.Background).Opacity==0 && Find<Border>(settings,"AccentPreview").Opacity==1,
                 "zero wallpaper opacity leaves the foreground visible");

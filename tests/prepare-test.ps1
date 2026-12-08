@@ -53,7 +53,7 @@ $arguments=@('/nologo','/target:exe','/main:Test','/codepage:65001',"/out:$testi
 foreach($ref in $refs){$arguments += '/r:'+(Join-Path $framework $ref)}
 $arguments += (Get-ChildItem -LiteralPath $source -Filter '*.cs').FullName
 $arguments += (Join-Path $PSScriptRoot 'Test.cs')
-$arguments += "/resource:$source\Aurora.png,Aurora.png"
+$arguments += "/resource:$source\Prism.jpg,Prism.jpg"
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationProvider.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationTypes.dll')
 & $csc @arguments

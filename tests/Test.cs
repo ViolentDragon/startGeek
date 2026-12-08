@@ -106,8 +106,8 @@ class Test
                 launcher.Show();await Task.Delay(300);Render(w,"empty");
                 var firstWallpaper=(ImageBrush)Find<Border>(w,"WallpaperLayer").Background;
                 var glass=(SolidColorBrush)Find<Border>(w,"Frame").Background;
-                Assert(firstWallpaper.Opacity==0.5 && w.Opacity==1 && (glass.Color.A<255 || SystemParameters.HighContrast),
-                    "default wallpaper is half transparent over the glass surface, foreground stays opaque");
+                Assert(firstWallpaper.Opacity==0.18 && w.Opacity==1 && (glass.Color.A<255 || SystemParameters.HighContrast),
+                    "default wallpaper is subdued over the glass surface, foreground stays opaque");
                 var upgrade = new ImportDialog(w,copies,new[]{oldEntry,AppEntry.FromFile(independent,"")},"");
                 var upgradeWait = new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
                 upgradeWait.Tick += (s,e)=>{
@@ -221,6 +221,7 @@ class Test
                 var firstTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
                 var secondTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1);
                 Assert(secondTile.TranslatePoint(new Point(),list).X > firstTile.TranslatePoint(new Point(),list).X+60,"application icons laid out in columns");
+                Assert(!Find<Grid>(w,"LibraryHeading").IsVisible,"quick launcher keeps the catalogue heading out of the icon grid");
                 Render(w,"quick-launch");
                 launcher.Show();
                 w.UpdateLayout();
@@ -228,6 +229,8 @@ class Test
                     "side groups fit their content and the alphabet stays hidden when the grid fits");
                 for(int i=0;i<30 && list.Items.Cast<Row>().Any(r=>r.Icon==null);i++)await Task.Delay(100);
                 w.UpdateLayout();
+                Assert(Find<Grid>(w,"LibraryHeading").IsVisible && Find<TextBlock>(w,"GridCount").Text==showcase.Count+" 项",
+                    "normal launcher reports the full collection count");
                 Render(w,"showcase");
                 w.Width=720;w.Height=510;await Task.Delay(350);
                 var pager=Find<StackPanel>(w,"Pager");
@@ -287,7 +290,7 @@ class Test
                     Assert(Find<Slider>(reopened,"BackgroundOpacity").Value==37,"built-in wallpaper opacity reloads");
                     Click(Find<Button>(reopened,"ResetAppearance"));Click(Find<Button>(reopened,"Apply"));
                 });
-                Assert(lib.Load().Settings.Appearance.Opacity==50,"restore default appearance through settings");
+                Assert(lib.Load().Settings.Appearance.Opacity==18,"restore default appearance through settings");
                 var newData=lib.Load();
                 Assert(newData.CategoryOrder.First()=="创意工具" && newData.Settings.DisplayCategory=="创意工具" &&
                     ((CategoryItem)groups.SelectedItem).Key=="创意工具" && newData.Entries.Any(e=>e.Category=="创意工具"),
@@ -379,6 +382,10 @@ class Test
             await EditIcon(settings, dialog=>{
                 var palette=FindVisual<UniformGrid>(dialog,"IconPalette");
                 Assert(((RadioButton)palette.Children[0]).IsChecked==true,"reopening editor marks saved preset");
+                var category=FindVisual<ComboBox>(dialog,"AppGroup");
+                var input=(TextBox)category.Template.FindName("PART_EditableTextBox",category);
+                input.Text="临时分组";
+                Assert(input.IsVisible && category.Text=="临时分组","software editor accepts a typed group in the themed combo box");
                 ((RadioButton)palette.Children[1]).IsChecked=true;
                 dialog.DialogResult=false;
             });
@@ -413,8 +420,8 @@ class Test
             var slider=Find<Slider>(settings,"BackgroundOpacity");
             var fit=Find<ComboBox>(settings,"BackgroundFit");
             var preview=Find<Border>(settings,"ImagePreview");
-            Assert(slider.IsEnabled && fit.IsEnabled && slider.Value==50 && ((ImageBrush)preview.Background).Opacity==0.5,
-                "restoring appearance enables controls for the built-in wallpaper at fifty percent");
+            Assert(slider.IsEnabled && fit.IsEnabled && slider.Value==18 && ((ImageBrush)preview.Background).Opacity==0.18,
+                "restoring appearance enables controls for the built-in wallpaper at eighteen percent");
             slider.Value=0;
             Assert(((ImageBrush)preview.Background).Opacity==0 && Find<Border>(settings,"AccentPreview").Opacity==1,
                 "zero wallpaper opacity leaves the foreground visible");

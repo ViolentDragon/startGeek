@@ -7,7 +7,7 @@ namespace Qige
     {
         public static BitmapSource Load()
         {
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Aurora.png"))
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Prism.jpg"))
             {
                 var image = new BitmapImage();
                 image.BeginInit();

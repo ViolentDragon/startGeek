@@ -41,8 +41,11 @@ namespace Qige
             DockPanel.SetDock(Status,Dock.Bottom); Body.Children.Add(Status);
             Status.Foreground = (Brush)owner.Resources["Muted"];
             DockPanel.SetDock(Fields,Dock.Top); Body.Children.Add(Fields);
-            var heading = new TextBlock { Text = title, FontSize = 21, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0,0,0,10) };
-            Fields.Children.Add(heading);
+            var header = new DockPanel { Margin = new Thickness(0,2,0,12) };
+            header.Children.Add(new TextBlock { Text = title, FontSize = 23, FontWeight = FontWeights.SemiBold });
+            header.Children.Add(new Border { Background = (Brush)Window.Resources["Stroke"], Height = 1,
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14,4,0,0) });
+            Fields.Children.Add(header);
             var cancel = MakeButton("取消","Outline"); cancel.IsCancel = true; Buttons.Children.Add(cancel);
             Accept = MakeButton(action,"Primary"); Buttons.Children.Add(Accept);
         }
@@ -52,7 +55,7 @@ namespace Qige
         }
         public TextBox Field(string label, string value, int max = 200)
         {
-            Fields.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0,6,0,4) });
+            Fields.Children.Add(new TextBlock { Text = label, Foreground = (Brush)Window.Resources["Muted"], Margin = new Thickness(0,6,0,4) });
             var box = new TextBox { Text = value, MaxLength = max, Padding = new Thickness(8,5,8,5), Background = (Brush)Window.Resources["Panel"],
                 Foreground = Window.Foreground, BorderBrush = (Brush)Window.Resources["Stroke"], CaretBrush = Window.Foreground };
             AutomationProperties.SetName(box,label); Fields.Children.Add(box); return box;
@@ -151,7 +154,7 @@ namespace Qige
             list.ItemContainerStyle = (Style)Window.Resources["ResultContainer"];
             list.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = Window.Resources["RailScroll"];
             list.ItemTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse(
-                @"<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><CheckBox Foreground='#F2F3FC' HorizontalContentAlignment='Stretch' VerticalContentAlignment='Center' IsChecked='{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}' AutomationProperties.Name='{Binding Name}'><StackPanel Margin='5,0,0,0' ToolTip='{Binding Detail}'><TextBlock Text='{Binding Name}' FontWeight='SemiBold' TextTrimming='CharacterEllipsis'/><TextBlock Text='{Binding Detail}' Foreground='#ADB3CD' FontSize='11' TextTrimming='CharacterEllipsis'/></StackPanel></CheckBox></DataTemplate>");
+                @"<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><CheckBox Foreground='{DynamicResource Ink}' HorizontalContentAlignment='Stretch' VerticalContentAlignment='Center' IsChecked='{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}' AutomationProperties.Name='{Binding Name}'><StackPanel Margin='5,0,0,0' ToolTip='{Binding Detail}'><TextBlock Text='{Binding Name}' FontWeight='SemiBold' TextTrimming='CharacterEllipsis'/><TextBlock Text='{Binding Detail}' Foreground='{DynamicResource Muted}' FontSize='11' TextTrimming='CharacterEllipsis'/></StackPanel></CheckBox></DataTemplate>");
             visible = new ListCollectionView(candidates);
             visible.CustomSort = Comparer<Candidate>.Create((left, right) =>
             {

@@ -6,7 +6,7 @@ $compiler = Join-Path $framework 'csc.exe'
 [void][IO.Directory]::CreateDirectory($OutDir)
 $target = Join-Path $OutDir 'Qige.exe'
 $refs = @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Runtime.Serialization.dll','System.Windows.Forms.dll','System.Drawing.dll','Microsoft.CSharp.dll')
-$arguments = @('/nologo','/target:winexe','/optimize+','/platform:anycpu','/codepage:65001',"/out:$target","/resource:$PSScriptRoot\Main.xaml,Main.xaml","/resource:$PSScriptRoot\Settings.xaml,Settings.xaml","/resource:$PSScriptRoot\Aurora.png,Aurora.png","/win32icon:$PSScriptRoot\Qige.ico","/win32manifest:$PSScriptRoot\app.manifest")
+$arguments = @('/nologo','/target:winexe','/optimize+','/platform:anycpu','/codepage:65001',"/out:$target","/resource:$PSScriptRoot\Main.xaml,Main.xaml","/resource:$PSScriptRoot\Settings.xaml,Settings.xaml","/resource:$PSScriptRoot\Prism.jpg,Prism.jpg","/win32icon:$PSScriptRoot\Qige.ico","/win32manifest:$PSScriptRoot\app.manifest")
 foreach ($ref in $refs) { $arguments += '/reference:' + (Join-Path $framework $ref) }
 $arguments += (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs').FullName
 & $compiler @arguments

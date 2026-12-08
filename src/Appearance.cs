@@ -17,15 +17,15 @@ namespace Qige
         [DataMember] public int Fit { get; set; }
         [DataMember] public int Opacity { get; set; }
 
-        public static AppearanceSettings Default() { return new AppearanceSettings { Opacity = 50 }; }
+        public static AppearanceSettings Default() { return new AppearanceSettings { Opacity = 18 }; }
         public AppearanceSettings Copy() { return (AppearanceSettings)MemberwiseClone(); }
-        public Color BaseColor { get { return ReadColor(BackgroundColor, Color.FromRgb(18, 19, 30)); } }
-        public Color Accent { get { return ReadColor(AccentColor, Color.FromRgb(161, 178, 255)); } }
+        public Color BaseColor { get { return ReadColor(BackgroundColor, Color.FromRgb(12, 19, 24)); } }
+        public Color Accent { get { return ReadColor(AccentColor, Color.FromRgb(109, 231, 218)); } }
 
         public Brush GlassTint()
         {
             var color = BaseColor;
-            color.A = SystemParameters.HighContrast ? (byte)255 : (byte)136;
+            color.A = SystemParameters.HighContrast ? (byte)255 : (byte)210;
             return new SolidColorBrush(color);
         }
 

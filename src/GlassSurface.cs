@@ -36,7 +36,7 @@ namespace Qige
                 if (DwmSetWindowAttribute(handle, ImmersiveDarkMode, ref enabled, sizeof(int)) != 0)
                     DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
                 if (SupportsAcrylic && ApplyAcrylic(window))
-                    window.Background = new SolidColorBrush(Color.FromArgb(202, 20, 27, 42));
+                    window.Background = new SolidColorBrush(Color.FromArgb(218, 15, 23, 29));
             };
         }
 

@@ -217,7 +217,9 @@ namespace Qige
             bar.IsHitTestVisible = visible;
             search.IsTabStop = visible;
             Get<StackPanel>("Brand").Visibility = openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
-            Get<RowDefinition>("ToolbarRow").Height = new GridLength(QuickIdle ? 40 : 48);
+            Main.Tag = QuickIdle ? "Quick" : null;
+            Get<Grid>("LibraryHeading").Visibility = openedByHotkey || visible ? Visibility.Collapsed : Visibility.Visible;
+            Get<RowDefinition>("ToolbarRow").Height = new GridLength(QuickIdle ? 40 : 54);
             Get<DockPanel>("SearchStatus").Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             bar.Margin = new Thickness(openedByHotkey ? 24 : 104,0,102,0);
             Get<Button>("SearchTrigger").Visibility = visible || openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
@@ -321,11 +323,12 @@ namespace Qige
             bool show = !QuickIdle && tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
             tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             DockPanel.SetDock(tabs,side ? Dock.Left : Dock.Top);
-            tabs.Width = side ? 164 : Double.NaN;
+            tabs.Tag = side ? "Side" : "Top";
+            tabs.Width = side ? 166 : Double.NaN;
             tabs.Height = Double.NaN;
             tabs.HorizontalAlignment = side ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
             tabs.VerticalAlignment = side ? VerticalAlignment.Top : VerticalAlignment.Stretch;
-            tabs.Margin = side ? new Thickness(14,5,4,12) : new Thickness(14,4,14,4);
+            tabs.Margin = side ? new Thickness(14,10,4,12) : new Thickness(14,10,14,2);
             tabs.ItemsPanel = (ItemsPanelTemplate)Main.Resources[side ? "VerticalTabs" : "HorizontalTabs"];
             ScrollViewer.SetHorizontalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
             ScrollViewer.SetVerticalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
@@ -406,6 +409,8 @@ namespace Qige
         private void ShowRows(List<Row> rows,string summary)
         {
             matches = rows; topRow = 0; DisplayTiles(0);
+            Get<TextBlock>("GridTitle").Text = group == null ? "全部软件" : group.Length == 0 ? "未分类" : group;
+            Get<TextBlock>("GridCount").Text = rows.Count + " 项";
             tileAlphabet.SetAvailable(rows.Select(row => row.SortInitial));
             Get<TextBlock>("ResultSummary").Text=summary; Get<Border>("EmptyView").Visibility=Visibility.Collapsed;
         }
@@ -536,9 +541,11 @@ namespace Qige
         private void Edit(AppEntry entry)
         {
             var d=new Dialog(Owner,"编辑软件","保存");
-            d.Window.Height=Math.Min(522, SystemParameters.WorkArea.Height - 12);
+            d.Window.Height=Math.Min(555, SystemParameters.WorkArea.Height - 12);
             d.Body.Children.Remove(d.Fields);
-            d.Body.Children.Add(new ScrollViewer { Content=d.Fields, VerticalScrollBarVisibility=ScrollBarVisibility.Auto });
+            var fieldsScroll = new ScrollViewer { Content=d.Fields, VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            fieldsScroll.Resources[typeof(ScrollBar)] = d.Window.Resources["RailScroll"];
+            d.Body.Children.Add(fieldsScroll);
             d.Status.MaxHeight=46;
             d.Status.ToolTip=entry.Detail;
             var name=d.Field("软件名称",entry.Name);
@@ -770,6 +777,8 @@ namespace Qige
         {
             ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
             ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
+            foreach (var pane in new[] { "OptionsPane", "AppearancePane" })
+                ((ScrollViewer)w.FindName(pane)).Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var entries=(ListBox)w.FindName("Entries");
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");

@@ -67,11 +67,13 @@ class Test
             var migrationDir = Path.Combine(root,"migration-"+Guid.NewGuid().ToString("N"));
             var migration = new LibraryStore(migrationDir);
             var legacy = migration.Load();
+            oldEntry.Favorite=true; newEntry.LastOpenedUtcTicks=12345;
             legacy.Entries.AddRange(new[]{oldEntry,newEntry});
             migration.Save(legacy);
             var kept = migration.Load().Entries.Single();
             Assert(kept.Target==latest && kept.Name==oldEntry.Name && kept.Category==oldEntry.Category && kept.KeepOnPanel,
                 "existing library keeps its customized entry and launches the latest copy");
+            Assert(kept.Favorite && kept.LastOpenedUtcTicks==12345,"duplicate consolidation preserves favorites and latest usage across versions");
             Assert(File.Exists(Path.Combine(migrationDir,"library.json.bak")) &&
                 !File.ReadAllText(Path.Combine(migrationDir,"library.json")).Contains("old\\\\TwinApp") &&
                 File.Exists(older) && File.Exists(latest), "deduplication saves once with a backup and leaves both executables on disk");
@@ -153,6 +155,30 @@ class Test
                 ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
                 await Task.Delay(650);
                 Assert(!w.IsVisible && File.ReadAllText(Path.Combine(dir,"opened.ok"))=="ok","click result launches marker application");
+                var opened=lib.Load().Entries.Single(entry=>entry.LastOpenedUtcTicks>0);
+                Assert(opened.Target==((Row)list.SelectedItem).Entry.Target,"record the launched library entry only after successful activation");
+                launcher.Show();
+                var recentView=Find<RadioButton>(w,"Recent");
+                recentView.IsChecked=true;recentView.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert(list.Items.Count==1 && ((Row)list.Items[0]).Entry.Target==opened.Target,"recent view shows launched software");
+                ((Row)list.Items[0]).ToggleFavorite.Execute(null);
+                var favoriteView=Find<RadioButton>(w,"Favorites");
+                favoriteView.IsChecked=true;favoriteView.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert(list.Items.Count==1 && lib.Load().Entries.Single(entry=>entry.Favorite).Target==opened.Target,"favorites survive a library reload");
+                list.UpdateLayout();
+                var favoriteTile=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
+                Assert(FindVisual<Button>(favoriteTile,"FavoriteStar").IsVisible,"collected favorites display an active star");
+                var menu=favoriteTile.ContextMenu; menu.PlacementTarget=favoriteTile; menu.IsOpen=true;
+                await Task.Delay(80);
+                var menuRow=(Row)list.Items[0];
+                Assert(menu.Items.OfType<MenuItem>().Any(item=>item.Command==menuRow.RevealFile && item.IsEnabled),
+                    "right-click actions use the tile's file entry");
+                menu.IsOpen=false;
+                menuRow.ToggleFavorite.Execute(null);
+                Assert(list.Items.Count==0 && Find<Border>(w,"EmptyView").IsVisible,"unfavorite removes the last item from the favorites view");
+                Click(Find<Button>(w,"EmptyAction"));
+                Assert(list.Items.Count==3 && Find<RadioButton>(w,"AllApps").IsChecked==true,"empty favorites can return to the full desktop");
+                w.Hide();
                 var bound=(bool)typeof(Launcher).GetField("hotkey",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
                 Assert(bound,"Windows global hotkey registration");
                 PostMessage(new WindowInteropHelper(w).Handle,0x0312,new IntPtr(7270),IntPtr.Zero);
@@ -225,8 +251,11 @@ class Test
                 Render(w,"quick-launch");
                 launcher.Show();
                 w.UpdateLayout();
-                Assert(groups.IsVisible && groups.ActualHeight < list.ActualHeight && !Find<Border>(w,"AlphabetFrame").IsVisible,
-                    "side groups fit their content and the alphabet stays hidden when the grid fits");
+                Assert(groups.IsVisible && DockPanel.GetDock(groups)==Dock.Bottom && groups.ActualHeight < list.ActualHeight &&
+                    groups.TranslatePoint(new Point(),w).Y > list.TranslatePoint(new Point(),w).Y + list.ActualHeight - 2,
+                    "default group dock is compact and below the application grid");
+                Assert(!Find<Border>(w,"AlphabetFrame").IsVisible && list.Items.Count==showcase.Count,
+                    "the full desktop fits this collection and hides the alphabet when every app is visible");
                 for(int i=0;i<30 && list.Items.Cast<Row>().Any(r=>r.Icon==null);i++)await Task.Delay(100);
                 w.UpdateLayout();
                 Assert(Find<Grid>(w,"LibraryHeading").IsVisible && Find<TextBlock>(w,"GridCount").Text==showcase.Count+" 项",
@@ -405,6 +434,14 @@ class Test
             Assert(targets.Count>=2 && targets.Count<lib.Load().Entries.Count && !Find<Button>(settings,"EditEntry").IsEnabled,
                 "filtered select-all enables batch removal and disables single editing");
             Render(settings,"settings-batch");
+            WithDialog(settings,"移动到分组",()=>Click(Find<Button>(settings,"MoveEntries")),dialog=>{
+                FindVisual<ComboBox>(dialog,"DestinationGroup").Text="批量整理";
+                Click(FindVisual<Button>(dialog,"ConfirmMove"));
+            });
+            Assert(lib.Load().Entries.Where(entry=>targets.Contains(entry.Target)).All(entry=>entry.Category=="批量整理"),
+                "batch move persists every selected entry in the typed group");
+            Find<TextBox>(settings,"Filter").Text="批量整理";
+            Click(Find<Button>(settings,"SelectEntries"));
             var remove=settings.Dispatcher.BeginInvoke(new Action(()=>{
                 var dialog=settings.OwnedWindows.Cast<Window>().Single(w=>w.Title=="移出软件");
                 var buttons=((DockPanel)dialog.Content).Children.OfType<StackPanel>().First();

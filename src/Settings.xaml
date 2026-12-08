@@ -1,38 +1,38 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   Title="启格设置" Width="920" Height="665" MinWidth="700" MinHeight="500" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
-  Background="#101B21" Foreground="#EBF4F4" FontFamily="Microsoft YaHei UI, Segoe UI" UseLayoutRounding="True">
+  Background="#F8FAFF" Foreground="#24314A" FontFamily="Microsoft YaHei UI, Segoe UI" UseLayoutRounding="True">
   <Window.Resources>
     <Style x:Key="SectionTitle" TargetType="TextBlock">
       <Setter Property="FontSize" Value="16"/><Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Foreground" Value="#EBF4F4"/>
+      <Setter Property="Foreground" Value="#24314A"/>
     </Style>
     <Style TargetType="ComboBoxItem">
-      <Setter Property="Foreground" Value="#EBF4F4"/>
+      <Setter Property="Foreground" Value="#24314A"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
         <Border x:Name="Option" Padding="9,7" Background="Transparent"><ContentPresenter/></Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Option" Property="Background" Value="#263D43"/></Trigger>
+          <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Option" Property="Background" Value="#E6EAF8"/></Trigger>
           <Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="{DynamicResource Accent}"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="ComboBox">
       <Setter Property="MinHeight" Value="34"/>
-      <Setter Property="Foreground" Value="#EBF4F4"/>
+      <Setter Property="Foreground" Value="#24314A"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
         <Grid>
           <ToggleButton x:Name="DropButton" Focusable="False" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
             <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
-              <Border Background="#101B21" BorderBrush="#374950" BorderThickness="1" CornerRadius="6">
-                <Path Data="M 0,0 L 4,4 L 8,0" Stroke="#A0B5BA" StrokeThickness="1.3" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
+              <Border Background="#F8FAFF" BorderBrush="#BCC8DA" BorderThickness="1" CornerRadius="9">
+                <Path Data="M 0,0 L 4,4 L 8,0" Stroke="#53657E" StrokeThickness="1.3" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
               </Border>
             </ControlTemplate></ToggleButton.Template>
           </ToggleButton>
           <ContentPresenter x:Name="SelectedOption" Margin="10,0,28,0" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" IsHitTestVisible="False"/>
           <TextBox x:Name="PART_EditableTextBox" Margin="1,1,25,1" Padding="8,4" VerticalContentAlignment="Center" BorderThickness="0" Visibility="Collapsed"
-                   IsReadOnly="{TemplateBinding IsReadOnly}" Background="#101B21"/>
+                   IsReadOnly="{TemplateBinding IsReadOnly}" Background="#F8FAFF"/>
           <Popup x:Name="PART_Popup" AllowsTransparency="True" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" Focusable="False">
-            <Border Background="#15242A" BorderBrush="#3C565D" BorderThickness="1" CornerRadius="6" Padding="2"
+            <Border Background="#F7F8FE" BorderBrush="#BFCBDF" BorderThickness="1" CornerRadius="9" Padding="2"
                     MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
               <ScrollViewer><ItemsPresenter/></ScrollViewer>
             </Border>
@@ -47,22 +47,22 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
-    <Style TargetType="Label"><Setter Property="Foreground" Value="#BFCECF"/><Setter Property="Padding" Value="0,10,0,5"/></Style>
+    <Style TargetType="Label"><Setter Property="Foreground" Value="#424E68"/><Setter Property="Padding" Value="0,10,0,5"/></Style>
     <Style TargetType="Slider">
       <Setter Property="Height" Value="28"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
         <Grid Background="Transparent">
-          <Border Height="3" VerticalAlignment="Center" Background="#3C565B" CornerRadius="1.5"/>
+          <Border Height="3" VerticalAlignment="Center" Background="#BDCADF" CornerRadius="1.5"/>
           <Track x:Name="PART_Track">
             <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
             <Track.Thumb><Thumb>
               <Thumb.Template><ControlTemplate TargetType="Thumb">
-                <Border Width="14" Height="14" CornerRadius="7" Background="{DynamicResource Accent}" BorderBrush="#1B3537" BorderThickness="1"/>
+                <Border Width="14" Height="14" CornerRadius="12" Background="{DynamicResource Accent}" BorderBrush="#5C5BA2" BorderThickness="1"/>
               </ControlTemplate></Thumb.Template>
             </Thumb></Track.Thumb>
             <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
           </Track>
-          <Border x:Name="SliderFocus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" IsHitTestVisible="False"/>
+          <Border x:Name="SliderFocus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="9" IsHitTestVisible="False"/>
         </Grid>
         <ControlTemplate.Triggers>
           <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="SliderFocus" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
@@ -71,37 +71,35 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="SettingsNavigation" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="#A0B5BA"/>
+      <Setter Property="Foreground" Value="#53657E"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="0,0,0,5"/>
+      <Setter Property="Margin" Value="1,0"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="NavSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="4" Height="42">
+        <Border x:Name="NavSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="17" Height="34">
           <Grid>
-            <Path x:Name="ActiveMarker" Data="M0,0 H7 L0,7 Z" Fill="{DynamicResource Accent}" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Hidden"/>
-            <ContentPresenter Margin="11,0,8,0" VerticalAlignment="Center"/>
+            <ContentPresenter Margin="12,0" VerticalAlignment="Center"/>
           </Grid>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="NavSurface" Property="Background" Value="#1C2D33"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="NavSurface" Property="Background" Value="#244146"/><Setter TargetName="ActiveMarker" Property="Visibility" Value="Visible"/><Setter Property="Foreground" Value="#EBF4F4"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="NavSurface" Property="Background" Value="#EAEEF8"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="NavSurface" Property="Background" Value="#FFFFFF"/><Setter Property="Foreground" Value="#24314A"/></Trigger>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="NavSurface" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
   </Window.Resources>
   <Grid>
-    <Grid.ColumnDefinitions><ColumnDefinition Width="162"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-    <Border Background="#D10C151A" BorderBrush="#83425358" BorderThickness="0,0,1,0">
-      <DockPanel>
-      <StackPanel DockPanel.Dock="Bottom" Margin="13,0,13,15">
-        <Button x:Name="HideButton" Content="隐藏面板" Style="{DynamicResource Outline}" Margin="0,0,0,6"/>
-        <Button x:Name="ExitButton" Content="退出启格" Style="{DynamicResource Outline}"/>
-      </StackPanel>
-      <StackPanel Margin="13,21,13,0">
-        <StackPanel Orientation="Horizontal" Margin="6,1,0,25">
-          <Path Data="{DynamicResource QigeMark}" Width="21" Height="21" Stretch="Uniform" Fill="{DynamicResource Accent}" VerticalAlignment="Center"/>
-          <TextBlock Text="启格设置" FontSize="17" FontWeight="SemiBold" Margin="10,0,0,0"/>
+    <Grid.RowDefinitions><RowDefinition Height="62"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Border Background="#C8F5F7FD" BorderBrush="#B8D0D8E6" BorderThickness="0,0,0,1">
+      <DockPanel Margin="22,0">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Border CornerRadius="10" Background="#57519F" Width="32" Height="32">
+            <Path Data="{DynamicResource QigeMark}" Width="16" Height="16" Stretch="Uniform" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock Text="启格设置" FontSize="18" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center"/>
         </StackPanel>
+        <Border HorizontalAlignment="Right" VerticalAlignment="Center" Background="#DEE5F1" Padding="3" CornerRadius="20">
+          <StackPanel Orientation="Horizontal">
         <RadioButton x:Name="LibraryTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" IsChecked="True" AutomationProperties.Name="软件管理">
           <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8A9;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="软件管理"/></StackPanel>
         </RadioButton>
@@ -111,14 +109,14 @@
         <RadioButton x:Name="AppearanceTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" AutomationProperties.Name="外观">
           <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE790;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="外观"/></StackPanel>
         </RadioButton>
-      </StackPanel>
+          </StackPanel>
+        </Border>
       </DockPanel>
     </Border>
-    <Grid Grid.Column="1" Margin="22,19,22,15">
+    <Grid Grid.Row="1" Margin="24,17,24,14">
       <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <DockPanel Margin="0,0,0,15">
-        <TextBlock x:Name="PageTitle" Text="软件管理" FontSize="25" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        <Border Height="1" Background="#70506A70" VerticalAlignment="Center" Margin="15,4,0,0"/>
+      <DockPanel Margin="0,0,0,12">
+        <TextBlock x:Name="PageTitle" Text="软件管理" FontSize="26" FontWeight="SemiBold" VerticalAlignment="Center"/>
       </DockPanel>
     <Grid Grid.Row="1" x:Name="LibraryPane" Background="Transparent">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -131,7 +129,7 @@
       <Grid Grid.Row="2" Margin="0,14,0,9">
         <TextBox x:Name="Filter" MaxLength="200" Padding="33,7,10,7" AutomationProperties.Name="查找收纳项"/>
         <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" Margin="11,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-        <TextBlock Text="查找收纳项" Foreground="#A0B5BA" Margin="34,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+        <TextBlock Text="查找收纳项" Foreground="#53657E" Margin="34,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
           <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/>
             <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=Filter}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
           </Style></TextBlock.Style>
@@ -139,23 +137,24 @@
       </Grid>
       <Grid Grid.Row="3">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <ListBox x:Name="Entries" Padding="5" Background="#101B21" Foreground="#EBF4F4" BorderBrush="#34474F" ItemContainerStyle="{DynamicResource ResultContainer}"
+        <ListBox x:Name="Entries" Padding="5" Background="#F8FAFF" Foreground="#24314A" BorderBrush="#B7C5D8" ItemContainerStyle="{DynamicResource ResultContainer}"
                  SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible"
                  AutomationProperties.Name="已收纳的软件" AutomationProperties.HelpText="按 Ctrl 逐项选择，按 Shift 连续选择，按 Ctrl+A 全选当前结果。">
         <ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="39"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <Grid VerticalAlignment="Center" Height="28" Width="28"><TextBlock Text="{Binding Initial}" TextAlignment="Center" Foreground="{DynamicResource Accent}" Visibility="{Binding Placeholder}"/><Image Source="{Binding Icon}"/></Grid>
-          <StackPanel Grid.Column="1" ToolTip="{Binding Detail}"><TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding Detail}" FontSize="11" Foreground="#A0B5BA" TextTrimming="CharacterEllipsis"/></StackPanel>
-          <Border Grid.Column="2" VerticalAlignment="Center" Margin="8,0,0,0" Background="#1B2C32" CornerRadius="3" Padding="7,2">
-            <TextBlock Text="{Binding Label}" MaxWidth="110" TextTrimming="CharacterEllipsis" Foreground="#ADC4C6" FontSize="12"/>
+          <StackPanel Grid.Column="1" ToolTip="{Binding Detail}"><TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding Detail}" FontSize="11" Foreground="#53657E" TextTrimming="CharacterEllipsis"/></StackPanel>
+          <Border Grid.Column="2" VerticalAlignment="Center" Margin="8,0,0,0" Background="#E8EAF9" CornerRadius="3" Padding="7,2">
+            <TextBlock Text="{Binding Label}" MaxWidth="110" TextTrimming="CharacterEllipsis" Foreground="#505E79" FontSize="12"/>
           </Border>
         </Grid></DataTemplate></ListBox.ItemTemplate>
         </ListBox>
         <ContentControl x:Name="EntryAlphabet" Grid.Column="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
       </Grid>
-      <DockPanel Grid.Row="4" Margin="0,8,0,0"><TextBlock x:Name="EntryCount" VerticalAlignment="Center" Foreground="#A0B5BA" DockPanel.Dock="Left"/>
+      <DockPanel Grid.Row="4" Margin="0,10,0,2"><TextBlock x:Name="EntryCount" VerticalAlignment="Center" Foreground="#53657E" DockPanel.Dock="Left"/>
         <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
           <Button x:Name="SelectEntries" Content="全选当前结果" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
-          <Button x:Name="EditEntry" Content="编辑名称、图标与分组" Style="{DynamicResource Outline}"/>
+          <Button x:Name="EditEntry" Content="编辑软件" ToolTip="修改名称、图标与分组" Style="{DynamicResource Outline}"/>
+          <Button x:Name="MoveEntries" Content="移动到分组" Style="{DynamicResource Outline}" Margin="6,0,0,0"/>
           <Button x:Name="RemoveEntry" Content="移出收纳库" Style="{DynamicResource Outline}" Margin="6,0,0,0"/>
         </StackPanel>
       </DockPanel>
@@ -167,7 +166,7 @@
         <StackPanel Grid.Column="2"><Label Content="启动时显示的分组"/><ComboBox x:Name="DefaultGroup" AutomationProperties.Name="启动时显示的分组"/></StackPanel>
       </Grid>
       <CheckBox x:Name="ShowAuxiliary" Content="在面板显示辅助程序和待核对的旧收纳项" Margin="0,12,0,0"/>
-      <Border BorderBrush="#354B50" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
+      <Border BorderBrush="#CBD4E5" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
         <TextBlock Style="{StaticResource SectionTitle}" Text="快捷键与启动"/>
       </Border>
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -175,15 +174,15 @@
           <Label Content="全局呼出快捷键" Target="{Binding ElementName=Hotkey}"/>
           <TextBox x:Name="Hotkey" IsReadOnly="True" IsReadOnlyCaretVisible="True" MinHeight="34" InputMethod.IsInputMethodEnabled="False"
                    AutomationProperties.Name="全局呼出快捷键" AutomationProperties.HelpText="选中此输入框后，按下要使用的快捷键。"/>
-          <TextBlock Text="点选输入框后，按下要使用的快捷键。" FontSize="12" Foreground="#A0B5BA" Margin="0,4,0,0" TextWrapping="Wrap"/>
+          <TextBlock Text="点选输入框后，按下要使用的快捷键。" FontSize="12" Foreground="#53657E" Margin="0,4,0,0" TextWrapping="Wrap"/>
         </StackPanel>
         <StackPanel Grid.Column="2">
           <Label Content="开机自启" Target="{Binding ElementName=AutoStart}"/>
           <CheckBox x:Name="AutoStart" Content="登录 Windows 时立即在后台启动" MinHeight="34" VerticalContentAlignment="Center"/>
-          <TextBlock x:Name="StartState" FontSize="12" TextWrapping="Wrap" Foreground="#A0B5BA" Margin="0,4,0,0"/>
+          <TextBlock x:Name="StartState" FontSize="12" TextWrapping="Wrap" Foreground="#53657E" Margin="0,4,0,0"/>
         </StackPanel>
       </Grid>
-      <Border BorderBrush="#354B50" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
+      <Border BorderBrush="#CBD4E5" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
         <TextBlock Style="{StaticResource SectionTitle}" Text="检索服务"/>
       </Border>
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -194,17 +193,16 @@
           <WrapPanel Margin="0,7,0,0"><TextBlock x:Name="Connection" VerticalAlignment="Center" Margin="0,0,12,0"/><Button x:Name="StartIndex" Style="{DynamicResource Outline}" Content="启动 Everything"/></WrapPanel>
         </StackPanel>
       </Grid>
-      <TextBlock Text="呼出后直接打字搜索，按 Esc 收起搜索，再按一次隐藏面板。" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#A0B5BA"/>
+      <TextBlock Text="呼出后直接打字搜索，按 Esc 收起搜索，再按一次隐藏面板。" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#53657E"/>
     </StackPanel></ScrollViewer>
     <ScrollViewer Grid.Row="1" x:Name="AppearancePane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
       <StackPanel Margin="0,0,12,0">
         <TextBlock Text="面板预览" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
         <Border x:Name="BackdropPreview" Height="148" BorderThickness="1" BorderBrush="{DynamicResource GlassEdge}" CornerRadius="8">
           <Grid>
-            <Border x:Name="ImagePreview" CornerRadius="7"/>
-            <Border CornerRadius="7" Background="{DynamicResource GlassSheen}" IsHitTestVisible="False"/>
-            <Border Background="{DynamicResource RegistrationGrid}" IsHitTestVisible="False"/>
-            <Border x:Name="AccentPreview" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="20,0" CornerRadius="4" BorderThickness="1" Background="#C5142228" Padding="15,12">
+            <Border x:Name="ImagePreview" CornerRadius="12"/>
+            <Border CornerRadius="12" Background="{DynamicResource GlassSheen}" IsHitTestVisible="False"/>
+            <Border x:Name="AccentPreview" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="20,0" CornerRadius="4" BorderThickness="1" Background="#D8FFFFFF" Padding="15,12">
               <StackPanel Orientation="Horizontal">
                 <Path Data="{DynamicResource QigeMark}" Stretch="Uniform" Width="19" Height="19" Fill="{Binding BorderBrush,ElementName=AccentPreview}" VerticalAlignment="Center"/>
                 <TextBlock Text="启格" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="9,0,0,0"/>
@@ -236,8 +234,12 @@
         </WrapPanel>
       </StackPanel>
     </ScrollViewer>
-    <Border Grid.Row="2" BorderBrush="#35494E" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0">
+    <Border Grid.Row="2" BorderBrush="#C9D3E3" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0">
     <DockPanel LastChildFill="True">
+      <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,12,0">
+        <Button x:Name="HideButton" Content="隐藏面板" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
+        <Button x:Name="ExitButton" Content="退出启格" Style="{DynamicResource ButtonBase}"/>
+      </StackPanel>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="Done" Content="关闭" Style="{DynamicResource Outline}" IsCancel="True"/><Button x:Name="Apply" Content="保存设置" Style="{DynamicResource Primary}" Visibility="Collapsed" Margin="6,0,0,0"/></StackPanel>
       <TextBlock x:Name="Feedback" Foreground="{DynamicResource Accent}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
     </DockPanel>

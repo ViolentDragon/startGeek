@@ -92,6 +92,7 @@ namespace Qige
                     Target = chosen.Target, Name = current.Name,
                     Category = String.IsNullOrEmpty(current.Category) ? entry.Category : current.Category,
                     IconPng = current.IconPng ?? entry.IconPng, KeepOnPanel = current.KeepOnPanel || entry.KeepOnPanel,
+                    Favorite = current.Favorite || entry.Favorite, LastOpenedUtcTicks = Math.Max(current.LastOpenedUtcTicks, entry.LastOpenedUtcTicks),
                     ScanTarget = chosen.ScanTarget, Unverified = chosen.Unverified
                 } : chosen;
             }

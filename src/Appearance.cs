@@ -19,13 +19,13 @@ namespace Qige
 
         public static AppearanceSettings Default() { return new AppearanceSettings { Opacity = 32 }; }
         public AppearanceSettings Copy() { return (AppearanceSettings)MemberwiseClone(); }
-        public Color BaseColor { get { return ReadColor(BackgroundColor, Color.FromRgb(12, 19, 24)); } }
-        public Color Accent { get { return ReadColor(AccentColor, Color.FromRgb(109, 231, 218)); } }
+        public Color BaseColor { get { return ReadColor(BackgroundColor, Color.FromRgb(223, 235, 250)); } }
+        public Color Accent { get { return ReadColor(AccentColor, Color.FromRgb(81, 75, 158)); } }
 
         public Brush GlassTint()
         {
             var color = BaseColor;
-            color.A = SystemParameters.HighContrast ? (byte)255 : (byte)210;
+            color.A = SystemParameters.HighContrast ? (byte)255 : (byte)240;
             return new SolidColorBrush(color);
         }
 

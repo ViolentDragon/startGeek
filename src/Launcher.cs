@@ -32,10 +32,14 @@ namespace Qige
         internal int SortInitial { get; set; }
         internal bool Folded { get; set; }
         public string Label { get { return Folded ? "已收起" : Saved ? (String.IsNullOrEmpty(Entry.Category) ? "已收纳" : Entry.Category) : "全盘结果"; } }
-        public string ActionLabel { get { return Saved ? "编辑或移出收纳库" : "收纳此软件"; } }
+        public string ActionLabel { get { return Saved ? "编辑软件" : "收纳此软件"; } }
         public string ActionGlyph { get { return Saved ? "\uE712" : "\uE710"; } }
         public ICommand Action { get; set; }
         public ICommand Open { get; set; }
+        public ICommand ToggleFavorite { get; set; }
+        public ICommand RevealFile { get; set; }
+        public bool HasFile { get { return !Entry.IsShellApp; } }
+        public string FavoriteAction { get { return Entry.Favorite ? "取消收藏" : "加入收藏"; } }
         private bool loading;
         private BitmapSource image;
         public BitmapSource Icon { get { if(!loading) { loading = true; Fetch(); } return image; } }
@@ -183,11 +187,17 @@ namespace Qige
             checkIndex.Tick += (s,e) => { if(Main.IsVisible && UpdateIndex() && Global) QueueSearch(); };
             SetupTray();
             group = data.Settings.DisplayCategory;
+            foreach (var view in new[] { "AllApps", "Favorites", "Recent" })
+                Get<RadioButton>(view).Checked += (s,e) => { if (!buildingTabs) ShowDesktopView(); };
+            Get<RadioButton>("AllApps").Click += (s,e) => { if (group != null) ShowDesktopView(); };
             var tabs = Get<ListBox>("Groups");
             tabs.SelectionChanged += (s,e) =>
             {
                 var item = Get<ListBox>("Groups").SelectedItem as CategoryItem;
                 if(buildingTabs || item == null) return;
+                buildingTabs = true;
+                try { Get<RadioButton>("AllApps").IsChecked = true; }
+                finally { buildingTabs = false; }
                 group = item.Key; QueueSearch(); search.Focus();
             };
             RebuildGroups(); ResetSearch();
@@ -197,6 +207,13 @@ namespace Qige
         private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
         private bool Global { get { return searching && Get<RadioButton>("EverythingScope").IsChecked == true; } }
         private bool QuickIdle { get { return openedByHotkey && !searching; } }
+        private void ShowDesktopView()
+        {
+            group = null;
+            Get<ListBox>("Groups").SelectedItem = null;
+            QueueSearch();
+            search.Focus();
+        }
         private void ScopeChanged()
         {
             Get<TextBlock>("SearchHint").Text = Global ? "输入文件名，在 Everything 索引中搜索" : "搜索软件名称、文件名或分类";
@@ -319,16 +336,17 @@ namespace Qige
         {
             var tabs = Get<ListBox>("Groups");
             int mode = data.Settings.TabMode;
-            bool side = mode == 2 || mode == 0;
+            bool side = mode == 2;
+            bool bottom = mode == 0 || mode == 4;
             bool show = !QuickIdle && tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
             tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            DockPanel.SetDock(tabs,side ? Dock.Left : Dock.Top);
+            DockPanel.SetDock(tabs,side ? Dock.Left : bottom ? Dock.Bottom : Dock.Top);
             tabs.Tag = side ? "Side" : "Top";
             tabs.Width = side ? 166 : Double.NaN;
-            tabs.Height = Double.NaN;
-            tabs.HorizontalAlignment = side ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+            tabs.MaxHeight = side ? Double.PositiveInfinity : 72;
+            tabs.HorizontalAlignment = side ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
             tabs.VerticalAlignment = side ? VerticalAlignment.Top : VerticalAlignment.Stretch;
-            tabs.Margin = side ? new Thickness(14,10,4,12) : new Thickness(14,10,14,2);
+            tabs.Margin = side ? new Thickness(14,10,4,12) : new Thickness(16,4,16,12);
             tabs.ItemsPanel = (ItemsPanelTemplate)Main.Resources[side ? "VerticalTabs" : "HorizontalTabs"];
             ScrollViewer.SetHorizontalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
             ScrollViewer.SetVerticalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
@@ -345,10 +363,21 @@ namespace Qige
             string query=search.Text.Trim();
             if(!Global)
             {
-                var rows = SortRows(data.Entries.Where(e=>(group==null || String.Equals(e.Category,group,StringComparison.CurrentCultureIgnoreCase)) && e.Matches(query) && VisibleOnPanel(e))
-                    .Select(e=>MakeRow(e,true)));
+                bool favorites = !searching && !openedByHotkey && Get<RadioButton>("Favorites").IsChecked == true;
+                bool recent = !searching && !openedByHotkey && Get<RadioButton>("Recent").IsChecked == true;
+                var entries = data.Entries.Where(e => (group == null || String.Equals(e.Category, group, StringComparison.CurrentCultureIgnoreCase))
+                    && VisibleOnPanel(e) && e.Matches(query));
+                if (favorites) entries = entries.Where(e => e.Favorite);
+                if (recent) entries = entries.Where(e => e.LastOpenedUtcTicks > 0);
+                var rows = SortRows(entries.Select(e => MakeRow(e,true)));
+                if (recent) rows = rows.OrderByDescending(row => row.Entry.LastOpenedUtcTicks).ToList();
                 ShowRows(rows,rows.Count+" 项");
-                if(searching && rows.Count==0)
+                if (!searching && !openedByHotkey)
+                    Get<TextBlock>("GridTitle").Text = favorites ? "我的收藏" : recent ? "最近使用" : group == null ? "软件桌面" : group.Length == 0 ? "未分类" : group;
+                if (rows.Count == 0 && (favorites || recent))
+                    Empty(favorites ? "还没有收藏" : "还没有启动记录", favorites ? "将鼠标移到软件图标上，点星标即可收藏。" : "从启格打开已收纳的软件，下次就能在这里找到。", "浏览全部软件",
+                        () => Get<RadioButton>("AllApps").IsChecked = true);
+                else if(searching && rows.Count==0)
                     Empty("没有找到匹配的软件","换个关键词，或点击右上角齿轮管理软件。",null,null);
                 else if (rows.Count == 0 && !QuickIdle && group != null && !data.Entries.Any(e => String.Equals(e.Category,group,StringComparison.CurrentCultureIgnoreCase)))
                     Empty("这个分组还是空的","从桌面或资源管理器拖入软件或快捷方式，即可收纳到此组。",null,null);
@@ -400,6 +429,8 @@ namespace Qige
         {
             var row=new Row{Entry=entry,Saved=saved,SortInitial=AlphabetBar.Initial(entry.Name)};
             row.Open=new ClickCommand(()=>Launch(row));
+            row.ToggleFavorite=new ClickCommand(()=>ToggleFavorite(row));
+            row.RevealFile=new ClickCommand(()=>RevealFile(entry));
             row.Action=new ClickCommand(()=>{if(saved) Edit(entry); else Add(new[]{entry});}); return row;
         }
         private static List<Row> SortRows(IEnumerable<Row> rows)
@@ -409,7 +440,6 @@ namespace Qige
         private void ShowRows(List<Row> rows,string summary)
         {
             matches = rows; topRow = 0; DisplayTiles(0);
-            Get<TextBlock>("GridTitle").Text = group == null ? "全部软件" : group.Length == 0 ? "未分类" : group;
             Get<TextBlock>("GridCount").Text = rows.Count + " 项";
             tileAlphabet.SetAvailable(rows.Select(row => row.SortInitial));
             Get<TextBlock>("ResultSummary").Text=summary; Get<Border>("EmptyView").Visibility=Visibility.Collapsed;
@@ -420,8 +450,8 @@ namespace Qige
             var area = Get<Grid>("TileArea");
             if (area.ActualWidth < 1 || area.ActualHeight < 1) return;
             int anchor = topRow * columns + Math.Max(results.SelectedIndex, 0);
-            columns = Math.Max(1, (int)(area.ActualWidth / 128));
-            visibleRows = Math.Max(1, (int)((area.ActualHeight - 2) / 110));
+            columns = Math.Max(1, (int)(area.ActualWidth / 132));
+            visibleRows = Math.Max(1, (int)((area.ActualHeight - 2) / 125));
             results.Tag = columns;
             topRow = Math.Min(anchor / columns, LastTopRow);
             DisplayTiles(anchor);
@@ -538,6 +568,37 @@ namespace Qige
             if(!Save(ApplicationCopy.Unique(data.Entries.Concat(additions),true),data.Settings)) return;
             QueueSearch();
         }
+        private ComboBox GroupPicker(string current)
+        {
+            return new ComboBox { IsEditable=true, Text=current, ItemsSource=Groups().Where(g=>!String.IsNullOrEmpty(g.Key))
+                .Select(g=>g.Name).ToList(), Padding=new Thickness(6,4,6,4) };
+        }
+        private void MoveToGroup(Window owner, IList<AppEntry> selected)
+        {
+            if (selected.Count == 0) return;
+            var dialog = new Dialog(owner,"移动到分组","移动");
+            dialog.Window.Height = 274;
+            dialog.Fields.Children.Add(new TextBlock { Text = "将 " + selected.Count + " 个软件移到同一分组",
+                Margin = new Thickness(0,2,0,8) });
+            var picker = GroupPicker(selected.Select(entry=>entry.Category).Distinct(StringComparer.CurrentCultureIgnoreCase).Count()==1
+                ? selected[0].Category : "");
+            picker.Name = "DestinationGroup";
+            System.Windows.Automation.AutomationProperties.SetName(picker,"目标分组");
+            dialog.Fields.Children.Add(picker);
+            dialog.Status.Text = "选择已有分组或输入新名称。留空会移到未分类。";
+            dialog.Accept.Name = "ConfirmMove";
+            dialog.Accept.Click += (sender,args) => {
+                string destination = picker.Text.Trim();
+                if (destination.Length > 40 || destination == "全部收纳") {
+                    dialog.Status.Text = "请输入最多 40 字的分组名称。「全部收纳」为保留名称。"; return;
+                }
+                if (destination == "未分类") destination = "";
+                var targets = new HashSet<string>(selected.Select(entry=>entry.Target),StringComparer.OrdinalIgnoreCase);
+                var entries = data.Entries.Select(entry=>targets.Contains(entry.Target) ? entry.InGroup(destination) : entry).ToList();
+                if (Save(entries,data.Settings)) { QueueSearch(); dialog.Window.DialogResult = true; }
+            };
+            dialog.Window.ShowDialog();
+        }
         private void Edit(AppEntry entry)
         {
             var d=new Dialog(Owner,"编辑软件","保存");
@@ -551,7 +612,8 @@ namespace Qige
             var name=d.Field("软件名称",entry.Name);
             name.Name="AppName";
             d.Fields.Children.Add(new TextBlock{Text="分组（可输入新名称）",Margin=new Thickness(0,10,0,4)});
-            var category=new ComboBox{ Name="AppGroup", IsEditable=true, ItemsSource=Groups().Where(g=>!String.IsNullOrEmpty(g.Key)).Select(g=>g.Key).ToList(), Text=entry.Category, Padding=new Thickness(6,4,6,4) };
+            var category = GroupPicker(entry.Category);
+            category.Name = "AppGroup";
             d.Fields.Children.Add(category);
             var keep = new CheckBox { Name="KeepOnPanel", Content="始终在面板显示此软件", IsChecked=entry.KeepOnPanel,
                 Foreground=d.Window.Foreground, Margin=new Thickness(0,8,0,0) };
@@ -602,7 +664,8 @@ namespace Qige
             d.Accept.Click+=(sender,args)=>{
                 if(String.IsNullOrWhiteSpace(name.Text)){d.Status.Text="请输入软件名称。";return;}
                 if(category.Text.Trim().Length>40){d.Status.Text="分组名称最多可包含 40 个字符。";return;}
-                var replacement=new AppEntry{Target=entry.Target,Name=name.Text.Trim(),Category=category.Text.Trim(),IconPng=icon,KeepOnPanel=keep.IsChecked==true};
+                var replacement=entry.InGroup(category.Text.Trim());
+                replacement.Name=name.Text.Trim(); replacement.IconPng=icon; replacement.KeepOnPanel=keep.IsChecked==true;
                 if(Save(data.Entries.Select(x=>x==entry?replacement:x).ToList(),data.Settings))d.Window.DialogResult=true;
             };
             if(d.Window.ShowDialog()==true)QueueSearch();
@@ -636,10 +699,7 @@ namespace Qige
                 {
                     string name;
                     if (!renames.TryGetValue(entry.Category, out name)) name = "";
-                    return name == entry.Category ? entry : new AppEntry
-                    {
-                        Target = entry.Target, Name = entry.Name, Category = name, IconPng = entry.IconPng, KeepOnPanel = entry.KeepOnPanel
-                    };
+                    return name == entry.Category ? entry : entry.InGroup(name);
                 }).ToList();
                 var prefs = data.Settings.Copy();
                 string renamed;
@@ -665,8 +725,33 @@ namespace Qige
         private void Launch(Row row)
         {
             if(row==null) return;
-            try {row.Entry.Launch();Main.Hide();}
-            catch(Exception ex){Notify("无法打开「"+row.Name+"」。 "+ex.Message);}
+            try { row.Entry.Launch(); }
+            catch(Exception ex){Notify("无法打开「"+row.Name+"」。 "+ex.Message);return;}
+            Main.Hide();
+            if (row.Saved)
+            {
+                var opened = row.Entry.Clone();
+                opened.LastOpenedUtcTicks = DateTime.UtcNow.Ticks;
+                Save(data.Entries.Select(entry => entry == row.Entry ? opened : entry).ToList(), data.Settings);
+            }
+        }
+        private void RevealFile(AppEntry entry)
+        {
+            if (!File.Exists(entry.Target)) { Notify("找不到这个入口文件。它可能已经被移动。"); return; }
+            try { Process.Start("explorer.exe", "/select,\"" + Path.GetFullPath(entry.Target) + "\""); }
+            catch (Exception ex) { Notify("无法打开文件位置。 " + ex.Message); }
+        }
+        private void ToggleFavorite(Row row)
+        {
+            if (row == null || !row.Saved) return;
+            var edited = row.Entry.Clone();
+            edited.Favorite = !edited.Favorite;
+            if (!Save(data.Entries.Select(entry => entry == row.Entry ? edited : entry).ToList(), data.Settings)) return;
+            int previousTop = topRow;
+            int previousIndex = previousTop * columns + Math.Max(0, results.SelectedIndex);
+            QueueSearch();
+            if (!Global && matches.Count > 0)
+                ScrollTiles(Math.Min(previousTop, LastTopRow), Math.Min(previousIndex, matches.Count - 1));
         }
         private void OnKey(object sender,KeyEventArgs e)
         {
@@ -682,6 +767,7 @@ namespace Qige
                 if(searching) { ResetSearch(); search.Focus(); } else Main.Hide();
                 return;
             }
+            if(e.Key==Key.D && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;ToggleFavorite(results.SelectedItem as Row);return;}
             if(e.Key==Key.O && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;PickFiles();return;}
             if(e.Key==Key.F && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;RevealSearch(); QueueSearch(); search.Focus();search.SelectAll();return;}
             if(e.Key==Key.Enter && (search.IsKeyboardFocusWithin || (results.IsKeyboardFocusWithin && !(Keyboard.FocusedElement is Button))))
@@ -783,6 +869,7 @@ namespace Qige
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");
             var edit=(Button)w.FindName("EditEntry");
+            var move=(Button)w.FindName("MoveEntries");
             var remove=(Button)w.FindName("RemoveEntry");
             var selectAll=(Button)w.FindName("SelectEntries");
             var manageGroups=(Button)w.FindName("ManageGroups");
@@ -797,8 +884,8 @@ namespace Qige
             var modes=(ComboBox)w.FindName("TabStyle");
             var showAuxiliary=(CheckBox)w.FindName("ShowAuxiliary");
             showAuxiliary.IsChecked=data.Settings.ShowAuxiliary;
-            modes.ItemsSource=new[]{"自动（按分组显示在左侧）","顶部标签","左侧标签","隐藏标签"};
-            modes.SelectedIndex=Math.Max(0,Math.Min(3,data.Settings.TabMode));
+            modes.ItemsSource=new[]{"自动（底部分组）","顶部标签","左侧标签","隐藏标签","底部标签"};
+            modes.SelectedIndex=Math.Max(0,Math.Min(4,data.Settings.TabMode));
             var shortcut=(TextBox)w.FindName("Hotkey");
             uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
             shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
@@ -856,6 +943,7 @@ namespace Qige
             Action updateSelection=()=>{
                 int selected = entries.SelectedItems.Count;
                 edit.IsEnabled = selected == 1;
+                move.IsEnabled = selected > 0;
                 remove.IsEnabled = selected > 0;
                 selectAll.IsEnabled = entries.Items.Count > 0 && selected < entries.Items.Count;
                 count.Text = entries.Items.Count + " 项" + (selected == 0 ? "" : "  ·  已选 " + selected + " 项");
@@ -885,6 +973,10 @@ namespace Qige
             selectAll.Click+=(s,e)=>{entries.SelectAll();entries.Focus();};
             manageGroups.Click+=(s,e)=>{ManageGroups();refresh();};
             edit.Click+=(s,e)=>{var row=entries.SelectedItem as Row;if(entries.SelectedItems.Count==1 && row!=null){Edit(row.Entry);refresh();}};
+            move.Click+=(s,e)=>{
+                MoveToGroup(w, entries.SelectedItems.Cast<Row>().Select(row=>row.Entry).ToList());
+                refresh();
+            };
             remove.Click+=(s,e)=>{
                 var selected = entries.SelectedItems.Cast<Row>().ToList();
                 if (selected.Count == 0) return;

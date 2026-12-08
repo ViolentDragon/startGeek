@@ -2,31 +2,27 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="启格 · 软件收纳" Width="1180" Height="686" MinWidth="720" MinHeight="510"
         WindowStartupLocation="CenterScreen" WindowStyle="None" AllowsTransparency="True" ResizeMode="CanResize"
-        Background="Transparent" Foreground="#E9F3F4" FontFamily="Microsoft YaHei UI, Segoe UI"
+        Background="Transparent" Foreground="#24314A" FontFamily="Microsoft YaHei UI, Segoe UI"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework">
   <shell:WindowChrome.WindowChrome>
-    <shell:WindowChrome CaptionHeight="36" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="10" />
+    <shell:WindowChrome CaptionHeight="36" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="22" />
   </shell:WindowChrome.WindowChrome>
   <Window.Resources>
-    <SolidColorBrush x:Key="Ink" Color="#EBF4F4" />
-    <SolidColorBrush x:Key="Muted" Color="#A0B5BA" />
-    <SolidColorBrush x:Key="Accent" Color="#6DE7DA" />
-    <SolidColorBrush x:Key="Stroke" Color="#34474F" />
-    <SolidColorBrush x:Key="Panel" Color="#101B21" />
+    <SolidColorBrush x:Key="Ink" Color="#24314A" />
+    <SolidColorBrush x:Key="Muted" Color="#53657E" />
+    <SolidColorBrush x:Key="Accent" Color="#514B9E" />
+    <SolidColorBrush x:Key="Stroke" Color="#B7C5D8" />
+    <SolidColorBrush x:Key="Panel" Color="#F8FAFF" />
     <LinearGradientBrush x:Key="GlassEdge" StartPoint="0,0" EndPoint="1,1">
-      <GradientStop Color="#9A91BFBE" Offset="0"/><GradientStop Color="#43435B63" Offset="0.46"/>
-      <GradientStop Color="#77627B81" Offset="1"/>
+      <GradientStop Color="#F5FFFFFF" Offset="0"/><GradientStop Color="#A8D4E3F8" Offset="0.46"/>
+      <GradientStop Color="#BAF7FAFF" Offset="1"/>
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="GlassSheen" StartPoint="0,0" EndPoint="0.92,1">
-      <GradientStop Color="#091DB5B2" Offset="0"/><GradientStop Color="#04070B0D" Offset="0.38"/>
-      <GradientStop Color="#18080D10" Offset="0.73"/><GradientStop Color="#0D17363A" Offset="1"/>
+      <GradientStop Color="#B8FFFCFA" Offset="0"/><GradientStop Color="#84EFF4FF" Offset="0.38"/>
+      <GradientStop Color="#6EFCF9FF" Offset="0.73"/><GradientStop Color="#79E9FBF9" Offset="1"/>
     </LinearGradientBrush>
     <Geometry x:Key="QigeMark">M0,2 H9 V11 H0 Z M12,2 H22 L19,11 H12 Z M0,14 H9 V23 H0 Z M12,14 H21 V23 H12 Z</Geometry>
-    <DrawingBrush x:Key="RegistrationGrid" TileMode="Tile" Viewport="0,0,32,32" ViewportUnits="Absolute"
-                  Viewbox="0,0,32,32" ViewboxUnits="Absolute">
-      <DrawingBrush.Drawing><GeometryDrawing Brush="#2287A8AA" Geometry="M0,0 H1 V1 H0 Z"/></DrawingBrush.Drawing>
-    </DrawingBrush>
     <Style TargetType="TextBox">
       <Setter Property="Background" Value="{StaticResource Panel}"/>
       <Setter Property="BorderBrush" Value="{StaticResource Stroke}"/>
@@ -49,13 +45,13 @@
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
         <DockPanel Background="Transparent">
-          <Border x:Name="Box" Width="16" Height="16" CornerRadius="3" Background="{StaticResource Panel}" BorderBrush="#6A8589" BorderThickness="1" VerticalAlignment="Center">
+          <Border x:Name="Box" Width="16" Height="16" CornerRadius="3" Background="{StaticResource Panel}" BorderBrush="#8D9DB2" BorderThickness="1" VerticalAlignment="Center">
             <Path x:Name="Check" Data="M0,3 L3,6 L9,0" Stroke="{StaticResource Ink}" StrokeThickness="1.7" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed"/>
           </Border>
           <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
         </DockPanel>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="#27504E"/><Setter TargetName="Check" Property="Visibility" Value="Visible"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="#DDDFF4"/><Setter TargetName="Check" Property="Visibility" Value="Visible"/></Trigger>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
           <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
@@ -74,16 +70,16 @@
         <Setter.Value>
           <ControlTemplate TargetType="Button">
             <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" CornerRadius="4">
+                    BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" CornerRadius="10">
               <Grid>
-                <Border x:Name="Hover" Background="#216DE7DA" Visibility="Collapsed" Margin="-3" CornerRadius="2"/>
+                <Border x:Name="Hover" Background="#208690DC" Visibility="Collapsed" Margin="-3" CornerRadius="2"/>
                 <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                   VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True" />
               </Grid>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hover" Property="Visibility" Value="Visible" /></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hover" Property="Background" Value="#5578E7D7" /></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hover" Property="Background" Value="#387B8BD0" /></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Accent}" /></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.45" /></Trigger>
             </ControlTemplate.Triggers>
@@ -92,9 +88,9 @@
       </Setter>
     </Style>
     <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource ButtonBase}">
-      <Setter Property="Background" Value="#86DECF" />
-      <Setter Property="Foreground" Value="#092826" />
-      <Setter Property="BorderBrush" Value="#A9EEDE" />
+      <Setter Property="Background" Value="#57519F" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="BorderBrush" Value="#57519F" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Padding" Value="13,6" />
       <Style.Triggers>
@@ -114,16 +110,16 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Surface" CornerRadius="6" Background="{TemplateBinding Background}"
+            <Border x:Name="Surface" CornerRadius="17" Background="{TemplateBinding Background}"
                     BorderBrush="Transparent" BorderThickness="1" Padding="{TemplateBinding Padding}">
               <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#21363E" /></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#E6EAF5" /></Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Surface" Property="Background" Value="#244046" />
-                <Setter TargetName="Surface" Property="BorderBrush" Value="#527A7D" />
-                <Setter Property="Foreground" Value="#EBF4F4" />
+                <Setter TargetName="Surface" Property="Background" Value="#FFFFFF" />
+                <Setter TargetName="Surface" Property="BorderBrush" Value="#A4AFD4" />
+                <Setter Property="Foreground" Value="#24314A" />
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Accent}" /></Trigger>
             </ControlTemplate.Triggers>
@@ -140,14 +136,14 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBoxItem">
-            <Border x:Name="Surface" Background="Transparent" BorderBrush="#3441595B" BorderThickness="0,0,0,1" CornerRadius="0" Padding="{TemplateBinding Padding}">
+            <Border x:Name="Surface" Background="Transparent" BorderBrush="#558494B0" BorderThickness="0,0,0,1" CornerRadius="0" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#1C2D33" /></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#EAEEF8" /></Trigger>
               <Trigger Property="IsSelected" Value="True">
-                <Setter TargetName="Surface" Property="Background" Value="#20393E" />
-                <Setter TargetName="Surface" Property="BorderBrush" Value="#467072" />
+                <Setter TargetName="Surface" Property="Background" Value="#DCE4F7" />
+                <Setter TargetName="Surface" Property="BorderBrush" Value="#879BC5" />
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Accent}" /></Trigger>
             </ControlTemplate.Triggers>
@@ -157,14 +153,14 @@
     </Style>
     <Style x:Key="GroupTabs" TargetType="ListBox">
       <Setter Property="Padding" Value="5" />
-      <Setter Property="Background" Value="#E10F1B20" />
-      <Setter Property="BorderBrush" Value="#67445860" />
+      <Setter Property="Background" Value="#DFF9FBFF" />
+      <Setter Property="BorderBrush" Value="#E6FFFFFF" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBox">
             <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="24" Padding="{TemplateBinding Padding}">
               <DockPanel>
                 <TextBlock x:Name="GroupsCaption" DockPanel.Dock="Top" Text="分组" Foreground="{StaticResource Muted}" FontSize="12" Margin="10,8,0,8"/>
                 <ScrollViewer Focusable="False" CanContentScroll="False"
@@ -188,18 +184,16 @@
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Foreground" Value="{StaticResource Ink}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-        <Border x:Name="CategorySurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="3">
+        <Border x:Name="CategorySurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="18">
           <Grid>
-            <Path x:Name="Marker" Data="M0,0 H7 L0,7 Z" Fill="{DynamicResource Accent}" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Hidden"/>
             <ContentPresenter Margin="10,0" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
           </Grid>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CategorySurface" Property="Background" Value="#A7293D43"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CategorySurface" Property="Background" Value="#8CFFFFFF"/></Trigger>
           <Trigger Property="IsSelected" Value="True">
-            <Setter TargetName="CategorySurface" Property="Background" Value="#CD224248"/>
-            <Setter TargetName="CategorySurface" Property="BorderBrush" Value="#825A9392"/>
-            <Setter TargetName="Marker" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="CategorySurface" Property="Background" Value="#FFFFFFFF"/>
+            <Setter TargetName="CategorySurface" Property="BorderBrush" Value="#ABB7D9"/>
           </Trigger>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="CategorySurface" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
         </ControlTemplate.Triggers>
@@ -210,19 +204,13 @@
       <Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="2"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
         <Grid>
-          <Border x:Name="Tile" Background="#AD142126" CornerRadius="5" BorderBrush="#51405B60" BorderThickness="1">
+          <Border x:Name="Tile" Background="Transparent" CornerRadius="18" BorderBrush="Transparent" BorderThickness="1">
             <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
           </Border>
-          <Path x:Name="FocusCorner" Data="M0,12 V0 H14" Stroke="{DynamicResource Accent}" StrokeThickness="2"
-                Margin="1" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Hidden" IsHitTestVisible="False"/>
         </Grid>
         <ControlTemplate.Triggers>
-          <DataTrigger Binding="{Binding Tag,RelativeSource={RelativeSource AncestorType=Window}}" Value="Quick">
-            <Setter TargetName="Tile" Property="Background" Value="#40132125"/>
-            <Setter TargetName="Tile" Property="BorderBrush" Value="Transparent"/>
-          </DataTrigger>
-          <Trigger Property="IsSelected" Value="True"><Setter TargetName="Tile" Property="Background" Value="#D321383D"/><Setter TargetName="Tile" Property="BorderBrush" Value="#8071B4AF"/><Setter TargetName="FocusCorner" Property="Visibility" Value="Visible"/></Trigger>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#D3294045"/><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="Tile" Property="Background" Value="#88EEF2FF"/><Setter TargetName="Tile" Property="BorderBrush" Value="#B5A6A1D8"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#CCF7F9FF"/><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
           <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
@@ -237,12 +225,12 @@
       <Setter Property="Width" Value="12"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
         <Grid Background="Transparent">
-          <Border Width="3" CornerRadius="2" Background="#6042565D"/>
+          <Border Width="3" CornerRadius="2" Background="#448C9DB4"/>
           <Track x:Name="PART_Track" IsDirectionReversed="True">
             <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
             <Track.Thumb><Thumb>
               <Thumb.Template><ControlTemplate TargetType="Thumb">
-                <Border x:Name="RailThumb" Width="6" MinHeight="18" CornerRadius="3" Background="#647D82"/>
+                <Border x:Name="RailThumb" Width="6" MinHeight="18" CornerRadius="3" Background="#8A9BB2"/>
                 <ControlTemplate.Triggers>
                   <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="RailThumb" Property="Background" Value="{DynamicResource Accent}"/></Trigger>
                   <Trigger Property="IsDragging" Value="True"><Setter TargetName="RailThumb" Property="Background" Value="{DynamicResource Accent}"/></Trigger>
@@ -279,42 +267,48 @@
     <ItemsPanelTemplate x:Key="HorizontalTabs"><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
     <ItemsPanelTemplate x:Key="VerticalTabs"><StackPanel Orientation="Vertical"/></ItemsPanelTemplate>
   </Window.Resources>
-  <Border x:Name="Frame" CornerRadius="10" BorderThickness="1" BorderBrush="{StaticResource GlassEdge}">
+  <Border x:Name="Frame" CornerRadius="22" BorderThickness="1" BorderBrush="{StaticResource GlassEdge}">
     <Grid Margin="1" ClipToBounds="True">
       <Grid.RowDefinitions><RowDefinition x:Name="ToolbarRow" Height="48"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <Border x:Name="WallpaperLayer" Grid.RowSpan="3" CornerRadius="9" IsHitTestVisible="False"/>
-      <Border Grid.RowSpan="3" CornerRadius="9" IsHitTestVisible="False" Background="{StaticResource GlassSheen}"/>
-      <Border Grid.RowSpan="3" CornerRadius="9" IsHitTestVisible="False" Background="{StaticResource RegistrationGrid}"/>
-      <Border x:Name="ToolbarLine" Background="#A50D181D" BorderBrush="#60516A6D" BorderThickness="0,0,0,1" CornerRadius="9,9,0,0"
-              IsHitTestVisible="False" Visibility="{Binding Visibility, ElementName=Brand}"/>
-      <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="19,0,0,0" HorizontalAlignment="Left">
-        <Path Data="{StaticResource QigeMark}" Stretch="Uniform" Width="20" Height="20" Fill="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+      <Border x:Name="WallpaperLayer" Grid.RowSpan="3" CornerRadius="20" IsHitTestVisible="False"/>
+      <Border Grid.RowSpan="3" CornerRadius="20" IsHitTestVisible="False" Background="{StaticResource GlassSheen}"/>
+      <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="27,0,0,0" HorizontalAlignment="Left">
+        <Border Background="#514B9E" Width="32" Height="32" CornerRadius="10" Margin="0,0,10,0">
+          <Path Data="{StaticResource QigeMark}" Stretch="Uniform" Width="16" Height="16" Fill="White" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+        </Border>
         <TextBlock Text="启格" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
       </StackPanel>
+      <Button x:Name="SearchTrigger" Style="{StaticResource ButtonBase}" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="#B5FFFFFF" BorderBrush="#D4FFFFFF" Padding="13,5" ToolTip="搜索软件（Ctrl+F）" AutomationProperties.Name="搜索软件"
+              shell:WindowChrome.IsHitTestVisibleInChrome="True">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
+          <TextBlock Text="搜索软件" Margin="9,0,28,0" VerticalAlignment="Center"/>
+          <Border Background="#DFE5F1" CornerRadius="4" Padding="5,1"><TextBlock Text="Ctrl F" Foreground="{StaticResource Muted}" FontSize="11"/></Border>
+        </StackPanel>
+      </Button>
       <Grid x:Name="SearchBar" Opacity="0" IsHitTestVisible="False" Margin="104,0,102,0" MaxWidth="685" shell:WindowChrome.IsHitTestVisibleInChrome="True">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <Border x:Name="SearchFrame" Grid.Column="1" Background="#F2112026" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="8"
+        <Border x:Name="SearchFrame" Grid.Column="1" Background="#E8F9FBFF" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="16"
                 Height="38" HorizontalAlignment="Stretch" Margin="0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
           <Grid Margin="11,0,7,0">
             <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
             <TextBlock x:Name="SearchHint" Grid.Column="1" Foreground="{StaticResource Muted}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"/>
-            <TextBox x:Name="Search" Grid.Column="1" Background="Transparent" Foreground="{StaticResource Ink}" BorderThickness="0" Padding="0" CaretBrush="White" MaxLength="400"
+            <TextBox x:Name="Search" Grid.Column="1" Background="Transparent" Foreground="{StaticResource Ink}" BorderThickness="0" Padding="0" CaretBrush="{StaticResource Ink}" MaxLength="400"
                      VerticalContentAlignment="Center" FontSize="14" AutomationProperties.Name="搜索软件"/>
             <Button x:Name="ClearButton" Grid.Column="2" Style="{StaticResource ButtonBase}" Content="清除" Padding="4,0" Margin="2" Visibility="Collapsed"/>
           </Grid>
         </Border>
-        <Border Grid.Column="2" Margin="9,0,0,0" Background="#F2112026" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="8" Padding="2" VerticalAlignment="Center">
+        <Border Grid.Column="2" Margin="9,0,0,0" Background="#E8F9FBFF" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="16" Padding="2" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal">
                 <RadioButton x:Name="LibraryScope" GroupName="Scope" Content="仅已收纳" Style="{StaticResource ScopeStyle}"/>
                 <RadioButton x:Name="EverythingScope" GroupName="Scope" Content="全盘搜索" Style="{StaticResource ScopeStyle}"/>
               </StackPanel>
             </Border>
       </Grid>
-      <Border HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0" CornerRadius="4" BorderBrush="#4F597178" BorderThickness="1" Background="#BA101B21">
+      <Border HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0" CornerRadius="10" BorderBrush="#C7FFFFFF" BorderThickness="1" Background="#91FFFFFF">
         <StackPanel Orientation="Horizontal">
-          <Button x:Name="SearchTrigger" Content="&#xE721;" FontSize="14" Style="{StaticResource WindowButton}" ToolTip="搜索软件（Ctrl+F）"
-                  AutomationProperties.Name="搜索软件" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
           <Button x:Name="SettingsButton" FontSize="16" Content="&#xE713;" Style="{StaticResource WindowButton}"
                   ToolTip="设置与软件管理" AutomationProperties.Name="设置" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
           <Button x:Name="CloseButton" FontSize="20" Content="×" FontFamily="Segoe UI" Style="{StaticResource WindowButton}"
@@ -324,37 +318,58 @@
       <DockPanel Grid.Row="1">
         <ListBox x:Name="Groups" Style="{StaticResource GroupTabs}" AutomationProperties.Name="软件分组标签"
                  ItemContainerStyle="{StaticResource CategoryContainer}" ItemTemplate="{StaticResource GroupLabel}"/>
-        <Grid Margin="10,6,14,12">
+        <Grid Margin="24,4,24,6">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <Grid x:Name="LibraryHeading" Grid.ColumnSpan="3" Margin="3,3,4,12">
-            <DockPanel>
-              <TextBlock DockPanel.Dock="Right" x:Name="GridCount" Margin="12,0,0,0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="13" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
-              <TextBlock x:Name="GridTitle" Text="全部软件" FontSize="24" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-              <Border Height="1" Background="#69657E80" VerticalAlignment="Center" Margin="16,3,0,0"/>
-            </DockPanel>
+          <Grid x:Name="LibraryHeading" Grid.ColumnSpan="3" Margin="4,2,4,15">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,12,0">
+              <TextBlock x:Name="GridTitle" Text="软件桌面" FontSize="27" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="GridCount" FontSize="12" Foreground="{StaticResource Muted}" Margin="1,1,0,0"/>
+            </StackPanel>
+            <Border Grid.Column="1" Background="#AFFFFFFF" CornerRadius="20" BorderBrush="#C8FFFFFF" BorderThickness="1" Padding="3" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="AllApps" GroupName="DesktopView" Content="全部软件" Style="{StaticResource ScopeStyle}" IsChecked="True" ToolTip="显示所有分组的软件"/>
+                <RadioButton x:Name="Favorites" GroupName="DesktopView" Content="我的收藏" Style="{StaticResource ScopeStyle}"/>
+                <RadioButton x:Name="Recent" GroupName="DesktopView" Content="最近使用" Style="{StaticResource ScopeStyle}"/>
+              </StackPanel>
+            </Border>
           </Grid>
           <Grid Grid.Row="1" x:Name="TileArea">
             <ListBox x:Name="Results" Tag="6" BorderThickness="0" Background="Transparent" Padding="0" ItemContainerStyle="{StaticResource TileContainer}"
                      ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="软件启动网格" VerticalContentAlignment="Top">
               <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" VerticalAlignment="Top"/></ItemsPanelTemplate></ListBox.ItemsPanel>
               <ListBox.ItemTemplate><DataTemplate>
-                <Grid Height="103" ToolTip="{Binding Detail}">
+                <Grid x:Name="AppTile" Height="117" ToolTip="{Binding Detail}" Background="Transparent">
+                  <Grid.ContextMenu>
+                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource Self}}" Background="#F8FAFF" Foreground="#24314A">
+                      <MenuItem Header="打开软件" Command="{Binding Open}"/>
+                      <MenuItem Header="{Binding FavoriteAction}" Command="{Binding ToggleFavorite}" IsEnabled="{Binding Saved}" InputGestureText="Ctrl+D"/>
+                      <MenuItem Header="{Binding ActionLabel}" Command="{Binding Action}"/>
+                      <Separator/>
+                      <MenuItem Header="查看入口文件" Command="{Binding RevealFile}" IsEnabled="{Binding HasFile}" ToolTip="在资源管理器中选中此程序或快捷方式"/>
+                    </ContextMenu>
+                  </Grid.ContextMenu>
                   <Button Style="{StaticResource OpenTile}" Command="{Binding Open}" AutomationProperties.Name="{Binding Name}">
                     <StackPanel VerticalAlignment="Center" Margin="4,2,4,0">
-                      <Grid Height="56" Width="56">
-                        <Border CornerRadius="7" Background="#E5223339" BorderBrush="#77657F82" BorderThickness="1" Visibility="{Binding Placeholder}"/>
+                      <Grid Height="72" Width="72">
+                        <Border Background="#BEFFFFFF" BorderBrush="#DDFFFFFF" BorderThickness="1" CornerRadius="20" Margin="1">
+                          <Border.Effect><DropShadowEffect Color="#3E527F" Opacity="0.16" BlurRadius="9" ShadowDepth="2"/></Border.Effect>
+                        </Border>
+                        <Border CornerRadius="19" Background="#DFE6EBFB" BorderBrush="#BDFFFFFF" BorderThickness="1" Visibility="{Binding Placeholder}"/>
                         <TextBlock Text="{Binding Initial}" Visibility="{Binding Placeholder}" FontWeight="SemiBold" FontSize="23" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        <Image Source="{Binding Icon}" Margin="2" RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform">
-                          <Image.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.48"/></Image.Effect>
+                        <Image Source="{Binding Icon}" Margin="6" RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform">
+                          <Image.Effect><DropShadowEffect BlurRadius="4" ShadowDepth="1" Opacity="0.12"/></Image.Effect>
                         </Image>
                       </Grid>
-                      <TextBlock Text="{Binding Name}" TextAlignment="Center" FontSize="13" FontWeight="Medium" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
-                                 LineStackingStrategy="BlockLineHeight" LineHeight="17" Height="36" ClipToBounds="True" Margin="0,6,0,0">
-                        <TextBlock.Effect><DropShadowEffect BlurRadius="5" ShadowDepth="1" Opacity="0.95"/></TextBlock.Effect>
-                      </TextBlock>
+                      <TextBlock Text="{Binding Name}" TextAlignment="Center" FontSize="14" FontWeight="Medium" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                 LineStackingStrategy="BlockLineHeight" LineHeight="17" Height="36" ClipToBounds="True" Margin="0,7,0,0"/>
                     </StackPanel>
                   </Button>
+                  <Button x:Name="FavoriteStar" Command="{Binding ToggleFavorite}" Style="{StaticResource ButtonBase}" Background="#EFFFFFFF"
+                          ToolTip="{Binding FavoriteAction}" AutomationProperties.Name="{Binding FavoriteAction}" Content="&#xE734;"
+                          FontFamily="Segoe MDL2 Assets" FontSize="14" Width="26" Height="26" Padding="0" HorizontalAlignment="Right"
+                          VerticalAlignment="Top" Margin="3" Visibility="Collapsed"/>
                   <Button Command="{Binding Action}" ToolTip="收纳此软件" AutomationProperties.Name="收纳此软件" Width="24" Height="24" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top">
                     <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ButtonBase}"><Style.Triggers>
                       <DataTrigger Binding="{Binding Saved}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
@@ -362,9 +377,18 @@
                     <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}"/>
                   </Button>
                 </Grid>
+                <DataTemplate.Triggers>
+                  <MultiDataTrigger><MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding Saved}" Value="True"/><Condition Binding="{Binding IsMouseOver,ElementName=AppTile}" Value="True"/>
+                  </MultiDataTrigger.Conditions><Setter TargetName="FavoriteStar" Property="Visibility" Value="Visible"/></MultiDataTrigger>
+                  <DataTrigger Binding="{Binding Entry.Favorite}" Value="True">
+                    <Setter TargetName="FavoriteStar" Property="Visibility" Value="Visible"/><Setter TargetName="FavoriteStar" Property="Content" Value="&#xE735;"/>
+                    <Setter TargetName="FavoriteStar" Property="Foreground" Value="#77601B"/>
+                  </DataTrigger>
+                </DataTemplate.Triggers>
               </DataTemplate></ListBox.ItemTemplate>
             </ListBox>
-            <Border x:Name="EmptyView" MaxWidth="400" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="4" CornerRadius="6" Background="#EB132229" BorderBrush="#3A5258" BorderThickness="1" Padding="26,22">
+            <Border x:Name="EmptyView" MaxWidth="400" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="4" CornerRadius="20" Background="#EBF5F7FF" BorderBrush="#D5DFEF" BorderThickness="1" Padding="26,22">
               <StackPanel>
                 <Path Data="{StaticResource QigeMark}" Fill="{DynamicResource Accent}" Width="24" Height="24" Stretch="Uniform" HorizontalAlignment="Left" Margin="0,0,0,12"/>
                 <TextBlock x:Name="EmptyTitle" FontSize="18" FontWeight="SemiBold"/>
@@ -374,13 +398,13 @@
             </Border>
           </Grid>
           <ScrollBar x:Name="TileScroll" Grid.Row="1" Grid.Column="1" Style="{StaticResource RailScroll}" Orientation="Vertical" SmallChange="1" Margin="5,0,0,0" AutomationProperties.Name="滚动软件网格"/>
-          <Border x:Name="AlphabetFrame" Grid.Row="1" Grid.Column="2" Background="#D0101C22" BorderBrush="#50475E64" BorderThickness="1" CornerRadius="9" Padding="1">
+          <Border x:Name="AlphabetFrame" Grid.Row="1" Grid.Column="2" Background="#91F9FCFF" BorderBrush="#82FFFFFF" BorderThickness="1" CornerRadius="20" Padding="1">
             <ContentControl x:Name="TileAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
           </Border>
         </Grid>
       </DockPanel>
       <DockPanel x:Name="SearchStatus" Grid.Row="2" Margin="19,0,16,6" MinHeight="26" LastChildFill="False" Visibility="Collapsed">
-        <Border Background="#E10F1B20" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
+        <Border Background="#DFF9FBFF" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
           <Border.Style><Style TargetType="Border"><Style.Triggers>
             <DataTrigger Binding="{Binding Text,ElementName=ResultSummary}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
           </Style.Triggers></Style></Border.Style>

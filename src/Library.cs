@@ -16,6 +16,15 @@ namespace Qige
         [DataMember] public string Category { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IconPng { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool KeepOnPanel { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool Favorite { get; set; }
+        [DataMember(EmitDefaultValue=false)] public long LastOpenedUtcTicks { get; set; }
+        internal AppEntry Clone() { return (AppEntry)MemberwiseClone(); }
+        internal AppEntry InGroup(string category)
+        {
+            var copy = Clone();
+            copy.Category = category;
+            return copy;
+        }
         internal bool Unverified { get; set; }
         internal string ScanTarget { get; set; }
         private string comparisonTarget;

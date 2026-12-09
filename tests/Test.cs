@@ -100,6 +100,7 @@ class Test
             }
             lib.Save(data);Assert(lib.Load().Entries.Count==0,"empty library persistence");
             CheckGroupDrops(data.Settings);
+            CheckCollectedOnly(data.Settings);
             CheckGroupDeletion(data.Settings);
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
@@ -399,14 +400,12 @@ class Test
                 Assert(palette.Children.Count==12 && BuiltInIcon.All.Select(i=>i.Png).Distinct().Count()==12,
                     "twelve distinct built-in icons are available");
                 ((RadioButton)palette.Children[0]).IsChecked=true;
-                FindVisual<CheckBox>(dialog,"KeepOnPanel").IsChecked=true;
                 Assert(CustomIcons.Encode((BitmapSource)FindVisual<Image>(dialog,"IconPreview").Source)==
                     CustomIcons.Encode(CustomIcons.Read(BuiltInIcon.All[0].Png)),"choosing a preset updates its preview");
                 Render(dialog,"icon-palette");
                 Click(FindVisual<Button>(dialog,"SaveEntry"));
             });
             Assert(reload().IconPng==BuiltInIcon.All[0].Png,"chosen built-in icon persists");
-            Assert(reload().KeepOnPanel,"manual panel override persists");
             selectExample();
             await EditIcon(settings, dialog=>{
                 var palette=FindVisual<UniformGrid>(dialog,"IconPalette");
@@ -473,6 +472,58 @@ class Test
                 actual.Opacity==0.37 && actual.Stretch==Stretch.Uniform,"built-in wallpaper preview matches saved settings and launcher");
         }
         finally{if(settings.IsVisible)settings.Close();}
+    }
+    static void CheckCollectedOnly(Preferences settings)
+    {
+        string folder=Path.Combine(root,"collection-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string file=Path.Combine(folder,"library.json");
+        string local=Path.Combine(dir,"QigeCLI.exe");
+        var legacy=new LibraryData { Settings=settings.Copy(), Entries=new List<AppEntry> {
+            new AppEntry { Name="系统工具", Target=AppEntry.ShellPrefix+"SystemTool" },
+            new AppEntry { Name="本机程序", Target=local, LastOpenedUtcTicks=100 },
+            new AppEntry { Name="手动收纳", Target=AppEntry.ShellPrefix+"Manual", KeepOnPanel=true },
+            new AppEntry { Name="我的分组项", Target=AppEntry.ShellPrefix+"Grouped", Category="常用" },
+            new AppEntry { Name="我的收藏", Target=AppEntry.ShellPrefix+"Starred", Favorite=true },
+            new AppEntry { Name="我的图标", Target=AppEntry.ShellPrefix+"Custom", IconPng=BuiltInIcon.All[0].Png }
+        }};
+        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(LibraryData));
+        using(var stream=File.Create(file)) serializer.WriteObject(stream,legacy);
+        var store=new LibraryStore(folder);
+        var launcher=new Launcher(folder);
+        try {
+            var w=launcher.Main;
+            w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.ShowInTaskbar=false;
+            launcher.Show(true);
+            var library=store.Load();
+            Assert(library.Entries.Count==4 && library.LegacyUnconfirmed.Count==2 && File.Exists(file+".bak"),
+                "legacy system and discovered entries are archived separately while explicitly collected entries survive");
+            var results=Find<ListBox>(w,"Results");
+            Assert(results.Items.Count==4,"hotkey grid contains only collected entries on first display");
+            var query=Find<TextBox>(w,"Search");query.Text="本机程序";
+            Assert(results.Items.Count==0,"library search excludes an uncollected path even if it was previously launched");
+            query.Clear();launcher.Show();
+            WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),dialog=>{
+                var entries=Find<ListBox>(dialog,"Entries");
+                Assert(entries.Items.Count==4 && Find<TextBlock>(dialog,"EntryCount").Text=="4 项",
+                    "settings list and count agree with the collected library");
+                Find<TextBox>(dialog,"Filter").Text="系统工具";
+                Assert(entries.Items.Count==0 && !Find<Button>(dialog,"SelectEntries").IsEnabled,
+                    "management search and batch selection exclude legacy system tools");
+                Find<TextBox>(dialog,"Filter").Clear();
+                var drop=new DataObject(DataFormats.FileDrop,new[]{local});
+                FileDrag(Find<TextBox>(dialog,"Filter"),DragDrop.PreviewDropEvent,drop,DragDropEffects.Copy);
+                Assert(entries.Items.Count==5 && store.Load().Entries.Count(entry=>entry.Target==local)==1,
+                    "explicitly re-adding an archived app collects it once without a group");
+            });
+            Assert(store.Load().LegacyUnconfirmed.Count==2,"saving the library retains the original legacy records");
+        } finally {launcher.Dispose();launcher.Main.Close();}
+        // A failed primary read must enforce the same collection boundary on an old-format backup.
+        using(var stream=File.Create(file+".bak")) serializer.WriteObject(stream,legacy);
+        File.WriteAllText(file,"{");
+        var recovered=store.Load();
+        Assert(recovered.Entries.Count==4 && recovered.LegacyUnconfirmed.Count==2,
+            "backup recovery does not expose unconfirmed entries");
     }
     static void CheckGroupDrops(Preferences testSettings)
     {

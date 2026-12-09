@@ -137,7 +137,6 @@ namespace Qige
         [DataMember] public bool SearchEntireIndex { get; set; }
         [DataMember] public string DisplayCategory { get; set; }
         [DataMember] public int TabMode { get; set; }
-        [DataMember(EmitDefaultValue=false)] public bool ShowAuxiliary { get; set; }
         [DataMember(EmitDefaultValue=false)] public AppearanceSettings Appearance { get; set; }
 
         public Preferences Copy() { return (Preferences)MemberwiseClone(); }
@@ -157,7 +156,9 @@ namespace Qige
     [DataContract]
     public sealed class LibraryData
     {
+        [DataMember(EmitDefaultValue=false)] public int CollectionVersion { get; set; }
         [DataMember] public List<AppEntry> Entries { get; set; }
+        [DataMember(EmitDefaultValue=false)] public List<AppEntry> LegacyUnconfirmed { get; set; }
         [DataMember] public Preferences Settings { get; set; }
         [DataMember(EmitDefaultValue=false)] public List<string> CategoryOrder { get; set; }
     }
@@ -180,13 +181,13 @@ namespace Qige
                     var current = Read(file);
                     int previousCount = current.Entries.Count;
                     current.Entries = ApplicationCopy.Unique(current.Entries, true);
-                    if (current.Entries.Count < previousCount)
+                    if (current.CollectionVersion == 0 || current.Entries.Count < previousCount)
                     {
                         try { Save(current); }
                         catch (Exception error)
                         {
                             if (!CanRecover(error)) throw;
-                            Warning = "本次已合并重复入口，保存收纳库时遇到问题。" + error.Message;
+                            Warning = "已读取收纳项，保存整理后的收纳库时遇到问题。" + error.Message;
                         }
                     }
                     return current;
@@ -226,6 +227,16 @@ namespace Qige
                 data.Entries = data.Entries.Where(entry => entry != null && !String.IsNullOrWhiteSpace(entry.Target) &&
                     !String.IsNullOrWhiteSpace(entry.Name)).ToList();
                 foreach (var entry in data.Entries) entry.Category = entry.Category ?? "";
+                if (data.CollectionVersion == 0)
+                {
+                    // Early versions mixed discovered paths and confirmed imports in Entries.
+                    // A later launch alone does not prove that the user chose to collect the app.
+                    var byConfirmation = data.Entries.ToLookup(entry => entry.KeepOnPanel || entry.Favorite ||
+                        !String.IsNullOrWhiteSpace(entry.Category) || !String.IsNullOrEmpty(entry.IconPng));
+                    data.Entries = byConfirmation[true].ToList();
+                    var unconfirmed = byConfirmation[false].ToList();
+                    if (unconfirmed.Count > 0) data.LegacyUnconfirmed = unconfirmed;
+                }
                 if (data.Settings == null) data.Settings = Preferences.Default();
                 else if (!Preferences.IsValidShortcut(data.Settings.Modifiers, data.Settings.Key))
                 {
@@ -240,6 +251,7 @@ namespace Qige
 
         public void Save(LibraryData data)
         {
+            data.CollectionVersion = 1;
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             string temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try

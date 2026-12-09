@@ -98,29 +98,6 @@ namespace Qige
             "plugins", "plug-ins", "desktop-plugins", "extensions", "addons", "add-ins", "ApplicationPlugins"
         };
 
-        internal static HashSet<string> FindUnconfirmed(IEnumerable<AppEntry> entries, CancellationToken token)
-        {
-            var index = new FolderEntryIndex(null, token, new Discovery());
-            var unconfirmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var entry in entries)
-            {
-                token.ThrowIfCancellationRequested();
-                string path = entry.Target;
-                try
-                {
-                    string name;
-                    bool registered = index.Shortcuts.ContainsKey(path) || index.Registered.Contains(path);
-                    if (!(registered && LauncherFiles.ReadApplicationName(path, out name)) && !LauncherFiles.IsPortableMain(path))
-                        unconfirmed.Add(path);
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                catch (System.ComponentModel.Win32Exception) { }
-                catch (ArgumentException) { }
-            }
-            return unconfirmed;
-        }
-
         internal static IEnumerable<string> EnumerateLaunchers(string folder, bool recursive, CancellationToken cancellation,
             Discovery result, bool skipExtensions = false)
         {

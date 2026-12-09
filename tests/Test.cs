@@ -195,8 +195,17 @@ class Test
                     !Find<Border>(w,"AlphabetFrame").IsVisible && !Find<ScrollBar>(w,"TileScroll").IsVisible &&
                     !Find<StackPanel>(w,"Brand").IsVisible && settingsButton.IsVisible && closeButton.IsVisible,
                     "hotkey shows the compact icon grid with its group dock, settings and close button");
-                Assert(closeButton.TranslatePoint(new Point(),w).X >= settingsButton.TranslatePoint(new Point(),w).X+settingsButton.ActualWidth,
-                    "close button is immediately to the right of settings");
+                var settingsPosition=settingsButton.TranslatePoint(new Point(),w);
+                var closePosition=closeButton.TranslatePoint(new Point(),w);
+                Assert(closePosition.X >= settingsPosition.X+settingsButton.ActualWidth && closePosition.Y==settingsPosition.Y &&
+                    w.ActualWidth-closePosition.X-closeButton.ActualWidth < 24 && w.ActualHeight-closePosition.Y-closeButton.ActualHeight < 24,
+                    "settings and close share the bottom right corner at minimum window size");
+                foreach (var control in new[]{settingsButton,closeButton})
+                {
+                    var surface=(Border)VisualTreeHelper.GetChild(control,0);
+                    Assert(((SolidColorBrush)control.Foreground).Color==Colors.Black && ((SolidColorBrush)surface.Background).Color.A==0 &&
+                        surface.BorderThickness==new Thickness(0),"black glyph and transparent click target for "+control.Name);
+                }
                 Click(closeButton);
                 Assert(!w.IsVisible && !w.Dispatcher.HasShutdownStarted,"close hides the quick launcher without ending the session");
                 PostMessage(hwnd,0x0312,new IntPtr(7270),IntPtr.Zero);
@@ -216,6 +225,9 @@ class Test
                 await w.Dispatcher.InvokeAsync(() => {}, DispatcherPriority.ApplicationIdle);
                 Assert(search.Text=="marker" && list.Items.Count==1 && list.SelectedItem==markerTile && markerContainer!=null &&
                     markerContainer==list.ItemContainerGenerator.ContainerFromItem(markerTile), "rapid input preserves every character and reuses the matching tile");
+                var status=Find<DockPanel>(w,"SearchStatus");
+                Assert(status.TranslatePoint(new Point(status.ActualWidth,0),w).X <= settingsButton.TranslatePoint(new Point(),w).X,
+                    "the search footer reserves space for the corner controls");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0 && !Find<Border>(w,"AlphabetFrame").IsVisible && search.Text=="",
                     "escape restores the quick grid after a search");
@@ -279,6 +291,9 @@ class Test
                 Assert(groups.IsVisible && DockPanel.GetDock(groups)==Dock.Bottom && groups.ActualHeight < list.ActualHeight &&
                     groups.TranslatePoint(new Point(),w).Y > list.TranslatePoint(new Point(),w).Y + list.ActualHeight - 2,
                     "default group dock is compact and below the application grid");
+                Assert(groups.TranslatePoint(new Point(groups.ActualWidth,0),w).X <= settingsButton.TranslatePoint(new Point(),w).X &&
+                    Math.Abs(groups.TranslatePoint(new Point(groups.ActualWidth/2,0),w).X-w.ActualWidth/2)<2,
+                    "the bottom groups stay centered and clear of settings and close");
                 var category = (CategoryItem)groups.Items[0];
                 groups.SelectedItem = category;
                 Assert(list.Items.Count==category.Count && list.Items.Cast<Row>().All(item=>item.Entry.Category==category.Key),

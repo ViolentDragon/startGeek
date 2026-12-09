@@ -335,6 +335,8 @@ namespace Qige
             bool side = mode == 2;
             bool bottom = mode == 0 || mode == 4;
             bool show = tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
+            bool shareBottomRow = bottom && show && !searching;
+            Grid.SetRow(Get<StackPanel>("WindowActions"), shareBottomRow ? 1 : 2);
             tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             DockPanel.SetDock(tabs,side ? Dock.Left : bottom ? Dock.Bottom : Dock.Top);
             tabs.Tag = side ? "Side" : "Top";
@@ -342,7 +344,8 @@ namespace Qige
             tabs.MaxHeight = side ? Double.PositiveInfinity : 72;
             tabs.HorizontalAlignment = side ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
             tabs.VerticalAlignment = side ? VerticalAlignment.Top : VerticalAlignment.Stretch;
-            tabs.Margin = side ? new Thickness(14,10,4,12) : new Thickness(16,4,16,12);
+            double inset = shareBottomRow ? 94 : 16;
+            tabs.Margin = side ? new Thickness(14,10,4,12) : new Thickness(inset,4,inset,12);
             tabs.ItemsPanel = (ItemsPanelTemplate)Main.Resources[side ? "VerticalTabs" : "HorizontalTabs"];
             ScrollViewer.SetHorizontalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
             ScrollViewer.SetVerticalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
@@ -373,11 +376,11 @@ namespace Qige
                     Empty(favorites ? "还没有收藏" : "还没有启动记录", favorites ? "将鼠标移到软件图标上，点星标即可收藏。" : "从启格打开已收纳的软件，下次就能在这里找到。", "浏览全部软件",
                         () => Get<RadioButton>("AllApps").IsChecked = true);
                 else if(searching && rows.Count==0)
-                    Empty("没有找到匹配的软件","换个关键词，或点击右上角齿轮管理软件。",null,null);
+                    Empty("没有找到匹配的软件","换个关键词，或点击右下角齿轮管理软件。",null,null);
                 else if (rows.Count == 0 && group != null)
                     Empty("这个分组还是空的","从桌面或资源管理器拖入软件或快捷方式，即可收纳到此组。",null,null);
                 else if (rows.Count == 0)
-                    Empty("还没有收纳软件","点击右上角齿轮，扫描目录或从开始菜单添加软件。",null,null);
+                    Empty("还没有收纳软件","点击右下角齿轮，扫描目录或从开始菜单添加软件。",null,null);
                 return;
             }
             UpdateIndex();

@@ -266,6 +266,20 @@
       <Setter Property="Height" Value="32"/><Setter Property="Width" Value="34"/><Setter Property="Padding" Value="0"/>
       <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="Foreground" Value="{StaticResource Muted}"/>
     </Style>
+    <Style x:Key="CornerButton" TargetType="Button" BasedOn="{StaticResource WindowButton}">
+      <Setter Property="Foreground" Value="#000000"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border Background="Transparent">
+          <ContentPresenter x:Name="Glyph" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Glyph" Property="RenderTransform">
+            <Setter.Value><TranslateTransform Y="1"/></Setter.Value>
+          </Setter></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <ItemsPanelTemplate x:Key="HorizontalTabs"><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
     <ItemsPanelTemplate x:Key="VerticalTabs"><StackPanel Orientation="Vertical"/></ItemsPanelTemplate>
   </Window.Resources>
@@ -309,14 +323,6 @@
               </StackPanel>
             </Border>
       </Grid>
-      <Border HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0" CornerRadius="10" BorderBrush="#C7FFFFFF" BorderThickness="1" Background="#91FFFFFF">
-        <StackPanel Orientation="Horizontal">
-          <Button x:Name="SettingsButton" FontSize="16" Content="&#xE713;" Style="{StaticResource WindowButton}"
-                  ToolTip="设置与软件管理" AutomationProperties.Name="设置" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-          <Button x:Name="CloseButton" FontSize="20" Content="×" FontFamily="Segoe UI" Style="{StaticResource WindowButton}"
-                  ToolTip="收起到系统托盘" AutomationProperties.Name="收起到系统托盘" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-        </StackPanel>
-      </Border>
       <DockPanel Grid.Row="1">
         <ListBox x:Name="Groups" Style="{StaticResource GroupTabs}" AutomationProperties.Name="软件分组标签"
                  ItemContainerStyle="{StaticResource CategoryContainer}" ItemTemplate="{StaticResource GroupLabel}"/>
@@ -405,7 +411,7 @@
           </Border>
         </Grid>
       </DockPanel>
-      <DockPanel x:Name="SearchStatus" Grid.Row="2" Margin="19,0,16,6" MinHeight="26" LastChildFill="False" Visibility="Collapsed">
+      <DockPanel x:Name="SearchStatus" Grid.Row="2" Margin="19,0,94,8" MinHeight="26" LastChildFill="False" Visibility="Collapsed">
         <Border Background="#DFF9FBFF" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
           <Border.Style><Style TargetType="Border"><Style.Triggers>
             <DataTrigger Binding="{Binding Text,ElementName=ResultSummary}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
@@ -418,6 +424,13 @@
             <Button x:Name="NextPage" Content="&#xE76C;" Style="{StaticResource WindowButton}" ToolTip="下一页（Page Down）" AutomationProperties.Name="下一页"/>
         </StackPanel>
       </DockPanel>
+      <StackPanel x:Name="WindowActions" Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                  Margin="0,0,14,12" Orientation="Horizontal">
+        <Button x:Name="SettingsButton" FontSize="16" Content="&#xE713;" Style="{StaticResource CornerButton}"
+                ToolTip="设置与软件管理" AutomationProperties.Name="设置"/>
+        <Button x:Name="CloseButton" FontSize="20" Content="×" FontFamily="Segoe UI" Style="{StaticResource CornerButton}"
+                ToolTip="收起到系统托盘" AutomationProperties.Name="收起到系统托盘"/>
+      </StackPanel>
 
     </Grid>
   </Border>

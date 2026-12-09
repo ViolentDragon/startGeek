@@ -6,7 +6,7 @@ using System.Windows;
 
 [assembly: AssemblyTitle("启格 · 软件收纳")]
 [assembly: AssemblyProduct("启格")]
-[assembly: AssemblyVersion("3.1.1.0")]
+[assembly: AssemblyVersion("3.1.2.0")]
 
 namespace Qige
 {
@@ -44,9 +44,9 @@ namespace Qige
                         },null,Timeout.Infinite,false);
                         try
                         {
-                            if(early!=null) early.Activate=()=>launcher.Show(true);
+                            if(early!=null) early.Activate=launcher.Show;
                             if(!startup) launcher.Show();
-                            else if(early.Queued) launcher.Show(true);
+                            else if(early.Queued) launcher.Show();
                             app.Run();
                         }
                         finally {signal.Unregister(null);}

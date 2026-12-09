@@ -92,7 +92,8 @@ namespace Qige
         private readonly IntPtr handle;
         private int keyId = 7270, revision;
         private bool hotkey, searching, composing, exiting, available, disposed;
-        private bool openedByHotkey, resettingSearch, hasIndexQuery;
+        private bool compactPanel = true;
+        private bool resettingSearch, hasIndexQuery;
         private string group;
         private bool buildingTabs;
         private bool autoShowTabs;
@@ -192,6 +193,13 @@ namespace Qige
                 Get<RadioButton>(view).Checked += (s,e) => { if (!buildingTabs) ShowDesktopView(); };
             Get<RadioButton>("AllApps").Click += (s,e) => { if (group != null) ShowDesktopView(); };
             var tabs = Get<ListBox>("Groups");
+            tabs.PreviewMouseLeftButtonDown += (s,e) =>
+            {
+                var tab = ItemsControl.ContainerFromElement(tabs, e.OriginalSource as DependencyObject) as ListBoxItem;
+                if (tab == null || !tab.IsSelected) return;
+                e.Handled = true;
+                ShowDesktopView();
+            };
             tabs.SelectionChanged += (s,e) =>
             {
                 var item = Get<ListBox>("Groups").SelectedItem as CategoryItem;
@@ -207,7 +215,7 @@ namespace Qige
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
         private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
         private bool Global { get { return searching && Get<RadioButton>("EverythingScope").IsChecked == true; } }
-        private bool QuickIdle { get { return openedByHotkey && !searching; } }
+        private bool QuickIdle { get { return compactPanel && !searching; } }
         private void ShowDesktopView()
         {
             group = null;
@@ -234,13 +242,13 @@ namespace Qige
             bar.Opacity = visible ? 1 : 0;
             bar.IsHitTestVisible = visible;
             search.IsTabStop = visible;
-            Get<StackPanel>("Brand").Visibility = openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
+            Get<StackPanel>("Brand").Visibility = compactPanel ? Visibility.Collapsed : Visibility.Visible;
             Main.Tag = QuickIdle ? "Quick" : null;
-            Get<Grid>("LibraryHeading").Visibility = openedByHotkey || visible ? Visibility.Collapsed : Visibility.Visible;
+            Get<Grid>("LibraryHeading").Visibility = compactPanel || visible ? Visibility.Collapsed : Visibility.Visible;
             Get<RowDefinition>("ToolbarRow").Height = new GridLength(QuickIdle ? 40 : 54);
             Get<DockPanel>("SearchStatus").Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            bar.Margin = new Thickness(openedByHotkey ? 24 : 104,0,102,0);
-            Get<Button>("SearchTrigger").Visibility = visible || openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
+            bar.Margin = new Thickness(compactPanel ? 24 : 104,0,102,0);
+            Get<Button>("SearchTrigger").Visibility = visible || compactPanel ? Visibility.Collapsed : Visibility.Visible;
             Get<RadioButton>("LibraryScope").IsTabStop = visible;
             Get<RadioButton>("EverythingScope").IsTabStop = visible;
             UpdateTabs();
@@ -308,8 +316,7 @@ namespace Qige
         {
             var tabs = Get<ListBox>("Groups");
             var groups = Groups();
-            autoShowTabs = groups.Count > 1 || (groups.Count == 1 && groups[0].Key != "" && data.CategoryOrder != null &&
-                data.CategoryOrder.Contains(groups[0].Key, StringComparer.CurrentCultureIgnoreCase));
+            autoShowTabs = groups.Any(item => !String.IsNullOrEmpty(item.Key));
             buildingTabs = true;
             try
             {
@@ -327,7 +334,7 @@ namespace Qige
             int mode = data.Settings.TabMode;
             bool side = mode == 2;
             bool bottom = mode == 0 || mode == 4;
-            bool show = !QuickIdle && tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
+            bool show = tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
             tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             DockPanel.SetDock(tabs,side ? Dock.Left : bottom ? Dock.Bottom : Dock.Top);
             tabs.Tag = side ? "Side" : "Top";
@@ -352,24 +359,24 @@ namespace Qige
             string query=search.Text.Trim();
             if(!Global)
             {
-                bool favorites = !searching && !openedByHotkey && Get<RadioButton>("Favorites").IsChecked == true;
-                bool recent = !searching && !openedByHotkey && Get<RadioButton>("Recent").IsChecked == true;
+                bool favorites = !searching && !compactPanel && Get<RadioButton>("Favorites").IsChecked == true;
+                bool recent = !searching && !compactPanel && Get<RadioButton>("Recent").IsChecked == true;
                 var filtered = FilterLibrary(query);
                 if (group != null) filtered = filtered.Where(row => String.Equals(row.Entry.Category, group, StringComparison.CurrentCultureIgnoreCase));
                 if (favorites) filtered = filtered.Where(row => row.Entry.Favorite);
                 if (recent) filtered = filtered.Where(row => row.Entry.LastOpenedUtcTicks > 0).OrderByDescending(row => row.Entry.LastOpenedUtcTicks);
                 var rows = filtered.ToList();
                 ShowRows(rows,rows.Count+" 项");
-                if (!searching && !openedByHotkey)
+                if (!searching && !compactPanel)
                     Get<TextBlock>("GridTitle").Text = favorites ? "我的收藏" : recent ? "最近使用" : group == null ? "软件桌面" : group.Length == 0 ? "未分类" : group;
                 if (rows.Count == 0 && (favorites || recent))
                     Empty(favorites ? "还没有收藏" : "还没有启动记录", favorites ? "将鼠标移到软件图标上，点星标即可收藏。" : "从启格打开已收纳的软件，下次就能在这里找到。", "浏览全部软件",
                         () => Get<RadioButton>("AllApps").IsChecked = true);
                 else if(searching && rows.Count==0)
                     Empty("没有找到匹配的软件","换个关键词，或点击右上角齿轮管理软件。",null,null);
-                else if (rows.Count == 0 && !QuickIdle && group != null)
+                else if (rows.Count == 0 && group != null)
                     Empty("这个分组还是空的","从桌面或资源管理器拖入软件或快捷方式，即可收纳到此组。",null,null);
-                else if (rows.Count == 0 && !QuickIdle)
+                else if (rows.Count == 0)
                     Empty("还没有收纳软件","点击右上角齿轮，扫描目录或从开始菜单添加软件。",null,null);
                 return;
             }
@@ -815,14 +822,14 @@ namespace Qige
         }
         public void Show()
         {
-            Show(false);
+            ShowPanel(compact: true);
         }
-        public void Show(bool fromHotkey)
+        private void ShowPanel(bool compact)
         {
             if(!Main.IsEnabled) {foreach(Window child in Main.OwnedWindows) if(child.IsVisible) child.Activate();return;}
-            bool modeChanged = openedByHotkey != fromHotkey;
-            openedByHotkey = fromHotkey;
-            if(!Main.IsVisible || !Main.IsActive || fromHotkey || modeChanged) ResetSearch();
+            bool modeChanged = compactPanel != compact;
+            compactPanel = compact;
+            if(!Main.IsVisible || !Main.IsActive || compact || modeChanged) ResetSearch();
             if(!Main.IsVisible) Main.Show();
             if(Main.WindowState==WindowState.Minimized) Main.WindowState=WindowState.Normal;
             Main.Activate(); SetForegroundWindow(handle); search.Focus();search.SelectAll();
@@ -840,6 +847,7 @@ namespace Qige
             tray.Text="启格 · 软件收纳"; tray.Visible=true;
             var menu=new Forms.ContextMenuStrip();
             menu.Items.Add("打开启格",null,(s,e)=>Show());
+            menu.Items.Add("完整视图",null,(s,e)=>ShowPanel(compact: false));
             menu.Items.Add("退出",null,(s,e)=>ExitLauncher());
             tray.ContextMenuStrip=menu;
             tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) Show();};
@@ -847,7 +855,7 @@ namespace Qige
         private IntPtr Messages(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled)
         {
             if(message==0x312 && w.ToInt32()==keyId)
-            {handled=true;if(Main.IsVisible && Main.IsActive && Main.IsEnabled) Main.Hide();else Show(true);}
+            {handled=true;if(Main.IsVisible && Main.IsActive && Main.IsEnabled) Main.Hide();else Show();}
             return IntPtr.Zero;
         }
         private bool BindHotkey(int id, Preferences prefs)

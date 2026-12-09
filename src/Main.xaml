@@ -178,6 +178,7 @@
       </Setter>
     </Style>
     <Style x:Key="CategoryContainer" TargetType="ListBoxItem">
+      <Setter Property="ToolTip" Value="{Binding Name}"/>
       <Setter Property="MinHeight" Value="37"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Margin" Value="1"/>
@@ -193,6 +194,7 @@
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CategorySurface" Property="Background" Value="#8CFFFFFF"/></Trigger>
           <Trigger Property="IsSelected" Value="True">
             <Setter TargetName="CategorySurface" Property="Background" Value="#FFFFFFFF"/>
+            <Setter Property="ToolTip" Value="再次点击可显示全部软件"/>
             <Setter TargetName="CategorySurface" Property="BorderBrush" Value="#ABB7D9"/>
           </Trigger>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="CategorySurface" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
@@ -244,7 +246,7 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <DataTemplate x:Key="GroupLabel">
-      <DockPanel ToolTip="{Binding Name}">
+      <DockPanel>
         <Path DockPanel.Dock="Left" Data="M1,5 V3 H6 L8,5 H15 V12 H1 Z" Stretch="Uniform" Width="14" Height="14"
               Margin="0,0,8,0" VerticalAlignment="Center" Stroke="{DynamicResource Accent}" StrokeLineJoin="Round"/>
         <TextBlock DockPanel.Dock="Right" Text="{Binding Count}" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="10,0,0,0"/>

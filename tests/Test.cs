@@ -105,6 +105,9 @@ class Test
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
+                var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
+                Action openFullView = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
+                    .Single(item => item.Text == "完整视图").PerformClick();
                 w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
                 launcher.Show();await Task.Delay(300);Render(w,"empty");
                 var firstWallpaper=(ImageBrush)Find<Border>(w,"WallpaperLayer").Background;
@@ -137,7 +140,7 @@ class Test
                 Assert(dup.Status.Text.Contains("重复项 3") && !dup.Accept.IsEnabled,"rescan skips existing entries");
                 var search=Find<TextBox>(w,"Search");var list=Find<ListBox>(w,"Results");
                 Assert(Find<Grid>(w,"SearchBar").Opacity==0 && !Find<DockPanel>(w,"SearchStatus").IsVisible &&
-                    Find<Button>(w,"SearchTrigger").IsVisible,"idle launcher keeps search available through a compact button");
+                    !Find<Button>(w,"SearchTrigger").IsVisible,"default launcher opens the icon grid with search ready for typing");
                 search.Focus();var hwnd=new WindowInteropHelper(w).Handle;
                 PostMessage(hwnd,0x0102,new IntPtr('M'),IntPtr.Zero);await Task.Delay(120);
                 Assert(search.Text=="M" && Find<Grid>(w,"SearchBar").Opacity==1,"first native keyboard character reveals search exactly once");
@@ -158,7 +161,7 @@ class Test
                 Assert(!w.IsVisible && File.ReadAllText(Path.Combine(dir,"opened.ok"))=="ok","click result launches marker application");
                 var opened=lib.Load().Entries.Single(entry=>entry.LastOpenedUtcTicks>0);
                 Assert(opened.Target==((Row)list.SelectedItem).Entry.Target,"record the launched library entry only after successful activation");
-                launcher.Show();
+                openFullView();
                 var recentView=Find<RadioButton>(w,"Recent");
                 recentView.IsChecked=true;recentView.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert(list.Items.Count==1 && ((Row)list.Items[0]).Entry.Target==opened.Target,"recent view shows launched software");
@@ -188,10 +191,10 @@ class Test
                     "hotkey opens the collection without a search prompt");
                 var settingsButton=Find<Button>(w,"SettingsButton");
                 var closeButton=Find<Button>(w,"CloseButton");
-                Assert(!Find<DockPanel>(w,"SearchStatus").IsVisible && !Find<ListBox>(w,"Groups").IsVisible &&
+                Assert(!Find<DockPanel>(w,"SearchStatus").IsVisible && Find<ListBox>(w,"Groups").IsVisible &&
                     !Find<Border>(w,"AlphabetFrame").IsVisible && !Find<ScrollBar>(w,"TileScroll").IsVisible &&
                     !Find<StackPanel>(w,"Brand").IsVisible && settingsButton.IsVisible && closeButton.IsVisible,
-                    "quick launcher shows the software, settings and close button");
+                    "hotkey shows the compact icon grid with its group dock, settings and close button");
                 Assert(closeButton.TranslatePoint(new Point(),w).X >= settingsButton.TranslatePoint(new Point(),w).X+settingsButton.ActualWidth,
                     "close button is immediately to the right of settings");
                 Click(closeButton);
@@ -264,11 +267,28 @@ class Test
                 Assert(secondTile.TranslatePoint(new Point(),list).X > firstTile.TranslatePoint(new Point(),list).X+60,"application icons laid out in columns");
                 Assert(!Find<Grid>(w,"LibraryHeading").IsVisible,"quick launcher keeps the catalogue heading out of the icon grid");
                 Render(w,"quick-launch");
-                launcher.Show();
+                var hotkeyDock = groups.TranslatePoint(new Point(),w);
+                var hotkeyGrid = list.RenderSize;
+                w.Hide();
+                typeof(System.Windows.Forms.NotifyIcon).GetMethod("OnMouseClick",BindingFlags.NonPublic|BindingFlags.Instance)
+                    .Invoke(tray, new object[] {new System.Windows.Forms.MouseEventArgs(System.Windows.Forms.MouseButtons.Left,1,0,0,0)});
                 w.UpdateLayout();
+                Assert(w.IsVisible && !Find<Grid>(w,"LibraryHeading").IsVisible && !Find<StackPanel>(w,"Brand").IsVisible &&
+                    Find<Grid>(w,"SearchBar").Opacity==0 && groups.TranslatePoint(new Point(),w)==hotkeyDock && list.RenderSize==hotkeyGrid,
+                    "left-clicking the tray opens the same compact layout as the hotkey");
                 Assert(groups.IsVisible && DockPanel.GetDock(groups)==Dock.Bottom && groups.ActualHeight < list.ActualHeight &&
                     groups.TranslatePoint(new Point(),w).Y > list.TranslatePoint(new Point(),w).Y + list.ActualHeight - 2,
                     "default group dock is compact and below the application grid");
+                var category = (CategoryItem)groups.Items[0];
+                groups.SelectedItem = category;
+                Assert(list.Items.Count==category.Count && list.Items.Cast<Row>().All(item=>item.Entry.Category==category.Key),
+                    "the compact dock filters the grid by the selected group");
+                var selectedTab = (ListBoxItem)groups.ItemContainerGenerator.ContainerFromItem(category);
+                selectedTab.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left) {RoutedEvent=Mouse.PreviewMouseDownEvent});
+                Assert(groups.SelectedItem==null && list.Items.Count==showcase.Count && search.IsKeyboardFocusWithin,
+                    "clicking the active group restores all apps and type-to-search focus");
+                openFullView();
+                w.UpdateLayout();
                 Assert(!Find<Border>(w,"AlphabetFrame").IsVisible && list.Items.Count==showcase.Count,
                     "the full desktop fits this collection and hides the alphabet when every app is visible");
                 for(int i=0;i<30 && list.Items.Cast<Row>().Any(r=>r.Icon==null);i++)await Task.Delay(100);
@@ -346,10 +366,10 @@ class Test
                 launcher.Show();
                 w.Closed+=(sender,args)=>exitClosedWindow=true;
                 Click(closeButton);
-                var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
-                Assert(!w.IsVisible && !exitClosedWindow && tray.Visible,"close hides the full panel and keeps its tray icon");
+                Assert(!w.IsVisible && !exitClosedWindow && tray.Visible,"close hides the panel and keeps its tray icon");
                 tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>().Single(item=>item.Text=="打开启格").PerformClick();
-                Assert(w.IsVisible && Find<StackPanel>(w,"Brand").IsVisible,"open from the tray restores the full panel");
+                Assert(w.IsVisible && !Find<StackPanel>(w,"Brand").IsVisible && groups.Visibility==Visibility.Collapsed,
+                    "open from the tray menu restores the compact panel and respects the hidden dock preference");
                 ClickSettingsAction(w,"ExitButton");
             }
         }catch(Exception e){Console.WriteLine(e.ToString());app.Shutdown(1);}
@@ -508,7 +528,7 @@ class Test
         try {
             var w=launcher.Main;
             w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.ShowInTaskbar=false;
-            launcher.Show(true);
+            launcher.Show();
             var library=store.Load();
             Assert(library.Entries.Count==4 && library.LegacyUnconfirmed.Count==2 && File.Exists(file+".bak"),
                 "legacy system and discovered entries are archived separately while explicitly collected entries survive");

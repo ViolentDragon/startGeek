@@ -12,12 +12,18 @@
   <Window.Resources>
     <sys:Double x:Key="TileRowHeight">108</sys:Double>
     <Geometry x:Key="GenericAppIcon">M2,3 H22 V20 H2 Z M2,8 H22 M5,5.5 H7 M9,5.5 H11</Geometry>
-    <ContextMenu x:Key="TileMenu" DataContext="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource Self}}" Background="#F8FAFF" Foreground="#24314A">
+    <Style x:Key="LauncherMenu" TargetType="ContextMenu">
+      <Setter Property="Background" Value="#F8FAFF"/>
+      <Setter Property="Foreground" Value="#24314A"/>
+    </Style>
+    <ContextMenu x:Key="PanelMenu" Style="{StaticResource LauncherMenu}"/>
+    <ContextMenu x:Key="TileMenu" DataContext="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource Self}}" Style="{StaticResource LauncherMenu}">
       <MenuItem Header="打开软件" Command="{Binding Open}"/>
       <MenuItem Name="ChooseGroup" Header="加入分组"/>
       <MenuItem Header="{Binding ActionLabel}" Command="{Binding Action}"/>
       <Separator/>
       <MenuItem Header="查看入口文件" Command="{Binding RevealFile}" IsEnabled="{Binding HasFile}" ToolTip="在资源管理器中选中此程序或快捷方式"/>
+      <Separator/>
     </ContextMenu>
     <SolidColorBrush x:Key="Ink" Color="#24314A" />
     <SolidColorBrush x:Key="Muted" Color="#53657E" />
@@ -312,7 +318,7 @@
     <ItemsPanelTemplate x:Key="VerticalTabs"><StackPanel Orientation="Vertical"/></ItemsPanelTemplate>
   </Window.Resources>
   <Grid>
-    <Border CornerRadius="22" Background="#01000000"/>
+    <Border CornerRadius="22" Background="#01000000" ContextMenu="{StaticResource PanelMenu}"/>
     <Grid x:Name="PanelBackdrop" IsHitTestVisible="False">
       <Border x:Name="Frame" CornerRadius="22" BorderThickness="1" BorderBrush="{StaticResource GlassEdge}"/>
       <Border Margin="2" CornerRadius="20" Background="{StaticResource GlassSheen}"/>
@@ -356,7 +362,7 @@
               </StackPanel>
             </Border>
       </Grid>
-      <DockPanel Grid.Row="1">
+      <DockPanel Grid.Row="1" ContextMenu="{StaticResource PanelMenu}">
         <ListBox x:Name="Groups" Style="{StaticResource GroupTabs}" AutomationProperties.Name="软件分组标签"
                  ItemContainerStyle="{StaticResource CategoryContainer}" ItemTemplate="{StaticResource GroupLabel}"/>
         <Grid Margin="24,4,24,6">
@@ -442,7 +448,7 @@
           </Border>
         </Grid>
       </DockPanel>
-      <DockPanel x:Name="SearchStatus" Grid.Row="2" Margin="19,0,56,8" MinHeight="26" LastChildFill="False" Visibility="Collapsed">
+      <DockPanel x:Name="SearchStatus" Grid.Row="2" Margin="19,0,56,8" MinHeight="26" LastChildFill="False" Visibility="Collapsed" ContextMenu="{StaticResource PanelMenu}">
         <Border Background="#DFF9FBFF" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
           <Border.Style><Style TargetType="Border"><Style.Triggers>
             <DataTrigger Binding="{Binding Text,ElementName=ResultSummary}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>

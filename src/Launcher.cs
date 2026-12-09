@@ -97,6 +97,7 @@ namespace Qige
         private readonly Everything everything;
         private readonly TextBox search;
         private readonly ListBox results;
+        private readonly ContextMenu panelMenu;
         private readonly ScrollBar tileScroll;
         private readonly AlphabetBar tileAlphabet;
         private readonly ImageSource defaultBackdrop;
@@ -132,6 +133,10 @@ namespace Qige
             Main.Height = Math.Min(Main.Height, Math.Max(Main.MinHeight, SystemParameters.WorkArea.Height - 36));
             search = Get<TextBox>("Search"); results = Get<ListBox>("Results");
             var tileMenu = (ContextMenu)Main.Resources["TileMenu"];
+            panelMenu = (ContextMenu)Main.Resources["PanelMenu"];
+            var openSettings = new ClickCommand(Settings);
+            foreach (var menu in new[] { panelMenu, tileMenu })
+                menu.Items.Add(new MenuItem { Header = "设置", InputGestureText = "F5", Command = openSettings });
             tileMenu.Opened += (s,e) => PopulateGroupMenu(tileMenu);
             results.ItemsSource = visibleTiles;
             tileScroll = Get<ScrollBar>("TileScroll");
@@ -914,6 +919,15 @@ namespace Qige
         }
         private IntPtr Messages(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled)
         {
+            // The draggable part of the panel receives a non-client right click instead of a WPF mouse event.
+            const int WM_NCRBUTTONUP = 0x00A5, HTCAPTION = 2;
+            if (message == WM_NCRBUTTONUP && w.ToInt32() == HTCAPTION && Main.IsEnabled)
+            {
+                panelMenu.PlacementTarget = Main;
+                panelMenu.IsOpen = true;
+                handled = true;
+                return IntPtr.Zero;
+            }
             if(message==0x312 && w.ToInt32()==keyId)
             {handled=true;if(Main.IsVisible && Main.IsActive && Main.IsEnabled) Main.Hide();else Show();}
             return IntPtr.Zero;

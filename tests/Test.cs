@@ -130,6 +130,7 @@ class Test
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
+                var panelMenu=(ContextMenu)w.Resources["PanelMenu"];
                 var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
                 Action openFullView = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
                     .Single(item => item.Text == "完整视图").PerformClick();
@@ -170,6 +171,10 @@ class Test
                 search.Focus();var hwnd=new WindowInteropHelper(w).Handle;
                 PostMessage(hwnd,0x0102,new IntPtr('M'),IntPtr.Zero);await Task.Delay(120);
                 Assert(search.Text=="M" && Find<Grid>(w,"SearchBar").Opacity==1,"first native keyboard character reveals search exactly once");
+                OpenContextMenuAt(w,search.TranslatePoint(new Point(search.ActualWidth/2,search.ActualHeight/2),w));
+                var editMenu=Mouse.Captured as ContextMenu;
+                Assert(!panelMenu.IsOpen,"the panel menu leaves right-clicks in the search editor to the text box");
+                if(editMenu!=null)editMenu.IsOpen=false;
                 search.Clear();PostMessage(hwnd,0x0102,new IntPtr('中'),IntPtr.Zero);await Task.Delay(100);
                 Assert(search.Text=="中","first Unicode input is preserved");
                 search.Text="Marker";
@@ -198,12 +203,14 @@ class Test
                 list.UpdateLayout();
                 var favoriteTile=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
                 Assert(FindVisual<Button>(favoriteTile,"FavoriteStar").IsVisible,"collected favorites display an active star");
-                var menu=favoriteTile.ContextMenu; menu.PlacementTarget=favoriteTile; menu.IsOpen=true;
+                var menu=favoriteTile.ContextMenu;
+                OpenContextMenuAt(w,favoriteTile.TranslatePoint(new Point(favoriteTile.ActualWidth/2,20),w));
                 await Task.Delay(80);
+                Assert(menu.IsOpen && !panelMenu.IsOpen,"right-clicking an app selects its own menu");
                 var menuRow=(Row)list.Items[0];
                 Assert(menu.Items.OfType<MenuItem>().Any(item=>item.Command==menuRow.RevealFile && item.IsEnabled),
                     "right-click actions use the tile's file entry");
-                menu.IsOpen=false;
+                await CheckMenuSettings(w,menu,"the software icon menu opens settings alongside the app actions");
                 menuRow.ToggleFavorite.Execute(null);
                 Assert(list.Items.Count==0 && Find<Border>(w,"EmptyView").IsVisible,"unfavorite removes the last item from the favorites view");
                 Click(Find<Button>(w,"EmptyAction"));
@@ -378,6 +385,13 @@ class Test
                 Assert(lib.Load().Settings.TabMode==2 && DockPanel.GetDock(groups)==Dock.Left,"save left-side grouping tabs");
                 Assert(lib.Load().Settings.HideSettingsButton && settingsButton.Visibility==Visibility.Collapsed && closeButton.IsVisible,
                     "hiding the settings gear persists while the close badge stays visible");
+                OpenContextMenuAt(w,new Point(12,150));
+                Assert(panelMenu.IsOpen,"right-clicking the panel background opens the panel menu with the gear hidden");
+                await CheckMenuSettings(w,panelMenu,"the panel menu opens settings when the gear is hidden");
+                PostMessage(hwnd,0x00A5,new IntPtr(2),IntPtr.Zero);
+                await Task.Delay(100);
+                Assert(panelMenu.IsOpen,"the draggable top edge opens the same panel menu");
+                panelMenu.IsOpen=false;
                 WithDialog(w,"启格设置",()=>PressF5(w,search),dialog=>{
                     Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
                     var toggle=Find<CheckBox>(dialog,"ShowSettingsButton");
@@ -850,6 +864,32 @@ class Test
         await driver.Task;
     }
     static void Click(Button button) { button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+    static void OpenContextMenuAt(Window window,Point point)
+    {
+        // Use WPF's mouse context-menu dispatch on the off-screen test window without moving the system pointer.
+        window.UpdateLayout();
+        var target=(UIElement)window.InputHitTest(point);
+        var local=window.TranslatePoint(point,target);
+        var service=typeof(ContextMenu).Assembly.GetType("System.Windows.Controls.PopupControlService",true);
+        const BindingFlags members=BindingFlags.NonPublic | BindingFlags.Public;
+        var current=service.GetProperty("Current",members|BindingFlags.Static).GetValue(null,null);
+        var open=service.GetMethod("RaiseContextMenuOpeningEvent",members|BindingFlags.Instance,null,
+            new[]{typeof(IInputElement),typeof(double),typeof(double),typeof(bool)},null);
+        open.Invoke(current,new object[]{target,local.X,local.Y,true});
+    }
+    static async Task CheckMenuSettings(Window owner,ContextMenu menu,string message)
+    {
+        var item=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"设置") && i.InputGestureText=="F5");
+        var driver=owner.Dispatcher.InvokeAsync(()=>{
+            var dialog=owner.OwnedWindows.Cast<Window>().SingleOrDefault(w=>w.IsVisible && w.Title=="启格设置");
+            if(dialog==null)return false;
+            dialog.Close();
+            return true;
+        },DispatcherPriority.Background);
+        var peer=new MenuItemAutomationPeer(item);
+        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+        Assert(await driver.Task,message);
+    }
     static void PressF5(Window window,UIElement target)
     {
         target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(window),0,Key.F5)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -29,6 +30,7 @@ namespace Qige
         public string Detail { get { return Entry.Detail; } }
         public string Initial { get { return System.Globalization.StringInfo.GetNextTextElement(Name); } }
         internal int SortInitial { get; set; }
+        internal string SearchText { get; set; }
         public string Label { get { return Saved ? (String.IsNullOrEmpty(Entry.Category) ? "已收纳" : Entry.Category) : "全盘结果"; } }
         public string ActionLabel { get { return Saved ? "编辑软件" : "收纳此软件"; } }
         public string ActionGlyph { get { return Saved ? "\uE712" : "\uE710"; } }
@@ -45,7 +47,7 @@ namespace Qige
         public event PropertyChangedEventHandler PropertyChanged;
         private async void Fetch()
         {
-            try { image = CustomIcons.Read(Entry.IconPng) ?? await Discovery.LoadIcon(Entry); }
+            try { image = await Discovery.LoadIcon(Entry, Entry.IconPng); }
             catch(Exception) { return; } // Windows may not expose an icon for every shell item.
             if (image != null && PropertyChanged != null)
             {
@@ -90,12 +92,14 @@ namespace Qige
         private readonly IntPtr handle;
         private int keyId = 7270, revision;
         private bool hotkey, searching, composing, exiting, available, disposed;
-        private bool openedByHotkey;
+        private bool openedByHotkey, resettingSearch, hasIndexQuery;
         private string group;
         private bool buildingTabs;
         private bool autoShowTabs;
         private Action emptyAction;
         private List<Row> matches = new List<Row>();
+        private List<Row> libraryRows = new List<Row>();
+        private readonly ObservableCollection<Row> visibleTiles = new ObservableCollection<Row>();
         private int columns = 6, visibleRows = 4, topRow;
         private bool updatingScroll;
         public Launcher(string directory, EarlyHotkey early = null)
@@ -110,6 +114,7 @@ namespace Qige
             Main.Width = Math.Min(Main.Width, Math.Max(Main.MinWidth, SystemParameters.WorkArea.Width - 36));
             Main.Height = Math.Min(Main.Height, Math.Max(Main.MinHeight, SystemParameters.WorkArea.Height - 36));
             search = Get<TextBox>("Search"); results = Get<ListBox>("Results");
+            results.ItemsSource = visibleTiles;
             tileScroll = Get<ScrollBar>("TileScroll");
             tileScroll.ValueChanged += (sender, args) =>
             {
@@ -172,6 +177,7 @@ namespace Qige
             Get<RadioButton>("EverythingScope").Checked += (s,e) => ScopeChanged();
             search.TextChanged += (s,e) =>
             {
+                if (resettingSearch) return;
                 if(search.Text.Length > 0) RevealSearch();
                 else if(!composing) SetSearchVisible(false);
                 QueueSearch();
@@ -179,7 +185,7 @@ namespace Qige
             search.GotKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];
             search.LostKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Stroke"];
             debounce.Tick += (s,e) => {debounce.Stop(); Refresh();};
-            checkIndex.Tick += (s,e) => { if(Main.IsVisible && UpdateIndex() && Global) QueueSearch(); };
+            checkIndex.Tick += (s,e) => { if(Main.IsVisible && Global && UpdateIndex()) QueueSearch(); };
             SetupTray();
             group = data.Settings.DisplayCategory;
             foreach (var view in new[] { "AllApps", "Favorites", "Recent" })
@@ -195,8 +201,8 @@ namespace Qige
                 finally { buildingTabs = false; }
                 group = item.Key; QueueSearch(); search.Focus();
             };
-            RebuildGroups(); ResetSearch();
-            UpdateIndex(); checkIndex.Start();
+            IndexLibrary(); RebuildGroups(); ResetSearch();
+            checkIndex.Start();
         }
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
         private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
@@ -211,8 +217,9 @@ namespace Qige
         }
         private void ScopeChanged()
         {
-            Get<TextBlock>("SearchHint").Text = Global ? "输入文件名，在 Everything 索引中搜索" : "搜索软件名称、文件名或分类";
-            QueueSearch(); search.Focus();
+            UpdateTabs();
+            Get<TextBlock>("SearchHint").Text = Get<RadioButton>("EverythingScope").IsChecked == true ? "输入文件名，在 Everything 索引中搜索" : "搜索软件名称、文件名或分类";
+            if (!resettingSearch) { QueueSearch(); search.Focus(); }
         }
         private void RevealSearch()
         {
@@ -222,7 +229,6 @@ namespace Qige
         private void SetSearchVisible(bool visible)
         {
             searching = visible;
-            UpdateTabs();
             var bar = Get<Grid>("SearchBar");
             // Keep the editor in the visual tree so the first keystroke and IME pre-edit both reach it.
             bar.Opacity = visible ? 1 : 0;
@@ -237,6 +243,7 @@ namespace Qige
             Get<Button>("SearchTrigger").Visibility = visible || openedByHotkey ? Visibility.Collapsed : Visibility.Visible;
             Get<RadioButton>("LibraryScope").IsTabStop = visible;
             Get<RadioButton>("EverythingScope").IsTabStop = visible;
+            UpdateTabs();
         }
         private void DispatcherAfterComposition()
         {
@@ -247,21 +254,31 @@ namespace Qige
         }
         private void ResetSearch()
         {
-            composing = false;
-            SetSearchVisible(false);
-            search.Clear();
-            Get<RadioButton>(data.Settings.SearchEntireIndex ? "EverythingScope" : "LibraryScope").IsChecked = true;
+            resettingSearch = true;
+            try
+            {
+                composing = false;
+                search.Clear();
+                Get<RadioButton>(data.Settings.SearchEntireIndex ? "EverythingScope" : "LibraryScope").IsChecked = true;
+                SetSearchVisible(false);
+            }
+            finally { resettingSearch = false; }
             QueueSearch();
         }
         private void QueueSearch()
         {
-            UpdateTabs();
             revision++; debounce.Stop();
             bool empty = search.Text.Length == 0;
             Get<TextBlock>("SearchHint").Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             Get<Button>("ClearButton").Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
-            if (Global && !empty) { ShowRows(new List<Row>(), "搜索中…"); debounce.Start(); }
-            else Refresh();
+            bool continuingIndexQuery = hasIndexQuery;
+            hasIndexQuery = Global && !empty;
+            if (hasIndexQuery)
+            {
+                ShowRows(new List<Row>(), "搜索中…");
+                if (continuingIndexQuery) { debounce.Start(); return; }
+            }
+            Refresh();
         }
         private List<CategoryItem> Groups()
         {
@@ -337,12 +354,11 @@ namespace Qige
             {
                 bool favorites = !searching && !openedByHotkey && Get<RadioButton>("Favorites").IsChecked == true;
                 bool recent = !searching && !openedByHotkey && Get<RadioButton>("Recent").IsChecked == true;
-                var entries = data.Entries.Where(e => (group == null || String.Equals(e.Category, group, StringComparison.CurrentCultureIgnoreCase))
-                    && e.Matches(query));
-                if (favorites) entries = entries.Where(e => e.Favorite);
-                if (recent) entries = entries.Where(e => e.LastOpenedUtcTicks > 0);
-                var rows = SortRows(entries.Select(e => MakeRow(e,true)));
-                if (recent) rows = rows.OrderByDescending(row => row.Entry.LastOpenedUtcTicks).ToList();
+                var filtered = FilterLibrary(query);
+                if (group != null) filtered = filtered.Where(row => String.Equals(row.Entry.Category, group, StringComparison.CurrentCultureIgnoreCase));
+                if (favorites) filtered = filtered.Where(row => row.Entry.Favorite);
+                if (recent) filtered = filtered.Where(row => row.Entry.LastOpenedUtcTicks > 0).OrderByDescending(row => row.Entry.LastOpenedUtcTicks);
+                var rows = filtered.ToList();
                 ShowRows(rows,rows.Count+" 项");
                 if (!searching && !openedByHotkey)
                     Get<TextBlock>("GridTitle").Text = favorites ? "我的收藏" : recent ? "最近使用" : group == null ? "软件桌面" : group.Length == 0 ? "未分类" : group;
@@ -384,20 +400,19 @@ namespace Qige
                 return ApplicationCopy.Unique(apps);
             });
             if (request != revision || disposed) return;
-            var collected=data.Entries.ToDictionary(e=>e.Target,StringComparer.OrdinalIgnoreCase);
+            var collected=libraryRows.ToDictionary(row=>row.Entry.Target,StringComparer.OrdinalIgnoreCase);
             var hits=new List<Row>();
             foreach(var foundEntry in launchers.Take(Everything.Limit))
             {
-                AppEntry entry;
-                bool saved=collected.TryGetValue(foundEntry.Target,out entry);
-                hits.Add(MakeRow(saved ? entry : foundEntry,saved));
+                Row row;
+                hits.Add(collected.TryGetValue(foundEntry.Target,out row) ? row : MakeRow(foundEntry,false));
             }
             ShowRows(SortRows(hits), launchers.Count > Everything.Limit ? "显示前 "+Everything.Limit+" 项" : hits.Count+" 项");
             if(hits.Count==0) Empty("没有找到匹配的软件","试试更短的文件名，并确认目标目录已被 Everything 索引。","清除搜索",()=>search.Clear());
         }
         private Row MakeRow(AppEntry entry,bool saved)
         {
-            var row=new Row{Entry=entry,Saved=saved,SortInitial=AlphabetBar.Initial(entry.Name)};
+            var row=new Row{Entry=entry,Saved=saved,SortInitial=AlphabetBar.Initial(entry.Name),SearchText=entry.SearchText};
             row.Open=new ClickCommand(()=>Launch(row));
             row.ToggleFavorite=new ClickCommand(()=>ToggleFavorite(row));
             row.RevealFile=new ClickCommand(()=>RevealFile(entry));
@@ -406,6 +421,21 @@ namespace Qige
         private static List<Row> SortRows(IEnumerable<Row> rows)
         {
             return rows.OrderBy(row => row.SortInitial).ThenBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+        private void IndexLibrary()
+        {
+            var existing = libraryRows.ToDictionary(row => row.Entry);
+            libraryRows = SortRows(data.Entries.Select(entry =>
+            {
+                Row row;
+                return existing.TryGetValue(entry, out row) ? row : MakeRow(entry, true);
+            }));
+        }
+        private IEnumerable<Row> FilterLibrary(string query)
+        {
+            var terms = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            if (terms.Length == 0) return libraryRows;
+            return libraryRows.Where(row => AppEntry.MatchesTerms(row.SearchText, terms));
         }
         private void ShowRows(List<Row> rows,string summary)
         {
@@ -420,15 +450,32 @@ namespace Qige
             var area = Get<Grid>("TileArea");
             if (area.ActualWidth < 1 || area.ActualHeight < 1) return;
             int anchor = topRow * columns + Math.Max(results.SelectedIndex, 0);
-            columns = Math.Max(1, (int)(area.ActualWidth / 132));
-            visibleRows = Math.Max(1, (int)((area.ActualHeight - 2) / 125));
+            int nextColumns = Math.Max(1, (int)(area.ActualWidth / 132));
+            int nextRows = Math.Max(1, (int)((area.ActualHeight - 2) / 125));
+            if (columns == nextColumns && visibleRows == nextRows) return;
+            columns = nextColumns;
+            visibleRows = nextRows;
             results.Tag = columns;
             topRow = Math.Min(anchor / columns, LastTopRow);
             DisplayTiles(anchor);
         }
         private void DisplayTiles(int index)
         {
-            results.ItemsSource = matches.Skip(topRow * columns).Take(visibleRows * columns).ToList();
+            int start = topRow * columns;
+            var page = matches.GetRange(start, Math.Min(visibleRows * columns, matches.Count - start));
+            if (!visibleTiles.SequenceEqual(page))
+            {
+                var wanted = new HashSet<Row>(page);
+                for (int i = visibleTiles.Count - 1; i >= 0; i--)
+                    if (!wanted.Contains(visibleTiles[i])) visibleTiles.RemoveAt(i);
+                for (int i = 0; i < page.Count; i++)
+                {
+                    if (i < visibleTiles.Count && visibleTiles[i] == page[i]) continue;
+                    int previous = visibleTiles.IndexOf(page[i]);
+                    if (previous >= 0) visibleTiles.Move(previous, i);
+                    else visibleTiles.Insert(i, page[i]);
+                }
+            }
             SelectTile(index);
             UpdateTileScroll();
         }
@@ -655,6 +702,7 @@ namespace Qige
             try { store.Save(proposed); }
             catch(Exception ex){Notify("无法保存收纳库。 "+ex.Message);return false;}
             data = proposed;
+            IndexLibrary();
             group = current;
             RebuildGroups();
             return true;
@@ -775,14 +823,10 @@ namespace Qige
             bool modeChanged = openedByHotkey != fromHotkey;
             openedByHotkey = fromHotkey;
             if(!Main.IsVisible || !Main.IsActive || fromHotkey || modeChanged) ResetSearch();
-            if(!Main.IsVisible)
-            {
-                Main.Show();
-                Main.UpdateLayout(); LayoutTiles();
-            }
+            if(!Main.IsVisible) Main.Show();
             if(Main.WindowState==WindowState.Minimized) Main.WindowState=WindowState.Normal;
             Main.Activate(); SetForegroundWindow(handle); search.Focus();search.SelectAll();
-            if(UpdateIndex() && Global) QueueSearch();
+            if(Global && UpdateIndex()) QueueSearch();
         }
         private void ExitLauncher()
         {
@@ -917,7 +961,7 @@ namespace Qige
             Action<bool> fillList=keepSelection=>{
                 var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (keepSelection) previous.UnionWith(entries.SelectedItems.Cast<Row>().Select(row => row.Entry.Target));
-                var rows = SortRows(data.Entries.Where(item=>item.Matches(filter.Text)).Select(item=>MakeRow(item,true)));
+                var rows = FilterLibrary(filter.Text).ToList();
                 entries.ItemsSource=rows;
                 foreach (var row in rows.Where(row => previous.Contains(row.Entry.Target))) entries.SelectedItems.Add(row);
                 alphabet.SetAvailable(rows.Select(row => row.SortInitial));

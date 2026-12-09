@@ -188,9 +188,9 @@ namespace Qige
         }
         private void ApplyFilter()
         {
-            string query = filter.Text;
-            if (String.IsNullOrWhiteSpace(query)) visible.Filter = null;
-            else visible.Filter = item => ((Candidate)item).Entry.Matches(query);
+            var terms = filter.Text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            if (terms.Length == 0) visible.Filter = null;
+            else visible.Filter = item => AppEntry.MatchesTerms(((Candidate)item).Entry.SearchText, terms);
             UpdateResults();
         }
         private void UpdateResults()

@@ -104,11 +104,16 @@ namespace Qige
         private static readonly HashSet<string> AllowedExtensions = new HashSet<string>(
             FileExtensions.Split(';').Select(extension => "." + extension), StringComparer.OrdinalIgnoreCase);
 
+        internal string SearchText { get { return Name + "\n" + Target + "\n" + Category; } }
         public bool Matches(string query)
         {
-            var terms = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-            var text = Name + "\n" + Target + "\n" + Category;
-            return terms.All(term => text.IndexOf(term, StringComparison.CurrentCultureIgnoreCase) >= 0);
+            return MatchesTerms(SearchText, query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+        }
+        internal static bool MatchesTerms(string text, string[] terms)
+        {
+            foreach (var term in terms)
+                if (text.IndexOf(term, StringComparison.CurrentCultureIgnoreCase) < 0) return false;
+            return true;
         }
 
         public void Launch()

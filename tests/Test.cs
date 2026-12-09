@@ -201,13 +201,27 @@ class Test
                 Assert(w.IsVisible && !Find<StackPanel>(w,"Brand").IsVisible,"hotkey reopens the quick launcher after close");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Down){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(Find<Grid>(w,"SearchBar").Opacity==0,"arrow navigation keeps the grid in quick mode");
-                search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Q){RoutedEvent=Keyboard.PreviewKeyDownEvent});
+                var markerTile = list.Items.Cast<Row>().Single(item => item.Entry.Matches("Marker"));
+                var markerContainer = list.ItemContainerGenerator.ContainerFromItem(markerTile);
+                search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.M){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(Find<Grid>(w,"SearchBar").Opacity==1 && search.Text.Length==0,"first printable keydown reveals search before character delivery");
-                PostMessage(hwnd,0x0102,new IntPtr('Q'),IntPtr.Zero);await Task.Delay(120);
-                Assert(search.Text=="Q" && Find<Grid>(w,"SearchBar").Opacity==1,"typing after hotkey activation opens search with the first character");
+                PostMessage(hwnd,0x0102,new IntPtr('m'),IntPtr.Zero);
+                await w.Dispatcher.InvokeAsync(() => {}, DispatcherPriority.ApplicationIdle);
+                Assert(search.Text=="m" && Find<Grid>(w,"SearchBar").Opacity==1 && list.Items.Contains(markerTile) &&
+                    list.Items.Cast<Row>().All(item => item.Entry.Matches("m")), "the first native character immediately filters the hotkey panel");
+                foreach (char letter in "arker") PostMessage(hwnd,0x0102,new IntPtr(letter),IntPtr.Zero);
+                await w.Dispatcher.InvokeAsync(() => {}, DispatcherPriority.ApplicationIdle);
+                Assert(search.Text=="marker" && list.Items.Count==1 && list.SelectedItem==markerTile && markerContainer!=null &&
+                    markerContainer==list.ItemContainerGenerator.ContainerFromItem(markerTile), "rapid input preserves every character and reuses the matching tile");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0 && !Find<Border>(w,"AlphabetFrame").IsVisible && search.Text=="",
                     "escape restores the quick grid after a search");
+                w.Hide();
+                PostMessage(hwnd,0x0312,new IntPtr(7270),IntPtr.Zero);
+                foreach (char letter in "marker") PostMessage(hwnd,0x0102,new IntPtr(letter),IntPtr.Zero);
+                await w.Dispatcher.InvokeAsync(() => {}, DispatcherPriority.ApplicationIdle);
+                Assert(w.IsVisible && search.IsKeyboardFocusWithin && search.Text=="marker" && list.SelectedItem==markerTile,
+                    "native input queued immediately behind the hotkey reaches the search box in order");
                 var index=Find<RadioButton>(w,"EverythingScope");index.IsChecked=true;search.Text="QigeUncollected";
                 for(int i=0;i<65 && list.Items.Count==0;i++)await Task.Delay(100);
                 Assert(list.Items.Count==1 && list.Items.Cast<Row>().Any(r=>r.Entry.Target.EndsWith("QigeUncollected.exe",StringComparison.OrdinalIgnoreCase)),

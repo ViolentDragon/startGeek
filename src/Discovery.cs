@@ -216,10 +216,10 @@ namespace Qige
 
         private static readonly SemaphoreSlim IconWorkers = new SemaphoreSlim(4);
 
-        public static async Task<BitmapSource> LoadIcon(AppEntry entry)
+        public static async Task<BitmapSource> LoadIcon(AppEntry entry, string customPng = null)
         {
             await IconWorkers.WaitAsync().ConfigureAwait(false);
-            try { return await Task.Run(() => ReadIcon(entry.Target)).ConfigureAwait(false); }
+            try { return await Task.Run(() => CustomIcons.Read(customPng) ?? ReadIcon(entry.Target)).ConfigureAwait(false); }
             finally { IconWorkers.Release(); }
         }
 

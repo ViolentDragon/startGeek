@@ -225,6 +225,14 @@ namespace Qige
 
         private static BitmapSource ReadIcon(string path)
         {
+            if (!path.StartsWith(AppEntry.ShellPrefix, StringComparison.OrdinalIgnoreCase) && !File.Exists(path)) return null;
+            // An EXE's icon resources are available even when Explorer's icon cache is still populating.
+            if (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                IntPtr icon;
+                PrivateExtractIcons(path, 0, 64, 64, out icon, IntPtr.Zero, 1, 0);
+                if (icon != IntPtr.Zero) return FromIcon(icon);
+            }
             Guid iid = typeof(IShellItemImageFactory).GUID;
             IShellItemImageFactory factory;
             if (SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out factory) >= 0)
@@ -247,15 +255,22 @@ namespace Qige
             }
             var info = new FileInfo();
             SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf(typeof(FileInfo)), 0x100);
-            if (info.Icon == IntPtr.Zero) return null;
+            return info.Icon == IntPtr.Zero ? null : FromIcon(info.Icon);
+        }
+
+        private static BitmapSource FromIcon(IntPtr icon)
+        {
             try
             {
-                var image = Imaging.CreateBitmapSourceFromHIcon(info.Icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                var image = Imaging.CreateBitmapSourceFromHIcon(icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
                 image.Freeze();
                 return image;
             }
-            finally { DestroyIcon(info.Icon); }
+            finally { DestroyIcon(icon); }
         }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint PrivateExtractIcons(string path, int index, int width, int height, out IntPtr icon, IntPtr iconIds, uint count, uint flags);
 
         [ComImport, Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IShellItemImageFactory

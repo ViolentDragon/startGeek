@@ -16,6 +16,8 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public string AccentColor { get; set; }
         [DataMember] public int Fit { get; set; }
         [DataMember] public int Opacity { get; set; }
+        [DataMember(EmitDefaultValue=false)] public int DesktopTransparency { get; set; }
+        public double BackdropOpacity { get { return 1 - Math.Max(0, Math.Min(100, DesktopTransparency)) / 100.0; } }
 
         public static AppearanceSettings Default() { return new AppearanceSettings { Opacity = 32 }; }
         public AppearanceSettings Copy() { return (AppearanceSettings)MemberwiseClone(); }
@@ -55,27 +57,32 @@ namespace Qige
         private readonly Border backdrop, imagePreview, accentPreview;
         private readonly ComboBox fit;
         private readonly Slider opacity;
+        private readonly Slider transparency;
+        private readonly Action<double> previewTransparency;
         private readonly Button clear;
         private readonly TextBlock feedback;
         private ImageSource image;
         public AppearanceSettings Settings { get; private set; }
 
-        public AppearanceEditor(Window window, AppearanceSettings loaded, ImageSource defaultWallpaper)
+        public AppearanceEditor(Window window, AppearanceSettings loaded, ImageSource defaultWallpaper, Action<double> previewTransparency)
         {
             this.window = window;
             this.defaultWallpaper = defaultWallpaper;
+            this.previewTransparency = previewTransparency;
             backdrop = Find<Border>("BackdropPreview");
             imagePreview = Find<Border>("ImagePreview");
             accentPreview = Find<Border>("AccentPreview");
             fit = Find<ComboBox>("BackgroundFit");
             fit.ItemsSource = new[] { "铺满并裁切", "完整显示", "拉伸填充" };
             opacity = Find<Slider>("BackgroundOpacity");
+            transparency = Find<Slider>("DesktopTransparency");
             clear = Find<Button>("ClearBackground");
             feedback = Find<TextBlock>("Feedback");
             Load(loaded);
 
             fit.SelectionChanged += (sender, args) => { Settings.Fit = fit.SelectedIndex; Update(); };
             opacity.ValueChanged += (sender, args) => { Settings.Opacity = (int)opacity.Value; Update(); };
+            transparency.ValueChanged += (sender, args) => { Settings.DesktopTransparency = (int)transparency.Value; UpdateTransparency(); };
             Find<Button>("PickBackground").Click += (sender, args) => PickImage();
             clear.Click += (sender, args) =>
             {
@@ -98,7 +105,15 @@ namespace Qige
             int imageOpacity = Math.Max(0, Math.Min(100, Settings.Opacity));
             fit.SelectedIndex = fitIndex;
             opacity.Value = imageOpacity;
+            transparency.Value = Math.Max(0, Math.Min(100, Settings.DesktopTransparency));
+            UpdateTransparency();
             Update();
+        }
+
+        private void UpdateTransparency()
+        {
+            Find<Grid>("PreviewLayers").Opacity = Settings.BackdropOpacity;
+            previewTransparency(Settings.BackdropOpacity);
         }
 
         private void PickImage()

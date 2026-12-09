@@ -4,11 +4,21 @@
         WindowStartupLocation="CenterScreen" WindowStyle="None" AllowsTransparency="True" ResizeMode="CanResize"
         Background="Transparent" Foreground="#24314A" FontFamily="Microsoft YaHei UI, Segoe UI"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
+        xmlns:sys="clr-namespace:System;assembly=mscorlib"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework">
   <shell:WindowChrome.WindowChrome>
     <shell:WindowChrome CaptionHeight="36" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="22" />
   </shell:WindowChrome.WindowChrome>
   <Window.Resources>
+    <sys:Double x:Key="TileRowHeight">108</sys:Double>
+    <Geometry x:Key="GenericAppIcon">M2,3 H22 V20 H2 Z M2,8 H22 M5,5.5 H7 M9,5.5 H11</Geometry>
+    <ContextMenu x:Key="TileMenu" DataContext="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource Self}}" Background="#F8FAFF" Foreground="#24314A">
+      <MenuItem Header="打开软件" Command="{Binding Open}"/>
+      <MenuItem Name="ChooseGroup" Header="加入分组"/>
+      <MenuItem Header="{Binding ActionLabel}" Command="{Binding Action}"/>
+      <Separator/>
+      <MenuItem Header="查看入口文件" Command="{Binding RevealFile}" IsEnabled="{Binding HasFile}" ToolTip="在资源管理器中选中此程序或快捷方式"/>
+    </ContextMenu>
     <SolidColorBrush x:Key="Ink" Color="#24314A" />
     <SolidColorBrush x:Key="Muted" Color="#53657E" />
     <SolidColorBrush x:Key="Accent" Color="#514B9E" />
@@ -202,11 +212,12 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="TileContainer" TargetType="ListBoxItem">
+      <Setter Property="Height" Value="{StaticResource TileRowHeight}"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="VerticalContentAlignment" Value="Stretch"/>
-      <Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="2"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="2,0"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
         <Grid>
-          <Border x:Name="Tile" Background="Transparent" CornerRadius="18" BorderBrush="Transparent" BorderThickness="1">
+          <Border x:Name="Tile" Margin="0,2" Background="Transparent" CornerRadius="18" BorderBrush="Transparent" BorderThickness="1">
             <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
           </Border>
         </Grid>
@@ -283,11 +294,16 @@
     <ItemsPanelTemplate x:Key="HorizontalTabs"><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
     <ItemsPanelTemplate x:Key="VerticalTabs"><StackPanel Orientation="Vertical"/></ItemsPanelTemplate>
   </Window.Resources>
-  <Border x:Name="Frame" CornerRadius="22" BorderThickness="1" BorderBrush="{StaticResource GlassEdge}">
+  <Grid>
+    <Border CornerRadius="22" Background="#01000000"/>
+    <Grid x:Name="PanelBackdrop" IsHitTestVisible="False">
+      <Border x:Name="Frame" CornerRadius="22" BorderThickness="1" BorderBrush="{StaticResource GlassEdge}"/>
+      <Border Margin="2" CornerRadius="20" Background="{StaticResource GlassSheen}"/>
+      <Border x:Name="WallpaperLayer" Margin="2" CornerRadius="20"/>
+    </Grid>
+    <Border CornerRadius="22" BorderThickness="1">
     <Grid Margin="1" ClipToBounds="True">
       <Grid.RowDefinitions><RowDefinition x:Name="ToolbarRow" Height="48"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <Border Grid.RowSpan="3" CornerRadius="20" IsHitTestVisible="False" Background="{StaticResource GlassSheen}"/>
-      <Border x:Name="WallpaperLayer" Grid.RowSpan="3" CornerRadius="20" IsHitTestVisible="False"/>
       <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="27,0,0,0" HorizontalAlignment="Left">
         <Border Background="#514B9E" Width="32" Height="32" CornerRadius="10" Margin="0,0,10,0">
           <Path Data="{StaticResource QigeMark}" Stretch="Uniform" Width="16" Height="16" Fill="White" VerticalAlignment="Center" HorizontalAlignment="Center"/>
@@ -348,30 +364,22 @@
                      ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="软件启动网格" VerticalContentAlignment="Top">
               <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" VerticalAlignment="Top"/></ItemsPanelTemplate></ListBox.ItemsPanel>
               <ListBox.ItemTemplate><DataTemplate>
-                <Grid x:Name="AppTile" Height="117" ToolTip="{Binding Detail}" Background="Transparent">
-                  <Grid.ContextMenu>
-                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource Self}}" Background="#F8FAFF" Foreground="#24314A">
-                      <MenuItem Header="打开软件" Command="{Binding Open}"/>
-                      <MenuItem Header="{Binding FavoriteAction}" Command="{Binding ToggleFavorite}" IsEnabled="{Binding Saved}" InputGestureText="Ctrl+D"/>
-                      <MenuItem Header="{Binding ActionLabel}" Command="{Binding Action}"/>
-                      <Separator/>
-                      <MenuItem Header="查看入口文件" Command="{Binding RevealFile}" IsEnabled="{Binding HasFile}" ToolTip="在资源管理器中选中此程序或快捷方式"/>
-                    </ContextMenu>
-                  </Grid.ContextMenu>
+                <Grid x:Name="AppTile" ToolTip="{Binding IconHint}" ContextMenu="{StaticResource TileMenu}" Background="Transparent">
                   <Button Style="{StaticResource OpenTile}" Command="{Binding Open}" AutomationProperties.Name="{Binding Name}">
                     <StackPanel VerticalAlignment="Center" Margin="4,2,4,0">
-                      <Grid Height="72" Width="72">
-                        <Border Background="#BEFFFFFF" BorderBrush="#DDFFFFFF" BorderThickness="1" CornerRadius="20" Margin="1">
+                      <Grid Height="60" Width="60">
+                        <Border Background="#BEFFFFFF" BorderBrush="#DDFFFFFF" BorderThickness="1" CornerRadius="16" Margin="1">
                           <Border.Effect><DropShadowEffect Color="#3E527F" Opacity="0.16" BlurRadius="9" ShadowDepth="2"/></Border.Effect>
                         </Border>
-                        <Border CornerRadius="19" Background="#DFE6EBFB" BorderBrush="#BDFFFFFF" BorderThickness="1" Visibility="{Binding Placeholder}"/>
-                        <TextBlock Text="{Binding Initial}" Visibility="{Binding Placeholder}" FontWeight="SemiBold" FontSize="23" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        <Image Source="{Binding Icon}" Margin="6" RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform">
+                        <Border CornerRadius="16" Background="#DFE6EBFB" BorderBrush="#BDFFFFFF" BorderThickness="1" Visibility="{Binding Placeholder}">
+                          <Path Data="{StaticResource GenericAppIcon}" Width="26" Height="22" Stretch="Uniform" StrokeThickness="1.5" Stroke="{DynamicResource Accent}" StrokeLineJoin="Round"/>
+                        </Border>
+                        <Image Source="{Binding Icon}" Margin="5" RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform">
                           <Image.Effect><DropShadowEffect BlurRadius="4" ShadowDepth="1" Opacity="0.12"/></Image.Effect>
                         </Image>
                       </Grid>
                       <TextBlock Text="{Binding Name}" TextAlignment="Center" FontSize="14" FontWeight="Medium" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
-                                 LineStackingStrategy="BlockLineHeight" LineHeight="17" Height="36" ClipToBounds="True" Margin="0,7,0,0"/>
+                                 LineStackingStrategy="BlockLineHeight" LineHeight="17" Height="35" ClipToBounds="True" Margin="0,4,0,0"/>
                     </StackPanel>
                   </Button>
                   <Button x:Name="FavoriteStar" Command="{Binding ToggleFavorite}" Style="{StaticResource ButtonBase}" Background="#EFFFFFFF"
@@ -434,4 +442,5 @@
 
     </Grid>
   </Border>
+  </Grid>
 </Window>

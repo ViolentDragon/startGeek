@@ -120,6 +120,7 @@ class Test
             CheckGroupDrops(data.Settings);
             CheckCollectedOnly(data.Settings);
             CheckGroupDeletion(data.Settings);
+            await CheckDenseGrid(data.Settings);
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
@@ -385,10 +386,19 @@ class Test
                 await manageDriver.Task; await manageCheck;
                 WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),reopened=>{
                     Find<RadioButton>(reopened,"AppearanceTab").IsChecked=true;
+                    var transparency=Find<Slider>(reopened,"DesktopTransparency");
+                    Assert(transparency.Value==65,"desktop transparency reloads after saving");
+                    transparency.Value=100;
+                    Click(Find<Button>(reopened,"Done"));
+                });
+                Assert(Math.Abs(Find<Grid>(w,"PanelBackdrop").Opacity-0.35)<0.001,"closing settings rolls back the unsaved desktop preview");
+                WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),reopened=>{
+                    Find<RadioButton>(reopened,"AppearanceTab").IsChecked=true;
                     Assert(Find<Slider>(reopened,"BackgroundOpacity").Value==37,"built-in wallpaper opacity reloads");
                     Click(Find<Button>(reopened,"ResetAppearance"));Click(Find<Button>(reopened,"Apply"));
                 });
-                Assert(lib.Load().Settings.Appearance.Opacity==32,"restore default appearance through settings");
+                Assert(lib.Load().Settings.Appearance.Opacity==32 && lib.Load().Settings.Appearance.DesktopTransparency==0,
+                    "restore the wallpaper and desktop visibility defaults through settings");
                 var newData=lib.Load();
                 Assert(newData.CategoryOrder.First()=="创意工具" && newData.Settings.DisplayCategory=="创意工具" &&
                     ((CategoryItem)groups.SelectedItem).Key=="创意工具" && newData.Entries.Any(e=>e.Category=="创意工具"),
@@ -534,15 +544,66 @@ class Test
                 "zero wallpaper opacity leaves the foreground visible");
             slider.Value=100;
             Assert(((ImageBrush)preview.Background).Opacity==1,"wallpaper can be fully opaque");
+            var transparency=Find<Slider>(settings,"DesktopTransparency");
+            transparency.Value=100;
+            Assert(owner.AllowsTransparency && Find<Grid>(owner,"PanelBackdrop").Opacity==0 && owner.Opacity==1 &&
+                Find<ListBox>(owner,"Results").Opacity==1 && ((ImageBrush)preview.Background).Opacity==1,
+                "desktop visibility fades the complete layered background independently of wallpaper and icons");
+            transparency.Value=65;
             slider.Value=37;fit.SelectedIndex=1;
             Render(settings,"settings-appearance");
             Click(Find<Button>(settings,"Apply"));
             var savedAppearance=lib.Load().Settings.Appearance;
             var actual=(ImageBrush)Find<Border>(owner,"WallpaperLayer").Background;
-            Assert(savedAppearance.BackgroundPng==null && savedAppearance.Opacity==37 &&
+            Assert(savedAppearance.BackgroundPng==null && savedAppearance.Opacity==37 && savedAppearance.DesktopTransparency==65 &&
                 actual.Opacity==0.37 && actual.Stretch==Stretch.Uniform,"built-in wallpaper preview matches saved settings and launcher");
         }
         finally{if(settings.IsVisible)settings.Close();}
+    }
+    static async Task CheckDenseGrid(Preferences settings)
+    {
+        string folder = Path.Combine(root,"dense-"+Guid.NewGuid().ToString("N"));
+        var store = new LibraryStore(folder);
+        var data = store.Load();
+        data.Settings = settings.Copy();
+        data.CategoryOrder = new List<string>{"常用","空组"};
+        for (int i=0; i<48; i++)
+            data.Entries.Add(new AppEntry { Name="App "+i.ToString("00"), Category="常用",
+                Target=Path.Combine(folder,i+".exe"), IconPng=i==0 ? null : BuiltInIcon.All[0].Png });
+        store.Save(data);
+        var launcher = new Launcher(folder);
+        var w = launcher.Main;
+        try
+        {
+            w.WindowStartupLocation=WindowStartupLocation.Manual; w.Left=-4800; w.Width=1180; w.Height=686;
+            launcher.Show();
+            w.UpdateLayout();
+            var list = Find<ListBox>(w,"Results");
+            var groups = Find<ListBox>(w,"Groups");
+            var last = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(list.Items.Count-1);
+            Assert((int)list.Tag==8 && list.Items.Count==40 && last.TranslatePoint(new Point(0,last.ActualHeight),w).Y<=groups.TranslatePoint(new Point(),w).Y,
+                "five complete rows of eight icons fit above the bottom dock at default size");
+            var first = (Row)list.Items[0];
+            for (int i=0; i<40 && !first.IconHint.Contains("原路径不可用"); i++) await Task.Delay(50);
+            Assert(first.Icon==null && first.IconHint.Contains("原路径不可用") && first.IconHint.Contains(first.Entry.Target),
+                "a missing launcher displays a generic icon with its unavailable path");
+            groups.SelectedIndex=0; w.UpdateLayout();
+            var tile=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
+            var menu=tile.ContextMenu; menu.PlacementTarget=tile; menu.IsOpen=true;
+            await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+            var chooser=menu.Items.OfType<MenuItem>().Single(item=>(string)item.Header=="加入分组");
+            var options=chooser.Items.Cast<MenuItem>().ToList();
+            Assert(options.Select(item=>(string)item.Header).SequenceEqual(groups.Items.Cast<CategoryItem>().Select(g=>g.Name)) &&
+                options[0].IsChecked && !options[0].IsEnabled && options[1].IsEnabled,
+                "tile menu mirrors dock order, checks the current group and includes empty destinations");
+            options[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.IsOpen=false;
+            var counts=groups.Items.Cast<CategoryItem>().Select(g=>g.Count).ToArray();
+            Assert(store.Load().Entries.Single(e=>e.Target==first.Entry.Target).Category=="空组" &&
+                !list.Items.Contains(first) && counts.SequenceEqual(new[]{47,1}),
+                "right-click assignment persists and refreshes both counts and the active filter");
+        }
+        finally {launcher.Dispose(); w.Close();}
     }
     static void CheckCollectedOnly(Preferences settings)
     {

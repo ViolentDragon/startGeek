@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shell;
 
 namespace Qige
 {
@@ -15,16 +14,6 @@ namespace Qige
         private static bool SupportsAcrylic
         {
             get { return Environment.OSVersion.Version.Build >= 22621 && !SystemParameters.HighContrast; }
-        }
-
-        public static void ConfigureLauncher(Window window)
-        {
-            if (!SupportsAcrylic) return; // The layered WPF window supplies per-pixel transparency on older systems.
-            window.AllowsTransparency = false;
-            var chrome = WindowChrome.GetWindowChrome(window);
-            chrome.GlassFrameThickness = new Thickness(-1);
-            chrome.UseAeroCaptionButtons = false;
-            window.SourceInitialized += (sender, args) => ApplyAcrylic(window);
         }
 
         public static void ConfigureDialog(Window window)

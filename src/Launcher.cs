@@ -28,7 +28,7 @@ namespace Qige
         public bool Saved { get; set; }
         public string Name { get { return Entry.Name; } }
         public string Detail { get { return Entry.Detail; } }
-        public string Initial { get { return System.Globalization.StringInfo.GetNextTextElement(Name); } }
+        public string IconHint { get { return iconStatus == null ? Detail : iconStatus + Environment.NewLine + Detail; } }
         internal int SortInitial { get; set; }
         internal string SearchText { get; set; }
         public string Label { get { return Saved ? (String.IsNullOrEmpty(Entry.Category) ? "已收纳" : Entry.Category) : "全盘结果"; } }
@@ -41,16 +41,33 @@ namespace Qige
         public bool HasFile { get { return !Entry.IsShellApp; } }
         public string FavoriteAction { get { return Entry.Favorite ? "取消收藏" : "加入收藏"; } }
         private bool loading;
+        private string iconStatus;
+        private DateTime retryAfter;
         private BitmapSource image;
-        public BitmapSource Icon { get { if(!loading) { loading = true; Fetch(); } return image; } }
+        public BitmapSource Icon { get { if (image == null && !loading && DateTime.UtcNow >= retryAfter) Fetch(); return image; } }
         public Visibility Placeholder { get { return image == null ? Visibility.Visible : Visibility.Hidden; } }
         public event PropertyChangedEventHandler PropertyChanged;
+        internal void RetryUnavailableIcon()
+        {
+            if (iconStatus != null && !loading && DateTime.UtcNow >= retryAfter) Fetch();
+        }
         private async void Fetch()
         {
+            loading = true;
             try { image = await Discovery.LoadIcon(Entry, Entry.IconPng); }
-            catch(Exception) { return; } // Windows may not expose an icon for every shell item.
-            if (image != null && PropertyChanged != null)
+            catch(Exception) { image = null; }
+            if (image == null)
             {
+                bool missing = HasFile && !await Task.Run(() => File.Exists(Entry.Target));
+                iconStatus = missing ? "原路径不可用，请从新位置重新添加软件。" : "暂未取得软件图标，可在「编辑软件」中选择图标。";
+                retryAfter = DateTime.UtcNow.AddSeconds(10);
+            }
+            else iconStatus = null;
+            loading = false;
+            if (PropertyChanged != null)
+            {
+                PropertyChanged(this,new PropertyChangedEventArgs("IconHint"));
+                if (image == null) return;
                 PropertyChanged(this,new PropertyChangedEventArgs("Icon"));
                 PropertyChanged(this,new PropertyChangedEventArgs("Placeholder"));
             }
@@ -109,12 +126,13 @@ namespace Qige
             data = store.Load();
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
                 Main = (Window)XamlReader.Load(stream);
-            GlassSurface.ConfigureLauncher(Main);
             defaultBackdrop = DefaultBackdrop.Load();
             ApplyAppearance();
             Main.Width = Math.Min(Main.Width, Math.Max(Main.MinWidth, SystemParameters.WorkArea.Width - 36));
             Main.Height = Math.Min(Main.Height, Math.Max(Main.MinHeight, SystemParameters.WorkArea.Height - 36));
             search = Get<TextBox>("Search"); results = Get<ListBox>("Results");
+            var tileMenu = (ContextMenu)Main.Resources["TileMenu"];
+            tileMenu.Opened += (s,e) => PopulateGroupMenu(tileMenu);
             results.ItemsSource = visibleTiles;
             tileScroll = Get<ScrollBar>("TileScroll");
             tileScroll.ValueChanged += (sender, args) =>
@@ -461,7 +479,7 @@ namespace Qige
             if (area.ActualWidth < 1 || area.ActualHeight < 1) return;
             int anchor = topRow * columns + Math.Max(results.SelectedIndex, 0);
             int nextColumns = Math.Max(1, (int)(area.ActualWidth / 132));
-            int nextRows = Math.Max(1, (int)((area.ActualHeight - 2) / 125));
+            int nextRows = Math.Max(1, (int)((area.ActualHeight - 2) / (double)Main.Resources["TileRowHeight"]));
             if (columns == nextColumns && visibleRows == nextRows) return;
             columns = nextColumns;
             visibleRows = nextRows;
@@ -620,11 +638,39 @@ namespace Qige
                     dialog.Status.Text = "请输入最多 40 字的分组名称。「全部收纳」为保留名称。"; return;
                 }
                 if (destination == "未分类") destination = "";
-                var targets = new HashSet<string>(selected.Select(entry=>entry.Target),StringComparer.OrdinalIgnoreCase);
-                var entries = data.Entries.Select(entry=>targets.Contains(entry.Target) ? entry.InGroup(destination) : entry).ToList();
-                if (Save(entries,data.Settings)) { QueueSearch(); dialog.Window.DialogResult = true; }
+                if (AssignGroup(selected, destination)) dialog.Window.DialogResult = true;
             };
             dialog.Window.ShowDialog();
+        }
+        private bool AssignGroup(IEnumerable<AppEntry> selected, string destination)
+        {
+            var targets = new HashSet<string>(selected.Select(entry=>entry.Target), StringComparer.OrdinalIgnoreCase);
+            var entries = data.Entries.Select(entry=>targets.Contains(entry.Target) ? entry.InGroup(destination) : entry).ToList();
+            if (!Save(entries,data.Settings)) return false;
+            QueueSearch();
+            return true;
+        }
+        private void PopulateGroupMenu(ContextMenu menu)
+        {
+            var chooser = menu.Items.OfType<MenuItem>().Single(item => item.Name == "ChooseGroup");
+            chooser.Items.Clear();
+            var tile = menu.PlacementTarget as FrameworkElement;
+            var row = tile == null ? null : tile.DataContext as Row;
+            if (row == null) { chooser.IsEnabled = false; return; }
+            foreach (CategoryItem destination in Get<ListBox>("Groups").Items)
+            {
+                bool current = row.Saved && String.Equals(row.Entry.Category, destination.Key, StringComparison.CurrentCultureIgnoreCase);
+                var option = new MenuItem { Header = destination.Name, IsChecked = current, IsEnabled = !current };
+                option.Click += (s,e) =>
+                {
+                    if (row.Saved) AssignGroup(new[] {row.Entry}, destination.Key);
+                    else Add(new[] {row.Entry.InGroup(destination.Key)});
+                };
+                chooser.Items.Add(option);
+            }
+            if (chooser.Items.Count == 0)
+                chooser.Items.Add(new MenuItem { Header="可在设置中新增分组", IsEnabled=false });
+            chooser.IsEnabled = true;
         }
         private void Edit(AppEntry entry)
         {
@@ -744,6 +790,7 @@ namespace Qige
             var image = CustomIcons.Read(appearance.BackgroundPng) ?? defaultBackdrop;
             Get<Border>("Frame").Background = appearance.GlassTint();
             Get<Border>("WallpaperLayer").Background = appearance.ImageBrush(image);
+            Get<Grid>("PanelBackdrop").Opacity = appearance.BackdropOpacity;
             Main.Resources["Accent"] = new SolidColorBrush(appearance.Accent);
             if (search != null && search.IsKeyboardFocusWithin)
                 Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];
@@ -836,6 +883,7 @@ namespace Qige
             if(!Main.IsVisible) Main.Show();
             if(Main.WindowState==WindowState.Minimized) Main.WindowState=WindowState.Normal;
             Main.Activate(); SetForegroundWindow(handle); search.Focus();search.SelectAll();
+            foreach (var row in visibleTiles) row.RetryUnavailableIcon();
             if(Global && UpdateIndex()) QueueSearch();
         }
         private void ExitLauncher()
@@ -879,7 +927,11 @@ namespace Qige
             GlassSurface.ConfigureDialog(w);
             settingsWindow=w;
             try{ConfigureSettings(w);w.ShowDialog();}
-            finally{settingsWindow=null;if(Main.IsVisible && !exiting)search.Focus();}
+            finally
+            {
+                Get<Grid>("PanelBackdrop").Opacity = (data.Settings.Appearance ?? AppearanceSettings.Default()).BackdropOpacity;
+                settingsWindow=null;if(Main.IsVisible && !exiting)search.Focus();
+            }
         }
 
         private void ConfigureSettings(Window w)
@@ -943,7 +995,7 @@ namespace Qige
             var library=(RadioButton)w.FindName("LibraryTab");
             var options=(RadioButton)w.FindName("OptionsTab");
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
-            var appearance=new AppearanceEditor(w, data.Settings.Appearance, defaultBackdrop);
+            var appearance=new AppearanceEditor(w, data.Settings.Appearance, defaultBackdrop, value => Get<Grid>("PanelBackdrop").Opacity = value);
             Action showTab=()=>{
                 ((Grid)w.FindName("LibraryPane")).Visibility=library.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
                 ((ScrollViewer)w.FindName("OptionsPane")).Visibility=options.IsChecked==true?Visibility.Visible:Visibility.Collapsed;

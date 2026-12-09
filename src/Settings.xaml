@@ -199,8 +199,8 @@
         <TextBlock Text="面板预览" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
         <Border x:Name="BackdropPreview" Height="148" BorderThickness="1" BorderBrush="{DynamicResource GlassEdge}" CornerRadius="8">
           <Grid>
-            <Border x:Name="ImagePreview" CornerRadius="12"/>
             <Border CornerRadius="12" Background="{DynamicResource GlassSheen}" IsHitTestVisible="False"/>
+            <Border x:Name="ImagePreview" CornerRadius="12"/>
             <Border x:Name="AccentPreview" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="20,0" CornerRadius="4" BorderThickness="1" Background="#D8FFFFFF" Padding="15,12">
               <StackPanel Orientation="Horizontal">
                 <Path Data="{DynamicResource QigeMark}" Stretch="Uniform" Width="19" Height="19" Fill="{Binding BorderBrush,ElementName=AccentPreview}" VerticalAlignment="Center"/>

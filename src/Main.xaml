@@ -286,8 +286,8 @@
   <Border x:Name="Frame" CornerRadius="22" BorderThickness="1" BorderBrush="{StaticResource GlassEdge}">
     <Grid Margin="1" ClipToBounds="True">
       <Grid.RowDefinitions><RowDefinition x:Name="ToolbarRow" Height="48"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <Border x:Name="WallpaperLayer" Grid.RowSpan="3" CornerRadius="20" IsHitTestVisible="False"/>
       <Border Grid.RowSpan="3" CornerRadius="20" IsHitTestVisible="False" Background="{StaticResource GlassSheen}"/>
+      <Border x:Name="WallpaperLayer" Grid.RowSpan="3" CornerRadius="20" IsHitTestVisible="False"/>
       <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="27,0,0,0" HorizontalAlignment="Left">
         <Border Background="#514B9E" Width="32" Height="32" CornerRadius="10" Margin="0,0,10,0">
           <Path Data="{StaticResource QigeMark}" Stretch="Uniform" Width="16" Height="16" Fill="White" VerticalAlignment="Center" HorizontalAlignment="Center"/>

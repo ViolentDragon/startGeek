@@ -43,6 +43,24 @@ class Test
         bmp.Render(v); var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
         using(var f=File.Create(Path.Combine(root,name+".png"))) enc.Save(f);
     }
+    static void CheckOpaqueWallpaper(FrameworkElement surface,Border wallpaper,string message)
+    {
+        byte[] expected={24,72,131,255};
+        var image=BitmapSource.Create(1,1,96,96,PixelFormats.Bgra32,null,expected,4);
+        var background=wallpaper.Background;
+        try
+        {
+            wallpaper.Background=new AppearanceSettings{Fit=2,Opacity=100}.ImageBrush(image);
+            surface.UpdateLayout();
+            int width=(int)Math.Ceiling(surface.ActualWidth), height=(int)Math.Ceiling(surface.ActualHeight);
+            var render=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+            render.Render(surface);
+            var actual=new byte[4];
+            render.CopyPixels(new Int32Rect(width*3/4,height/2,1,1),actual,4,0);
+            Assert(actual.SequenceEqual(expected),message);
+        }
+        finally {wallpaper.Background=background;}
+    }
     static async void Run()
     {
         try{
@@ -114,6 +132,7 @@ class Test
                 var glass=(SolidColorBrush)Find<Border>(w,"Frame").Background;
                 Assert(firstWallpaper.Opacity==0.32 && w.Opacity==1 && (glass.Color.A<255 || SystemParameters.HighContrast),
                     "default wallpaper is subdued over the glass surface, foreground stays opaque");
+                CheckOpaqueWallpaper(w,Find<Border>(w,"WallpaperLayer"),"fully opaque launcher wallpaper renders its original color");
                 var upgrade = new ImportDialog(w,copies,new[]{oldEntry,AppEntry.FromFile(independent,"")},"");
                 var upgradeWait = new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
                 upgradeWait.Tick += (s,e)=>{
@@ -501,6 +520,9 @@ class Test
                 "batch removal persists and preserves original files");
             Find<RadioButton>(settings,"AppearanceTab").IsChecked=true;
             Assert(Find<Slider>(settings,"BackgroundOpacity").Value==45,"appearance settings reload saved opacity");
+            var imageLayer=Find<Border>(settings,"ImagePreview");
+            CheckOpaqueWallpaper((FrameworkElement)VisualTreeHelper.GetParent(imageLayer),imageLayer,
+                "fully opaque wallpaper preview renders the same original color");
             Click(Find<Button>(settings,"ResetAppearance"));
             var slider=Find<Slider>(settings,"BackgroundOpacity");
             var fit=Find<ComboBox>(settings,"BackgroundFit");

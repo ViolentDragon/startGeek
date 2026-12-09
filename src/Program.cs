@@ -6,7 +6,7 @@ using System.Windows;
 
 [assembly: AssemblyTitle("启格 · 软件收纳")]
 [assembly: AssemblyProduct("启格")]
-[assembly: AssemblyVersion("3.2.1.0")]
+[assembly: AssemblyVersion("3.2.2.0")]
 
 namespace Qige
 {

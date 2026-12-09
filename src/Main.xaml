@@ -292,6 +292,23 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <ItemsPanelTemplate x:Key="HorizontalTabs"><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+    <Style x:Key="CloseBadge" TargetType="Button" BasedOn="{StaticResource WindowButton}">
+      <Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Grid Background="Transparent">
+          <Border x:Name="Badge" Width="22" Height="22" CornerRadius="11" Background="#DEF8FAFF"
+                  BorderBrush="#A8A9B6C9" BorderThickness="1">
+            <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{StaticResource Ink}" StrokeThickness="1.5"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Badge" Property="Background" Value="White"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Badge" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Badge" Property="Background" Value="#DCE4EE"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <ItemsPanelTemplate x:Key="VerticalTabs"><StackPanel Orientation="Vertical"/></ItemsPanelTemplate>
   </Window.Resources>
   <Grid>
@@ -425,7 +442,7 @@
           </Border>
         </Grid>
       </DockPanel>
-      <DockPanel x:Name="SearchStatus" Grid.Row="2" Margin="19,0,94,8" MinHeight="26" LastChildFill="False" Visibility="Collapsed">
+      <DockPanel x:Name="SearchStatus" Grid.Row="2" Margin="19,0,56,8" MinHeight="26" LastChildFill="False" Visibility="Collapsed">
         <Border Background="#DFF9FBFF" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
           <Border.Style><Style TargetType="Border"><Style.Triggers>
             <DataTrigger Binding="{Binding Text,ElementName=ResultSummary}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
@@ -438,13 +455,12 @@
             <Button x:Name="NextPage" Content="&#xE76C;" Style="{StaticResource WindowButton}" ToolTip="下一页（Page Down）" AutomationProperties.Name="下一页"/>
         </StackPanel>
       </DockPanel>
-      <StackPanel x:Name="WindowActions" Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                  Margin="0,0,14,12" Orientation="Horizontal">
-        <Button x:Name="SettingsButton" FontSize="16" Content="&#xE713;" Style="{StaticResource CornerButton}"
-                ToolTip="设置与软件管理" AutomationProperties.Name="设置"/>
-        <Button x:Name="CloseButton" FontSize="20" Content="×" FontFamily="Segoe UI" Style="{StaticResource CornerButton}"
-                ToolTip="收起到系统托盘" AutomationProperties.Name="收起到系统托盘"/>
-      </StackPanel>
+      <Button x:Name="SettingsButton" Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,14,12"
+              FontSize="16" Content="&#xE713;" Style="{StaticResource CornerButton}" ToolTip="设置（F5）"
+              AutomationProperties.Name="设置" AutomationProperties.AcceleratorKey="F5"/>
+      <Button x:Name="CloseButton" Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,7,0"
+              Style="{StaticResource CloseBadge}" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+              ToolTip="收起到系统托盘" AutomationProperties.Name="收起到系统托盘"/>
 
     </Grid>
   </Border>

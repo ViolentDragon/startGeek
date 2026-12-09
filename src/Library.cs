@@ -142,6 +142,7 @@ namespace Qige
         [DataMember] public bool SearchEntireIndex { get; set; }
         [DataMember] public string DisplayCategory { get; set; }
         [DataMember] public int TabMode { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool HideSettingsButton { get; set; }
         [DataMember(EmitDefaultValue=false)] public AppearanceSettings Appearance { get; set; }
 
         public Preferences Copy() { return (Preferences)MemberwiseClone(); }
@@ -149,7 +150,8 @@ namespace Qige
         internal static bool IsValidShortcut(uint modifiers, uint key)
         {
             bool functionKey = key >= 0x70 && key <= 0x87;
-            return modifiers <= 15 && key > 0 && key < 255 && key != 0x7B && (modifiers != 0 || functionKey);
+            return modifiers <= 15 && key > 0 && key < 255 && key != 0x7B &&
+                (modifiers != 0 || (functionKey && key != 0x74)); // Plain F5 opens settings inside the panel.
         }
 
         public static Preferences Default()

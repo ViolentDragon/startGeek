@@ -110,6 +110,12 @@ class Test
             Assert(AlphabetBar.Initial("微信")=='W'-'A'+1 && AlphabetBar.Initial("Éditeur")=='E'-'A'+1, "Latin and common Chinese initials");
             var lib=new LibraryStore(Path.Combine(root,"data-"+Guid.NewGuid().ToString("N")));
             var data=lib.Load();data.Settings.EverythingInstance=instance;
+            data.Settings.Key=0x74;data.Settings.Modifiers=0;
+            lib.Save(data);
+            data=lib.Load();
+            Assert(!data.Settings.HideSettingsButton && data.Settings.Key==32 && data.Settings.Modifiers==3 &&
+                data.Settings.EverythingInstance==instance && Preferences.IsValidShortcut(2,0x74),
+                "legacy F5 launcher bindings fall back to Ctrl+Alt+Space while modified F5 stays available");
             foreach (var combo in new[] { new uint[]{3,81}, new uint[]{6,32}, new uint[]{1,119}, new uint[]{3,32} })
             {
                 if(!RegisterHotKey(IntPtr.Zero,7240,combo[0]|0x4000,combo[1]))continue;
@@ -217,15 +223,13 @@ class Test
                     "hotkey shows the compact icon grid with its group dock, settings and close button");
                 var settingsPosition=settingsButton.TranslatePoint(new Point(),w);
                 var closePosition=closeButton.TranslatePoint(new Point(),w);
-                Assert(closePosition.X >= settingsPosition.X+settingsButton.ActualWidth && closePosition.Y==settingsPosition.Y &&
-                    w.ActualWidth-closePosition.X-closeButton.ActualWidth < 24 && w.ActualHeight-closePosition.Y-closeButton.ActualHeight < 24,
-                    "settings and close share the bottom right corner at minimum window size");
-                foreach (var control in new[]{settingsButton,closeButton})
-                {
-                    var surface=(Border)VisualTreeHelper.GetChild(control,0);
-                    Assert(((SolidColorBrush)control.Foreground).Color==Colors.Black && ((SolidColorBrush)surface.Background).Color.A==0 &&
-                        surface.BorderThickness==new Thickness(0),"black glyph and transparent click target for "+control.Name);
-                }
+                Assert(w.ActualWidth-settingsPosition.X-settingsButton.ActualWidth < 24 && w.ActualHeight-settingsPosition.Y-settingsButton.ActualHeight < 24,
+                    "visible settings gear stays at the bottom right");
+                var badge=FindVisual<Border>(closeButton,"Badge");
+                Assert(closePosition.Y >= 0 && closePosition.Y < 16 && w.ActualWidth-closePosition.X-closeButton.ActualWidth < 16 &&
+                    badge.ActualWidth==badge.ActualHeight && badge.ActualWidth<closeButton.ActualWidth &&
+                    System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(closeButton),
+                    "close badge has a larger clickable target in the top right caption");
                 Click(closeButton);
                 Assert(!w.IsVisible && !w.Dispatcher.HasShutdownStarted,"close hides the quick launcher without ending the session");
                 PostMessage(hwnd,0x0312,new IntPtr(7270),IntPtr.Zero);
@@ -247,7 +251,9 @@ class Test
                     markerContainer==list.ItemContainerGenerator.ContainerFromItem(markerTile), "rapid input preserves every character and reuses the matching tile");
                 var status=Find<DockPanel>(w,"SearchStatus");
                 Assert(status.TranslatePoint(new Point(status.ActualWidth,0),w).X <= settingsButton.TranslatePoint(new Point(),w).X,
-                    "the search footer reserves space for the corner controls");
+                    "the search footer reserves space for the visible gear");
+                WithDialog(w,"启格设置",()=>PressF5(w,search),dialog=>Click(Find<Button>(dialog,"Done")));
+                Assert(search.Text=="marker" && list.SelectedItem==markerTile,"F5 opens settings during search and closing preserves the query");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0 && !Find<Border>(w,"AlphabetFrame").IsVisible && search.Text=="",
                     "escape restores the quick grid after a search");
@@ -370,6 +376,16 @@ class Test
                 Assert(savedShortcut.Key==customKey && savedShortcut.Modifiers==0,"custom shortcut persists after reloading the library");
                 Assert(!RegisterHotKey(IntPtr.Zero,7241,0x4000,customKey),"launcher owns the new global shortcut after saving");
                 Assert(lib.Load().Settings.TabMode==2 && DockPanel.GetDock(groups)==Dock.Left,"save left-side grouping tabs");
+                Assert(lib.Load().Settings.HideSettingsButton && settingsButton.Visibility==Visibility.Collapsed && closeButton.IsVisible,
+                    "hiding the settings gear persists while the close badge stays visible");
+                WithDialog(w,"启格设置",()=>PressF5(w,search),dialog=>{
+                    Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                    var toggle=Find<CheckBox>(dialog,"ShowSettingsButton");
+                    Assert(toggle.IsChecked==false,"F5 reaches the hidden gear preference");
+                    toggle.IsChecked=true;
+                    Click(Find<Button>(dialog,"Apply"));
+                });
+                Assert(settingsButton.IsVisible && !lib.Load().Settings.HideSettingsButton,"F5 can restore the gear and persist the change");
                 groups.SelectedItem=groups.Items.Cast<CategoryItem>().First(g=>g.Key=="新建分组");
                 Assert(list.Items.Count==1 && ((Row)list.Items[0]).Name=="自定义软件名","group tab filters software");
                 var extraPrefs=lib.Load();
@@ -433,6 +449,13 @@ class Test
             var defaultGroup=Find<ComboBox>(settings,"DefaultGroup");
             defaultGroup.SelectedItem=defaultGroup.Items.Cast<CategoryItem>().Single(item=>item.Key=="新建分组");
             var shortcut=Find<TextBox>(settings,"Hotkey");
+            var toggle=Find<CheckBox>(settings,"ShowSettingsButton");
+            Assert(toggle.IsChecked==true,"existing libraries show the settings gear by default");
+            toggle.IsChecked=false;
+            string previousShortcut=shortcut.Text;
+            PressF5(settings,shortcut);
+            Assert(shortcut.Text==previousShortcut && Find<TextBlock>(settings,"Feedback").Text.Contains("F5"),
+                "shortcut capture reserves unmodified F5 for settings");
             var customKey=new[]{Key.F9,Key.F10,Key.F11,Key.F13}.First(key=>RegisterHotKey(IntPtr.Zero,7241,0x4000,(uint)KeyInterop.VirtualKeyFromKey(key)));
             try
             {
@@ -827,6 +850,11 @@ class Test
         await driver.Task;
     }
     static void Click(Button button) { button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+    static void PressF5(Window window,UIElement target)
+    {
+        target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(window),0,Key.F5)
+            {RoutedEvent=Keyboard.PreviewKeyDownEvent});
+    }
     static void ClickSettingsAction(Window owner, string action)
     {
         owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(()=>{

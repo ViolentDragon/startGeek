@@ -354,7 +354,10 @@ namespace Qige
             bool bottom = mode == 0 || mode == 4;
             bool show = tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
             bool shareBottomRow = bottom && show && !searching;
-            Grid.SetRow(Get<StackPanel>("WindowActions"), shareBottomRow ? 1 : 2);
+            var gear = Get<Button>("SettingsButton");
+            gear.Visibility = data.Settings.HideSettingsButton ? Visibility.Collapsed : Visibility.Visible;
+            Grid.SetRow(gear, shareBottomRow ? 1 : 2);
+            Get<DockPanel>("SearchStatus").Margin = new Thickness(19,0,data.Settings.HideSettingsButton ? 19 : 56,8);
             tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             DockPanel.SetDock(tabs,side ? Dock.Left : bottom ? Dock.Bottom : Dock.Top);
             tabs.Tag = side ? "Side" : "Top";
@@ -362,7 +365,7 @@ namespace Qige
             tabs.MaxHeight = side ? Double.PositiveInfinity : 72;
             tabs.HorizontalAlignment = side ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
             tabs.VerticalAlignment = side ? VerticalAlignment.Top : VerticalAlignment.Stretch;
-            double inset = shareBottomRow ? 94 : 16;
+            double inset = shareBottomRow && !data.Settings.HideSettingsButton ? 56 : 16;
             tabs.Margin = side ? new Thickness(14,10,4,12) : new Thickness(inset,4,inset,12);
             tabs.ItemsPanel = (ItemsPanelTemplate)Main.Resources[side ? "VerticalTabs" : "HorizontalTabs"];
             ScrollViewer.SetHorizontalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
@@ -394,11 +397,11 @@ namespace Qige
                     Empty(favorites ? "还没有收藏" : "还没有启动记录", favorites ? "将鼠标移到软件图标上，点星标即可收藏。" : "从启格打开已收纳的软件，下次就能在这里找到。", "浏览全部软件",
                         () => Get<RadioButton>("AllApps").IsChecked = true);
                 else if(searching && rows.Count==0)
-                    Empty("没有找到匹配的软件","换个关键词，或点击右下角齿轮管理软件。",null,null);
+                    Empty("没有找到匹配的软件","换个关键词，或按 F5 管理软件。",null,null);
                 else if (rows.Count == 0 && group != null)
                     Empty("这个分组还是空的","从桌面或资源管理器拖入软件或快捷方式，即可收纳到此组。",null,null);
                 else if (rows.Count == 0)
-                    Empty("还没有收纳软件","点击右下角齿轮，扫描目录或从开始菜单添加软件。",null,null);
+                    Empty("还没有收纳软件","按 F5 打开设置，扫描目录或从开始菜单添加软件。",null,null);
                 return;
             }
             UpdateIndex();
@@ -828,6 +831,12 @@ namespace Qige
         }
         private void OnKey(object sender,KeyEventArgs e)
         {
+            if (e.Key == Key.F5 && e.KeyboardDevice.Modifiers == ModifierKeys.None)
+            {
+                e.Handled = true;
+                if (!e.IsRepeat) Settings();
+                return;
+            }
             if (!searching && StartsTextEntry(e.Key, Keyboard.Modifiers))
             {
                 RevealSearch();
@@ -959,6 +968,8 @@ namespace Qige
             var modes=(ComboBox)w.FindName("TabStyle");
             modes.ItemsSource=new[]{"自动（底部分组）","顶部标签","左侧标签","隐藏标签","底部标签"};
             modes.SelectedIndex=Math.Max(0,Math.Min(4,data.Settings.TabMode));
+            var showSettingsButton=(CheckBox)w.FindName("ShowSettingsButton");
+            showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
             var shortcut=(TextBox)w.FindName("Hotkey");
             uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
             shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
@@ -977,7 +988,9 @@ namespace Qige
                 uint virtualKey = (uint)KeyInterop.VirtualKeyFromKey(pressed);
                 if (!Preferences.IsValidShortcut((uint)modifiers,virtualKey))
                 {
-                    status.Text="请按带修饰键的组合，或使用可用的 F 键。";
+                    status.Text=pressed==Key.F5 && modifiers==ModifierKeys.None
+                        ? "F5 固定用于打开设置，请选择其他呼出键。"
+                        : "请按带修饰键的组合，或使用可用的 F 键。";
                     return;
                 }
                 shortcutKey=virtualKey;
@@ -1085,6 +1098,7 @@ namespace Qige
                 var prefs=data.Settings.Copy();
                 prefs.Key=shortcutKey;prefs.Modifiers=shortcutModifiers;prefs.EverythingInstance=instance.Text.Trim();prefs.DisplayCategory=selected.Key;
                 prefs.TabMode=modes.SelectedIndex;prefs.SearchEntireIndex=scope.SelectedIndex==1;
+                prefs.HideSettingsButton=showSettingsButton.IsChecked!=true;
                 if(prefs.EverythingInstance.IndexOfAny(new[]{'"','\\'})>=0){status.Text="实例名不能包含引号或反斜杠。";return;}
                 bool rebind=!hotkey || prefs.Key!=data.Settings.Key || prefs.Modifiers!=data.Settings.Modifiers;
                 int altId=keyId==7270?7271:7270;

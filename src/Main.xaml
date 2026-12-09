@@ -378,8 +378,14 @@
                           <Image.Effect><DropShadowEffect BlurRadius="4" ShadowDepth="1" Opacity="0.12"/></Image.Effect>
                         </Image>
                       </Grid>
-                      <TextBlock Text="{Binding Name}" TextAlignment="Center" FontSize="14" FontWeight="Medium" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
-                                 LineStackingStrategy="BlockLineHeight" LineHeight="17" Height="35" ClipToBounds="True" Margin="0,4,0,0"/>
+                      <Grid Height="37" Margin="0,2,0,0">
+                        <Border x:Name="NameBackdrop" Background="#B3FFFFFF" CornerRadius="5" Padding="5,1"
+                                HorizontalAlignment="Center" VerticalAlignment="Top">
+                          <TextBlock Text="{Binding Name}" TextAlignment="Center" FontSize="14" FontWeight="Medium"
+                                     TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineStackingStrategy="BlockLineHeight"
+                                     LineHeight="17" MaxHeight="35" ClipToBounds="True"/>
+                        </Border>
+                      </Grid>
                     </StackPanel>
                   </Button>
                   <Button x:Name="FavoriteStar" Command="{Binding ToggleFavorite}" Style="{StaticResource ButtonBase}" Background="#EFFFFFFF"

@@ -570,6 +570,7 @@ class Test
         for (int i=0; i<48; i++)
             data.Entries.Add(new AppEntry { Name="App "+i.ToString("00"), Category="常用",
                 Target=Path.Combine(folder,i+".exe"), IconPng=i==0 ? null : BuiltInIcon.All[0].Png });
+        data.Entries[1].Name = "App 01 PixLab 系列华为打印";
         store.Save(data);
         var launcher = new Launcher(folder);
         var w = launcher.Main;
@@ -583,6 +584,12 @@ class Test
             var last = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(list.Items.Count-1);
             Assert((int)list.Tag==8 && list.Items.Count==40 && last.TranslatePoint(new Point(0,last.ActualHeight),w).Y<=groups.TranslatePoint(new Point(),w).Y,
                 "five complete rows of eight icons fit above the bottom dock at default size");
+            var shortLabel=FindVisual<Border>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"NameBackdrop");
+            var wrappedLabel=FindVisual<Border>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1),"NameBackdrop");
+            var fill=((SolidColorBrush)shortLabel.Background).Color;
+            Assert(fill.R==255 && fill.G==255 && fill.B==255 && fill.A>0 && fill.A<255 &&
+                wrappedLabel.ActualHeight>=shortLabel.ActualHeight+15 && wrappedLabel.ActualHeight<=38 &&
+                shortLabel.ActualWidth<wrappedLabel.ActualWidth, "translucent white labels size to both short and two-line app names");
             var first = (Row)list.Items[0];
             for (int i=0; i<40 && !first.IconHint.Contains("原路径不可用"); i++) await Task.Delay(50);
             Assert(first.Icon==null && first.IconHint.Contains("原路径不可用") && first.IconHint.Contains(first.Entry.Target),

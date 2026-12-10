@@ -413,12 +413,11 @@
                         </Image>
                       </Grid>
                       <Grid Height="37" Margin="0,2,0,0">
-                        <TextBlock x:Name="AppName" Text="{Binding Name}" TextAlignment="Center" FontSize="14" FontWeight="Medium"
+                        <TextBlock x:Name="AppName" Text="{Binding Name}" TextAlignment="Center" FontSize="14"
+                                   FontFamily="SimHei, Microsoft YaHei UI, Segoe UI" FontWeight="Bold" Foreground="#000000"
                                    HorizontalAlignment="Center" VerticalAlignment="Top" Margin="5,1"
                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineStackingStrategy="BlockLineHeight"
-                                   LineHeight="17" MaxHeight="35" ClipToBounds="True">
-                          <TextBlock.Effect><DropShadowEffect Color="White" BlurRadius="3" ShadowDepth="0" Opacity="0.95"/></TextBlock.Effect>
-                        </TextBlock>
+                                   LineHeight="17" MaxHeight="35" ClipToBounds="True"/>
                       </Grid>
                     </StackPanel>
                   </Button>

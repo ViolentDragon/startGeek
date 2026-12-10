@@ -701,6 +701,9 @@ class Test
             var secondTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1);
             var shortLabel=FindVisual<TextBlock>(firstTile,"AppName");
             var wrappedLabel=FindVisual<TextBlock>(secondTile,"AppName");
+            Assert(new[]{shortLabel,wrappedLabel}.All(label=>label.FontFamily.Source.Split(',')[0]=="SimHei" &&
+                label.FontWeight==FontWeights.Bold && ((SolidColorBrush)label.Foreground).Color==Colors.Black),
+                "desktop icon labels use bold black SimHei for short and wrapped names");
             Assert(shortLabel.Background==null && ((Grid)shortLabel.Parent).Background==null &&
                 wrappedLabel.ActualHeight>=shortLabel.ActualHeight+15 && wrappedLabel.ActualHeight<=35 &&
                 shortLabel.ActualWidth<wrappedLabel.ActualWidth,"short and two-line names render directly on the wallpaper");

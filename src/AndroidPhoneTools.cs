@@ -1,8 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
-using System.Net.Http;
-using System.Security.Authentication;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,85 +11,79 @@ namespace Qige
     internal sealed class AndroidPhoneTools
     {
         internal const string Version = "5.0.1";
-        private readonly string root, package, digest;
-        internal string DirectoryPath { get { return Path.Combine(root, package); } }
-        internal string ArchiveName { get { return package + ".zip"; } }
-        internal bool Ready { get { return IsComplete(DirectoryPath); } }
+        private readonly string package;
+        private readonly Func<string, Stream> openResource;
+        internal string DirectoryPath { get; private set; }
 
         internal AndroidPhoneTools() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "QigeLauncher", "PhoneTools")) { }
 
-        internal AndroidPhoneTools(string root)
+        internal AndroidPhoneTools(string root, Func<string, Stream> openResource = null)
         {
-            this.root = root;
             string native = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITEW6432") ??
                 Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE");
             string platform = string.Equals(native, "ARM64", StringComparison.OrdinalIgnoreCase) ? "winarm64" :
                 Environment.Is64BitOperatingSystem ? "win64" : "win32";
             package = "scrcpy-" + platform + "-v" + Version;
-            digest = platform == "winarm64" ? "16c3fc2068df64946f670e3504b4752073ebae47a416a45b46e79a5ab19c689b" :
-                platform == "win64" ? "b12a2c4ee8be317422451fc7dcf8ee20a71b5ea7ef9ad73ddd825a25316227a5" :
-                "0cb65ebf1bce892fa4d1502d699af0c7a1a7f24d7febcb9ef72894e3f23fc2ad";
+            DirectoryPath = Path.Combine(root, package);
+            this.openResource = openResource ?? typeof(AndroidPhoneTools).Assembly.GetManifestResourceStream;
         }
 
-        private static bool IsComplete(string path)
+        internal Task Prepare(CancellationToken token)
         {
-            return File.Exists(Path.Combine(path, "adb.exe")) && File.Exists(Path.Combine(path, "scrcpy.exe")) &&
-                File.Exists(Path.Combine(path, "scrcpy-server"));
-        }
-
-        internal async Task Install(string localArchive, CancellationToken token)
-        {
-            if (Ready) return;
-            string stage = Path.Combine(root, "setup-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(stage);
-            try
+            return Task.Run(() =>
             {
-                string archive = Path.Combine(stage, ArchiveName);
-                using (var output = File.Create(archive))
+                using (var stream = openResource(package + ".zip"))
                 {
-                    if (localArchive != null)
+                    if (stream == null) throw new InvalidDataException("启格文件缺少内置投屏引擎，请重新获取完整的 Qige.exe。");
+                    using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
                     {
-                        using (var input = File.OpenRead(localArchive))
-                            await input.CopyToAsync(output, 81920, token).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        string url = "https://github.com/Genymobile/scrcpy/releases/download/v" + Version + "/" + ArchiveName;
-                        using (var http = new HttpClient(new HttpClientHandler { SslProtocols = SslProtocols.Tls12 }))
-                        using (var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
+                        Directory.CreateDirectory(DirectoryPath);
+                        foreach (var entry in zip.Entries)
                         {
-                            response.EnsureSuccessStatusCode();
-                            using (var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                            using (token.Register(input.Dispose))
-                                await input.CopyToAsync(output, 81920, token).ConfigureAwait(false);
+                            token.ThrowIfCancellationRequested();
+                            if (entry.Name.Length == 0) continue;
+                            if (entry.FullName != package + "/" + entry.Name || entry.Name != Path.GetFileName(entry.Name))
+                                throw new InvalidDataException("内置投屏引擎目录无效。");
+                            PrepareFile(entry, Path.Combine(DirectoryPath, entry.Name), token);
                         }
                     }
                 }
-                await Task.Run(() =>
-                {
-                    using (var sha = SHA256.Create())
-                    using (var input = File.OpenRead(archive))
-                    {
-                        var actual = BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
-                        if (!digest.Equals(actual, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("组件校验失败，请使用官方的 " + ArchiveName + "。");
-                    }
-                    token.ThrowIfCancellationRequested();
-                    ZipFile.ExtractToDirectory(archive, stage);
-                    string extracted = Path.Combine(stage, package);
-                    if (!IsComplete(extracted)) throw new InvalidDataException("压缩包缺少投屏组件。");
-                    token.ThrowIfCancellationRequested();
-                    try { Directory.Move(extracted, DirectoryPath); }
-                    catch (IOException) { if (!Ready) throw; }
-                }, token).ConfigureAwait(false);
-            }
-            finally
+            }, token);
+        }
+
+        private static bool Matches(ZipArchiveEntry entry, string path)
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists || file.Length != entry.Length) return false;
+            using (var expected = entry.Open())
+            using (var installed = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var hash = SHA256.Create())
+                return hash.ComputeHash(expected).SequenceEqual(hash.ComputeHash(installed));
+        }
+
+        private static void PrepareFile(ZipArchiveEntry entry, string path, CancellationToken token)
+        {
+            if (Matches(entry, path)) return;
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
             {
-                try { Directory.Delete(stage, true); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                using (var input = entry.Open())
+                using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    input.CopyTo(output);
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    if (File.Exists(path)) File.Replace(temp, path, null);
+                    else File.Move(temp, path);
+                }
+                catch (IOException)
+                {
+                    // Another process may have just prepared the same file.
+                    if (!Matches(entry, path)) throw;
+                }
             }
+            finally { File.Delete(temp); }
         }
     }
 }

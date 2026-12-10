@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,45 +22,34 @@ class AndroidPhoneTest
     [STAThread]
     static int Main(string[] args)
     {
-        var exe = Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0]);
-        if (exe == "adb" || exe == "scrcpy") return Fixture(exe, args);
         root = Path.Combine(args[0], Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (s,e) =>
         {
-            try { await Run(args.Length > 1 ? args[1] : null); app.Shutdown(0); }
+            try { await Run(); app.Shutdown(0); }
             catch (Exception error) { Console.Error.WriteLine(error); app.Shutdown(1); }
         };
         return app.Run();
     }
 
-    // The children replace only adb and scrcpy in the isolated test package.
-    static int Fixture(string exe, string[] args)
+    static Stream FixtureArchive(string resourceName)
     {
-        string log = Path.Combine(Environment.CurrentDirectory, "calls");
-        File.AppendAllText(log, exe + " " + string.Join(" ", args) + "\n");
-        if (exe == "scrcpy") { if (File.Exists("hold")) Thread.Sleep(20000); return 0; }
-        if (args.SequenceEqual(new[] { "devices" })) { Console.WriteLine("List of devices attached"); if (File.Exists("devices")) Console.Write(File.ReadAllText("devices")); return 0; }
-        if (args.SequenceEqual(new[] { "mdns", "services" })) { Console.WriteLine("List of discovered mdns services"); if (File.Exists("mdns")) Console.Write(File.ReadAllText("mdns")); return 0; }
-        if (args[0] == "pair")
+        var stream = new MemoryStream();
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
         {
-            bool ok = args.Length == 2 && (args[1] == pairing || args[1] == pan + ":38999") && Console.ReadLine() == "012345";
-            Console.WriteLine(ok ? "Successfully paired to " + args[1] : "Failed");
-            return ok ? 0 : 1;
+            string prefix = Path.GetFileNameWithoutExtension(resourceName) + "/";
+            foreach (var name in new[] { "adb.exe", "scrcpy.exe" })
+            {
+                using (var file = File.OpenRead(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AndroidPhoneFixture.exe")))
+                using (var entry = zip.CreateEntry(prefix + name).Open()) file.CopyTo(entry);
+            }
         }
-        if (args[0] == "connect") { Console.WriteLine(File.Exists("refuse") ? "cannot connect" : "already connected to " + args[1]); return 0; }
-        if (args[0] == "-s") { Console.WriteLine(File.Exists("offline") ? "offline" : "device"); return 0; }
-        if (args.SequenceEqual(new[]{"-d","get-state"}))
-        {
-            var state = File.Exists("usb-state") ? File.ReadAllText("usb-state") : "device";
-            if (state == "device") { Console.WriteLine(state); return 0; }
-            Console.Error.WriteLine("error: " + state); return 1;
-        }
-        return args[0] == "disconnect" && args.Length == 2 && (args[1] == address || args[1] == pan + ":37999") ? 0 : 1;
+        stream.Position = 0;
+        return stream;
     }
 
-    static async Task Run(string archive)
+    static async Task Run()
     {
         Check(AndroidPhoneSession.Endpoint(" [2001:db8::1]:5555 ") == "[2001:db8::1]:5555", "bracketed IPv6");
         try { AndroidPhoneBluetooth.Endpoint("65536", () => { throw new Exception("Unexpected gateway lookup"); }); throw new Exception("Accepted invalid PAN port"); }
@@ -75,53 +65,58 @@ class AndroidPhoneTest
             try { AndroidPhoneSession.Endpoint(invalid); throw new Exception("Accepted " + invalid); }
             catch (ArgumentException) { }
         }
-        var tools = new AndroidPhoneTools(root);
-        string corrupt = Path.Combine(root, "corrupt.zip");
-        File.WriteAllText(corrupt, "fixture");
-        try { await tools.Install(corrupt, CancellationToken.None); throw new Exception("Bad archive was accepted"); }
-        catch (InvalidDataException) { Check(!tools.Ready && !Directory.GetDirectories(root).Any(), "corrupt archive rejected and staging removed"); }
-
-        if (!string.IsNullOrEmpty(archive))
+        foreach (var platform in new[] { "win32", "win64", "winarm64" })
         {
-            var official = new AndroidPhoneTools(Path.Combine(root, "official"));
-            using (var initial = new AndroidPhoneWindow(official))
+            string package = "scrcpy-" + platform + "-v" + AndroidPhoneTools.Version;
+            using (var stream = typeof(AndroidPhoneTools).Assembly.GetManifestResourceStream(package + ".zip"))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                Check(new[] { "scrcpy.exe", "adb.exe", "scrcpy-server", "LICENSE.txt" }.All(n => zip.GetEntry(package + "/" + n) != null),
+                    "complete embedded package for " + platform);
+        }
+        var official = new AndroidPhoneTools(Path.Combine(root, "official"));
+        // Refuse external HTTP for the runtime test. Build resources have already been verified.
+        System.Net.WebRequest.DefaultWebProxy = new System.Net.WebProxy("http://127.0.0.1:1");
+        using (var initial = new AndroidPhoneWindow(official))
+        {
+            initial.Show();
+            var first = Application.Current.Windows.Cast<Window>().Single(w => w.Title == "手机投屏 · 启格");
+            var begin = (Button)first.FindName("Connect");
+            Check(begin.IsEnabled && first.FindName("Import") == null && first.FindName("FirstUse") == null &&
+                !((Expander)first.FindName("Advanced")).IsVisible, "clean USB window has no download or import step");
+            Render(first, "phone-first-use");
+            // Exercise the normal button while stopping before a connection to any physical device.
+            ((RadioButton)first.FindName("LanMode")).IsChecked = true;
+            ((PasswordBox)first.FindName("QuickCode")).Password = "1";
+            begin.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => begin.IsEnabled);
+            Check(((TextBlock)first.FindName("Status")).Text.Contains("六位"), "offline first launch reaches pairing");
+        }
+        string server = Path.Combine(official.DirectoryPath, "scrcpy-server");
+        byte[] original = File.ReadAllBytes(server);
+        var damaged = (byte[])original.Clone();
+        damaged[0] ^= 0xff;
+        File.WriteAllBytes(server, damaged);
+        string usbDll = Path.Combine(official.DirectoryPath, "AdbWinUsbApi.dll");
+        File.Delete(usbDll);
+        string license = Path.Combine(official.DirectoryPath, "LICENSE.txt");
+        var lastWrite = File.GetLastWriteTimeUtc(license);
+        await Task.WhenAll(official.Prepare(CancellationToken.None), official.Prepare(CancellationToken.None));
+        Check(File.Exists(usbDll) && File.ReadAllBytes(server).SequenceEqual(original) && File.Exists(license) &&
+            File.GetLastWriteTimeUtc(license) == lastWrite, "missing and damaged files are repaired offline and verified files are reused");
+        foreach (string name in new[] { "adb", "scrcpy" })
+        {
+            var start = new ProcessStartInfo(Path.Combine(official.DirectoryPath, name + ".exe"), name == "adb" ? "version" : "--version") {
+                WorkingDirectory = official.DirectoryPath, UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
+            };
+            using (var process = Process.Start(start))
             {
-                initial.Show();
-                var first = Application.Current.Windows.Cast<Window>().Single(w => w.Title == "手机投屏 · 启格");
-                var begin = (Button)first.FindName("Connect");
-                Check(begin.IsEnabled && !((Button)first.FindName("Import")).IsVisible && !((TextBox)first.FindName("Address")).IsVisible,
-                    "first use offers a single start action before tools are installed");
-                Render(first, "phone-first-use");
-                if (archive == "--online")
-                {
-                    // A deliberately incomplete local code ends the action before contacting any device.
-                    ((RadioButton)first.FindName("LanMode")).IsChecked = true;
-                    ((PasswordBox)first.FindName("QuickCode")).Password = "1";
-                    begin.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await Until(() => begin.IsEnabled, 150);
-                    Check(official.Ready && ((TextBlock)first.FindName("Status")).Text.Contains("六位"),
-                        "one click installs verified components and continues into the requested connection");
-                }
-                else await official.Install(archive, CancellationToken.None);
-            }
-            Check(official.Ready, "verified official archive installs");
-            foreach (string name in new[] { "adb", "scrcpy" })
-            {
-                var start = new ProcessStartInfo(Path.Combine(official.DirectoryPath, name + ".exe"), name == "adb" ? "version" : "--version") {
-                    WorkingDirectory = official.DirectoryPath, UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
-                };
-                using (var process = Process.Start(start))
-                {
-                    string output = process.StandardOutput.ReadToEnd();
-                    Check(process.WaitForExit(6000) && process.ExitCode == 0 && output.Contains(name == "adb" ? "Android Debug Bridge" : AndroidPhoneTools.Version), "official " + name + " runs");
-                }
+                string output = process.StandardOutput.ReadToEnd();
+                Check(process.WaitForExit(6000) && process.ExitCode == 0 && output.Contains(name == "adb" ? "Android Debug Bridge" : AndroidPhoneTools.Version), "embedded " + name + " runs");
             }
         }
 
-        Directory.CreateDirectory(tools.DirectoryPath);
-        foreach (var name in new[] { "adb.exe", "scrcpy.exe" })
-            File.Copy(Environment.GetCommandLineArgs()[0], Path.Combine(tools.DirectoryPath, name));
-        File.WriteAllText(Path.Combine(tools.DirectoryPath, "scrcpy-server"), "fixture");
+        var tools = new AndroidPhoneTools(root, FixtureArchive);
+        await tools.Prepare(CancellationToken.None);
         var session = new AndroidPhoneSession(tools.DirectoryPath);
         await session.Pair(pairing, "012345", CancellationToken.None);
         try { await session.Pair(pairing, "123456", CancellationToken.None); throw new Exception("Bad code accepted"); }

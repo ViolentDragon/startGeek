@@ -13,7 +13,8 @@ $arguments += '/reference:' + (Join-Path $framework 'System.Runtime.WindowsRunti
 $arguments += '/reference:' + (Join-Path $framework 'System.Net.Http.dll')
 $arguments += "/resource:$PSScriptRoot\Island.xaml,Island.xaml"
 $arguments += "/resource:$PSScriptRoot\AndroidPhone.xaml,AndroidPhone.xaml"
-$arguments += '/reference:' + (Join-Path $framework 'System.IO.Compression.FileSystem.dll')
+$arguments += & (Join-Path $PSScriptRoot 'phone-resources.ps1')
+$arguments += '/reference:' + (Join-Path $framework 'System.IO.Compression.dll')
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed ($LASTEXITCODE)" }
 

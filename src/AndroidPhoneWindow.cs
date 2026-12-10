@@ -7,7 +7,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media;
-using Microsoft.Win32;
 
 namespace Qige
 {
@@ -53,12 +52,6 @@ namespace Qige
             {
                 try { Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); }
                 catch (System.ComponentModel.Win32Exception) { Message("请在 Windows 设置中打开「蓝牙和设备」。", true); }
-            };
-            Find<Button>("Import").ToolTip = tools.ArchiveName;
-            Find<Button>("Import").Click += (s,e) =>
-            {
-                var picker = new OpenFileDialog { Title = "选择 " + tools.ArchiveName, Filter = "scrcpy 官方压缩包 (*.zip)|*.zip" };
-                if (picker.ShowDialog(window) == true) Install(picker.FileName);
             };
             Find<Button>("Pair").Click += (s,e) =>
             {
@@ -157,12 +150,6 @@ namespace Qige
             window.Activate();
         }
 
-        private void Install(string archive)
-        {
-            Run(t => tools.Install(archive, t), "正在校验并导入组件…", "投屏组件已就绪。",
-                () => { Find<Expander>("Advanced").IsExpanded = false; Find<Button>("Connect").Focus(); }, false);
-        }
-
         private void Cancel()
         {
             if (operation == null || operation.IsCancellationRequested) return;
@@ -171,28 +158,22 @@ namespace Qige
             operation.Cancel();
         }
 
-        private async void Run(Func<CancellationToken,Task> action, string working, string complete, Action onSuccess = null, bool prepare = true)
+        private async void Run(Func<CancellationToken,Task> action, string working, string complete, Action onSuccess = null)
         {
             if (operation != null || disposed) return;
             using (var request = new CancellationTokenSource())
             {
                 bool succeeded = false;
-                bool installing = prepare && !tools.Ready;
                 operation = request;
                 stop.Content = "取消";
                 Refresh();
                 try
                 {
-                    if (installing)
-                    {
-                        Message("首次使用，正在下载并校验投屏组件…", false);
-                        pending = tools.Install(null, request.Token);
-                        await pending;
-                        request.Token.ThrowIfCancellationRequested();
-                        if (disposed) return;
-                        installing = false;
-                    }
                     Message(working, false);
+                    pending = tools.Prepare(request.Token);
+                    await pending;
+                    request.Token.ThrowIfCancellationRequested();
+                    if (disposed) return;
                     pending = action(request.Token);
                     await pending;
                     request.Token.ThrowIfCancellationRequested();
@@ -204,8 +185,7 @@ namespace Qige
                 {
                     if (!disposed)
                     {
-                        string detail = installing ? "组件下载失败。可再点「开始投屏」重试，或在「更多选项」中离线导入官方 ZIP。" : error.Message;
-                        Message(request.IsCancellationRequested ? "操作已结束。" : detail, !request.IsCancellationRequested);
+                        Message(request.IsCancellationRequested ? "操作已结束。" : error.Message, !request.IsCancellationRequested);
                     }
                 }
                 finally
@@ -220,12 +200,10 @@ namespace Qige
 
         private void Refresh()
         {
-            bool idle = operation == null, ready = tools.Ready;
+            bool idle = operation == null;
             var advanced = Find<Expander>("Advanced");
-            advanced.Visibility = !ready || mode != Link.Usb ? Visibility.Visible : Visibility.Collapsed;
+            advanced.Visibility = mode != Link.Usb ? Visibility.Visible : Visibility.Collapsed;
             advanced.IsEnabled = idle;
-            Find<Button>("Import").Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
-            Find<TextBlock>("FirstUse").Visibility = !ready && idle ? Visibility.Visible : Visibility.Collapsed;
             Find<System.Windows.Controls.Primitives.UniformGrid>("Modes").IsEnabled = idle;
             quickCode.IsEnabled = idle;
             Find<TextBox>("BluetoothPort").IsEnabled = idle;

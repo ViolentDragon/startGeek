@@ -1,4 +1,4 @@
-﻿param([string]$Testing = (Join-Path $PSScriptRoot 'verify'))
+param([string]$Testing = (Join-Path $PSScriptRoot 'verify'))
 $ErrorActionPreference='Stop'
 
 $fixture = Join-Path $testing 'fixture'
@@ -58,7 +58,8 @@ $arguments += '/r:'+(Join-Path $framework 'System.Runtime.WindowsRuntime.dll')
 $arguments += '/r:'+(Join-Path $framework 'System.Net.Http.dll')
 $arguments += "/resource:$source\Island.xaml,Island.xaml"
 $arguments += "/resource:$source\AndroidPhone.xaml,AndroidPhone.xaml"
-$arguments += '/r:'+(Join-Path $framework 'System.IO.Compression.FileSystem.dll')
+$arguments += & (Join-Path $source 'phone-resources.ps1')
+$arguments += '/r:'+(Join-Path $framework 'System.IO.Compression.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationProvider.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationTypes.dll')
 & $csc @arguments

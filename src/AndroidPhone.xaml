@@ -73,7 +73,6 @@
         <Button Name="Connect" Content="开始投屏" Background="#BACBFF" Foreground="#16213A" FontWeight="SemiBold" Padding="16,8"/>
         <Button Name="Stop" Content="取消" Margin="8,0,0,0" Visibility="Collapsed"/>
       </WrapPanel>
-      <TextBlock Name="FirstUse" Text="首次使用会自动下载投屏组件。" Style="{StaticResource Hint}" Margin="0,7,0,0" Visibility="Collapsed"/>
       <TextBlock Name="Status" Style="{StaticResource Hint}" Margin="0,8,0,0" Visibility="Collapsed"/>
       <Expander Name="Advanced" Header="更多选项" Foreground="#C8D3E8" Margin="0,15,0,0" HorizontalContentAlignment="Stretch">
         <StackPanel Margin="0,7,0,0">
@@ -102,7 +101,6 @@
               </StackPanel>
             </Border>
           </StackPanel>
-          <Button Name="Import" Content="离线导入组件 ZIP" HorizontalAlignment="Left" Margin="0,7,0,0"/>
         </StackPanel>
       </Expander>
     </StackPanel>

@@ -6,15 +6,18 @@ if (!(Test-Path $framework)) { $framework = Join-Path $env:WINDIR 'Microsoft.NET
 [void][IO.Directory]::CreateDirectory($Testing)
 $output = Join-Path $Testing 'AndroidPhoneTest.exe'
 $arguments = @('/nologo','/target:exe','/codepage:65001',"/out:$output","/resource:$source\AndroidPhone.xaml,AndroidPhone.xaml")
-foreach ($ref in @('WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFramework','System.Xaml','System.Net.Http','System.IO.Compression.FileSystem')) {
+# Older invocations can supply an existing official archive as a build cache location.
+if ($Archive -and !$env:QIGE_SCRCPY_CACHE) {
+    $arguments += & (Join-Path $source 'phone-resources.ps1') -CacheDir (Split-Path (Resolve-Path -LiteralPath $Archive).Path -Parent)
+} else { $arguments += & (Join-Path $source 'phone-resources.ps1') }
+foreach ($ref in @('WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFramework','System.Xaml','System.IO.Compression')) {
     $arguments += '/r:' + (Join-Path $framework ($ref + '.dll'))
 }
 $arguments += (Get-ChildItem -LiteralPath $source -Filter 'AndroidPhone*.cs').FullName
 $arguments += Join-Path $PSScriptRoot 'AndroidPhoneTest.cs'
+& (Join-Path $framework 'csc.exe') /nologo /target:exe /codepage:65001 "/out:$Testing\AndroidPhoneFixture.exe" (Join-Path $PSScriptRoot 'AndroidPhoneFixture.cs')
+if ($LASTEXITCODE -ne 0) { throw 'Phone fixture compilation failed' }
 & (Join-Path $framework 'csc.exe') @arguments
 if ($LASTEXITCODE -ne 0) { throw 'Phone test compilation failed' }
-$testArgs = @($Testing)
-if ($Online) { $testArgs += '--online' }
-elseif ($Archive) { $testArgs += $Archive }
-& $output @testArgs
+& $output $Testing
 if ($LASTEXITCODE -ne 0) { throw 'Phone tests failed' }

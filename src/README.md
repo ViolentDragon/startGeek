@@ -19,7 +19,7 @@
 
 ## 安卓手机投屏
 
-展开或右键灵动岛，选择「手机投屏」。首次点击「开始投屏」时，启格会自动下载并校验官方投屏组件，然后继续连接。离线时可在「更多选项」中导入对应版本的官方 ZIP。
+展开或右键灵动岛，选择「手机投屏」，点击「开始投屏」。Qige.exe 内置 scrcpy 和 ADB，由启格按 Windows 架构在本机准备并启动。USB 投屏首次使用也可离线进行。
 
 - **USB 数据线**　在手机开发者选项中开启「USB 调试」，插线后点「开始投屏」。首次连接请在手机上允许这台电脑调试。
 - **局域网**　手机和电脑接入同一局域网。在 Android 11 或更高版本的手机上打开「无线调试 → 使用配对码配对设备」，把六位码填进启格，点「开始投屏」。下次保持无线调试开启，配对码留空即可重连。启格会查找手机当前的连接端口。若网络阻止设备发现，可在「更多选项」中手动输入地址。[Android 无线调试与设备发现](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/adb_wifi.md)
@@ -60,5 +60,7 @@
 收纳库与快捷键设置保存在 `%LOCALAPPDATA%\QigeLauncher\library.json`。收纳不会移动原文件，从库中移除也只会修改收纳记录。
 
 ## 编译源码
+
+构建脚本将官方 scrcpy 5.0.1 的 x86、x64、ARM64 Windows 压缩包按上游 SHA-256 校验后嵌入同一个 EXE，并保留包内许可证。首次构建会获取这些压缩包；离线构建可将三个官方 ZIP 放入环境变量 `QIGE_SCRCPY_CACHE` 指定的目录，或默认的 `%LOCALAPPDATA%\QigeBuildCache\scrcpy`。[官方包和校验值](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/windows.md)
 
 在 Windows PowerShell 或 PowerShell 7 中进入源码目录，执行 `.\build.ps1`。生成文件位于 上一级项目目录的 `Qige.exe`。编译脚本使用 Windows 中的 .NET Framework C# 编译器与 WPF 程序集。Everything 查询通过 [voidtools 的 Windows IPC 接口](https://www.voidtools.com/support/everything/sdk/) 在本机完成。

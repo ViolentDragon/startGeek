@@ -36,10 +36,8 @@ namespace Qige
         public string ActionGlyph { get { return Saved ? "\uE712" : "\uE710"; } }
         public ICommand Action { get; set; }
         public ICommand Open { get; set; }
-        public ICommand ToggleFavorite { get; set; }
         public ICommand RevealFile { get; set; }
         public bool HasFile { get { return !Entry.IsShellApp; } }
-        public string FavoriteAction { get { return Entry.Favorite ? "取消收藏" : "加入收藏"; } }
         private bool loading;
         private string iconStatus;
         private DateTime retryAfter;
@@ -212,7 +210,7 @@ namespace Qige
             checkIndex.Tick += (s,e) => { if(Main.IsVisible && Global && UpdateIndex()) QueueSearch(); };
             SetupTray();
             group = data.Settings.DisplayCategory;
-            foreach (var view in new[] { "AllApps", "Favorites", "Recent" })
+            foreach (var view in new[] { "AllApps", "Recent" })
                 Get<RadioButton>(view).Checked += (s,e) => { if (!buildingTabs) ShowDesktopView(); };
             Get<RadioButton>("AllApps").Click += (s,e) => { if (group != null) ShowDesktopView(); };
             var tabs = Get<ListBox>("Groups");
@@ -388,18 +386,16 @@ namespace Qige
             string query=search.Text.Trim();
             if(!Global)
             {
-                bool favorites = !searching && !compactPanel && Get<RadioButton>("Favorites").IsChecked == true;
                 bool recent = !searching && !compactPanel && Get<RadioButton>("Recent").IsChecked == true;
                 var filtered = FilterLibrary(query);
                 if (group != null) filtered = filtered.Where(row => String.Equals(row.Entry.Category, group, StringComparison.CurrentCultureIgnoreCase));
-                if (favorites) filtered = filtered.Where(row => row.Entry.Favorite);
                 if (recent) filtered = filtered.Where(row => row.Entry.LastOpenedUtcTicks > 0).OrderByDescending(row => row.Entry.LastOpenedUtcTicks);
                 var rows = filtered.ToList();
                 ShowRows(rows,rows.Count+" 项");
                 if (!searching && !compactPanel)
-                    Get<TextBlock>("GridTitle").Text = favorites ? "我的收藏" : recent ? "最近使用" : group == null ? "软件桌面" : group.Length == 0 ? "未分类" : group;
-                if (rows.Count == 0 && (favorites || recent))
-                    Empty(favorites ? "还没有收藏" : "还没有启动记录", favorites ? "将鼠标移到软件图标上，点星标即可收藏。" : "从启格打开已收纳的软件，下次就能在这里找到。", "浏览全部软件",
+                    Get<TextBlock>("GridTitle").Text = recent ? "最近使用" : group == null ? "软件桌面" : group.Length == 0 ? "未分类" : group;
+                if (rows.Count == 0 && recent)
+                    Empty("还没有启动记录", "从启格打开已收纳的软件，下次就能在这里找到。", "浏览全部软件",
                         () => Get<RadioButton>("AllApps").IsChecked = true);
                 else if(searching && rows.Count==0)
                     Empty("没有找到匹配的软件","换个关键词，或按 F5 管理软件。",null,null);
@@ -450,7 +446,6 @@ namespace Qige
         {
             var row=new Row{Entry=entry,Saved=saved,SortInitial=AlphabetBar.Initial(entry.Name),SearchText=entry.SearchText};
             row.Open=new ClickCommand(()=>Launch(row));
-            row.ToggleFavorite=new ClickCommand(()=>ToggleFavorite(row));
             row.RevealFile=new ClickCommand(()=>RevealFile(entry));
             row.Action=new ClickCommand(()=>{if(saved) Edit(entry); else Add(new[]{entry});}); return row;
         }
@@ -822,18 +817,6 @@ namespace Qige
             try { Process.Start("explorer.exe", "/select,\"" + Path.GetFullPath(entry.Target) + "\""); }
             catch (Exception ex) { Notify("无法打开文件位置。 " + ex.Message); }
         }
-        private void ToggleFavorite(Row row)
-        {
-            if (row == null || !row.Saved) return;
-            var edited = row.Entry.Clone();
-            edited.Favorite = !edited.Favorite;
-            if (!Save(data.Entries.Select(entry => entry == row.Entry ? edited : entry).ToList(), data.Settings)) return;
-            int previousTop = topRow;
-            int previousIndex = previousTop * columns + Math.Max(0, results.SelectedIndex);
-            QueueSearch();
-            if (!Global && matches.Count > 0)
-                ScrollTiles(Math.Min(previousTop, LastTopRow), Math.Min(previousIndex, matches.Count - 1));
-        }
         private void OnKey(object sender,KeyEventArgs e)
         {
             if (e.Key == Key.F5 && e.KeyboardDevice.Modifiers == ModifierKeys.None)
@@ -854,7 +837,6 @@ namespace Qige
                 if(searching) { ResetSearch(); search.Focus(); } else Main.Hide();
                 return;
             }
-            if(e.Key==Key.D && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;ToggleFavorite(results.SelectedItem as Row);return;}
             if(e.Key==Key.O && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;PickFiles();return;}
             if(e.Key==Key.F && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;RevealSearch(); QueueSearch(); search.Focus();search.SelectAll();return;}
             if(e.Key==Key.Enter && (search.IsKeyboardFocusWithin || (results.IsKeyboardFocusWithin && !(Keyboard.FocusedElement is Button))))

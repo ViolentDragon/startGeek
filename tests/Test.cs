@@ -85,13 +85,13 @@ class Test
             var migrationDir = Path.Combine(root,"migration-"+Guid.NewGuid().ToString("N"));
             var migration = new LibraryStore(migrationDir);
             var legacy = migration.Load();
-            oldEntry.Favorite=true; newEntry.LastOpenedUtcTicks=12345;
+            newEntry.LastOpenedUtcTicks=12345;
             legacy.Entries.AddRange(new[]{oldEntry,newEntry});
             migration.Save(legacy);
             var kept = migration.Load().Entries.Single();
             Assert(kept.Target==latest && kept.Name==oldEntry.Name && kept.Category==oldEntry.Category && kept.KeepOnPanel,
                 "existing library keeps its customized entry and launches the latest copy");
-            Assert(kept.Favorite && kept.LastOpenedUtcTicks==12345,"duplicate consolidation preserves favorites and latest usage across versions");
+            Assert(kept.LastOpenedUtcTicks==12345,"duplicate consolidation preserves latest usage across versions");
             Assert(File.Exists(Path.Combine(migrationDir,"library.json.bak")) &&
                 !File.ReadAllText(Path.Combine(migrationDir,"library.json")).Contains("old\\\\TwinApp") &&
                 File.Exists(older) && File.Exists(latest), "deduplication saves once with a backup and leaves both executables on disk");
@@ -196,25 +196,20 @@ class Test
                 var recentView=Find<RadioButton>(w,"Recent");
                 recentView.IsChecked=true;recentView.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert(list.Items.Count==1 && ((Row)list.Items[0]).Entry.Target==opened.Target,"recent view shows launched software");
-                ((Row)list.Items[0]).ToggleFavorite.Execute(null);
-                var favoriteView=Find<RadioButton>(w,"Favorites");
-                favoriteView.IsChecked=true;favoriteView.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Assert(list.Items.Count==1 && lib.Load().Entries.Single(entry=>entry.Favorite).Target==opened.Target,"favorites survive a library reload");
                 list.UpdateLayout();
-                var favoriteTile=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
-                Assert(FindVisual<Button>(favoriteTile,"FavoriteStar").IsVisible,"collected favorites display an active star");
-                var menu=favoriteTile.ContextMenu;
-                OpenContextMenuAt(w,favoriteTile.TranslatePoint(new Point(favoriteTile.ActualWidth/2,20),w));
+                var recentTile=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
+                Assert(w.FindName("Favorites")==null && FindVisual<Button>(recentTile,"FavoriteStar")==null,
+                    "the full desktop and its app tiles have no favorites controls");
+                var menu=recentTile.ContextMenu;
+                OpenContextMenuAt(w,recentTile.TranslatePoint(new Point(recentTile.ActualWidth/2,20),w));
                 await Task.Delay(80);
                 Assert(menu.IsOpen && !panelMenu.IsOpen,"right-clicking an app selects its own menu");
                 var menuRow=(Row)list.Items[0];
                 Assert(menu.Items.OfType<MenuItem>().Any(item=>item.Command==menuRow.RevealFile && item.IsEnabled),
                     "right-click actions use the tile's file entry");
                 await CheckMenuSettings(w,menu,"the software icon menu opens settings alongside the app actions");
-                menuRow.ToggleFavorite.Execute(null);
-                Assert(list.Items.Count==0 && Find<Border>(w,"EmptyView").IsVisible,"unfavorite removes the last item from the favorites view");
-                Click(Find<Button>(w,"EmptyAction"));
-                Assert(list.Items.Count==3 && Find<RadioButton>(w,"AllApps").IsChecked==true,"empty favorites can return to the full desktop");
+                Find<RadioButton>(w,"AllApps").IsChecked=true;
+                Assert(list.Items.Count==3,"return from recent launches to the full collection");
                 w.Hide();
                 var bound=(bool)typeof(Launcher).GetField("hotkey",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
                 Assert(bound,"Windows global hotkey registration");
@@ -635,16 +630,21 @@ class Test
             search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Right)
                 {RoutedEvent=Keyboard.PreviewKeyDownEvent});
             await Task.Delay(300);
+            var selectedSurface=((SolidColorBrush)secondRing.Background).Color;
             Assert(list.SelectedIndex==1 && firstRing.Opacity==0 && secondRing.Opacity==1 &&
-                secondRing.ActualWidth<secondTile.ActualWidth && secondRing.Background==null,
-                "keyboard selection moves the outline to the next icon without painting the cell");
+                secondRing.ActualWidth>=80 && secondRing.ActualWidth<secondTile.ActualWidth &&
+                selectedSurface.A>=224 && selectedSurface.R<64 && ((SolidColorBrush)secondRing.BorderBrush).Color.R>=240 &&
+                secondRing.TranslatePoint(new Point(0,secondRing.ActualHeight),w).Y<=wrappedLabel.TranslatePoint(new Point(),w).Y,
+                "keyboard selection moves a dark, light-edged marker around the icon and leaves its name clear");
             var hover=FindVisual<Border>(secondTile,"HoverRim");
             var lift=(TranslateTransform)((Grid)hover.Parent).RenderTransform;
             var labelPosition=wrappedLabel.TranslatePoint(new Point(),w);
             VisualStateManager.GoToState(secondTile,"MouseOver",true);
             await Task.Delay(250);
-            Assert(hover.Opacity==1 && lift.Y==-2 && wrappedLabel.TranslatePoint(new Point(),w)==labelPosition,
-                "hover lifts just the icon while its label stays still");
+            var hoverSurface=((SolidColorBrush)hover.Background).Color;
+            Assert(hover.Opacity==1 && hoverSurface.A>=224 && hoverSurface.R>=224 &&
+                hover.ActualWidth<secondRing.ActualWidth && lift.Y==-2 && wrappedLabel.TranslatePoint(new Point(),w)==labelPosition,
+                "the lighter hover surface lifts just the icon while its label stays still");
             VisualStateManager.GoToState(secondTile,"Normal",true);
             VisualStateManager.GoToState(secondTile,"MouseOver",true);
             VisualStateManager.GoToState(secondTile,"Normal",true);
@@ -683,11 +683,13 @@ class Test
             new AppEntry { Name="本机程序", Target=local, LastOpenedUtcTicks=100 },
             new AppEntry { Name="手动收纳", Target=AppEntry.ShellPrefix+"Manual", KeepOnPanel=true },
             new AppEntry { Name="我的分组项", Target=AppEntry.ShellPrefix+"Grouped", Category="常用" },
-            new AppEntry { Name="我的收藏", Target=AppEntry.ShellPrefix+"Starred", Favorite=true },
+            new AppEntry { Name="Legacy Starred", Target=AppEntry.ShellPrefix+"Starred" },
             new AppEntry { Name="我的图标", Target=AppEntry.ShellPrefix+"Custom", IconPng=BuiltInIcon.All[0].Png }
         }};
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(LibraryData));
         using(var stream=File.Create(file)) serializer.WriteObject(stream,legacy);
+        string legacyJson=File.ReadAllText(file).Replace("\"Name\":\"Legacy Starred\"","\"Favorite\":true,\"Name\":\"Legacy Starred\"");
+        File.WriteAllText(file,legacyJson);
         var store=new LibraryStore(folder);
         var launcher=new Launcher(folder);
         try {
@@ -697,6 +699,8 @@ class Test
             var library=store.Load();
             Assert(library.Entries.Count==4 && library.LegacyUnconfirmed.Count==2 && File.Exists(file+".bak"),
                 "legacy system and discovered entries are archived separately while explicitly collected entries survive");
+            Assert(library.Entries.Single(e=>e.Name=="Legacy Starred").KeepOnPanel && !File.ReadAllText(file).Contains("\"Favorite\""),
+                "formerly starred software stays collected and the old flag is retired when saved");
             var results=Find<ListBox>(w,"Results");
             Assert(results.Items.Count==4,"hotkey grid contains only collected entries on first display");
             var query=Find<TextBox>(w,"Search");query.Text="本机程序";
@@ -718,7 +722,7 @@ class Test
             Assert(store.Load().LegacyUnconfirmed.Count==2,"saving the library retains the original legacy records");
         } finally {launcher.Dispose();launcher.Main.Close();}
         // A failed primary read must enforce the same collection boundary on an old-format backup.
-        using(var stream=File.Create(file+".bak")) serializer.WriteObject(stream,legacy);
+        File.WriteAllText(file+".bak",legacyJson);
         File.WriteAllText(file,"{");
         var recovered=store.Load();
         Assert(recovered.Entries.Count==4 && recovered.LegacyUnconfirmed.Count==2,

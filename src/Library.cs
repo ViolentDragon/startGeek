@@ -16,8 +16,14 @@ namespace Qige
         [DataMember] public string Category { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IconPng { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool KeepOnPanel { get; set; }
-        [DataMember(EmitDefaultValue=false)] public bool Favorite { get; set; }
+        [DataMember(Name="Favorite",EmitDefaultValue=false)] private bool legacyFavorite;
         [DataMember(EmitDefaultValue=false)] public long LastOpenedUtcTicks { get; set; }
+        [OnDeserialized]
+        private void RestoreLegacyCollectionMark(StreamingContext context)
+        {
+            KeepOnPanel |= legacyFavorite;
+            legacyFavorite = false;
+        }
         internal AppEntry Clone() { return (AppEntry)MemberwiseClone(); }
         internal AppEntry InGroup(string category)
         {
@@ -238,7 +244,7 @@ namespace Qige
                 {
                     // Early versions mixed discovered paths and confirmed imports in Entries.
                     // A later launch alone does not prove that the user chose to collect the app.
-                    var byConfirmation = data.Entries.ToLookup(entry => entry.KeepOnPanel || entry.Favorite ||
+                    var byConfirmation = data.Entries.ToLookup(entry => entry.KeepOnPanel ||
                         !String.IsNullOrWhiteSpace(entry.Category) || !String.IsNullOrEmpty(entry.IconPng));
                     data.Entries = byConfirmation[true].ToList();
                     var unconfirmed = byConfirmation[false].ToList();

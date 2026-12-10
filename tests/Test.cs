@@ -126,7 +126,7 @@ class Test
             CheckGroupDrops(data.Settings);
             CheckCollectedOnly(data.Settings);
             CheckNameSearch(data.Settings);
-            await CheckIslandFullscreenWindow();
+            await CheckIslandWindowModes();
             CheckIsland();
             await CheckPetSettings(data.Settings);
             await CheckIslandMusic(data.Settings);
@@ -808,7 +808,7 @@ class Test
         }
         finally {launcher.Dispose(); w.Close();}
     }
-    static async Task CheckIslandFullscreenWindow()
+    static async Task CheckIslandWindowModes()
     {
         var fixture=new Window { ShowActivated=false, ShowInTaskbar=false, WindowStartupLocation=WindowStartupLocation.Manual,
             Left=32, Top=32, Width=400, Height=300 };
@@ -816,24 +816,30 @@ class Test
         {
             fixture.Show();
             var handle=new WindowInteropHelper(fixture).Handle;
-            Assert(!DesktopIsland.IsFullscreenOnPrimaryScreen(handle),"ordinary windows keep the island in its normal position");
+            Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"ordinary windows keep the island in its normal position");
             fixture.WindowState=WindowState.Maximized;
             await Task.Delay(80);
-            Assert(!DesktopIsland.IsFullscreenOnPrimaryScreen(handle),"maximized windows do not count as fullscreen");
+            Assert(DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"maximized windows on the primary screen tuck the island away from the toolbar");
 
-            fixture.WindowState=WindowState.Normal;
-            fixture.WindowStyle=WindowStyle.None;
-            fixture.ResizeMode=ResizeMode.NoResize;
-            fixture.Left=0; fixture.Top=0;
-            fixture.Width=SystemParameters.PrimaryScreenWidth;
-            fixture.Height=SystemParameters.PrimaryScreenHeight;
-            await Task.Delay(100);
-            Assert(DesktopIsland.IsFullscreenOnPrimaryScreen(handle),"a borderless window covering the primary screen counts as fullscreen");
-            fixture.Width=SystemParameters.PrimaryScreenWidth-12;
-            await Task.Delay(80);
-            Assert(!DesktopIsland.IsFullscreenOnPrimaryScreen(handle),"a nearly fullscreen borderless window leaves the island in its normal position");
+            fixture.WindowState=WindowState.Minimized;
+            Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"minimized windows leave the island in its normal position");
         }
         finally {fixture.Close();}
+
+        var borderless=new Window { ShowActivated=false, ShowInTaskbar=false, WindowStartupLocation=WindowStartupLocation.Manual,
+            WindowStyle=WindowStyle.None, ResizeMode=ResizeMode.NoResize, Left=0, Top=0,
+            Width=SystemParameters.PrimaryScreenWidth, Height=SystemParameters.PrimaryScreenHeight };
+        try
+        {
+            borderless.Show();
+            var handle=new WindowInteropHelper(borderless).Handle;
+            await Task.Delay(100);
+            Assert(DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"a borderless window covering the primary screen tucks the island");
+            borderless.Width=SystemParameters.PrimaryScreenWidth-12;
+            await Task.Delay(80);
+            Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"a nearly fullscreen borderless window leaves the island in its normal position");
+        }
+        finally {borderless.Close();}
     }
     static void CheckIsland()
     {

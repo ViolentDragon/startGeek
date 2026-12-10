@@ -36,7 +36,7 @@ namespace Qige
         private readonly IslandMascot mascot;
         private readonly Func<string,long,Preferences> saveClearedThrough;
         private readonly Func<Task<string>> openMusic;
-        private readonly Func<bool> otherAppFullscreen;
+        private readonly Func<bool> shouldTuckForForeground;
         private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private readonly DispatcherTimer collapse = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
@@ -53,11 +53,11 @@ namespace Qige
         private CancellationTokenSource weatherRequest;
 
         public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
-            Func<Task<string>> openMusic,Func<bool> otherAppFullscreen = null)
+            Func<Task<string>> openMusic,Func<bool> shouldTuckForForeground = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             this.openMusic = openMusic;
-            this.otherAppFullscreen = otherAppFullscreen ?? IsOtherApplicationFullscreen;
+            this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
                 window = (Window)XamlReader.Load(stream);
             details = Find<StackPanel>("IslandDetails");
@@ -157,7 +157,7 @@ namespace Qige
 
         private void UpdateForeground()
         {
-            bool next = otherAppFullscreen();
+            bool next = shouldTuckForForeground();
             if (next == atEdge) return;
             atEdge = next;
             if (atEdge) SetExpanded(false);
@@ -407,7 +407,7 @@ namespace Qige
             finally { music.IsEnabled = true; }
         }
 
-        private static bool IsOtherApplicationFullscreen()
+        private static bool ShouldTuckForForeground()
         {
             IntPtr foreground = GetForegroundWindow();
             if (foreground == IntPtr.Zero || foreground == GetShellWindow()) return false;
@@ -418,25 +418,27 @@ namespace Qige
             GetClassName(foreground,name,name.Capacity);
             string kind = name.ToString();
             return kind != "Progman" && kind != "WorkerW" && kind != "Shell_TrayWnd" && kind != "Shell_SecondaryTrayWnd" &&
-                IsFullscreenOnPrimaryScreen(foreground);
+                ShouldTuckOnPrimaryScreen(foreground);
         }
 
-        internal static bool IsFullscreenOnPrimaryScreen(IntPtr handle)
+        internal static bool ShouldTuckOnPrimaryScreen(IntPtr handle)
         {
             if (!IsWindowVisible(handle) || IsIconic(handle)) return false;
-            const int GwlStyle = -16, WsCaption = 0x00C00000, WsThickFrame = 0x00040000;
-            int style = GetWindowLong(handle,GwlStyle);
-            // A maximized browser can retain WS_MAXIMIZE when it removes its frame for fullscreen.
-            if ((style & WsCaption) == WsCaption || (IsZoomed(handle) && (style & WsThickFrame) != 0)) return false;
+
+            // A maximized browser can place its toolbar directly under the island.
+            var monitor = MonitorFromPoint(new NativePoint(),0);
+            if (monitor == IntPtr.Zero) return false;
+            if (IsZoomed(handle) && MonitorFromWindow(handle,0) == monitor) return true;
+
+            const int GwlStyle = -16, WsCaption = 0x00C00000;
+            if ((GetWindowLong(handle,GwlStyle) & WsCaption) == WsCaption) return false;
 
             const int DwmwaExtendedFrameBounds = 9;
             NativeRect bounds;
             if (DwmGetWindowAttribute(handle,DwmwaExtendedFrameBounds,out bounds,Marshal.SizeOf(typeof(NativeRect))) != 0) return false;
 
-            // The island lives on the primary display, whose origin is (0, 0).
-            var monitor = MonitorFromPoint(new NativePoint(),0);
             var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
-            if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor,ref info)) return false;
+            if (!GetMonitorInfo(monitor,ref info)) return false;
             var screen = info.Monitor;
             return bounds.Left <= screen.Left && bounds.Top <= screen.Top && bounds.Right >= screen.Right && bounds.Bottom >= screen.Bottom;
         }
@@ -478,6 +480,7 @@ namespace Qige
         [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
         [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(IntPtr window,int index);
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(NativePoint point,uint flags);
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
         [DllImport("user32.dll",EntryPoint="GetMonitorInfoW")] private static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window,int attribute,out NativeRect bounds,int size);
         [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();

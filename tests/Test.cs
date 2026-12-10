@@ -61,9 +61,55 @@ class Test
         }
         finally {wallpaper.Background=background;}
     }
+    static async Task CheckPanelLifetime()
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        string folder = Path.Combine(root, "lifetime-" + Guid.NewGuid().ToString("N"));
+        var store = new LibraryStore(folder);
+        var data = store.Load();
+        data.Settings.HideIsland = true;
+        data.Entries.Add(AppEntry.FromFile(Path.Combine(dir, "QigeMarker.exe"), ""));
+        store.Save(data);
+        var launcher = new Launcher(folder);
+        var panelField = typeof(Launcher).GetField("main", members);
+        try
+        {
+            launcher.StartIsland();
+            Assert(panelField.GetValue(launcher) == null && typeof(Launcher).GetField("island", members).GetValue(launcher) == null,
+                "tray startup defers both windows when the desktop island is disabled");
+            var first = launcher.Main;
+            first.WindowStartupLocation = WindowStartupLocation.Manual;
+            first.Left = -4800; first.Top = 20; first.Width = 920;
+            launcher.Show();
+            first.Hide();
+            launcher.Show();
+            Assert(first.IsVisible && ReferenceEquals(launcher.Main, first), "quick reopening keeps the warm panel");
+            var bounds = first.RestoreBounds;
+            bool closed = false;
+            first.Closed += (sender, args) => closed = true;
+            first.Hide();
+            typeof(Launcher).GetMethod("ReleasePanel", members).Invoke(launcher, null);
+            Assert(closed && panelField.GetValue(launcher) == null, "tray idle closes the panel and drops its reference");
+
+            var hotkeySource = (HwndSource)typeof(Launcher).GetField("hotkeySource", members).GetValue(launcher);
+            PostMessage(hotkeySource.Handle, 0x0312, new IntPtr(7270), IntPtr.Zero);
+            for (int attempt = 0; attempt < 30 && panelField.GetValue(launcher) == null; attempt++) await Task.Delay(20);
+            var reopened = (Window)panelField.GetValue(launcher);
+            Assert(reopened != null && reopened.IsVisible && reopened.Left == bounds.Left && reopened.Width == bounds.Width &&
+                Find<ListBox>(reopened, "Results").Items.Count == 1, "tray hotkey recreates the panel with its size, position and collection");
+        }
+        finally
+        {
+            var remaining = (Window)panelField.GetValue(launcher);
+            launcher.Dispose();
+            if (remaining != null) remaining.Close();
+        }
+    }
+
     static async void Run()
     {
         try{
+            await CheckPanelLifetime();
             var copies = Path.Combine(root,"copies");
             string latest = Path.Combine(copies,@"current\TwinApp\TwinApp.exe");
             string older = Path.Combine(copies,@"old\TwinApp\TwinApp.exe");

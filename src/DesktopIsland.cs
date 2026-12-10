@@ -54,6 +54,7 @@ namespace Qige
         private int visibilityVersion;
         private string filter;
         private string city, noticeError;
+        private DateTime displayedClock;
         private DateTime nextWeather;
         private CancellationTokenSource weatherRequest;
 
@@ -128,6 +129,11 @@ namespace Qige
         }
 
         private T Find<T>(string name) where T : class { return (T)window.FindName(name); }
+
+        internal bool CanTrimWorkingSet(Window candidate)
+        {
+            return window == candidate && !window.IsMouseOver && details.Visibility != Visibility.Visible;
+        }
 
         private void OpenPhone()
         {
@@ -230,9 +236,11 @@ namespace Qige
         private void UpdateClock()
         {
             var now = DateTime.Now;
+            if (now.Ticks / TimeSpan.TicksPerMinute == displayedClock.Ticks / TimeSpan.TicksPerMinute) return;
             var locale = CultureInfo.GetCultureInfo("zh-CN");
             clock.Text = now.ToString("yyyy年M月d日 HH:mm",locale);
-            date.Text = now.ToString("yyyy年M月d日 dddd",locale);
+            if (now.Date != displayedClock.Date) date.Text = now.ToString("yyyy年M月d日 dddd",locale);
+            displayedClock = now;
         }
 
         private void SetExpanded(bool expanded)

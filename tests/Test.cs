@@ -1081,9 +1081,17 @@ class Test
         var localTrack=new IslandTrack();
         Func<Task<bool>> sessionNext=()=>Task.FromResult(true);
         localTrack.Next=sessionNext;
-        IslandPlayback.AddNetEaseShortcuts(localTrack,"");
+        IslandPlayback.AddNetEaseControls(localTrack,"");
         Assert(localTrack.Previous!=null && localTrack.PlayPause!=null && localTrack.Next==sessionNext,
             "NetEase fills missing track commands without replacing existing session controls");
+        IslandPlayback.NativePoint back,toggle,next;
+        Assert(IslandPlayback.TryNetEaseFooterPoint(1358,940,120,-52,out back) &&
+            IslandPlayback.TryNetEaseFooterPoint(1358,940,120,0,out toggle) &&
+            IslandPlayback.TryNetEaseFooterPoint(1358,940,120,52,out next) &&
+            back.X==614 && toggle.X==679 && next.X==744 && back.Y==890 && toggle.Y==890 && next.Y==890,
+            "background NetEase transport follows the standard desktop footer at scaled DPI");
+        Assert(!IslandPlayback.TryNetEaseFooterPoint(420,140,120,52,out next),
+            "NetEase's mini window is excluded from the desktop footer controls");
         CheckNetEaseHistory();
         string folder=Path.Combine(root,"island-music-"+Guid.NewGuid().ToString("N"));
         string netEase=Path.Combine(folder,"netease","cloudmusic.exe"), alternate=Path.Combine(folder,"qq","QQMusic.exe");

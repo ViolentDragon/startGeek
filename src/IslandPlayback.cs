@@ -65,48 +65,57 @@ namespace Qige
                 leaf.Equals("网易云音乐",comparison) || leaf.StartsWith("NetEase.CloudMusic_",comparison);
         }
 
-        internal static Task<bool> ToggleNetEaseWithoutSession(string target) { return SendNetEaseShortcut(target,0x50); }
-        internal static Task<bool> PreviousNetEaseWithoutSession(string target) { return SendNetEaseShortcut(target,0x25); }
-        internal static Task<bool> NextNetEaseWithoutSession(string target) { return SendNetEaseShortcut(target,0x27); }
+        internal static Task<bool> ToggleNetEaseWithoutSession(string target) { return Task.FromResult(SendNetEaseControl(target,0)); }
+        internal static Task<bool> PreviousNetEaseWithoutSession(string target) { return Task.FromResult(SendNetEaseControl(target,-52)); }
+        internal static Task<bool> NextNetEaseWithoutSession(string target) { return Task.FromResult(SendNetEaseControl(target,52)); }
 
-        private static async Task<bool> SendNetEaseShortcut(string target,byte key)
+        private static bool SendNetEaseControl(string target,int offset)
         {
             if (!Matches("cloudmusic",PlayerKey(target))) return false;
             IntPtr player=NetEaseWindow(MusicExecutable(target));
             if (player==IntPtr.Zero) return false;
 
-            IntPtr previous=GetForegroundWindow();
-            bool hidden=!IsWindowVisible(player);
-            bool minimized=IsIconic(player);
-            try
-            {
-                if (hidden || minimized)
-                {
-                    ShowWindowAsync(player,minimized ? 9 : 8);
-                    for (int i=0; i<5 && (!IsWindowVisible(player) || IsIconic(player)); i++) await Task.Delay(30);
-                }
-                if (previous!=player)
-                {
-                    SetForegroundWindow(player);
-                    await Task.Delay(75);
-                }
-                // NetEase handles these shortcuts in its own window even without an SMTC session.
-                if (GetForegroundWindow()!=player || ShortcutKeysDown(key)) return false;
-                const byte Control=0x11;
-                uint extended=key==0x25 || key==0x27 ? 1u : 0u;
-                KeyEvent(Control,0,0,UIntPtr.Zero);
-                KeyEvent(key,0,extended,UIntPtr.Zero);
-                KeyEvent(key,0,extended|2,UIntPtr.Zero);
-                KeyEvent(Control,0,2,UIntPtr.Zero);
-                await Task.Delay(90);
-                return true;
-            }
-            finally
-            {
-                if (GetForegroundWindow()==player && previous!=IntPtr.Zero && previous!=player) SetForegroundWindow(previous);
-                if (hidden) ShowWindowAsync(player,0);
-                else if (minimized) ShowWindowAsync(player,6);
-            }
+            IntPtr popup=GetLastActivePopup(player);
+            if (popup!=player && IsWindowVisible(popup)) return false;
+            var renderer=NetEaseRenderer(player);
+            NativeRect main,render;
+            if (renderer==IntPtr.Zero || !GetClientRect(player,out main) || !GetClientRect(renderer,out render)) return false;
+            int dpi=(int)GetDpiForWindow(player);
+            NativePoint point;
+            if (!TryNetEaseFooterPoint(main.Right,main.Bottom,dpi,offset,out point)) return false;
+
+            // The standard desktop player uses a renderer that fills the main client area. Mini windows use another layout.
+            if (Math.Abs(render.Right-main.Right)>4 || Math.Abs(render.Bottom-main.Bottom)>4) return false;
+            MapWindowPoints(player,renderer,ref point,1);
+            if (point.X<0 || point.X>=render.Right || point.Y<0 || point.Y>=render.Bottom) return false;
+
+            // Send the click directly to the NetEase renderer. The window can stay hidden and the pointer stays put.
+            var position=new IntPtr((point.Y<<16)|(point.X&0xffff));
+            const int MouseMove=0x0200,LeftDown=0x0201,LeftUp=0x0202;
+            if (!PostMessage(renderer,MouseMove,IntPtr.Zero,position) || !PostMessage(renderer,LeftDown,new IntPtr(1),position)) return false;
+            return PostMessage(renderer,LeftUp,IntPtr.Zero,position);
+        }
+
+        internal static bool TryNetEaseFooterPoint(int width,int height,int dpi,int offset,out NativePoint point)
+        {
+            point=new NativePoint();
+            if (dpi<=0 || width<720*dpi/96 || height<420*dpi/96) return false;
+            point.X=width/2+(int)Math.Round(offset*dpi/96.0);
+            point.Y=height-(int)Math.Round(40*dpi/96.0);
+            return true;
+        }
+
+        private static IntPtr NetEaseRenderer(IntPtr player)
+        {
+            IntPtr renderer=IntPtr.Zero;
+            EnumChildWindows(player,(window,state)=>{
+                var kind=new StringBuilder(40);
+                GetClassName(window,kind,kind.Capacity);
+                if (kind.ToString()!="Chrome_RenderWidgetHostHWND") return true;
+                renderer=window;
+                return false;
+            },IntPtr.Zero);
+            return renderer;
         }
 
         internal static string MusicExecutable(string target)
@@ -198,24 +207,24 @@ namespace Qige
             finally { foreach (var process in processes) process.Dispose(); }
         }
 
-        private static bool ShortcutKeysDown(byte key)
-        {
-            return GetAsyncKeyState(key)<0 || new[]{0x10,0x11,0x12,0x5B,0x5C}.Any(modifier => GetAsyncKeyState(modifier)<0);
-        }
+        [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left,Top,Right,Bottom; }
+        [StructLayout(LayoutKind.Sequential)] internal struct NativePoint { public int X,Y; }
 
         private delegate bool EnumWindowCallback(IntPtr window,IntPtr state);
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowCallback callback,IntPtr state);
+        [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent,EnumWindowCallback callback,IntPtr state);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
-        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern IntPtr GetLastActivePopup(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window,out NativeRect rect);
+        [DllImport("user32.dll")] private static extern int MapWindowPoints(IntPtr source,IntPtr destination,ref NativePoint point,uint count);
+        [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll",EntryPoint="PostMessageW")] private static extern bool PostMessage(IntPtr window,int message,IntPtr keyState,IntPtr position);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
-        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window,StringBuilder name,int length);
-        [DllImport("user32.dll",EntryPoint="keybd_event")]
-        private static extern void KeyEvent(byte key,byte scan,uint flags,UIntPtr extra);
 
         internal async Task<IslandTrack> Read(string target)
         {
@@ -231,13 +240,13 @@ namespace Qige
             if (session!=null && session.Cover!=null && session.PlayPause!=null &&
                 !String.IsNullOrWhiteSpace(session.Title) && !String.IsNullOrWhiteSpace(session.Artist))
             {
-                AddNetEaseShortcuts(session,target);
+                AddNetEaseControls(session,target);
                 return session;
             }
 
             var local=await netEase.Read(target);
             if (session==null) return local;
-            AddNetEaseShortcuts(session,target);
+            AddNetEaseControls(session,target);
             if (local==null) return session;
             if (String.IsNullOrWhiteSpace(session.Title)) session.Title=local.Title;
             if (String.Equals(session.Title,local.Title,StringComparison.Ordinal) &&
@@ -249,7 +258,7 @@ namespace Qige
             return session;
         }
 
-        internal static void AddNetEaseShortcuts(IslandTrack track,string target)
+        internal static void AddNetEaseControls(IslandTrack track,string target)
         {
             if (track.Previous==null) track.Previous=()=>PreviousNetEaseWithoutSession(target);
             if (track.PlayPause==null) track.PlayPause=()=>ToggleNetEaseWithoutSession(target);

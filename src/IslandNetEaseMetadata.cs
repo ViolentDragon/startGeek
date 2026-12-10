@@ -60,7 +60,7 @@ namespace Qige
                 Playing=playing,
                 Cover=cover!=null && cover.IsCompleted ? cover.Result : null
             };
-            IslandPlayback.AddNetEaseShortcuts(track,target);
+            IslandPlayback.AddNetEaseControls(track,target);
             return track;
         }
 

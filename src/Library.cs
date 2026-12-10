@@ -197,6 +197,11 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool HideSettingsButton { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideIsland { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IslandCity { get; set; }
+        [DataMember(EmitDefaultValue=false)] public int IslandMascot { get; set; }
+        [DataMember(EmitDefaultValue=false)] public string IslandMascotGif { get; set; }
+        [DataMember(EmitDefaultValue=false)] public long IslandClearedThroughUtcTicks { get; set; }
+        [DataMember(EmitDefaultValue=false)] public long IslandWeChatClearedThroughUtcTicks { get; set; }
+        [DataMember(EmitDefaultValue=false)] public long IslandCodexClearedThroughUtcTicks { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool CustomTileOrder { get; set; }
         [DataMember(EmitDefaultValue=false)] public AppearanceSettings Appearance { get; set; }
 

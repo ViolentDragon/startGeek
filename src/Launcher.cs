@@ -1024,8 +1024,23 @@ namespace Qige
 
         internal void StartIsland()
         {
-            island = new DesktopIsland(() => { Show(); OpenSettings(true); });
+            island = new DesktopIsland(() => { Show(); OpenSettings(true); },(channel,clearedThrough) =>
+            {
+                var prefs = data.Settings.Copy();
+                if (channel == IslandNoticeSource.WeChat) prefs.IslandWeChatClearedThroughUtcTicks = clearedThrough;
+                else if (channel == IslandNoticeSource.Codex) prefs.IslandCodexClearedThroughUtcTicks = clearedThrough;
+                else prefs.IslandClearedThroughUtcTicks = clearedThrough;
+                return Save(data.Entries,prefs);
+            },IslandMusicPlayers);
             island.Apply(data.Settings);
+        }
+
+        private IEnumerable<Row> IslandMusicPlayers()
+        {
+            string[] names = { "音乐", "酷狗", "酷我", "QQMusic", "CloudMusic", "MusicFree", "Spotify", "AIMP", "foobar2000", "Apple Music" };
+            return libraryRows.Where(row => (row.Entry.IsShellApp || File.Exists(row.Entry.Target)) &&
+                names.Any(name => row.Name.IndexOf(name,StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    row.SearchFileNames.Any(file => file != null && file.IndexOf(name,StringComparison.OrdinalIgnoreCase) >= 0)));
         }
 
         private void OpenSettings(bool panelOptions)
@@ -1084,6 +1099,10 @@ namespace Qige
             showIsland.IsChecked=!data.Settings.HideIsland;
             var islandCity=(TextBox)w.FindName("IslandCity");
             islandCity.Text=data.Settings.IslandCity ?? "";
+            var islandMascot=(ComboBox)w.FindName("IslandMascotChoice");
+            islandMascot.ItemsSource=IslandMascot.Names;
+            islandMascot.SelectedIndex=Math.Max(0,Math.Min(IslandMascot.GifChoice,data.Settings.IslandMascot));
+            string mascotGif=data.Settings.IslandMascotGif;
             var shortcut=(TextBox)w.FindName("Hotkey");
             uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
             shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
@@ -1092,6 +1111,22 @@ namespace Qige
             var connection=(TextBlock)w.FindName("Connection");
             Action indexState=()=>{connection.Text=Everything.IsAvailable(instance.Text.Trim())?"Everything 已连接":"Everything 未连接";};
             var status=(TextBlock)w.FindName("Feedback");
+            ((Button)w.FindName("ImportIslandGif")).Click+=(sender,args)=>{
+                var picker=new OpenFileDialog { Title="选择灵动岛动图",Filter="GIF 动图|*.gif" };
+                if(picker.ShowDialog(w)!=true) return;
+                try
+                {
+                    mascotGif=IslandMascot.ImportGif(picker.FileName);
+                    islandMascot.SelectedIndex=IslandMascot.GifChoice;
+                    status.Text="已读取动图，保存设置后应用。";
+                }
+                catch(Exception error)
+                {
+                    status.Text="无法读取动图。请使用 2 MB 内、512 × 512 以内且不超过 120 帧的 GIF。";
+                    if (!(error is IOException || error is ArgumentException || error is UnauthorizedAccessException ||
+                        error is ExternalException || error is OutOfMemoryException)) throw;
+                }
+            };
             shortcut.PreviewKeyDown+=(sender,args)=>{
                 var pressed = args.Key == Key.System ? args.SystemKey : args.Key;
                 var modifiers = args.KeyboardDevice.Modifiers;
@@ -1215,6 +1250,8 @@ namespace Qige
                 prefs.HideSettingsButton=showSettingsButton.IsChecked!=true;
                 prefs.HideIsland=showIsland.IsChecked!=true;
                 prefs.IslandCity=islandCity.Text.Trim();
+                prefs.IslandMascot=islandMascot.SelectedIndex;
+                prefs.IslandMascotGif=mascotGif;
                 if(prefs.EverythingInstance.IndexOfAny(new[]{'"','\\'})>=0){status.Text="实例名不能包含引号或反斜杠。";return;}
                 bool rebind=!hotkey || prefs.Key!=data.Settings.Key || prefs.Modifiers!=data.Settings.Modifiers;
                 int altId=keyId==7270?7271:7270;

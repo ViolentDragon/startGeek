@@ -807,9 +807,19 @@ class Test
     }
     static void CheckIsland()
     {
-        using(var island=new DesktopIsland(()=>{}))
+        bool external=false, openedMusic=false;
+        var store=new LibraryStore(Path.Combine(root,"island-"+Guid.NewGuid().ToString("N")));
+        var data=store.Load();
+        var settings=data.Settings;
+        var player=new Row{Entry=new AppEntry{Name="测试音乐"},Open=new ClickCommand(()=>openedMusic=true)};
+        using(var island=new DesktopIsland(()=>{},(channel,cutoff)=>{
+            if(channel==IslandNoticeSource.WeChat) settings.IslandWeChatClearedThroughUtcTicks=cutoff;
+            else if(channel==IslandNoticeSource.Codex) settings.IslandCodexClearedThroughUtcTicks=cutoff;
+            else settings.IslandClearedThroughUtcTicks=cutoff;
+            store.Save(data);
+            return true;
+        },()=>new[]{player},()=>external))
         {
-            var settings=Preferences.Default();
             island.Apply(settings);
             var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
             window.UpdateLayout();
@@ -817,17 +827,65 @@ class Test
             Assert(window.IsVisible && window.Topmost && !window.ShowActivated && !window.ShowInTaskbar &&
                 Math.Abs(window.Left+window.ActualWidth/2-(workArea.Left+workArea.Width/2))<2 && Math.Abs(window.Top-workArea.Top-6)<1,
                 "desktop island defaults to a non-activating window at the primary top center");
+            Assert(Find<TextBlock>(window,"IslandClock").Text.StartsWith(DateTime.Now.ToString("yyyy年M月d日")),
+                "desktop island clock includes year, month and day");
             var update=typeof(DesktopIsland).GetMethod("UpdateNotifications",BindingFlags.NonPublic|BindingFlags.Instance);
-            var sample=new IslandNotice { Id=7, Source="系统测试", Title="新通知", Message="仅用于验证灵动岛", Created=DateTimeOffset.Now };
-            update.Invoke(island,new object[]{new List<IslandNotice>{sample}});
+            var sample=new IslandNotice { Id=7, Source="微信", Channel=IslandNoticeSource.WeChat, Title="新通知", Message="仅用于验证灵动岛", Created=DateTimeOffset.Now };
+            var codex=new IslandNotice { Id=8, Source="Codex", Channel=IslandNoticeSource.Codex, Title="测试通知", Message="用于验证独立清除", Created=DateTimeOffset.Now };
+            update.Invoke(island,new object[]{new List<IslandNotice>{sample,codex}});
             var dot=Find<FrameworkElement>(window,"NotificationDot");
             Assert(dot.IsVisible,"new Windows notification produces a red dot in the collapsed island");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
             window.UpdateLayout();
             Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && !dot.IsVisible &&
-                Find<ItemsControl>(window,"IslandNotices").Items.Count==1 && Find<TextBlock>(window,"WeatherLine").Text.Contains("城市"),
+                Find<ItemsControl>(window,"IslandNotices").Items.Count==2 && Find<TextBlock>(window,"WeatherLine").Text.Contains("城市"),
                 "hover opens notification details and weather and acknowledges the red dot");
             Render(window,"desktop-island");
+            var notices=Find<ItemsControl>(window,"IslandNotices");
+            var clear=Find<Button>(window,"ClearNotices");
+            Find<RadioButton>(window,"WeChatNotices").IsChecked=true;
+            Assert(notices.Items.Count==1 && notices.Items[0]==sample && clear.IsEnabled,"WeChat filter exposes its own clear action");
+            Click(clear);
+            island.Apply(store.Load().Settings);
+            update.Invoke(island,new object[]{new List<IslandNotice>{sample,codex}});
+            Assert(notices.Items.Count==0 && !clear.IsEnabled && store.Load().Settings.IslandWeChatClearedThroughUtcTicks>0,
+                "cleared WeChat items stay hidden on refresh and the cutoff is persisted");
+            Find<RadioButton>(window,"CodexNotices").IsChecked=true;
+            Assert(notices.Items.Count==1 && notices.Items[0]==codex,"clearing WeChat preserves Codex notifications");
+            Find<RadioButton>(window,"AllNotices").IsChecked=true;
+            Click(clear);
+            update.Invoke(island,new object[]{new List<IslandNotice>{sample,codex}});
+            Assert(notices.Items.Count==0,"one-click clear suppresses older items from all sources");
+            external=true;
+            typeof(DesktopIsland).GetMethod("UpdateForeground",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(island,null);
+            window.UpdateLayout();
+            Assert(Find<FrameworkElement>(window,"IslandEdge").IsVisible && !Find<Button>(window,"IslandToggle").IsVisible &&
+                Math.Abs(window.Top-workArea.Top)<1 && window.ActualHeight<12,"foreground apps tuck the island against the top edge");
+            var fresh=new IslandNotice { Id=9, Source="微信", Channel=IslandNoticeSource.WeChat, Title="新消息", Message="", Created=DateTimeOffset.Now.AddSeconds(2) };
+            update.Invoke(island,new object[]{new List<IslandNotice>{fresh,sample,codex}});
+            Assert(Find<FrameworkElement>(window,"EdgeNotificationDot").IsVisible,"new notifications still show a dot on the tucked island");
+            window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+            Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && notices.Items.Count==1 && notices.Items[0]==fresh,
+                "the screen-edge hover opens the island and shows notifications newer than the clear action");
+            Click(Find<Button>(window,"IslandMusic"));
+            var menu=(ContextMenu)typeof(DesktopIsland).GetField("musicMenu",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
+            var musicItem=(MenuItem)menu.Items[0];
+            musicItem.Command.Execute(null);
+            Assert(openedMusic && (string)musicItem.Header==player.Name,"music opens a collected player using its existing command");
+            menu.IsOpen=false;
+            var mascot=Find<ContentControl>(window,"IslandMascot");
+            var blackCat=mascot.Content;
+            settings.IslandMascot=3; island.Apply(settings);
+            Assert(blackCat is Viewbox && mascot.Content is Viewbox && !ReferenceEquals(blackCat,mascot.Content),"animated mascot can switch between built-in characters");
+            var encoder=new GifBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(1,1,96,96,PixelFormats.Bgra32,null,new byte[]{40,60,160,255},4)));
+            string gif=Path.Combine(root,"island-test.gif");
+            using(var file=File.Create(gif)) encoder.Save(file);
+            settings.IslandMascotGif=IslandMascot.ImportGif(gif);
+            settings.IslandMascot=IslandMascot.GifChoice; island.Apply(settings);
+            Assert(mascot.Content is Image && ((Image)mascot.Content).Source!=null,"a local GIF can replace the built-in mascot");
+            Assert(IslandNotifications.IdentifySource("ChatGPT","OpenAI.Codex_2p2nqsd0c76g0!App")==IslandNoticeSource.Codex &&
+                IslandNotifications.IdentifySource("微信","Weixin")==IslandNoticeSource.WeChat,"Windows app identities distinguish Codex and WeChat");
             settings.HideIsland=true;
             island.Apply(settings);
             Assert(!window.IsVisible,"turning the island off hides its window");

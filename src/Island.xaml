@@ -23,6 +23,30 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#304058"/></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.5"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="NoticeFilter" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource SecondaryText}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="0,0,5,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="FilterSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                    CornerRadius="6" Padding="8,3">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="FilterSurface" Property="Background" Value="#304058"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="FilterSurface" Property="Background" Value="#354663"/>
+                <Setter Property="Foreground" Value="#F1F4FC"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FilterSurface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -49,11 +73,16 @@
   <Border x:Name="IslandSurface" Background="#202735" BorderBrush="#46546B" BorderThickness="1" CornerRadius="17"
           AutomationProperties.Name="启格灵动岛">
     <StackPanel>
-      <Button x:Name="IslandToggle" Width="156" Height="32" Style="{StaticResource IslandButton}" Padding="9,0"
+      <Grid x:Name="IslandEdge" Width="100" Height="5" Visibility="Collapsed" Background="Transparent"
+            AutomationProperties.Name="移入展开灵动岛">
+        <Border Width="62" Height="2" CornerRadius="1" VerticalAlignment="Center" Background="#A1AEC8"/>
+        <Ellipse x:Name="EdgeNotificationDot" Width="5" Height="5" Fill="#FF656C" Visibility="Hidden"
+                 HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
+      </Grid>
+      <Button x:Name="IslandToggle" MinWidth="224" Height="32" Style="{StaticResource IslandButton}" Padding="9,0"
               AutomationProperties.Name="展开或收起灵动岛">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <Path Data="M0,2 H9 V11 H0 Z M12,2 H22 L19,11 H12 Z M0,14 H9 V23 H0 Z M12,14 H21 V23 H12 Z" Width="11" Height="11"
-                Fill="{StaticResource IslandAccent}" Stretch="Uniform" VerticalAlignment="Center"/>
+          <ContentControl x:Name="IslandMascot" Width="23" Height="25" VerticalAlignment="Center" IsHitTestVisible="False"/>
           <TextBlock x:Name="IslandClock" Margin="12,0" Foreground="#F1F4FC" FontSize="13" VerticalAlignment="Center"/>
           <Ellipse x:Name="NotificationDot" Width="7" Height="7" Fill="#FF656C" Visibility="Hidden" VerticalAlignment="Center"
                    AutomationProperties.Name="有新通知"/>
@@ -68,9 +97,12 @@
               <TextBlock x:Name="WeatherLine" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="15" Margin="0,5,0,0"/>
               <TextBlock x:Name="WeatherCredit" Text="天气数据 Open-Meteo" FontSize="10" Margin="0,4,0,0"
                          Foreground="{StaticResource SecondaryText}" Visibility="Collapsed"/>
+              <TextBlock x:Name="MusicFeedback" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed"/>
             </StackPanel>
-            <Button x:Name="WeatherSettings" Grid.Column="1" Content="设置" Style="{StaticResource IslandButton}"
-                    VerticalAlignment="Top" Margin="10,0,0,0" AutomationProperties.Name="灵动岛设置"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,0,0,0">
+              <Button x:Name="IslandMusic" Content="音乐" Style="{StaticResource IslandButton}" AutomationProperties.Name="打开音乐"/>
+              <Button x:Name="WeatherSettings" Content="设置" Style="{StaticResource IslandButton}" AutomationProperties.Name="灵动岛设置"/>
+            </StackPanel>
           </Grid>
         </Border>
         <Border BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,8,14,12">
@@ -80,8 +112,15 @@
                       Padding="7,2" Visibility="Collapsed" AutomationProperties.Name="授权读取 Windows 通知"/>
               <Button x:Name="SystemNotifications" Content="通知中心" DockPanel.Dock="Right" Style="{StaticResource IslandButton}"
                       Padding="7,2" AutomationProperties.Name="打开 Windows 通知中心"/>
+              <Button x:Name="ClearNotices" Content="一键清除" DockPanel.Dock="Right" Style="{StaticResource IslandButton}"
+                      Margin="0,0,3,0" Padding="7,2" IsEnabled="False" AutomationProperties.Name="清除灵动岛通知"/>
               <TextBlock Text="通知" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+              <RadioButton x:Name="AllNotices" Content="全部" GroupName="IslandNoticeFilter" IsChecked="True" Style="{StaticResource NoticeFilter}"/>
+              <RadioButton x:Name="WeChatNotices" Content="微信" GroupName="IslandNoticeFilter" Style="{StaticResource NoticeFilter}"/>
+              <RadioButton x:Name="CodexNotices" Content="Codex" GroupName="IslandNoticeFilter" Style="{StaticResource NoticeFilter}"/>
+            </StackPanel>
             <TextBlock x:Name="NotificationStatus" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"/>
             <ScrollViewer x:Name="NoticeScroll" MaxHeight="286" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <ItemsControl x:Name="IslandNotices" ItemTemplate="{StaticResource NoticeRow}"/>

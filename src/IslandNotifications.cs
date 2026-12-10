@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 
 namespace Qige
 {
+    internal enum IslandNoticeSource { All, WeChat, Codex }
+
     internal sealed class IslandNotice
     {
         public uint Id { get; set; }
@@ -14,6 +16,7 @@ namespace Qige
         public string Title { get; set; }
         public string Message { get; set; }
         public DateTimeOffset Created { get; set; }
+        public IslandNoticeSource Channel { get; set; }
         public string TimeLabel { get { return Created.LocalDateTime.ToString("HH:mm"); } }
     }
 
@@ -61,8 +64,12 @@ namespace Qige
                 };
                 try
                 {
-                    string source = (string)Value(Value(Value(record,"AppInfo"),"DisplayInfo"),"DisplayName");
+                    var app = Value(record,"AppInfo");
+                    string source = (string)Value(Value(app,"DisplayInfo"),"DisplayName");
                     if (!String.IsNullOrWhiteSpace(source)) notice.Source = source;
+                    notice.Channel = IdentifySource(source,(string)Value(app,"AppUserModelId"));
+                    if (notice.Channel == IslandNoticeSource.WeChat) notice.Source = "微信";
+                    if (notice.Channel == IslandNoticeSource.Codex) notice.Source = "Codex";
                     var visual = Value(Value(record,"Notification"),"Visual");
                     var binding = visual.GetType().GetMethod("GetBinding").Invoke(visual,new object[]{"ToastGeneric"});
                     if (binding != null)
@@ -78,7 +85,19 @@ namespace Qige
                 catch (TargetInvocationException) { } // An app may have been removed while its toast is still present.
                 notices.Add(notice);
             }
-            return notices.OrderByDescending(notice => notice.Created).Take(16).ToList();
+            return notices.OrderByDescending(notice => notice.Created).ToList();
+        }
+
+        internal static IslandNoticeSource IdentifySource(string name,string appId)
+        {
+            string id = appId ?? "";
+            if (String.Equals(name,"Codex",StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("OpenAI.Codex",StringComparison.OrdinalIgnoreCase)) return IslandNoticeSource.Codex;
+            if (String.Equals(name,"微信",StringComparison.Ordinal) || String.Equals(name,"WeChat",StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(name,"Weixin",StringComparison.OrdinalIgnoreCase) || id.StartsWith("Tencent.WeChat",StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("Tencent.Weixin",StringComparison.OrdinalIgnoreCase) || id.EndsWith("\\Weixin.exe",StringComparison.OrdinalIgnoreCase) ||
+                id.EndsWith("\\WeChat.exe",StringComparison.OrdinalIgnoreCase)) return IslandNoticeSource.WeChat;
+            return IslandNoticeSource.All;
         }
 
         private async Task<object> CallAsync(MethodInfo method, object[] arguments)

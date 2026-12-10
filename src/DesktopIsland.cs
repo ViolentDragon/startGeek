@@ -54,7 +54,9 @@ namespace Qige
         private List<IslandNotice> visible = new List<IslandNotice>();
         private IslandNotifications feed;
         private bool reading, requesting, disposed, atEdge;
-        private bool readingChats, openingNotice;
+        private CancellationTokenSource chatRead, noticeOpen;
+        private IslandNotice pendingChatAlert;
+        private ulong? inspectedAlert;
         private int visibilityVersion;
         private string filter;
         private string city, noticeError;
@@ -170,6 +172,7 @@ namespace Qige
             {
                 if (!window.IsVisible) return;
                 visibilityVersion++;
+                CancelNoticeWork();
                 timeTick.Stop();
                 notificationTick.Stop();
                 taskbarNotices.Stop();
@@ -262,9 +265,14 @@ namespace Qige
             details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
             notificationTick.Interval = TimeSpan.FromSeconds(expanded ? 2 : 6);
             UpdateHeader();
-            if (!expanded) return;
+            if (!expanded)
+            {
+                if (chatRead != null) chatRead.Cancel();
+                return;
+            }
             UpdateNoticeDot();
             RefreshWeather();
+            ReadPendingChat();
         }
 
         private async Task RequestAccess()
@@ -321,41 +329,65 @@ namespace Qige
             UpdateNotifications(taskbarNotices.Merge(windowsNotices));
         }
 
-        private async void ReadConversations(IslandNotice alert)
+        private void ReadConversations(IslandNotice alert)
         {
-            if (readingChats || alert.Source != "微信" || alert.TargetWindow == IntPtr.Zero) return;
-            readingChats = true;
-            int version = visibilityVersion;
-            try
+            if (alert.Source != "微信" || alert.TargetWindow == IntPtr.Zero) return;
+            pendingChatAlert = alert;
+            ReadPendingChat();
+        }
+
+        private async void ReadPendingChat()
+        {
+            var alert = pendingChatAlert;
+            if (alert == null || inspectedAlert == alert.NoticeKey || chatRead != null || noticeOpen != null ||
+                disposed || !window.IsVisible || details.Visibility != Visibility.Visible) return;
+            using (var request = new CancellationTokenSource())
             {
-                var conversations = await Task.Run(() => IslandNoticeActions.ReadWeChat(alert));
-                if (!disposed && version == visibilityVersion) taskbarNotices.SetConversations(alert,conversations);
+                chatRead = request;
+                try
+                {
+                    var result = await IslandNoticeWorker.Run(alert,false,request.Token);
+                    if (!request.IsCancellationRequested && !disposed)
+                    {
+                        inspectedAlert = alert.NoticeKey;
+                        taskbarNotices.SetConversations(alert,result.Conversations);
+                    }
+                }
+                finally { chatRead = null; }
             }
-            finally { readingChats = false; }
+            ReadPendingChat();
         }
 
         private async void OpenNotice(object sender,RoutedEventArgs args)
         {
             var button = args.OriginalSource as Button;
             var item = button == null ? null : button.DataContext as IslandNotice;
-            if (item == null || openingNotice || !item.CanOpen) return;
-            openingNotice = true;
+            if (item == null || !item.CanOpen) return;
+            args.Handled = true;
+            CancelNoticeWork();
+            SetExpanded(false);
             noticeOpenStatus.Visibility = Visibility.Collapsed;
-            try
+            using (var request = new CancellationTokenSource())
             {
-                var result = await Task.Run(() => IslandNoticeActions.Open(item));
-                if (disposed) return;
-                if (result == IslandNoticeOpen.Conversation || result == IslandNoticeOpen.Application && item.Conversation == null)
-                    SetExpanded(false);
-                else
+                noticeOpen = request;
+                try
                 {
-                    noticeOpenStatus.Text = result == IslandNoticeOpen.Application
-                        ? "已打开" + item.Source + "，当前会话无法直接定位。"
-                        : "无法打开" + item.Source + "。";
+                    var result = (await IslandNoticeWorker.Run(item,true,request.Token)).Opened;
+                    if (disposed || request.IsCancellationRequested || result == IslandNoticeOpen.Conversation ||
+                        result == IslandNoticeOpen.Application && item.Conversation == null) return;
+                    noticeOpenStatus.Text = result == IslandNoticeOpen.Application ? "已打开" + item.Source + "，请在应用中选择会话。" :
+                        result == IslandNoticeOpen.ForegroundDenied ? "请点击任务栏中的" + item.Source + "继续。" :
+                        result == IslandNoticeOpen.TimedOut ? item.Source + "暂未响应，请从任务栏打开。" : "无法打开" + item.Source + "。";
                     noticeOpenStatus.Visibility = Visibility.Visible;
                 }
+                finally { if (noticeOpen == request) noticeOpen = null; }
             }
-            finally { openingNotice = false; }
+        }
+
+        private void CancelNoticeWork()
+        {
+            if (chatRead != null) chatRead.Cancel();
+            if (noticeOpen != null) noticeOpen.Cancel();
         }
 
         private void UpdateNotifications(List<IslandNotice> snapshot)
@@ -541,6 +573,7 @@ namespace Qige
         public void Dispose()
         {
             disposed = true;
+            CancelNoticeWork();
             noticePrompt.Stop();
             if (phone != null) phone.Dispose();
             usb.Dispose();

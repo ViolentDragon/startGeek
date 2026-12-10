@@ -28,6 +28,16 @@ class Test
     static void Assert(bool ok, string msg){if(!ok)throw new Exception(msg);Console.WriteLine("PASS "+msg);}
     [STAThread] static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == IslandNoticeWorker.Argument)
+        {
+            string stalled = Environment.GetEnvironmentVariable("QIGE_TEST_STALLED_NOTICE");
+            if (!String.IsNullOrEmpty(stalled))
+            {
+                File.WriteAllText(stalled,Process.GetCurrentProcess().Id.ToString());
+                Thread.Sleep(Timeout.Infinite);
+            }
+            return IslandNoticeWorker.Serve();
+        }
         root=args[0]; dir=Path.Combine(root,"fixture"); instance=args[1];
         app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.DispatcherUnhandledException+=(s,e)=>{Console.WriteLine(e.Exception);e.Handled=true;app.Shutdown(1);};
@@ -1203,20 +1213,53 @@ class Test
                     Source="通知打开验证", TargetWindow=new WindowInteropHelper(target).Handle,
                     TargetProcess=(uint)process.Id, TargetProcessName=process.ProcessName, TargetProcessStarted=process.StartTime
                 };
-                Assert(notice.CanOpen && await Task.Run(()=>IslandNoticeActions.Open(notice))==IslandNoticeOpen.Application,
-                    "clicking a taskbar reminder can activate the exact app window that emitted it");
+                var native = await Task.Run(()=>IslandNoticeActions.Open(notice));
+                Assert(notice.CanOpen && (native==IslandNoticeOpen.Application || native==IslandNoticeOpen.ForegroundDenied),
+                    "clicking a taskbar reminder requests its exact window and respects the system foreground lock");
                 notice.Conversation=await Task.Run(()=>{
                     var window=AutomationElement.FromHandle(notice.TargetWindow);
                     var row=window.FindFirst(TreeScope.Descendants,new PropertyCondition(
                         AutomationElement.NameProperty,"测试联系人 [3条] 示例"));
                     return IslandConversation.FromRow(row.Current.Name,String.Join("/",row.GetRuntimeId()));
                 });
-                Assert(await Task.Run(()=>IslandNoticeActions.OpenWeChatConversation(notice)), "a conversation reminder resolves and invokes its one matching accessibility row");
+                Assert(await Task.Run(()=>IslandNoticeActions.OpenWeChatConversation(notice,()=>true)), "a conversation reminder resolves and invokes its one matching accessibility row");
                 await Task.Delay(70);
                 Assert(opened==1,"conversation activation opened only the selected fixture chat");
                 second.Content=first.Content;
-                Assert(!await Task.Run(()=>IslandNoticeActions.OpenWeChatConversation(notice)) && opened==1,
+                Assert(!await Task.Run(()=>IslandNoticeActions.OpenWeChatConversation(notice,()=>true)) && opened==1,
                     "conversation activation leaves same-name chats untouched when the result is ambiguous");
+                var prompt = new Window { Owner=target, Content=new TextBox(), Width=160, Height=80, Left=-4100, Top=50,
+                    WindowStartupLocation=WindowStartupLocation.Manual, ShowInTaskbar=false };
+                prompt.Show();
+                var promptHandle = new WindowInteropHelper(prompt).Handle;
+                EnableWindow(notice.TargetWindow,false);
+                try
+                {
+                    var modal = (await IslandNoticeWorker.Run(notice,true,CancellationToken.None)).Opened;
+                    Assert(IslandNoticeActions.InputWindow(notice)==promptHandle &&
+                        (modal==IslandNoticeOpen.ForegroundDenied || modal==IslandNoticeOpen.Application && GetForegroundWindow()==promptHandle),
+                        "a notification selects the enabled dialog of a disabled owner and honors focus restrictions");
+                }
+                finally { EnableWindow(notice.TargetWindow,true); prompt.Close(); }
+
+                string marker = Path.Combine(root,"stalled-notice-worker.pid");
+                Environment.SetEnvironmentVariable("QIGE_TEST_STALLED_NOTICE",marker);
+                try
+                {
+                    var slow = IslandNoticeWorker.Run(notice,true,CancellationToken.None);
+                    await Task.Delay(150);
+                    Assert(!slow.IsCompleted && target.Dispatcher.CheckAccess(),"the UI can process input while a notification worker is stalled");
+                    Assert((await slow).Opened == IslandNoticeOpen.TimedOut && File.Exists(marker),"a stalled notification worker times out");
+                    int pid = Int32.Parse(File.ReadAllText(marker));
+                    bool stopped;
+                    try { using(var child=Process.GetProcessById(pid)) stopped=child.WaitForExit(1000); }
+                    catch (ArgumentException) { stopped=true; }
+                    Assert(stopped,"timed-out automation cannot keep running or steal focus later");
+                }
+                finally { Environment.SetEnvironmentVariable("QIGE_TEST_STALLED_NOTICE",null); }
+                var next = (await IslandNoticeWorker.Run(notice,true,CancellationToken.None)).Opened;
+                Assert(next==IslandNoticeOpen.Application || next==IslandNoticeOpen.ForegroundDenied,
+                    "the next notification can activate its target after a stalled application");
                 notice.TargetProcessStarted=notice.TargetProcessStarted.AddSeconds(-1);
                 Assert(await Task.Run(()=>IslandNoticeActions.Open(notice))==IslandNoticeOpen.Unavailable,
                     "notification activation rejects a stale app window identity");
@@ -1224,6 +1267,9 @@ class Test
         }
         finally { target.Close(); }
     }
+
+    [DllImport("user32.dll")] static extern bool EnableWindow(IntPtr window,bool enable);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 
     private sealed class ChatFixtureButton : Button
     {
@@ -1266,6 +1312,20 @@ class Test
             Assert(Find<TextBlock>(window,"IslandClock").Text.StartsWith(DateTime.Now.ToString("yyyy年M月d日")),
                 "desktop island clock includes year, month and day");
             var update=typeof(DesktopIsland).GetMethod("UpdateNotifications",BindingFlags.NonPublic|BindingFlags.Instance);
+            const BindingFlags privateInstance=BindingFlags.NonPublic|BindingFlags.Instance;
+            var reminder=new IslandNotice { Id=141,Source="微信",TargetWindow=new IntPtr(1),Created=DateTimeOffset.UtcNow.AddMinutes(-2) };
+            typeof(DesktopIsland).GetMethod("ReadConversations",privateInstance).Invoke(island,new object[]{reminder});
+            Assert(typeof(DesktopIsland).GetField("chatRead",privateInstance).GetValue(island)==null &&
+                ReferenceEquals(typeof(DesktopIsland).GetField("pendingChatAlert",privateInstance).GetValue(island),reminder),
+                "a collapsed island records an arrival without contacting the sender's UI");
+            update.Invoke(island,new object[]{new List<IslandNotice>{reminder}});
+            window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+            window.UpdateLayout();
+            var noticeButton=FindVisual<Button>(Find<ItemsControl>(window,"IslandNotices"),"OpenNotice");
+            Click(noticeButton);
+            Assert(!Find<StackPanel>(window,"IslandDetails").IsVisible,
+                "clicking a reminder immediately collapses the island before the sender replies");
+            update.Invoke(island,new object[]{new List<IslandNotice>()});
             var categories=Find<WrapPanel>(window,"NoticeCategories");
             var filters=Find<FrameworkElement>(window,"NoticeFilters");
             Assert(categories.Children.Count==0 && filters.Visibility==Visibility.Collapsed,"an empty notification feed has no category chips");

@@ -6,7 +6,6 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
-using System.Threading;
 using System.Windows.Automation;
 
 namespace Qige
@@ -20,17 +19,19 @@ namespace Qige
         internal string Count { get; private set; }
         internal string RowId { get; private set; }
 
+        internal IslandConversation(string name,string count,string rowId) { Name=name; Count=count; RowId=rowId; }
+
         internal static IslandConversation FromRow(string label,string rowId)
         {
             var match = Unread.Match(label ?? "");
             if (!match.Success || String.IsNullOrEmpty(rowId)) return null;
             string name = match.Groups["name"].Value.Trim();
             return name.Length == 0 || name.Length > 160 ? null :
-                new IslandConversation { Name = name, Count = match.Groups["badge"].Value, RowId = rowId };
+                new IslandConversation(name,match.Groups["badge"].Value,rowId);
         }
     }
 
-    internal enum IslandNoticeOpen { Unavailable, Application, Conversation }
+    internal enum IslandNoticeOpen { Unavailable, Application, Conversation, TimedOut, ForegroundDenied }
 
     internal static class IslandNoticeActions
     {
@@ -47,7 +48,8 @@ namespace Qige
             if (!IsWeChatWindow(notice)) return null;
             try
             {
-                return WeChatRows(notice.TargetWindow).Cast<AutomationElement>()
+                if (GetForegroundWindow() == notice.TargetWindow || !IsWindowEnabled(notice.TargetWindow)) return null;
+                return WeChatRows(notice.TargetWindow)
                     .Select(row => IslandConversation.FromRow(row.Current.Name,RowId(row)))
                     .Where(chat => chat != null).GroupBy(chat => chat.RowId).Select(group => group.First())
                     .Take(16).ToList();
@@ -58,62 +60,100 @@ namespace Qige
             catch (COMException) { return null; }
         }
 
-        internal static IslandNoticeOpen Open(IslandNotice notice)
+        internal static IslandNoticeOpen Open(IslandNotice notice,Action activated = null)
         {
             if (OwnsWindow(notice))
             {
-                ShowWindowAsync(notice.TargetWindow,9);
-                SetForegroundWindow(notice.TargetWindow);
-                if (notice.Conversation != null && IsWeChatWindow(notice) && OpenWeChatConversation(notice))
+                var window = InputWindow(notice);
+                if (window == IntPtr.Zero) return IslandNoticeOpen.Unavailable;
+                if (IsIconic(window)) ShowWindowAsync(window,9);
+                else if (!IsWindowVisible(window)) ShowWindowAsync(window,5);
+                if (GetForegroundWindow() != window && !SetForegroundWindow(window)) return IslandNoticeOpen.ForegroundDenied;
+                if (activated != null) activated();
+                if (window == notice.TargetWindow && notice.Conversation != null && IsWeChatWindow(notice) &&
+                    OpenWeChatConversation(notice,() => GetForegroundWindow() == window))
                     return IslandNoticeOpen.Conversation;
                 return IslandNoticeOpen.Application;
             }
             return OpenRegisteredApp(notice.AppId) ? IslandNoticeOpen.Application : IslandNoticeOpen.Unavailable;
         }
 
-        internal static bool OpenWeChatConversation(IslandNotice notice)
+        internal static IntPtr InputWindow(IslandNotice notice)
+        {
+            var owner = notice.TargetWindow;
+            if (IsWindowEnabled(owner)) return owner;
+            // A modal dialog disables its owner. Restoring the owner alone leaves the app unclickable.
+            var popup = GetWindow(owner,6); // GW_ENABLEDPOPUP
+            uint pid;
+            GetWindowThreadProcessId(popup,out pid);
+            return popup != owner && pid == notice.TargetProcess && IsWindowVisible(popup) && IsWindowEnabled(popup)
+                ? popup : IntPtr.Zero;
+        }
+
+        internal static bool OpenWeChatConversation(IslandNotice notice,Func<bool> stillForeground)
         {
             // Restoring the app can recreate accessibility elements. Open only an unambiguous
             // match in its conversation list, never a text field or an arbitrary screen position.
-            for (int attempt = 0; attempt < 4 && OwnsWindow(notice); attempt++)
+            if (!OwnsWindow(notice) || !IsWindowEnabled(notice.TargetWindow) || !stillForeground()) return false;
+            try
             {
-                try
+                var rows = WeChatRows(notice.TargetWindow);
+                var matches = rows.Where(row =>
                 {
-                    var rows = WeChatRows(notice.TargetWindow).Cast<AutomationElement>();
-                    var matches = rows.Where(row =>
+                    var current = IslandConversation.FromRow(row.Current.Name,RowId(row));
+                    return current != null && current.Name == notice.Conversation.Name;
+                }).Take(2).ToList();
+                var target = matches.Count == 1 && RowId(matches[0]) == notice.Conversation.RowId ? matches[0] : null;
+                if (target != null && stillForeground() && IsWindowEnabled(notice.TargetWindow))
+                {
+                    object pattern;
+                    if (target.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern))
                     {
-                        var current = IslandConversation.FromRow(row.Current.Name,RowId(row));
-                        return current != null && current.Name == notice.Conversation.Name;
-                    }).Take(2).ToList();
-                    var target = matches.Count == 1 && RowId(matches[0]) == notice.Conversation.RowId ? matches[0] : null;
-                    if (target != null)
+                        var selection = (SelectionItemPattern)pattern;
+                        if (!selection.Current.IsSelected) selection.Select();
+                        return true;
+                    }
+                    if (target.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))
                     {
-                        object pattern;
-                        if (target.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))
-                        {
-                            ((InvokePattern)pattern).Invoke();
-                            return true;
-                        }
-                        if (target.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern))
-                        {
-                            ((SelectionItemPattern)pattern).Select();
-                            return true;
-                        }
+                        ((InvokePattern)pattern).Invoke();
+                        return true;
                     }
                 }
-                catch (ElementNotAvailableException) { }
-                catch (ArgumentException) { }
-                catch (InvalidOperationException) { }
-                catch (COMException) { }
-                if (attempt < 3) Thread.Sleep(100);
             }
+            catch (ElementNotAvailableException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (COMException) { }
             return false;
         }
 
-        private static AutomationElementCollection WeChatRows(IntPtr hwnd)
+        private static IList<AutomationElement> WeChatRows(IntPtr hwnd)
         {
-            return AutomationElement.FromHandle(hwnd).FindAll(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ClassNameProperty,WeChatRowClass));
+            // Look for the session list near the root, then examine only its direct children.
+            // A descendant search can materialize the entire message history in WeChat's UI thread.
+            var parents = new Queue<AutomationElement>();
+            parents.Enqueue(AutomationElement.FromHandle(hwnd));
+            var walker = TreeWalker.RawViewWalker;
+            var cache = new CacheRequest();
+            cache.Add(AutomationElement.ClassNameProperty);
+            cache.Add(AutomationElement.ControlTypeProperty);
+            int remaining = 180;
+            var timer = Stopwatch.StartNew();
+            while (parents.Count > 0)
+            {
+                var rows = new List<AutomationElement>();
+                for (var child = walker.GetFirstChild(parents.Dequeue(),cache); child != null; child = walker.GetNextSibling(child,cache))
+                {
+                    if (--remaining == 0 || timer.ElapsedMilliseconds > 1500) return new List<AutomationElement>();
+                    if (child.Cached.ClassName == WeChatRowClass) { rows.Add(child); continue; }
+                    var type = child.Cached.ControlType;
+                    if (rows.Count == 0 && (type == ControlType.Pane || type == ControlType.Group || type == ControlType.Custom ||
+                        type == ControlType.List || type == ControlType.Window || type == ControlType.Tab || type == ControlType.TabItem))
+                        parents.Enqueue(child);
+                }
+                if (rows.Count != 0) return rows;
+            }
+            return new List<AutomationElement>();
         }
 
         private static string RowId(AutomationElement row)
@@ -165,5 +205,10 @@ namespace Qige
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
         [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr owner,uint command);
+        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
     }
 }

@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 
@@ -17,6 +18,8 @@ namespace Qige
         private readonly Dictionary<string,IslandNotice> latest = new Dictionary<string,IslandNotice>(StringComparer.OrdinalIgnoreCase);
         private HwndSource listener;
         private int shellMessage;
+        private readonly HashSet<IntPtr> resolving = new HashSet<IntPtr>();
+        private int generation;
         private uint sequence;
 
         internal event Action Changed;
@@ -39,14 +42,25 @@ namespace Qige
             DeregisterShellHookWindow(listener.Handle);
             listener.RemoveHook(Receive);
             listener = null;
+            generation++;
+            resolving.Clear();
         }
 
         private IntPtr Receive(IntPtr handle,int message,IntPtr kind,IntPtr appWindow,ref bool handled)
         {
-            if (message == shellMessage && kind.ToInt64() == ShellFlash && appWindow != IntPtr.Zero)
+            if (message == shellMessage && kind.ToInt64() == ShellFlash && appWindow != IntPtr.Zero && resolving.Add(appWindow))
             {
-                var app = ResolveApp(appWindow);
-                if (app != null) Record(app,DateTimeOffset.Now);
+                var received = DateTimeOffset.Now;
+                int version = generation;
+                listener.Dispatcher.BeginInvoke(new Action(async () => {
+                    if (generation != version) return;
+                    try
+                    {
+                        var app = await Task.Run(() => ResolveApp(appWindow));
+                        if (generation == version && app != null) Record(app,received);
+                    }
+                    finally { if (generation == version) resolving.Remove(appWindow); }
+                }));
             }
             return IntPtr.Zero;
         }
@@ -70,6 +84,8 @@ namespace Qige
                             if (!String.IsNullOrWhiteSpace(product)) display = DisplayName(product.Trim());
                         }
                         catch (Win32Exception) { }
+                        catch (System.IO.IOException) { }
+                        catch (UnauthorizedAccessException) { }
                     }
                     DateTime started;
                     try { started = process.StartTime; }
@@ -83,6 +99,7 @@ namespace Qige
             }
             catch (ArgumentException) { return null; }
             catch (InvalidOperationException) { return null; }
+            catch (Win32Exception) { return null; }
         }
 
         private static string DisplayName(string source)
@@ -117,8 +134,7 @@ namespace Qige
         {
             string name = alert.Source;
             IslandNotice previous;
-            if (latest.TryGetValue(name,out previous) && received >= previous.Created &&
-                received - previous.Created < TimeSpan.FromSeconds(4)) return;
+            if (latest.TryGetValue(name,out previous) && received - previous.Created < TimeSpan.FromSeconds(4)) return;
             if (previous == null && latest.Count == MaxSources)
                 latest.Remove(latest.OrderBy(pair => pair.Value.Created).First().Key);
             alert.Id = ++sequence;

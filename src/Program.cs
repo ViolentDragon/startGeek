@@ -6,7 +6,7 @@ using System.Windows;
 
 [assembly: AssemblyTitle("启格 · 软件收纳")]
 [assembly: AssemblyProduct("启格")]
-[assembly: AssemblyVersion("3.2.22.0")]
+[assembly: AssemblyVersion("3.2.23.0")]
 
 namespace Qige
 {
@@ -17,6 +17,7 @@ namespace Qige
         {
             try
             {
+                if (args.Length == 1 && args[0] == IslandNoticeWorker.Argument) { Environment.ExitCode = IslandNoticeWorker.Serve(); return; }
                 bool startup=args.Length>0 && args[0]=="--startup";
                 bool first;
                 using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Qige.Launcher.Show.15B62A",out first))

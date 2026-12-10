@@ -179,6 +179,11 @@
         <Button x:Name="ImportIslandGif" Content="导入 GIF" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
         <ComboBox x:Name="IslandMascotChoice" AutomationProperties.Name="灵动岛动效"/>
       </DockPanel>
+      <Label Content="音乐播放器" Target="{Binding ElementName=IslandMusicChoice}"/>
+      <DockPanel>
+        <Button x:Name="PickIslandMusic" Content="选择程序" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
+        <ComboBox x:Name="IslandMusicChoice" SelectedValuePath="Tag" AutomationProperties.Name="灵动岛音乐播放器"/>
+      </DockPanel>
       <Border BorderBrush="#CBD4E5" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
         <TextBlock Style="{StaticResource SectionTitle}" Text="快捷键与启动"/>
       </Border>

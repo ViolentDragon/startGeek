@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
@@ -36,8 +35,8 @@ namespace Qige
         private readonly ScaleTransform[] musicBars;
         private readonly IslandMascot mascot;
         private readonly Func<string,long,Preferences> saveClearedThrough;
-        private readonly Func<IEnumerable<Row>> musicPlayers;
-        private readonly Func<bool> otherAppForeground;
+        private readonly Func<Task<string>> openMusic;
+        private readonly Func<bool> otherAppFullscreen;
         private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private readonly DispatcherTimer collapse = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
@@ -46,7 +45,6 @@ namespace Qige
         private List<IslandNotice> current = new List<IslandNotice>();
         private List<IslandNotice> visible = new List<IslandNotice>();
         private IslandNotifications feed;
-        private ContextMenu musicMenu;
         private bool reading, requesting, disposed, atEdge;
         private int visibilityVersion;
         private string filter;
@@ -55,11 +53,11 @@ namespace Qige
         private CancellationTokenSource weatherRequest;
 
         public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
-            Func<IEnumerable<Row>> musicPlayers,Func<bool> otherAppForeground = null)
+            Func<Task<string>> openMusic,Func<bool> otherAppFullscreen = null)
         {
             this.saveClearedThrough = saveClearedThrough;
-            this.musicPlayers = musicPlayers;
-            this.otherAppForeground = otherAppForeground ?? IsOtherApplicationForeground;
+            this.openMusic = openMusic;
+            this.otherAppFullscreen = otherAppFullscreen ?? IsOtherApplicationFullscreen;
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
                 window = (Window)XamlReader.Load(stream);
             details = Find<StackPanel>("IslandDetails");
@@ -93,14 +91,14 @@ namespace Qige
             toggle.Click += (sender,args) => SetExpanded(details.Visibility != Visibility.Visible);
             access.Click += async (sender,args) => await RequestAccess();
             clear.Click += (sender,args) => ClearNotifications();
-            music.Click += (sender,args) => OpenMusic();
+            music.Click += async (sender,args) => await OpenMusic();
             music.IsVisibleChanged += (sender,args) => AnimateMusicIcon();
             allNotices.Checked += (sender,args) => FilterNotifications(null);
             Find<Button>("WeatherSettings").Click += (sender,args) => { SetExpanded(false); settings(); };
             Find<Button>("SystemNotifications").Click += (sender,args) => { SetExpanded(false); OpenNotifications(); };
             timeTick.Tick += (sender,args) => { UpdateClock(); UpdateForeground(); };
             notificationTick.Tick += async (sender,args) => await RefreshNotifications();
-            collapse.Tick += (sender,args) => { collapse.Stop(); if (!window.IsMouseOver && musicMenu == null) SetExpanded(false); };
+            collapse.Tick += (sender,args) => { collapse.Stop(); if (!window.IsMouseOver) SetExpanded(false); };
             SystemParameters.StaticPropertyChanged += WorkAreaChanged;
         }
 
@@ -109,6 +107,10 @@ namespace Qige
         public void Apply(Preferences settings)
         {
             notificationPreferences = settings;
+            string musicLabel = String.IsNullOrEmpty(settings.IslandMusicTarget) ? "打开网易云音乐" : "打开音乐播放器";
+            music.ToolTip = musicLabel;
+            AutomationProperties.SetName(music,musicLabel);
+            musicFeedback.Visibility = Visibility.Collapsed;
             mascot.Apply(settings.IslandMascot,settings.IslandMascotGif);
             string nextCity = (settings.IslandCity ?? "").Trim();
             if (city != nextCity)
@@ -147,7 +149,7 @@ namespace Qige
 
         private void Position()
         {
-            var area = SystemParameters.WorkArea;
+            var area = atEdge ? new Rect(0,0,SystemParameters.PrimaryScreenWidth,SystemParameters.PrimaryScreenHeight) : SystemParameters.WorkArea;
             double width = window.ActualWidth > 0 ? window.ActualWidth : (atEdge ? edge.Width : toggle.MinWidth) + 2;
             window.Left = Math.Max(area.Left,area.Left + (area.Width - width) / 2);
             window.Top = area.Top + (atEdge ? 0 : 6);
@@ -155,10 +157,10 @@ namespace Qige
 
         private void UpdateForeground()
         {
-            bool next = otherAppForeground();
+            bool next = otherAppFullscreen();
             if (next == atEdge) return;
             atEdge = next;
-            if (atEdge && musicMenu == null) SetExpanded(false);
+            if (atEdge) SetExpanded(false);
             UpdateHeader();
             Position();
         }
@@ -388,29 +390,24 @@ namespace Qige
             KeyEvent(win,0,2,UIntPtr.Zero);
         }
 
-        private void OpenMusic()
+        private async Task OpenMusic()
         {
-            if (musicMenu != null) return;
+            if (!music.IsEnabled) return;
+            music.IsEnabled = false;
             musicFeedback.Visibility = Visibility.Collapsed;
-            var players = musicPlayers().ToList();
-            if (players.Count == 0)
+            try
             {
-                try { Process.Start(new ProcessStartInfo("mswindowsmusic:"){UseShellExecute=true}); }
-                catch (Win32Exception)
+                string error = await openMusic();
+                if (!disposed && !String.IsNullOrEmpty(error))
                 {
-                    musicFeedback.Text = "请先收纳一个音乐播放器。";
+                    musicFeedback.Text = error;
                     musicFeedback.Visibility = Visibility.Visible;
                 }
-                return;
             }
-            var menu = new ContextMenu { PlacementTarget = music };
-            foreach (var player in players) menu.Items.Add(new MenuItem { Header = player.Name, Command = player.Open });
-            menu.Closed += (sender,args) => { musicMenu = null; collapse.Start(); };
-            musicMenu = menu;
-            menu.IsOpen = true;
+            finally { music.IsEnabled = true; }
         }
 
-        private static bool IsOtherApplicationForeground()
+        private static bool IsOtherApplicationFullscreen()
         {
             IntPtr foreground = GetForegroundWindow();
             if (foreground == IntPtr.Zero || foreground == GetShellWindow()) return false;
@@ -420,7 +417,42 @@ namespace Qige
             var name = new StringBuilder(32);
             GetClassName(foreground,name,name.Capacity);
             string kind = name.ToString();
-            return kind != "Progman" && kind != "WorkerW" && kind != "Shell_TrayWnd" && kind != "Shell_SecondaryTrayWnd";
+            return kind != "Progman" && kind != "WorkerW" && kind != "Shell_TrayWnd" && kind != "Shell_SecondaryTrayWnd" &&
+                IsFullscreenOnPrimaryScreen(foreground);
+        }
+
+        internal static bool IsFullscreenOnPrimaryScreen(IntPtr handle)
+        {
+            if (!IsWindowVisible(handle) || IsIconic(handle)) return false;
+            const int GwlStyle = -16, WsCaption = 0x00C00000, WsThickFrame = 0x00040000;
+            int style = GetWindowLong(handle,GwlStyle);
+            // A maximized browser can retain WS_MAXIMIZE when it removes its frame for fullscreen.
+            if ((style & WsCaption) == WsCaption || (IsZoomed(handle) && (style & WsThickFrame) != 0)) return false;
+
+            const int DwmwaExtendedFrameBounds = 9;
+            NativeRect bounds;
+            if (DwmGetWindowAttribute(handle,DwmwaExtendedFrameBounds,out bounds,Marshal.SizeOf(typeof(NativeRect))) != 0) return false;
+
+            // The island lives on the primary display, whose origin is (0, 0).
+            var monitor = MonitorFromPoint(new NativePoint(),0);
+            var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor,ref info)) return false;
+            var screen = info.Monitor;
+            return bounds.Left <= screen.Left && bounds.Top <= screen.Top && bounds.Right >= screen.Right && bounds.Bottom >= screen.Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativePoint { public int X,Y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect { public int Left,Top,Right,Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MonitorInfo
+        {
+            public int Size;
+            public NativeRect Monitor,WorkArea;
+            public uint Flags;
         }
 
         public void Dispose()
@@ -441,6 +473,13 @@ namespace Qige
         [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window,StringBuilder name,int size);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
+        [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(IntPtr window,int index);
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(NativePoint point,uint flags);
+        [DllImport("user32.dll",EntryPoint="GetMonitorInfoW")] private static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window,int attribute,out NativeRect bounds,int size);
         [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
     }
 }

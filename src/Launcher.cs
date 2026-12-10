@@ -7,6 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -91,6 +93,7 @@ namespace Qige
 
     internal sealed class Launcher : IDisposable
     {
+        private const string WindowsMusicTarget = "mswindowsmusic:";
         public readonly Window Main;
         private readonly LibraryStore store;
         private LibraryData data;
@@ -1029,16 +1032,115 @@ namespace Qige
                 var prefs = data.Settings.Copy();
                 prefs.ClearIslandNotices(channel,clearedThrough);
                 return Save(data.Entries,prefs) ? data.Settings : null;
-            },IslandMusicPlayers);
+            },OpenIslandMusic);
             island.Apply(data.Settings);
+        }
+
+        private async Task<string> OpenIslandMusic()
+        {
+            string target = data.Settings.IslandMusicTarget;
+            try
+            {
+                if (target == WindowsMusicTarget)
+                {
+                    Process.Start(new ProcessStartInfo(WindowsMusicTarget) { UseShellExecute = true });
+                    return null;
+                }
+
+                bool useDefault = String.IsNullOrEmpty(target);
+                var row = useDefault ? libraryRows.FirstOrDefault(item => IsAvailableMusicEntry(item.Entry) && IsNetEaseMusic(item.Entry)) :
+                    libraryRows.FirstOrDefault(item => String.Equals(item.Entry.Target,target,StringComparison.OrdinalIgnoreCase));
+                if (row != null)
+                {
+                    row.Open.Execute(null);
+                    return null;
+                }
+                if (!useDefault)
+                {
+                    AppEntry.FromFile(target,"",false).Launch();
+                    return null;
+                }
+
+                string registered = RegisteredNetEaseMusic();
+                if (registered != null)
+                {
+                    AppEntry.FromFile(registered,"",false).Launch();
+                    return null;
+                }
+                var menu = await Discovery.StartMenu(CancellationToken.None);
+                if (disposed) return null;
+                var player = menu.Entries.FirstOrDefault(entry => IsAvailableMusicEntry(entry) && IsNetEaseMusic(entry));
+                if (player == null) return "未找到网易云音乐。可在设置中选择其他播放器。";
+                player.Launch();
+                return null;
+            }
+            catch (Exception error)
+            {
+                if (!(error is IOException || error is Win32Exception || error is ArgumentException ||
+                    error is UnauthorizedAccessException || error is SecurityException || error is InvalidOperationException || error is COMException)) throw;
+                return "无法打开音乐播放器。可在设置中重新选择。";
+            }
+        }
+
+        private static bool IsAvailableMusicEntry(AppEntry entry) { return entry.IsShellApp || File.Exists(entry.Target); }
+
+        private static bool IsNetEaseMusic(AppEntry entry)
+        {
+            return String.Equals(entry.Name,"网易云音乐",StringComparison.Ordinal) || entry.SearchFileNames()
+                .Any(file => String.Equals(file,"cloudmusic.exe",StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static string RegisteredNetEaseMusic()
+        {
+            foreach (var hive in new[] { RegistryHive.CurrentUser,RegistryHive.LocalMachine })
+            foreach (var view in new[] { RegistryView.Registry64,RegistryView.Registry32 })
+            {
+                try
+                {
+                    using (var root = RegistryKey.OpenBaseKey(hive,view))
+                    using (var key = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\cloudmusic.exe"))
+                    {
+                        string value = key == null ? null : key.GetValue("") as string;
+                        if (String.IsNullOrWhiteSpace(value)) continue;
+                        string candidate = Environment.ExpandEnvironmentVariables(value.Trim().Trim('"'));
+                        if (Path.IsPathRooted(candidate) && File.Exists(candidate)) return candidate;
+                    }
+                }
+                catch (UnauthorizedAccessException) { }
+                catch (SecurityException) { }
+                catch (IOException) { }
+            }
+            return null;
         }
 
         private IEnumerable<Row> IslandMusicPlayers()
         {
             string[] names = { "音乐", "酷狗", "酷我", "QQMusic", "CloudMusic", "MusicFree", "Spotify", "AIMP", "foobar2000", "Apple Music" };
-            return libraryRows.Where(row => (row.Entry.IsShellApp || File.Exists(row.Entry.Target)) &&
+            return libraryRows.Where(row => IsAvailableMusicEntry(row.Entry) &&
                 names.Any(name => row.Name.IndexOf(name,StringComparison.OrdinalIgnoreCase) >= 0 ||
                     row.SearchFileNames.Any(file => file != null && file.IndexOf(name,StringComparison.OrdinalIgnoreCase) >= 0)));
+        }
+
+        private void FillIslandMusicChoices(ComboBox combo,string target)
+        {
+            target = target ?? "";
+            var choices = new List<ComboBoxItem>
+            {
+                new ComboBoxItem { Tag="", Content="网易云音乐（默认）" },
+                new ComboBoxItem { Tag=WindowsMusicTarget, Content="Windows 音乐" }
+            };
+            choices.AddRange(IslandMusicPlayers().Where(row => !IsNetEaseMusic(row.Entry))
+                .Select(row => new ComboBoxItem { Tag=row.Entry.Target, Content=row.Name }));
+            var selected = choices.FirstOrDefault(choice => String.Equals((string)choice.Tag,target,StringComparison.OrdinalIgnoreCase));
+            if (selected == null)
+            {
+                var row = libraryRows.FirstOrDefault(item => String.Equals(item.Entry.Target,target,StringComparison.OrdinalIgnoreCase));
+                string name = row != null ? row.Name : Path.GetFileNameWithoutExtension(target);
+                selected = new ComboBoxItem { Tag=target, Content=name };
+                choices.Add(selected);
+            }
+            combo.ItemsSource = choices;
+            combo.SelectedItem = selected;
         }
 
         private void OpenSettings(bool panelOptions)
@@ -1100,6 +1202,12 @@ namespace Qige
             var islandMascot=(ComboBox)w.FindName("IslandMascotChoice");
             islandMascot.ItemsSource=IslandMascot.Names;
             islandMascot.SelectedIndex=Math.Max(0,Math.Min(IslandMascot.GifChoice,data.Settings.IslandMascot));
+            var islandMusic=(ComboBox)w.FindName("IslandMusicChoice");
+            FillIslandMusicChoices(islandMusic,data.Settings.IslandMusicTarget);
+            ((Button)w.FindName("PickIslandMusic")).Click+=(sender,args)=>{
+                var picker=new OpenFileDialog { Title="选择音乐播放器",Filter="程序或快捷方式|*.exe;*.lnk",CheckFileExists=true };
+                if(picker.ShowDialog(w)==true) FillIslandMusicChoices(islandMusic,picker.FileName);
+            };
             string mascotGif=data.Settings.IslandMascotGif;
             var shortcut=(TextBox)w.FindName("Hotkey");
             uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
@@ -1190,7 +1298,7 @@ namespace Qige
                 alphabet.SetAvailable(rows.Select(row => row.SortInitial));
                 updateSelection();
             };
-            Action refresh=()=>{fillGroups();fillList(true);};
+            Action refresh=()=>{fillGroups();fillList(true);FillIslandMusicChoices(islandMusic,(string)islandMusic.SelectedValue);};
             AttachFileDrops((Grid)w.FindName("LibraryPane"), (paths, sourceElement) =>
             {
                 int before = data.Entries.Count;
@@ -1250,6 +1358,8 @@ namespace Qige
                 prefs.IslandCity=islandCity.Text.Trim();
                 prefs.IslandMascot=islandMascot.SelectedIndex;
                 prefs.IslandMascotGif=mascotGif;
+                var musicTarget=(string)islandMusic.SelectedValue;
+                prefs.IslandMusicTarget=String.IsNullOrEmpty(musicTarget)?null:musicTarget;
                 if(prefs.EverythingInstance.IndexOfAny(new[]{'"','\\'})>=0){status.Text="实例名不能包含引号或反斜杠。";return;}
                 bool rebind=!hotkey || prefs.Key!=data.Settings.Key || prefs.Modifiers!=data.Settings.Modifiers;
                 int altId=keyId==7270?7271:7270;

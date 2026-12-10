@@ -848,9 +848,11 @@ class Test
     static void CheckIsland()
     {
         bool fullscreen=false, openedSettings=false;
-        int musicOpens=0, skips=0, pauses=0;
+        var musicActions=new List<MusicWindowAction>();
+        int nextTracks=0,previousTracks=0,pauses=0;
         var musicTrack=new IslandTrack { Title="海边的早晨",Artist="测试歌手",Playing=true,
-            Next=()=>{skips++;return Task.FromResult(true);} };
+            Previous=()=>{previousTracks++;return Task.FromResult(true);},
+            Next=()=>{nextTracks++;return Task.FromResult(true);} };
         musicTrack.PlayPause=()=>{pauses++;musicTrack.Playing=false;return Task.FromResult(true);};
         var store=new LibraryStore(Path.Combine(root,"island-"+Guid.NewGuid().ToString("N")));
         var data=store.Load();
@@ -861,7 +863,7 @@ class Test
             settings.ClearIslandNotices(channel,cutoff);
             store.Save(data);
             return store.Load().Settings;
-        },()=>{musicOpens++;return Task.FromResult<string>(null);},()=>fullscreen,key=>Task.FromResult(musicTrack)))
+        },action=>{musicActions.Add(action);return Task.FromResult<string>(null);},()=>fullscreen,key=>Task.FromResult(musicTrack)))
         {
             island.Apply(settings);
             var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
@@ -892,7 +894,7 @@ class Test
                 .SequenceEqual(new[]{"Chrome","Codex","Outlook"}),"notification categories reflect current Windows senders including senders without an app ID");
             var musicIcon=Find<Button>(window,"IslandMusic");
             var musicBar=(ScaleTransform)Find<Border>(window,"MusicBarCenter").RenderTransform;
-            Assert(musicIcon.Content is Grid && (string)musicIcon.ToolTip=="打开网易云音乐" &&
+            Assert(musicIcon.Content is Grid && (string)musicIcon.ToolTip=="展开音乐卡片" &&
                 window.FindName("WeatherSettings")==null && Find<Button>(window,"SystemNotifications").Content is Viewbox &&
                 musicBar.HasAnimatedProperties==SystemParameters.ClientAreaAnimation,
                 "island actions use labeled icons and the music animation respects system preferences");
@@ -930,15 +932,20 @@ class Test
                 "screen-edge hover reveals newly arrived notifications and their new category after a global clear");
             Click(musicIcon);
             var card=Find<Border>(window,"MusicCard");
-            Assert(musicOpens==1 && card.IsVisible && Find<TextBlock>(window,"TrackTitle").Text==musicTrack.Title &&
-                Find<TextBlock>(window,"TrackArtist").Text==musicTrack.Artist && !Find<Button>(window,"PreviousTrack").IsEnabled,
-                "first music click launches the selected player and shows its metadata and available controls");
-            Click(Find<Button>(window,"PlayPause")); Click(Find<Button>(window,"NextTrack"));
-            Assert(pauses==1 && skips==1 && (string)Find<Button>(window,"PlayPause").ToolTip=="播放",
-                "music controls act on the displayed session and refresh the playback state");
+            Assert(musicActions.SequenceEqual(new[]{MusicWindowAction.Background}) && card.IsVisible &&
+                Find<TextBlock>(window,"TrackTitle").Text==musicTrack.Title && Find<TextBlock>(window,"TrackArtist").Text==musicTrack.Artist &&
+                Find<Button>(window,"PreviousTrack").IsEnabled && Find<Button>(window,"NextTrack").IsEnabled,
+                "the music icon shows the card and starts the player in the background");
+            Click(Find<Button>(window,"PlayPause")); Click(Find<Button>(window,"NextTrack")); Click(Find<Button>(window,"PreviousTrack"));
+            Assert(pauses==1 && nextTracks==1 && previousTracks==1 && (string)Find<Button>(window,"PlayPause").ToolTip=="播放",
+                "the music card can pause and move to both the next and previous tracks");
+            var cover=Find<Button>(window,"ShowPlayer");
+            Assert(cover.Content is Grid && (string)cover.ToolTip=="打开播放器","the album cover is the player window button");
+            Click(cover);
             Click(musicIcon); Click(musicIcon);
-            Assert(card.IsVisible && musicOpens==1 && (string)musicIcon.ToolTip=="收起音乐卡片",
-                "the same button hides and reopens the music card without relaunching the player");
+            Assert(card.IsVisible && (string)musicIcon.ToolTip=="收起音乐卡片" && musicActions.SequenceEqual(new[]{
+                MusicWindowAction.Background,MusicWindowAction.Show,MusicWindowAction.Hide,MusicWindowAction.Background}),
+                "only the album cover shows the player window and the music icon keeps it in the background");
             Render(window,"island-music-card");
             Click(Find<Button>(window,"IslandToggle"));
             fullscreen=false;
@@ -975,7 +982,7 @@ class Test
         var starting=new TaskCompletionSource<string>();
         int opens=0,plays=0;
         string player=null;
-        using(var island=new DesktopIsland(()=>{},(source,cutoff)=>null,()=>{opens++;return starting.Task;},
+        using(var island=new DesktopIsland(()=>{},(source,cutoff)=>null,action=>{opens++;return starting.Task;},
             ()=>false,target=>Task.FromResult<IslandTrack>(null),target=>{player=target;plays++;return Task.FromResult(true);}))
         {
             island.Apply(Preferences.Default());
@@ -987,7 +994,7 @@ class Test
             Assert(opens==1 && !play.IsEnabled && plays==0,"a cold playback click waits for the pending launch and cannot send a duplicate command");
             starting.SetResult(null);
             for(int i=0;i<15 && (!play.IsEnabled || plays==0);i++) await Task.Delay(40);
-            Assert(opens==1 && plays==1 && player=="" && play.IsEnabled && !Find<DockPanel>(window,"PlayerHelp").IsVisible,
+            Assert(opens==1 && plays==1 && player=="" && play.IsEnabled && !Find<TextBlock>(window,"MusicFeedback").IsVisible,
                 "the play button starts the configured NetEase player without any Windows media session or manual steps");
             Render(window,"island-cold-play");
         }
@@ -998,6 +1005,12 @@ class Test
             !IslandPlayback.Matches("cloudmusic","Chrome.exe") && !IslandPlayback.Matches("cloudmusic","uninstall-cloudmusic.exe") &&
             IslandPlayback.Matches("mswindowsmusic:","Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
             "the music card identifies the configured session without taking over an unrelated media app");
+        var localTrack=new IslandTrack();
+        Func<Task<bool>> sessionNext=()=>Task.FromResult(true);
+        localTrack.Next=sessionNext;
+        IslandPlayback.AddNetEaseShortcuts(localTrack,"");
+        Assert(localTrack.Previous!=null && localTrack.PlayPause!=null && localTrack.Next==sessionNext,
+            "NetEase fills missing track commands without replacing existing session controls");
         CheckNetEaseHistory();
         string folder=Path.Combine(root,"island-music-"+Guid.NewGuid().ToString("N"));
         string netEase=Path.Combine(folder,"netease","cloudmusic.exe"), alternate=Path.Combine(folder,"qq","QQMusic.exe");
@@ -1027,7 +1040,7 @@ class Test
                 Click(music);
                 string marker=Path.Combine(Path.GetDirectoryName(netEase),"opened.ok");
                 for(int i=0;i<15 && !File.Exists(marker);i++) await Task.Delay(70);
-                Assert(File.Exists(marker),"the music icon opens NetEase Cloud Music by default even when its collected name was changed");
+                Assert(File.Exists(marker),"the music icon starts NetEase Cloud Music in the background even when its collected name was changed");
                 launcher.Show();
                 WithDialog(panel,"启格设置",()=>Click(Find<Button>(panel,"SettingsButton")),dialog=>{
                     Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
@@ -1043,7 +1056,7 @@ class Test
                 Click(music);
                 marker=Path.Combine(Path.GetDirectoryName(alternate),"opened.ok");
                 for(int i=0;i<15 && !File.Exists(marker);i++) await Task.Delay(70);
-                Assert(File.Exists(marker) && (string)music.ToolTip=="收起音乐卡片","the music icon opens the saved replacement player immediately");
+                Assert(File.Exists(marker) && (string)music.ToolTip=="收起音乐卡片","the music icon starts the saved replacement player in the background");
             }
             finally {panel.Close();}
         }

@@ -1040,14 +1040,15 @@ namespace Qige
             island.Apply(data.Settings);
         }
 
-        private async Task<string> OpenIslandMusic()
+        private async Task<string> OpenIslandMusic(MusicWindowAction action)
         {
             string target = data.Settings.IslandMusicTarget;
             try
             {
                 if (target == WindowsMusicTarget)
                 {
-                    Process.Start(new ProcessStartInfo(WindowsMusicTarget) { UseShellExecute = true });
+                    if (action!=MusicWindowAction.Hide) Process.Start(new ProcessStartInfo(WindowsMusicTarget)
+                        { UseShellExecute=true,WindowStyle=action==MusicWindowAction.Show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized });
                     return null;
                 }
 
@@ -1056,27 +1057,27 @@ namespace Qige
                     libraryRows.FirstOrDefault(item => String.Equals(item.Entry.Target,target,StringComparison.OrdinalIgnoreCase));
                 if (row != null)
                 {
-                    row.Entry.Launch();
-                    RecordLaunch(row);
+                    if (await ApplyIslandMusicWindow(row.Entry,action)) RecordLaunch(row);
                     return null;
                 }
                 if (!useDefault)
                 {
-                    AppEntry.FromFile(target,"",false).Launch();
+                    await ApplyIslandMusicWindow(AppEntry.FromFile(target,"",false),action);
                     return null;
                 }
 
                 string registered = RegisteredNetEaseMusic();
                 if (registered != null)
                 {
-                    AppEntry.FromFile(registered,"",false).Launch();
+                    await ApplyIslandMusicWindow(AppEntry.FromFile(registered,"",false),action);
                     return null;
                 }
+                if (await IslandPlayback.SetNetEaseWindow(null,action==MusicWindowAction.Show) || action==MusicWindowAction.Hide) return null;
                 var menu = await Discovery.StartMenu(CancellationToken.None);
                 if (disposed) return null;
                 var player = menu.Entries.FirstOrDefault(entry => IsAvailableMusicEntry(entry) && IsNetEaseMusic(entry));
                 if (player == null) return "未找到网易云音乐。可在设置中选择其他播放器。";
-                player.Launch();
+                await ApplyIslandMusicWindow(player,action);
                 return null;
             }
             catch (Exception error)
@@ -1085,6 +1086,26 @@ namespace Qige
                     error is UnauthorizedAccessException || error is SecurityException || error is InvalidOperationException || error is COMException)) throw;
                 return "无法打开音乐播放器。可在设置中重新选择。";
             }
+        }
+
+        private static async Task<bool> ApplyIslandMusicWindow(AppEntry entry,MusicWindowAction action)
+        {
+            string executable=IslandPlayback.MusicExecutable(entry.Target);
+            bool netEase=IslandPlayback.Matches("cloudmusic",IslandPlayback.PlayerKey(entry.Target));
+            bool show=action==MusicWindowAction.Show;
+            if (netEase && await IslandPlayback.SetNetEaseWindow(executable,show)) return false;
+            if (!netEase && !show && IslandPlayback.MinimizeRunningPlayer(executable)) return false;
+            if (action==MusicWindowAction.Hide) return false;
+            if (netEase && !show && File.Exists(executable))
+            {
+                var shortcut=entry.Target.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) ? LauncherFiles.ReadShortcut(entry.Target,false) : null;
+                string arguments=shortcut==null ? "--min" : (shortcut.Arguments+" --min").Trim();
+                string folder=shortcut!=null && Directory.Exists(shortcut.WorkingDirectory) ? shortcut.WorkingDirectory : Path.GetDirectoryName(executable);
+                Process.Start(new ProcessStartInfo(executable,arguments)
+                    { UseShellExecute=true,WorkingDirectory=folder,WindowStyle=ProcessWindowStyle.Hidden });
+            }
+            else entry.Launch(show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized);
+            return true;
         }
 
         private static bool IsAvailableMusicEntry(AppEntry entry) { return entry.IsShellApp || File.Exists(entry.Target); }

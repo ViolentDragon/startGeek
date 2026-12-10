@@ -52,15 +52,16 @@ namespace Qige
                 cover=DownloadCover(artwork);
                 nextCoverAttempt=now.AddSeconds(30);
             }
-            return new IslandTrack
+            var track=new IslandTrack
             {
                 Title=record==null ? null : record.Title,
                 Artist=record==null || record.Artists==null ? null : String.Join(" / ",record.Artists
                     .Where(artist=>artist!=null && !String.IsNullOrWhiteSpace(artist.Name)).Select(artist=>artist.Name)),
                 Playing=playing,
-                Cover=cover!=null && cover.IsCompleted ? cover.Result : null,
-                PlayPause=()=>IslandPlayback.ToggleNetEaseWithoutSession(target)
+                Cover=cover!=null && cover.IsCompleted ? cover.Result : null
             };
+            IslandPlayback.AddNetEaseShortcuts(track,target);
+            return track;
         }
 
         private static Snapshot ReadSnapshot(string path)

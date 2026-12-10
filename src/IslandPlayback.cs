@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -11,6 +12,8 @@ using System.Windows.Media.Imaging;
 
 namespace Qige
 {
+    internal enum MusicWindowAction { Background, Hide, Show }
+
     internal sealed class IslandTrack
     {
         public string Title, Artist;
@@ -62,66 +65,152 @@ namespace Qige
                 leaf.Equals("网易云音乐",comparison) || leaf.StartsWith("NetEase.CloudMusic_",comparison);
         }
 
-        internal static async Task<bool> ToggleNetEaseWithoutSession(string target)
+        internal static Task<bool> ToggleNetEaseWithoutSession(string target) { return SendNetEaseShortcut(target,0x50); }
+        internal static Task<bool> PreviousNetEaseWithoutSession(string target) { return SendNetEaseShortcut(target,0x25); }
+        internal static Task<bool> NextNetEaseWithoutSession(string target) { return SendNetEaseShortcut(target,0x27); }
+
+        private static async Task<bool> SendNetEaseShortcut(string target,byte key)
         {
-            if (!String.Equals(PlayerKey(target),"cloudmusic",StringComparison.OrdinalIgnoreCase)) return false;
-            IntPtr player=NetEaseWindow();
+            if (!Matches("cloudmusic",PlayerKey(target))) return false;
+            IntPtr player=NetEaseWindow(MusicExecutable(target));
             if (player==IntPtr.Zero) return false;
 
             IntPtr previous=GetForegroundWindow();
+            bool hidden=!IsWindowVisible(player);
             bool minimized=IsIconic(player);
             try
             {
-                if (minimized) ShowWindowAsync(player,9);
+                if (hidden || minimized)
+                {
+                    ShowWindowAsync(player,minimized ? 9 : 8);
+                    for (int i=0; i<5 && (!IsWindowVisible(player) || IsIconic(player)); i++) await Task.Delay(30);
+                }
                 if (previous!=player)
                 {
                     SetForegroundWindow(player);
                     await Task.Delay(75);
                 }
-                // Ctrl+P is NetEase's in-app shortcut. Never send it to another foreground window.
-                if (GetForegroundWindow()!=player || ShortcutKeysDown()) return false;
-                const byte Control=0x11, P=0x50;
+                // NetEase handles these shortcuts in its own window even without an SMTC session.
+                if (GetForegroundWindow()!=player || ShortcutKeysDown(key)) return false;
+                const byte Control=0x11;
+                uint extended=key==0x25 || key==0x27 ? 1u : 0u;
                 KeyEvent(Control,0,0,UIntPtr.Zero);
-                KeyEvent(P,0,0,UIntPtr.Zero);
-                KeyEvent(P,0,2,UIntPtr.Zero);
+                KeyEvent(key,0,extended,UIntPtr.Zero);
+                KeyEvent(key,0,extended|2,UIntPtr.Zero);
                 KeyEvent(Control,0,2,UIntPtr.Zero);
                 await Task.Delay(90);
                 return true;
             }
             finally
             {
-                bool playerHasFocus=GetForegroundWindow()==player;
-                if (minimized && playerHasFocus) ShowWindowAsync(player,6);
-                if (playerHasFocus && previous!=IntPtr.Zero && previous!=player) SetForegroundWindow(previous);
+                if (GetForegroundWindow()==player && previous!=IntPtr.Zero && previous!=player) SetForegroundWindow(previous);
+                if (hidden) ShowWindowAsync(player,0);
+                else if (minimized) ShowWindowAsync(player,6);
             }
         }
 
-        private static IntPtr NetEaseWindow()
+        internal static string MusicExecutable(string target)
         {
-            var processes=Process.GetProcessesByName("cloudmusic");
+            if (String.IsNullOrEmpty(target) || target.StartsWith(AppEntry.ShellPrefix,StringComparison.OrdinalIgnoreCase)) return null;
+            if (target.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase))
+            {
+                var link=LauncherFiles.ReadShortcut(target,false);
+                target=link==null ? null : link.Target;
+            }
+            return target!=null && target.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) ? target : null;
+        }
+
+        internal static async Task<bool> SetNetEaseWindow(string executable,bool show)
+        {
+            IntPtr window=NetEaseWindow(executable);
+            if (window==IntPtr.Zero) return false;
+            if (show)
+            {
+                if (IsIconic(window) || !IsWindowVisible(window))
+                {
+                    ShowWindowAsync(window,IsIconic(window) ? 9 : 5);
+                    for (int i=0; i<5 && (!IsWindowVisible(window) || IsIconic(window)); i++) await Task.Delay(30);
+                }
+                SetForegroundWindow(window);
+            }
+            else if (IsWindowVisible(window)) ShowWindowAsync(window,0);
+            return true;
+        }
+
+        internal static bool MinimizeRunningPlayer(string executable)
+        {
+            if (String.IsNullOrEmpty(executable)) return false;
+            var processes=Process.GetProcessesByName(Path.GetFileNameWithoutExtension(executable));
             try
             {
                 foreach (var process in processes)
                 {
-                    IntPtr window=process.MainWindowHandle;
-                    if (window==IntPtr.Zero) continue;
-                    var kind=new StringBuilder(32);
-                    GetClassName(window,kind,kind.Capacity);
-                    if (kind.ToString()=="OrpheusBrowserHost") return window;
+                    try
+                    {
+                        var window=process.MainWindowHandle;
+                        if (window==IntPtr.Zero || !IsExecutable(process,executable)) continue;
+                        if (!IsIconic(window)) ShowWindowAsync(window,6);
+                        return true;
+                    }
+                    catch (System.ComponentModel.Win32Exception) { }
+                    catch (InvalidOperationException) { }
                 }
-                return IntPtr.Zero;
+                return false;
             }
             finally { foreach (var process in processes) process.Dispose(); }
         }
 
-        private static bool ShortcutKeysDown()
+        private static bool IsExecutable(Process process,string executable)
         {
-            return new[]{0x10,0x11,0x12,0x50,0x5B,0x5C}.Any(key => GetAsyncKeyState(key)<0);
+            return executable==null || String.Equals(process.MainModule.FileName,executable,StringComparison.OrdinalIgnoreCase);
         }
 
+        private static IntPtr NetEaseWindow(string executable)
+        {
+            var processes=Process.GetProcessesByName("cloudmusic");
+            try
+            {
+                var ids=new HashSet<uint>();
+                foreach (var process in processes)
+                {
+                    try
+                    {
+                        if (IsExecutable(process,executable))
+                            ids.Add((uint)process.Id);
+                    }
+                    catch (System.ComponentModel.Win32Exception) { }
+                    catch (InvalidOperationException) { }
+                }
+                if (ids.Count==0) return IntPtr.Zero;
+                IntPtr player=IntPtr.Zero;
+                EnumWindows((window,state)=>{
+                    uint owner;
+                    GetWindowThreadProcessId(window,out owner);
+                    if (!ids.Contains(owner) || GetWindow(window,4)!=IntPtr.Zero) return true;
+                    var kind=new StringBuilder(32);
+                    GetClassName(window,kind,kind.Capacity);
+                    if (kind.ToString()!="OrpheusBrowserHost") return true;
+                    player=window;
+                    return false;
+                },IntPtr.Zero);
+                return player;
+            }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+
+        private static bool ShortcutKeysDown(byte key)
+        {
+            return GetAsyncKeyState(key)<0 || new[]{0x10,0x11,0x12,0x5B,0x5C}.Any(modifier => GetAsyncKeyState(modifier)<0);
+        }
+
+        private delegate bool EnumWindowCallback(IntPtr window,IntPtr state);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowCallback callback,IntPtr state);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window,StringBuilder name,int length);
@@ -140,10 +229,16 @@ namespace Qige
             catch (COMException) { }
             catch (System.Reflection.TargetInvocationException) { }
             if (session!=null && session.Cover!=null && session.PlayPause!=null &&
-                !String.IsNullOrWhiteSpace(session.Title) && !String.IsNullOrWhiteSpace(session.Artist)) return session;
+                !String.IsNullOrWhiteSpace(session.Title) && !String.IsNullOrWhiteSpace(session.Artist))
+            {
+                AddNetEaseShortcuts(session,target);
+                return session;
+            }
 
             var local=await netEase.Read(target);
-            if (session==null || local==null) return session ?? local;
+            if (session==null) return local;
+            AddNetEaseShortcuts(session,target);
+            if (local==null) return session;
             if (String.IsNullOrWhiteSpace(session.Title)) session.Title=local.Title;
             if (String.Equals(session.Title,local.Title,StringComparison.Ordinal) &&
                 (String.IsNullOrWhiteSpace(session.Artist) || String.Equals(session.Artist,local.Artist,StringComparison.Ordinal)))
@@ -151,8 +246,14 @@ namespace Qige
                 if (String.IsNullOrWhiteSpace(session.Artist)) session.Artist=local.Artist;
                 if (session.Cover==null) session.Cover=local.Cover;
             }
-            if (session.PlayPause==null) session.PlayPause=local.PlayPause;
             return session;
+        }
+
+        internal static void AddNetEaseShortcuts(IslandTrack track,string target)
+        {
+            if (track.Previous==null) track.Previous=()=>PreviousNetEaseWithoutSession(target);
+            if (track.PlayPause==null) track.PlayPause=()=>ToggleNetEaseWithoutSession(target);
+            if (track.Next==null) track.Next=()=>NextNetEaseWithoutSession(target);
         }
 
         private async Task<IslandTrack> ReadSession()

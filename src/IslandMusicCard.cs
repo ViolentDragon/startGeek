@@ -14,9 +14,8 @@ namespace Qige
         private readonly Border card;
         private readonly Button toggle,previous,play,next,showPlayer;
         private readonly TextBlock title,artist,feedback;
-        private readonly DockPanel help;
         private readonly ImageBrush art;
-        private readonly Func<Task<string>> launch;
+        private readonly Func<MusicWindowAction,Task<string>> launch;
         private readonly Func<string,Task<IslandTrack>> read;
         private readonly Func<string,Task<bool>> playWithoutSession;
         private readonly SemaphoreSlim readLock=new SemaphoreSlim(1);
@@ -27,13 +26,13 @@ namespace Qige
         private bool launched,launching,reading,sending,disposed;
         private int generation,playerVersion;
 
-        public IslandMusicCard(Window window,Func<Task<string>> launch,Func<string,Task<IslandTrack>> read,
+        public IslandMusicCard(Window window,Func<MusicWindowAction,Task<string>> launch,Func<string,Task<IslandTrack>> read,
             Func<string,Task<bool>> playWithoutSession)
         {
             this.launch=launch; this.read=read; this.playWithoutSession=playWithoutSession;
             card=(Border)window.FindName("MusicCard"); toggle=(Button)window.FindName("IslandMusic");
             title=(TextBlock)window.FindName("TrackTitle"); artist=(TextBlock)window.FindName("TrackArtist");
-            feedback=(TextBlock)window.FindName("MusicFeedback"); help=(DockPanel)window.FindName("PlayerHelp");
+            feedback=(TextBlock)window.FindName("MusicFeedback");
             art=(ImageBrush)window.FindName("AlbumArt");
             previous=(Button)window.FindName("PreviousTrack"); play=(Button)window.FindName("PlayPause"); next=(Button)window.FindName("NextTrack");
             showPlayer=(Button)window.FindName("ShowPlayer");
@@ -41,9 +40,9 @@ namespace Qige
                 bool open=card.Visibility!=Visibility.Visible;
                 card.Visibility=open ? Visibility.Visible : Visibility.Collapsed;
                 LabelToggle();
-                if (open && !launched) await Launch();
+                await Launch(open ? MusicWindowAction.Background : MusicWindowAction.Hide);
             };
-            showPlayer.Click+=async (s,e)=>await Launch();
+            showPlayer.Click+=async (s,e)=>await Launch(MusicWindowAction.Show);
             previous.Click+=async (s,e)=>await Send(track==null ? null : track.Previous);
             play.Click+=async (s,e)=>await Send(PlayOrToggle,"暂时无法播放，请确认播放器里已有歌曲。");
             next.Click+=async (s,e)=>await Send(track==null ? null : track.Next);
@@ -71,30 +70,31 @@ namespace Qige
         private void LabelToggle()
         {
             bool open=card.Visibility==Visibility.Visible;
-            string label=open ? "收起音乐卡片" : launched ? "展开音乐卡片" :
-                String.IsNullOrEmpty(target) ? "打开网易云音乐" : "打开音乐播放器";
+            string label=open ? "收起音乐卡片" : "展开音乐卡片";
             toggle.ToolTip=label;
             AutomationProperties.SetName(toggle,label);
             toggle.Background=open ? (Brush)toggle.FindResource("MusicSelected") : Brushes.Transparent;
         }
 
-        private Task Launch()
+        private Task Launch(MusicWindowAction action)
         {
-            if (!launching && !disposed) launchTask=LaunchPlayer();
+            if (!launching && !disposed) launchTask=LaunchPlayer(action);
             return launchTask;
         }
 
-        private async Task LaunchPlayer()
+        private async Task LaunchPlayer(MusicWindowAction action)
         {
             int version=playerVersion;
             launching=true; launchError=null; Render();
-            try { string error=await launch(); if(version==playerVersion) launchError=error; }
+            try { string error=await launch(action); if(version==playerVersion) launchError=error; }
             catch(Exception) { if(version==playerVersion) launchError="播放器未能启动，请重试。"; }
             finally
             {
                 if(!disposed && version==playerVersion)
                 {
-                    launching=false; launched=String.IsNullOrEmpty(launchError); LabelToggle(); Render();
+                    launching=false;
+                    if (action!=MusicWindowAction.Hide) launched=String.IsNullOrEmpty(launchError);
+                    Render();
                 }
             }
         }
@@ -125,11 +125,16 @@ namespace Qige
 
         private async Task<bool> PlayOrToggle()
         {
-            if (track!=null && track.PlayPause!=null) return await track.PlayPause();
+            if (track!=null && track.PlayPause!=null)
+            {
+                bool playing=track.Playing;
+                if (await track.PlayPause()) return true;
+                if (playing) return false;
+            }
             int version=playerVersion;
             string currentTarget=target;
             bool starting=launching || !launched;
-            if (starting) await Launch();
+            if (starting) await Launch(MusicWindowAction.Background);
             if (disposed || version!=playerVersion || !launched) return false;
 
             for (int attempt=0; attempt<5; attempt++)
@@ -143,7 +148,7 @@ namespace Qige
                 if (session!=null && session.Playing) return true;
                 if (session!=null && session.PlayPause!=null && await session.PlayPause()) return true;
                 if ((attempt==0 || attempt==4) && await playWithoutSession(currentTarget)) return true;
-                if (attempt==0 && !starting && !disposed && version==playerVersion) await Launch();
+                if (attempt==0 && !starting && !disposed && version==playerVersion) await Launch(MusicWindowAction.Background);
             }
             return false;
         }
@@ -175,8 +180,9 @@ namespace Qige
             play.IsEnabled=!sending && (!playing || track.PlayPause!=null);
             next.IsEnabled=!sending && track!=null && track.Next!=null;
             string message=controlError ?? (track!=null ? null : launchError ?? unavailable);
-            help.Visibility=String.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
-            feedback.Text=message; showPlayer.IsEnabled=!launching;
+            feedback.Visibility=String.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+            feedback.Text=message; showPlayer.IsEnabled=!launching && !sending;
+            toggle.IsEnabled=!sending && !launching;
         }
 
         public void Dispose() { disposed=true; generation++; playerVersion++; poll.Stop(); }

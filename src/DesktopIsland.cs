@@ -53,7 +53,7 @@ namespace Qige
         private CancellationTokenSource weatherRequest;
 
         public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
-            Func<Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null,
+            Func<MusicWindowAction,Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null,
             Func<string,Task<bool>> playWithoutSession = null)
         {
             this.saveClearedThrough = saveClearedThrough;

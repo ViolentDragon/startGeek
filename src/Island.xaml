@@ -114,7 +114,7 @@
       <StackPanel x:Name="IslandHeader">
       <DockPanel>
       <Button x:Name="IslandMusic" DockPanel.Dock="Right" Margin="0,2,6,2" VerticalAlignment="Center"
-              Style="{StaticResource IslandIconButton}" AutomationProperties.Name="打开网易云音乐">
+              Style="{StaticResource IslandIconButton}" AutomationProperties.Name="展开音乐卡片">
         <Grid Width="17" Height="17" IsHitTestVisible="False">
           <Border x:Name="MusicBarLeft" Width="2.5" Height="10" HorizontalAlignment="Left" Margin="1,0,0,0"
                   Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
@@ -146,13 +146,16 @@
         <StackPanel>
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <Grid Width="40" Height="40" VerticalAlignment="Center">
-              <Ellipse Fill="#202838" Stroke="#526076"/>
-              <Ellipse Width="27" Height="27" Stroke="#445269"/>
-              <Ellipse Width="16" Height="16" Fill="#B4BFF2"/>
-              <Ellipse Width="4" Height="4" Fill="#293244"/>
-              <Border CornerRadius="6"><Border.Background><ImageBrush x:Name="AlbumArt" Stretch="UniformToFill"/></Border.Background></Border>
-            </Grid>
+            <Button x:Name="ShowPlayer" Width="42" Height="42" Padding="0" VerticalAlignment="Center"
+                    Style="{StaticResource IslandButton}" ToolTip="打开播放器" AutomationProperties.Name="打开播放器">
+              <Grid Width="40" Height="40">
+                <Ellipse Fill="#202838" Stroke="#526076"/>
+                <Ellipse Width="27" Height="27" Stroke="#445269"/>
+                <Ellipse Width="16" Height="16" Fill="#B4BFF2"/>
+                <Ellipse Width="4" Height="4" Fill="#293244"/>
+                <Border CornerRadius="6"><Border.Background><ImageBrush x:Name="AlbumArt" Stretch="UniformToFill"/></Border.Background></Border>
+              </Grid>
+            </Button>
             <StackPanel Grid.Column="1" Margin="9,0,6,0" VerticalAlignment="Center">
               <TextBlock x:Name="TrackTitle" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
               <TextBlock x:Name="TrackArtist" FontSize="11" Foreground="{StaticResource SecondaryText}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
@@ -166,12 +169,8 @@
                       Width="26" ToolTip="下一首" AutomationProperties.Name="下一首"/>
             </StackPanel>
           </Grid>
-          <DockPanel x:Name="PlayerHelp" Margin="0,6,0,0">
-            <Button x:Name="ShowPlayer" DockPanel.Dock="Right" Content="打开播放器" Padding="6,2" FontSize="11"
-                    Style="{StaticResource IslandButton}"/>
-            <TextBlock x:Name="MusicFeedback" Foreground="{StaticResource SecondaryText}" FontSize="11"
-                       TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,4,0"/>
-          </DockPanel>
+          <TextBlock x:Name="MusicFeedback" Foreground="{StaticResource SecondaryText}" FontSize="11"
+                     TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
         </StackPanel>
       </Border>
       </StackPanel>

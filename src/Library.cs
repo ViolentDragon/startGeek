@@ -168,10 +168,12 @@ namespace Qige
             return true;
         }
 
-        public void Launch()
+        public void Launch() { Launch(ProcessWindowStyle.Normal); }
+
+        internal void Launch(ProcessWindowStyle windowStyle)
         {
             if (!IsShellApp && !File.Exists(Target)) throw new FileNotFoundException("找不到这个程序或快捷方式。", Target);
-            var start = new ProcessStartInfo(Target) { UseShellExecute = true };
+            var start = new ProcessStartInfo(Target) { UseShellExecute = true, WindowStyle = windowStyle };
             if (!IsShellApp)
             {
                 start.WorkingDirectory = Path.GetDirectoryName(Target);
@@ -181,7 +183,7 @@ namespace Qige
             // Explorer opens AppsFolder application IDs in the current user's session.
             if (Target.IndexOf('"') >= 0) throw new InvalidOperationException("开始菜单应用标识有误。");
             Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-                "\"" + Target + "\"") { UseShellExecute = false });
+                "\"" + Target + "\"") { UseShellExecute = false, WindowStyle = windowStyle });
         }
     }
 

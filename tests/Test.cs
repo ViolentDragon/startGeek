@@ -907,7 +907,8 @@ class Test
         var one=new UsbVolume("U:\\",first,"随身盘");
         var two=new UsbVolume("V:\\",second,"备份盘");
         var connected=new UsbVolume[0];
-        using(var island=new DesktopIsland(()=>{},(channel,time)=>null,null,()=>false,readUsb:()=>connected))
+        var opened=new List<string>();
+        using(var island=new DesktopIsland(()=>{},(channel,time)=>null,null,()=>false,readUsb:()=>connected,openUsbFolder:opened.Add))
         {
             var prefs=Preferences.Default();prefs.IslandWidgetMode=IslandWidget.Off;
             island.Apply(prefs);
@@ -916,6 +917,7 @@ class Test
             var choices=Find<WrapPanel>(w,"UsbChoices");
             var status=Find<TextBlock>(w,"UsbStatus");
             var cancel=Find<Button>(w,"CancelUsb");
+            var openSingle=Find<Button>(w,"UsbOpenSingle");
             var data=new DataObject(DataFormats.FileDrop,new[]{original});
             Action changed=()=>PostMessage(new WindowInteropHelper(w).Handle,0x219,new IntPtr(7),IntPtr.Zero);
             Assert(!badge.IsVisible && FileDrag(w,DragDrop.PreviewDropEvent,data,DragDropEffects.Copy)==DragDropEffects.None,
@@ -930,6 +932,17 @@ class Test
             await WaitForUsb(()=>status.Text.Contains("已复制 1 个"));
             Assert(File.ReadAllText(original)=="副本内容" && File.ReadAllText(first+"资料.txt")=="原有内容" &&
                 File.ReadAllText(first+"资料 (2).txt")=="副本内容","copy writes to the drive root, preserves its source, and numbers duplicate names");
+            w.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+            Render(w,"island-usb-open");
+            foreach(var text in new[]{Find<TextBlock>(w,"UsbTitle"),status})
+            {
+                var hit=w.InputHitTest(text.TranslatePoint(new Point(6,text.ActualHeight/2),w)) as DependencyObject;
+                Assert(openSingle.IsVisible && hit!=null && (hit==openSingle || openSingle.IsAncestorOf(hit)),
+                    "clicking the USB card reaches the open button from "+text.Name);
+            }
+            Click(openSingle);
+            await WaitForUsb(()=>opened.Count==1);
+            Assert(opened[0]==one.Mount,"clicking the single USB card opens the drive root after a copy");
 
             // The second drive appears after the last scan but before the drop.
             connected=new[]{one,two};
@@ -939,7 +952,11 @@ class Test
                 "a fresh scan at drop time requires an explicit destination when a second drive has appeared");
             Render(w,"island-usb-picker");
             Click(cancel);
-            Assert(choices.Children.Count==0 && !File.Exists(second+"资料.txt"),"cancelling the disk chooser does not copy anything");
+            Assert(choices.Children.Count==2 && !cancel.IsVisible && !File.Exists(second+"资料.txt"),"cancelling the disk chooser returns to the connected drives without copying");
+            Render(w,"island-usb-browse");
+            Click((Button)choices.Children[1]);
+            await WaitForUsb(()=>opened.Count==2);
+            Assert(opened[1]==two.Mount && !File.Exists(second+"资料.txt"),"clicking the second connected drive opens only its root");
             FileDrag(w,DragDrop.PreviewDropEvent,data,DragDropEffects.Copy);
             await WaitForUsb(()=>choices.Children.Count==2);
             connected=new[]{two};changed();
@@ -947,13 +964,17 @@ class Test
             Assert(!File.Exists(second+"资料.txt"),"unplugging a drive while choosing does not implicitly select the remaining disk");
             Click((Button)choices.Children[0]);
             await WaitForUsb(()=>status.Text.Contains("已复制 1 个") && status.Text.Contains("V:"));
-            Assert(File.ReadAllText(second+"资料.txt")=="副本内容","choosing a disk copies to the selected volume");
+            Assert(File.ReadAllText(second+"资料.txt")=="副本内容" && opened.Count==2,"choosing a destination copies the files without opening Explorer");
 
             var batch=new DataObject(DataFormats.FileDrop,new[]{original,Path.Combine(fixture,"missing.txt")});
             FileDrag(w,DragDrop.PreviewDropEvent,batch,DragDropEffects.Copy);
             await WaitForUsb(()=>status.Text.Contains("1/2") && status.Text.Contains("missing.txt"));
             Assert(File.Exists(second+"资料 (2).txt") && Directory.GetFiles(second,"*.tmp").Length==0,
                 "a partial batch reports the failed file and completed count, without a partial destination file");
+            connected=new[]{new UsbVolume(two.Mount,first,"替换盘")};
+            Click(openSingle);
+            await WaitForUsb(()=>status.Text.Contains("已拔出"));
+            Assert(opened.Count==2,"a different volume reusing the old drive letter is never opened by a stale click");
             connected=new UsbVolume[0];changed();
             await WaitForUsb(()=>!badge.IsVisible);
             Assert(File.Exists(original),"unplugging clears the indicator and preserves the original file");

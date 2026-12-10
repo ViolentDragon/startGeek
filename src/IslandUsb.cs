@@ -1,10 +1,12 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -16,10 +18,11 @@ namespace Qige
         private readonly Window window;
         private readonly Action expand;
         private readonly Func<UsbVolume[]> discover;
+        private readonly Action<string> openFolder;
         private readonly FrameworkElement section, choiceList;
         private readonly TextBlock badge, title, status;
         private readonly WrapPanel choices;
-        private readonly Button cancel;
+        private readonly Button cancel, openSingle;
         private readonly DispatcherTimer rescan = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         private readonly DispatcherTimer deviceSettled = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
         private HwndSource source;
@@ -27,7 +30,7 @@ namespace Qige
         private Task<UsbVolume[]> scan;
         private CancellationTokenSource transfer;
         private string[] pendingFiles;
-        private bool dragging, resolving, disposed;
+        private bool dragging, resolving, opening, disposed;
         private int selectionVersion;
         private string feedback;
         private DateTime feedbackUntil;
@@ -35,11 +38,12 @@ namespace Qige
         internal bool KeepExpanded { get { return dragging || resolving || pendingFiles != null; } }
         private bool Busy { get { return resolving || pendingFiles != null || transfer != null; } }
 
-        internal IslandUsb(Window window,Action expand,Func<UsbVolume[]> discover)
+        internal IslandUsb(Window window,Action expand,Func<UsbVolume[]> discover,Action<string> openFolder)
         {
             this.window = window;
             this.expand = expand;
             this.discover = discover;
+            this.openFolder = openFolder ?? OpenInExplorer;
             section = (FrameworkElement)window.FindName("UsbSection");
             choiceList = (FrameworkElement)window.FindName("UsbChoiceList");
             choices = (WrapPanel)window.FindName("UsbChoices");
@@ -47,6 +51,8 @@ namespace Qige
             title = (TextBlock)window.FindName("UsbTitle");
             status = (TextBlock)window.FindName("UsbStatus");
             cancel = (Button)window.FindName("CancelUsb");
+            openSingle = (Button)window.FindName("UsbOpenSingle");
+            openSingle.Click += (s,e) => OpenDrive(openSingle.Tag as UsbVolume);
             cancel.Click += (s,e) => { if (transfer != null) transfer.Cancel(); else CancelSelection(); };
             window.AllowDrop = true;
             window.PreviewDragEnter += OnDrag;
@@ -77,6 +83,29 @@ namespace Qige
         }
 
         private async void Refresh() { await UpdateDrives(); }
+
+        private static void OpenInExplorer(string mount)
+        {
+            string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe");
+            using (Process.Start(new ProcessStartInfo(explorer,mount) { UseShellExecute = false })) { }
+        }
+
+        private async void OpenDrive(UsbVolume selected)
+        {
+            if (selected == null || opening || Busy || dragging) return;
+            opening = true;
+            int version = selectionVersion;
+            try
+            {
+                await UpdateDrives(true);
+                if (disposed || !window.IsVisible || Busy || dragging || version != selectionVersion) return;
+                var current = drives.FirstOrDefault(d => String.Equals(d.VolumePath,selected.VolumePath,StringComparison.OrdinalIgnoreCase));
+                if (current == null) { Finish(selected.Display + " 已拔出"); return; }
+                openFolder(current.Mount);
+            }
+            catch (Exception ex) { if (!disposed) Finish("无法打开 U 盘：" + ex.GetBaseException().Message); }
+            finally { opening = false; }
+        }
 
         private async Task UpdateDrives(bool fresh = false)
         {
@@ -191,20 +220,34 @@ namespace Qige
             section.Visibility = drives.Length > 0 || KeepExpanded || feedback != null || transfer != null ? Visibility.Visible : Visibility.Collapsed;
             title.Text = pendingFiles != null ? "选择目标 U 盘" : drives.Length == 1 ? drives[0].Display : drives.Length > 1 ? drives.Length + " 个 U 盘已连接" : "U 盘";
             title.ToolTip = names;
+            bool browsing = !Busy && !dragging;
+            var single = browsing && drives.Length == 1 ? drives[0] : null;
+            openSingle.Tag = single;
+            openSingle.Visibility = single != null ? Visibility.Visible : Visibility.Collapsed;
+            string openLabel = single == null ? "" : "在文件资源管理器中打开 " + single.Display;
+            openSingle.ToolTip = openLabel;
+            AutomationProperties.SetName(openSingle,openLabel);
             status.Text = pendingFiles != null ? pendingFiles.Length + " 个文件将复制到所选盘的根目录" :
                 resolving ? "正在确认目标 U 盘…" : dragging ? (drives.Length == 0 ? "请先插入 U 盘" :
                 drives.Length == 1 ? "松开即可复制到根目录" : "松开后选择目标 U 盘") :
-                feedback ?? (drives.Length > 1 ? names + " · 拖入文件后选择" : "拖入文件，复制到根目录");
+                feedback ?? (drives.Length > 1 ? "点击盘名打开，拖入文件后选择目标盘" : "点击打开根目录，拖入文件即可复制");
             cancel.Visibility = Busy ? Visibility.Visible : Visibility.Collapsed;
-            choiceList.Visibility = pendingFiles != null ? Visibility.Visible : Visibility.Collapsed;
+            bool choosing = pendingFiles != null;
+            bool showChoices = choosing || (browsing && drives.Length > 1);
+            choiceList.Visibility = showChoices ? Visibility.Visible : Visibility.Collapsed;
             choices.Children.Clear();
-            if (pendingFiles == null) return;
+            if (!showChoices) return;
             foreach (var drive in drives)
             {
-                var button = new Button { Content = drive.Display, ToolTip = drive.Display, MaxWidth = 300,
+                string action = (choosing ? "复制到 " : "在文件资源管理器中打开 ") + drive.Display;
+                var button = new Button { Content = drive.Display, ToolTip = action, MaxWidth = 300,
                     Style = (Style)window.FindResource("IslandButton"), Background = (System.Windows.Media.Brush)window.FindResource("MusicSelected"),
                     Margin = new Thickness(0,0,5,3) };
-                button.Click += (s,e) => { if (pendingFiles != null) CopyTo(drive,pendingFiles); };
+                AutomationProperties.SetName(button,action);
+                button.Click += (s,e) => {
+                    if (!choosing) OpenDrive(drive);
+                    else if (pendingFiles != null) CopyTo(drive,pendingFiles);
+                };
                 choices.Children.Add(button);
             }
         }

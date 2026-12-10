@@ -58,7 +58,8 @@ namespace Qige
         public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
             Func<MusicWindowAction,Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null,
             Func<string,Task<bool>> playWithoutSession = null,Func<List<IslandTodo>,bool> saveTodos = null,
-            Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null)
+            Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null,
+            Action<string> openUsbFolder = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
@@ -66,7 +67,7 @@ namespace Qige
                 window = (Window)XamlReader.Load(stream);
             details = Find<StackPanel>("IslandDetails");
             widgets = new IslandWidgets(window,saveTodos,readNews);
-            usb = new IslandUsb(window,() => SetExpanded(true),readUsb ?? UsbVolume.FindConnected);
+            usb = new IslandUsb(window,() => SetExpanded(true),readUsb ?? UsbVolume.FindConnected,openUsbFolder);
             edge = Find<FrameworkElement>("IslandEdge");
             toggle = Find<Button>("IslandToggle");
             access = Find<Button>("NotificationAccess");

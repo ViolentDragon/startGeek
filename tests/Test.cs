@@ -128,6 +128,7 @@ class Test
             CheckNameSearch(data.Settings);
             await CheckIslandFullscreenWindow();
             CheckIsland();
+            await CheckPetSettings(data.Settings);
             await CheckIslandMusic(data.Settings);
             CheckGroupDeletion(data.Settings);
             CheckTileOrder(data.Settings);
@@ -924,10 +925,9 @@ class Test
             var blackCat=mascot.Content;
             settings.IslandMascot=3; island.Apply(settings);
             Assert(blackCat is Viewbox && mascot.Content is Viewbox && !ReferenceEquals(blackCat,mascot.Content),"animated mascot can switch between built-in characters");
-            var encoder=new GifBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(1,1,96,96,PixelFormats.Bgra32,null,new byte[]{40,60,160,255},4)));
             string gif=Path.Combine(root,"island-test.gif");
-            using(var file=File.Create(gif)) encoder.Save(file);
+            // Two one-pixel frames (coral and cyan), each with an explicit 100 ms delay.
+            File.WriteAllBytes(gif,Convert.FromBase64String("R0lGODlhAQABAIAAAP9ba2DP/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw=="));
             settings.IslandMascotGif=IslandMascot.ImportGif(gif);
             settings.IslandMascot=IslandMascot.GifChoice; island.Apply(settings);
             Assert(mascot.Content is Image && ((Image)mascot.Content).Source!=null,"a local GIF can replace the built-in mascot");
@@ -987,6 +987,83 @@ class Test
             }
             finally {panel.Close();}
         }
+    }
+    static async Task CheckPetSettings(Preferences settings)
+    {
+        string folder=Path.Combine(root,"pet-preview");
+        var store=new LibraryStore(folder);
+        var library=store.Load();
+        library.Settings=settings.Copy();
+        library.Settings.IslandMascotGif=IslandMascot.ImportGif(Path.Combine(root,"island-test.gif"));
+        store.Save(library);
+        var launcher=new Launcher(folder);
+        try
+        {
+            var owner=launcher.Main;
+            owner.WindowStartupLocation=WindowStartupLocation.Manual; owner.Left=-4800;
+            launcher.Show();
+            launcher.StartIsland();
+            var island=typeof(Launcher).GetField("island",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(launcher);
+            var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(island);
+            var desktop=Find<ContentControl>(window,"IslandMascot");
+            var original=desktop.Content;
+            Action open=()=>Click(Find<Button>(owner,"SettingsButton"));
+            WithDialog(owner,"启格设置",open,dialog=>{
+                Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                var choice=Find<ComboBox>(dialog,"IslandMascotChoice");
+                var preview=Find<ContentControl>(dialog,"IslandPetPreview");
+                for(int i=0;i<IslandMascot.GifChoice;i++)
+                {
+                    choice.SelectedIndex=i;
+                    var pet=(IslandPet)((Viewbox)preview.Content).Child;
+                    Assert(pet.Choice==i && !PetPixels(pet,1.2).SequenceEqual(PetPixels(pet,3.35)),
+                        "the settings preview renders moving full-body poses for "+IslandMascot.Names[i]);
+                }
+                choice.SelectedIndex=IslandMascot.GifChoice;
+                Assert(preview.Content is Image && ((Image)preview.Content).Source!=null &&
+                    ReferenceEquals(desktop.Content,original) && store.Load().Settings.IslandMascot==0,
+                    "switching to a stored GIF immediately previews it without changing the desktop or saved preferences");
+                Click(Find<Button>(dialog,"Done"));
+            });
+            WithDialog(owner,"启格设置",open,dialog=>{
+                Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                var choice=Find<ComboBox>(dialog,"IslandMascotChoice");
+                Assert(choice.SelectedIndex==0 && desktop.Content==original,"closing the preview discards the draft");
+                choice.SelectedIndex=3;
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            Assert(store.Load().Settings.IslandMascot==3 && ((IslandPet)((Viewbox)desktop.Content).Child).Choice==3,
+                "saving commits the previewed pet to the live island and the library together");
+            window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+            var activePet=(IslandPet)((Viewbox)desktop.Content).Child;
+            var initial=PetPixels(activePet);
+            await Task.Delay(600);
+            Assert(!initial.SequenceEqual(PetPixels(activePet)),"the visible island advances its pet animation automatically");
+            var gifPrefs=store.Load().Settings;
+            gifPrefs.IslandMascot=IslandMascot.GifChoice;
+            ((DesktopIsland)island).Apply(gifPrefs);
+            var gif=(Image)desktop.Content;
+            var first=new byte[4]; var current=new byte[4];
+            ((BitmapSource)gif.Source).CopyPixels(first,4,0);
+            for(int i=0;i<18;i++)
+            {
+                await Task.Delay(30);
+                ((BitmapSource)gif.Source).CopyPixels(current,4,0);
+                if(!first.SequenceEqual(current)) break;
+            }
+            Assert(!first.SequenceEqual(current),"imported multi-frame GIFs advance on the same island surface");
+        }
+        finally { launcher.Dispose(); launcher.Main.Close(); }
+    }
+    static byte[] PetPixels(IslandPet pet,double? seconds=null)
+    {
+        if (seconds.HasValue) pet.Pose(seconds.Value);
+        pet.Measure(new Size(pet.Width,pet.Height));
+        pet.Arrange(new Rect(0,0,pet.Width,pet.Height)); pet.UpdateLayout();
+        var bitmap=new RenderTargetBitmap((int)pet.Width,(int)pet.Height,96,96,PixelFormats.Pbgra32);
+        bitmap.Render(pet);
+        var pixels=new byte[bitmap.PixelWidth*bitmap.PixelHeight*4];
+        bitmap.CopyPixels(pixels,bitmap.PixelWidth*4,0); return pixels;
     }
     static void CheckNameSearch(Preferences settings)
     {

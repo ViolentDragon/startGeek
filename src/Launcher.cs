@@ -1209,6 +1209,18 @@ namespace Qige
                 if(picker.ShowDialog(w)==true) FillIslandMusicChoices(islandMusic,picker.FileName);
             };
             string mascotGif=data.Settings.IslandMascotGif;
+            var previewHost=(ContentControl)w.FindName("IslandPetPreview");
+            var missingGif=(TextBlock)w.FindName("MissingPetGif");
+            var petPreview=new IslandMascot(previewHost);
+            Action previewPet=()=>{
+                bool missing=islandMascot.SelectedIndex==IslandMascot.GifChoice && String.IsNullOrEmpty(mascotGif);
+                previewHost.Visibility=missing ? Visibility.Hidden : Visibility.Visible;
+                missingGif.Visibility=missing ? Visibility.Visible : Visibility.Collapsed;
+                if (!missing) petPreview.Apply(islandMascot.SelectedIndex,mascotGif);
+            };
+            islandMascot.SelectionChanged+=(sender,args)=>previewPet();
+            w.Closed+=(sender,args)=>petPreview.Dispose();
+            previewPet();
             var shortcut=(TextBox)w.FindName("Hotkey");
             uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
             shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
@@ -1223,8 +1235,9 @@ namespace Qige
                 try
                 {
                     mascotGif=IslandMascot.ImportGif(picker.FileName);
-                    islandMascot.SelectedIndex=IslandMascot.GifChoice;
-                    status.Text="已读取动图，保存设置后应用。";
+                    if(islandMascot.SelectedIndex==IslandMascot.GifChoice) previewPet();
+                    else islandMascot.SelectedIndex=IslandMascot.GifChoice;
+                    status.Text="";
                 }
                 catch(Exception error)
                 {
@@ -1357,6 +1370,8 @@ namespace Qige
                 prefs.HideIsland=showIsland.IsChecked!=true;
                 prefs.IslandCity=islandCity.Text.Trim();
                 prefs.IslandMascot=islandMascot.SelectedIndex;
+                if (prefs.IslandMascot==IslandMascot.GifChoice && String.IsNullOrEmpty(mascotGif))
+                { status.Text="请先导入 GIF，或选择一个内置桌宠。"; return; }
                 prefs.IslandMascotGif=mascotGif;
                 var musicTarget=(string)islandMusic.SelectedValue;
                 prefs.IslandMusicTarget=String.IsNullOrEmpty(musicTarget)?null:musicTarget;

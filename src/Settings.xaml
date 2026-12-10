@@ -174,11 +174,25 @@
       <Label Content="天气城市" Target="{Binding ElementName=IslandCity}"/>
       <TextBox x:Name="IslandCity" MaxLength="80" MinHeight="34" AutomationProperties.Name="天气城市"/>
       <TextBlock Text="填写城市后，把鼠标移到灵动岛即可查看天气。" FontSize="12" Foreground="#53657E" Margin="0,4,0,0" TextWrapping="Wrap"/>
-      <Label Content="灵动岛动效" Target="{Binding ElementName=IslandMascotChoice}"/>
-      <DockPanel>
-        <Button x:Name="ImportIslandGif" Content="导入 GIF" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
-        <ComboBox x:Name="IslandMascotChoice" AutomationProperties.Name="灵动岛动效"/>
-      </DockPanel>
+      <Label Content="灵动岛桌宠" Target="{Binding ElementName=IslandMascotChoice}"/>
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="148"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Border Height="70" Background="#202735" BorderBrush="#46546B" BorderThickness="1" CornerRadius="12">
+          <Grid>
+            <ContentControl x:Name="IslandPetPreview" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                            IsHitTestVisible="False" Padding="4" AutomationProperties.Name="桌宠实时预览"/>
+            <TextBlock x:Name="MissingPetGif" Text="请先导入 GIF" FontSize="12" Foreground="#D9E2F2" Visibility="Collapsed"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
+        </Border>
+        <StackPanel Grid.Column="2" VerticalAlignment="Center">
+          <DockPanel>
+            <Button x:Name="ImportIslandGif" Content="导入 GIF" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
+            <ComboBox x:Name="IslandMascotChoice" AutomationProperties.Name="灵动岛桌宠"/>
+          </DockPanel>
+          <TextBlock Text="切换即可预览，点击「保存设置」后应用到灵动岛。" FontSize="12" Foreground="#53657E" Margin="0,5,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
+      </Grid>
       <Label Content="音乐播放器" Target="{Binding ElementName=IslandMusicChoice}"/>
       <DockPanel>
         <Button x:Name="PickIslandMusic" Content="选择程序" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>

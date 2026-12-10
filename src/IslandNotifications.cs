@@ -15,11 +15,26 @@ namespace Qige
         public string Title { get; set; }
         public string Message { get; set; }
         public DateTimeOffset Created { get; set; }
+        internal string TaskbarSourceKey { get; set; }
+        private string groupedSourceKey;
+        internal ulong NoticeKey { get { return (TaskbarSourceKey == null ? 0UL : 1UL << 32) | Id; } }
         public string SourceKey
         {
-            get { return !String.IsNullOrWhiteSpace(AppId) ? "app:" + AppId.ToUpperInvariant() : "name:" + Source.ToUpperInvariant(); }
+            get
+            {
+                return groupedSourceKey ?? TaskbarSourceKey ?? (!String.IsNullOrWhiteSpace(AppId)
+                    ? "app:" + AppId.ToUpperInvariant() : "name:" + (Source ?? "").ToUpperInvariant());
+            }
         }
         public string TimeLabel { get { return Created.LocalDateTime.ToString("HH:mm"); } }
+
+        internal IslandNotice WithToastSource(IslandNotice toast)
+        {
+            var grouped = (IslandNotice)MemberwiseClone();
+            grouped.groupedSourceKey = toast.SourceKey;
+            grouped.Source = toast.Source;
+            return grouped;
+        }
     }
 
     // Use the Windows notification listener and its user permission. Reflection keeps the

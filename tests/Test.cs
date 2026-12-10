@@ -128,6 +128,7 @@ class Test
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
             CheckIsland();
+            CheckIslandTaskbarNotices();
             await CheckIslandWidgets();
             await CheckIslandUsb();
             await CheckPetSettings(data.Settings);
@@ -1014,6 +1015,45 @@ class Test
         }
         finally {borderless.Close();}
     }
+    static void CheckIslandTaskbarNotices()
+    {
+        var alerts = new IslandTaskbarNotices();
+        var now = DateTimeOffset.Now;
+        var windows = new List<IslandNotice>();
+        int changes=0;
+        alerts.Changed += () => changes++;
+        alerts.Record("Weixin",now);
+        alerts.Record("WeChat",now.AddSeconds(1));
+        alerts.Record("DingTalk",now.AddSeconds(2));
+        alerts.Record("Another Messenger",now.AddSeconds(3));
+        var snapshot=alerts.Merge(windows);
+        Assert(changes==3 && snapshot.Select(item=>item.Source).SequenceEqual(new[]{"Another Messenger","钉钉","微信"}),
+            "taskbar hints use dynamic application categories and debounce successive flashes");
+
+        var hint=snapshot.Single(item=>item.Source=="微信");
+        var toast=new IslandNotice { Id=hint.Id, Source="WeChat", AppId="Tencent.WeChat", Title="测试消息", Created=now.AddMinutes(-1) };
+        windows.Add(toast);
+        var grouped=alerts.Merge(windows).First(item=>item.TaskbarSourceKey==hint.TaskbarSourceKey);
+        Assert(grouped.SourceKey==toast.SourceKey && grouped.NoticeKey!=toast.NoticeKey &&
+            alerts.Merge(new List<IslandNotice>()).Any(item=>item.SourceKey==toast.SourceKey),
+            "a matching toast groups the taskbar hint without colliding with or forgetting the original sender");
+
+        var preferences=Preferences.Default();
+        preferences.ClearIslandNotices(hint.SourceKey,now.UtcDateTime.Ticks);
+        Assert(grouped.Created.UtcDateTime.Ticks<=preferences.IslandNoticeCutoff(grouped),
+            "cleared taskbar notices stay cleared when the matching Windows sender becomes known");
+        toast.Created=now.AddSeconds(4);
+        Assert(alerts.Merge(windows).Count==3 && !alerts.Merge(new List<IslandNotice>()).Any(item=>item.Source=="WeChat"),
+            "a matching Windows toast replaces its taskbar hint without replaying it when the toast disappears");
+
+        var debounce=alerts.Merge(windows).Single(item=>item.Source=="钉钉");
+        preferences.ClearIslandNotices(debounce.SourceKey,now.AddSeconds(3).UtcDateTime.Ticks);
+        alerts.Record("DingTalk",now.AddSeconds(8));
+        var fresh=alerts.Merge(windows).Single(item=>item.Source=="钉钉");
+        Assert(fresh.NoticeKey!=debounce.NoticeKey && fresh.Created.UtcDateTime.Ticks>preferences.IslandNoticeCutoff(fresh),
+            "new taskbar reminders are visible after clearing that source");
+    }
+
     static void CheckIsland()
     {
         bool fullscreen=false, openedSettings=false;

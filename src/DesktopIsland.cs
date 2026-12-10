@@ -43,8 +43,10 @@ namespace Qige
         private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private readonly DispatcherTimer collapse = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
-        private readonly HashSet<uint> seen = new HashSet<uint>();
+        private readonly HashSet<ulong> seen = new HashSet<ulong>();
+        private readonly IslandTaskbarNotices taskbarNotices = new IslandTaskbarNotices();
         private Preferences notificationPreferences = Preferences.Default();
+        private List<IslandNotice> windowsNotices = new List<IslandNotice>();
         private List<IslandNotice> current = new List<IslandNotice>();
         private List<IslandNotice> visible = new List<IslandNotice>();
         private IslandNotifications feed;
@@ -117,6 +119,7 @@ namespace Qige
             Find<Button>("SystemNotifications").Click += (sender,args) => { SetExpanded(false); OpenNotifications(); };
             timeTick.Tick += (sender,args) => { UpdateClock(); UpdateForeground(); };
             notificationTick.Tick += async (sender,args) => await RefreshNotifications();
+            taskbarNotices.Changed += UpdateCombinedNotifications;
             collapse.Tick += (sender,args) => {
                 collapse.Stop();
                 if (!window.IsMouseOver && !menu.IsOpen && !usb.KeepExpanded && !(window.IsActive && widgets.EditingTodo)) SetExpanded(false);
@@ -153,6 +156,7 @@ namespace Qige
                 visibilityVersion++;
                 timeTick.Stop();
                 notificationTick.Stop();
+                taskbarNotices.Stop();
                 collapse.Stop();
                 CancelWeather();
                 window.Hide();
@@ -166,6 +170,7 @@ namespace Qige
                 Position();
                 UpdateClock();
                 window.Show();
+                taskbarNotices.Start(window);
                 timeTick.Start();
                 notificationTick.Start();
                 notificationStatus.Text = "正在读取 Windows 通知…";
@@ -272,7 +277,8 @@ namespace Qige
                 if (disposed || version != visibilityVersion) return;
                 noticeError = null;
                 access.Visibility = Visibility.Collapsed;
-                UpdateNotifications(snapshot);
+                windowsNotices = snapshot;
+                UpdateCombinedNotifications();
             }
             catch (Exception)
             {
@@ -285,14 +291,20 @@ namespace Qige
         private void SetNotificationStatus(string status,bool canRequest)
         {
             noticeError = status;
-            UpdateNotifications(new List<IslandNotice>());
+            windowsNotices = new List<IslandNotice>();
+            UpdateCombinedNotifications();
             access.Visibility = canRequest ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void UpdateCombinedNotifications()
+        {
+            UpdateNotifications(taskbarNotices.Merge(windowsNotices));
         }
 
         private void UpdateNotifications(List<IslandNotice> snapshot)
         {
             current = snapshot.Where(notice => notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
-            seen.IntersectWith(current.Select(notice => notice.Id));
+            seen.IntersectWith(current.Select(notice => notice.NoticeKey));
             UpdateNoticeFilters();
             ShowNotifications();
         }
@@ -337,7 +349,7 @@ namespace Qige
         private void ShowNotifications()
         {
             var snapshot = FilteredNotices().Take(16).ToList();
-            if (visible.Count != snapshot.Count || visible.Zip(snapshot,(old,next) => old.Id == next.Id &&
+            if (visible.Count != snapshot.Count || visible.Zip(snapshot,(old,next) => old.NoticeKey == next.NoticeKey &&
                 old.Title == next.Title && old.Message == next.Message && old.SourceKey == next.SourceKey && old.Source == next.Source &&
                 old.Created == next.Created).Any(equal => !equal))
                 notices.ItemsSource = snapshot;
@@ -348,7 +360,7 @@ namespace Qige
             clear.ToolTip = clearLabel;
             AutomationProperties.SetName(clear,clearLabel);
             clear.IsEnabled = visible.Count > 0;
-            notificationStatus.Text = noticeError ?? "暂无 Windows 通知";
+            notificationStatus.Text = noticeError ?? "暂无通知";
             notificationStatus.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateNoticeDot();
         }
@@ -365,8 +377,8 @@ namespace Qige
 
         private void UpdateNoticeDot()
         {
-            if (details.Visibility == Visibility.Visible) seen.UnionWith(FilteredNotices().Select(notice => notice.Id));
-            bool unread = current.Any(notice => !seen.Contains(notice.Id));
+            if (details.Visibility == Visibility.Visible) seen.UnionWith(FilteredNotices().Select(notice => notice.NoticeKey));
+            bool unread = current.Any(notice => !seen.Contains(notice.NoticeKey));
             dot.Visibility = unread ? Visibility.Visible : Visibility.Hidden;
             edgeDot.Visibility = dot.Visibility;
             AutomationProperties.SetHelpText(toggle,unread ? "有新通知" : "暂无新通知");
@@ -478,6 +490,7 @@ namespace Qige
             CancelWeather();
             timeTick.Stop();
             notificationTick.Stop();
+            taskbarNotices.Stop();
             collapse.Stop();
             SystemParameters.StaticPropertyChanged -= WorkAreaChanged;
             mascot.Dispose();

@@ -254,6 +254,9 @@ namespace Qige
             long cutoff = IslandClearedThroughUtcTicks, sourceCutoff;
             if (IslandSourceClearedThroughUtcTicks != null && IslandSourceClearedThroughUtcTicks.TryGetValue(notice.SourceKey,out sourceCutoff))
                 cutoff = Math.Max(cutoff,sourceCutoff);
+            if (notice.TaskbarSourceKey != null && IslandSourceClearedThroughUtcTicks != null &&
+                IslandSourceClearedThroughUtcTicks.TryGetValue(notice.TaskbarSourceKey,out sourceCutoff))
+                cutoff = Math.Max(cutoff,sourceCutoff);
 
             // Honor clears saved by versions that stored these two apps separately.
             string id = notice.AppId ?? "";

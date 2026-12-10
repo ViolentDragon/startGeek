@@ -683,7 +683,8 @@ class Test
             new AppEntry { Name="腾讯会议", Target=Path.Combine(folder,"wemeetapp.exe"), KeepOnPanel=true },
             new AppEntry { Name="微信", Target=Path.Combine(folder,"Weixin.exe"), KeepOnPanel=true },
             new AppEntry { Name="向日葵", Target=Path.Combine(folder,"AweSun.exe"), KeepOnPanel=true },
-            new AppEntry { Name="分组工具", Target=Path.Combine(folder,"client.exe"), Category="web" }
+            new AppEntry { Name="分组工具", Target=Path.Combine(folder,"client.exe"), Category="web" },
+            new AppEntry { Name="我的设计入口", Target=Path.Combine(dir,"工具","独立工作区.lnk"), KeepOnPanel=true }
         }};
         data.Settings.SearchEntireIndex=false;
         data.Settings.DisplayCategory=null;
@@ -697,8 +698,15 @@ class Test
             var results=Find<ListBox>(window,"Results");
             var query=Find<TextBox>(window,"Search");
             query.Text="wE";
-            Assert(results.Items.Cast<Row>().Select(row=>row.Name).SequenceEqual(new[]{"We","wegame","Twelve Tools"}),
-                "library search ranks exact, prefix and substring hits and ignores path, filename and group matches");
+            Assert(results.Items.Cast<Row>().Select(row=>row.Name).SequenceEqual(new[]{"We","wegame","Twelve Tools","腾讯会议","微信","向日葵"}),
+                "display name ranks before executable filename and directory or group keywords do not match");
+            query.Text="wemeetapp.exe";
+            Assert(results.Items.Cast<Row>().Single().Name=="腾讯会议","an exact file name including its extension finds the renamed app");
+            foreach (string keyword in new[]{"设计入口","独立工作区","QigeStudio"})
+            {
+                query.Text=keyword;
+                Assert(results.Items.Cast<Row>().Single().Name=="我的设计入口","the custom name, shortcut filename and argument-bearing target find the same app: "+keyword);
+            }
             query.Text="twelve tools";
             Assert(results.Items.Cast<Row>().Single().Name=="Twelve Tools","all keywords must occur in the same display name");
             query.Text="微";

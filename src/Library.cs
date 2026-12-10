@@ -34,8 +34,20 @@ namespace Qige
         internal bool Unverified { get; set; }
         internal string ScanTarget { get; set; }
         private string comparisonTarget;
+        private string shortcutPath;
+        private LauncherFiles.Shortcut shortcut;
         private ApplicationCopy copy;
         private DateTime copyWriteTime;
+        private LauncherFiles.Shortcut ReadShortcut()
+        {
+            if (shortcutPath != Target)
+            {
+                shortcut = LauncherFiles.ReadShortcut(Target, false);
+                shortcutPath = Target;
+            }
+            return shortcut;
+        }
+
         internal string ComparisonTarget
         {
             get
@@ -45,7 +57,7 @@ namespace Qige
                     string target = ScanTarget ?? Target;
                     if (ScanTarget == null && Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
                     {
-                        var link = LauncherFiles.ReadShortcut(Target, false);
+                        var link = ReadShortcut();
                         if (link != null && link.Arguments.Length == 0 && link.WorkingDirectory.Length == 0) target = link.Target;
                     }
                     comparisonTarget = target;
@@ -113,7 +125,41 @@ namespace Qige
         internal string SearchText { get { return Name + "\n" + Target + "\n" + Category; } }
         public bool Matches(string query)
         {
-            return MatchesTerms(Name ?? "", query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+            query = query.Trim();
+            return SearchRank(Name ?? "", SearchFileNames(), query, query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries)) >= 0;
+        }
+        internal string[] SearchFileNames()
+        {
+            if (String.IsNullOrEmpty(Target) || IsShellApp) return new string[0];
+            try
+            {
+                string file = Path.GetFileName(Target);
+                var link = Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ? ReadShortcut() : null;
+                return link == null ? new[]{file} : new[]{file,Path.GetFileName(link.Target)};
+            }
+            catch (ArgumentException) { return new string[0]; }
+        }
+        internal static int SearchRank(string name, string[] files, string query, string[] terms)
+        {
+            int rank = NameMatchRank(name, query, terms);
+            if (rank >= 0) return rank;
+            int bestFileRank = Int32.MaxValue;
+            foreach (string file in files)
+            {
+                if (String.IsNullOrEmpty(file)) continue;
+                rank = NameMatchRank(file, query, terms);
+                if (rank < 0) continue;
+                if (rank == 1 && String.Equals(Path.GetFileNameWithoutExtension(file), query, StringComparison.CurrentCultureIgnoreCase))
+                    rank = 0;
+                bestFileRank = Math.Min(bestFileRank, rank);
+            }
+            return bestFileRank == Int32.MaxValue ? -1 : bestFileRank + 3;
+        }
+        private static int NameMatchRank(string name, string query, string[] terms)
+        {
+            if (name.Equals(query, StringComparison.CurrentCultureIgnoreCase)) return 0;
+            if (name.StartsWith(query, StringComparison.CurrentCultureIgnoreCase)) return 1;
+            return MatchesTerms(name, terms) ? 2 : -1;
         }
         internal static bool MatchesTerms(string text, string[] terms)
         {

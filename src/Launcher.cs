@@ -31,6 +31,7 @@ namespace Qige
         public string IconHint { get { return iconStatus == null ? Detail : iconStatus + Environment.NewLine + Detail; } }
         internal int SortInitial { get; set; }
         internal string SearchText { get; set; }
+        internal string[] SearchFileNames { get; set; }
         public string Label { get { return Saved ? (String.IsNullOrEmpty(Entry.Category) ? "已收纳" : Entry.Category) : "全盘结果"; } }
         public string ActionLabel { get { return Saved ? "编辑软件" : "收纳此软件"; } }
         public string ActionGlyph { get { return Saved ? "\uE712" : "\uE710"; } }
@@ -257,7 +258,7 @@ namespace Qige
         private void ScopeChanged()
         {
             UpdateTabs();
-            Get<TextBlock>("SearchHint").Text = Get<RadioButton>("EverythingScope").IsChecked == true ? "输入文件名，在 Everything 索引中搜索" : "搜索软件名称";
+            Get<TextBlock>("SearchHint").Text = Get<RadioButton>("EverythingScope").IsChecked == true ? "输入文件名，在 Everything 索引中搜索" : "搜索软件名称或入口文件名";
             if (!resettingSearch) { QueueSearch(); search.Focus(); }
         }
         private void RevealSearch()
@@ -455,6 +456,7 @@ namespace Qige
         private Row MakeRow(AppEntry entry,bool saved)
         {
             var row=new Row{Entry=entry,Saved=saved,SortInitial=AlphabetBar.Initial(entry.Name),SearchText=entry.SearchText};
+            if (saved) row.SearchFileNames = entry.SearchFileNames();
             row.Open=new ClickCommand(()=>Launch(row));
             row.RevealFile=new ClickCommand(()=>RevealFile(entry));
             row.Action=new ClickCommand(()=>{if(saved) Edit(entry); else Add(new[]{entry});}); return row;
@@ -477,13 +479,8 @@ namespace Qige
             var terms = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
             if (terms.Length == 0) return libraryRows;
             if (includeEntryDetails) return libraryRows.Where(row => AppEntry.MatchesTerms(row.SearchText, terms));
-            return libraryRows.Where(row => AppEntry.MatchesTerms(row.Name, terms)).OrderBy(row => NameMatchPriority(row.Name, query));
-        }
-        private static int NameMatchPriority(string name, string query)
-        {
-            if (name.Equals(query, StringComparison.CurrentCultureIgnoreCase)) return 0;
-            if (name.StartsWith(query, StringComparison.CurrentCultureIgnoreCase)) return 1;
-            return 2;
+            return libraryRows.Select(row => new { Row = row, Rank = AppEntry.SearchRank(row.Name, row.SearchFileNames, query, terms) })
+                .Where(match => match.Rank >= 0).OrderBy(match => match.Rank).Select(match => match.Row);
         }
         private void ShowRows(List<Row> rows,string summary)
         {

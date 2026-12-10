@@ -23,6 +23,7 @@ namespace Qige
         private enum Link { Usb, Lan, Bluetooth }
         private Link mode;
         private readonly Func<string> bluetoothGateway;
+        private readonly Action manualUsb;
         private readonly string[] addresses = new string[3], pairAddresses = new string[3];
         private CancellationTokenSource operation;
         private Task pending;
@@ -30,9 +31,10 @@ namespace Qige
 
         internal AndroidPhoneWindow() : this(new AndroidPhoneTools()) { }
 
-        internal AndroidPhoneWindow(AndroidPhoneTools tools, Func<string> bluetoothGateway = null)
+        internal AndroidPhoneWindow(AndroidPhoneTools tools, Func<string> bluetoothGateway = null, Action manualUsb = null)
         {
             this.tools = tools;
+            this.manualUsb = manualUsb;
             this.bluetoothGateway = bluetoothGateway ?? AndroidPhoneBluetooth.Gateway;
             session = new AndroidPhoneSession(tools.DirectoryPath);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("AndroidPhone.xaml"))
@@ -53,11 +55,11 @@ namespace Qige
                 try { Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); }
                 catch (System.ComponentModel.Win32Exception) { Message("请在 Windows 设置中打开「蓝牙和设备」。", true); }
             };
-            Find<Button>("Pair").Click += (s,e) =>
+            Find<Button>("Pair").Click += async (s,e) =>
             {
                 string secret = code.Password;
                 code.Clear();
-                Run(t => session.Pair(NetworkEndpoint(pairAddress.Text), secret, t), "正在配对…", "配对成功。请返回无线调试主页填写连接信息。",
+                await Run(t => session.Pair(NetworkEndpoint(pairAddress.Text), secret, t), "正在配对…", "配对成功。请返回无线调试主页填写连接信息。",
                     () => { pairSection.IsExpanded = false; if (mode == Link.Bluetooth) Find<TextBox>("BluetoothPort").Focus(); else address.Focus(); });
             };
             Find<Button>("Connect").Click += (s,e) => Connect(false);
@@ -102,12 +104,14 @@ namespace Qige
             Refresh();
         }
 
-        private void Connect(bool manual)
+        private async void Connect(bool manual)
         {
+            if (operation != null || disposed) return;
+            if (mode == Link.Usb && manualUsb != null) manualUsb();
             bool needsPair = false;
             string secret = quickCode.Password;
             quickCode.Clear();
-            Run(async t =>
+            await Run(async t =>
             {
                 Action connected = () => Report(t, "手机已就绪，正在打开投屏窗口。", true);
                 if (mode == Link.Usb)
@@ -143,6 +147,17 @@ namespace Qige
             }));
         }
 
+        internal bool WaitingForUsb { get { return operation != null && mode == Link.Usb; } }
+
+        internal Task MirrorInsertedUsb(CancellationToken cable, Action<string> error)
+        {
+            if (disposed || operation != null || cable.IsCancellationRequested) return Task.FromResult(false);
+            Find<RadioButton>("UsbMode").IsChecked = true;
+            return Run(t => session.MirrorUsb(hint => Report(t, hint, false),
+                () => Report(t, "手机已就绪，正在打开投屏窗口。", true), t),
+                "正在连接 USB 手机…", "投屏已结束。", cable: cable, hiddenError: error);
+        }
+
         internal void Show()
         {
             if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
@@ -158,10 +173,11 @@ namespace Qige
             operation.Cancel();
         }
 
-        private async void Run(Func<CancellationToken,Task> action, string working, string complete, Action onSuccess = null)
+        private async Task Run(Func<CancellationToken,Task> action, string working, string complete, Action onSuccess = null,
+            CancellationToken cable = default(CancellationToken), Action<string> hiddenError = null)
         {
             if (operation != null || disposed) return;
-            using (var request = new CancellationTokenSource())
+            using (var request = CancellationTokenSource.CreateLinkedTokenSource(cable))
             {
                 bool succeeded = false;
                 operation = request;
@@ -170,8 +186,12 @@ namespace Qige
                 try
                 {
                     Message(working, false);
-                    pending = tools.Prepare(request.Token);
-                    await pending;
+                    // The cable watcher prepares adb before it can observe phone authorization.
+                    if (!cable.CanBeCanceled)
+                    {
+                        pending = tools.Prepare(request.Token);
+                        await pending;
+                    }
                     request.Token.ThrowIfCancellationRequested();
                     if (disposed) return;
                     pending = action(request.Token);
@@ -186,6 +206,7 @@ namespace Qige
                     if (!disposed)
                     {
                         Message(request.IsCancellationRequested ? "操作已结束。" : error.Message, !request.IsCancellationRequested);
+                        if (!request.IsCancellationRequested && !window.IsVisible && hiddenError != null) hiddenError(error.Message);
                     }
                 }
                 finally

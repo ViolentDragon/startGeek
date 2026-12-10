@@ -24,6 +24,7 @@ namespace Qige
     {
         private readonly Window window;
         private AndroidPhoneWindow phone;
+        private readonly Action showPhone;
         private readonly StackPanel details;
         private readonly FrameworkElement edge;
         private readonly Button toggle, access, clear, music;
@@ -65,9 +66,10 @@ namespace Qige
             Func<MusicWindowAction,Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null,
             Func<string,Task<bool>> playWithoutSession = null,Func<List<IslandTodo>,bool> saveTodos = null,
             Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null,
-            Action<string> openUsbFolder = null)
+            Action<string> openUsbFolder = null, Action showPhone = null)
         {
             this.saveClearedThrough = saveClearedThrough;
+            this.showPhone = showPhone;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
                 window = (Window)XamlReader.Load(stream);
@@ -145,6 +147,7 @@ namespace Qige
         private void OpenPhone()
         {
             SetExpanded(false);
+            if (showPhone != null) { showPhone(); return; }
             if (phone == null) phone = new AndroidPhoneWindow();
             phone.Show();
         }

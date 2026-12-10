@@ -132,6 +132,9 @@ namespace Qige
         private ImageSource DefaultWallpaper { get { return defaultBackdrop ?? (defaultBackdrop = DefaultBackdrop.Load()); } }
         private Window settingsWindow;
         private DesktopIsland island;
+        private AndroidPhoneUsbWatcher usbPhoneWatcher;
+        private readonly AndroidPhoneTools phoneTools = new AndroidPhoneTools();
+        private AndroidPhoneWindow phone;
         private bool islandStarted;
         private Window Owner { get { return settingsWindow ?? Main; } }
         private readonly DispatcherTimer debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
@@ -1134,6 +1137,15 @@ namespace Qige
         private void UpdateIsland()
         {
             if (!islandStarted) return;
+            if (data.Settings.DisableAutoUsbMirror)
+            {
+                if (usbPhoneWatcher != null) { usbPhoneWatcher.Dispose(); usbPhoneWatcher = null; }
+            }
+            else if (usbPhoneWatcher == null)
+            {
+                usbPhoneWatcher = new AndroidPhoneUsbWatcher(phoneTools, () => phone != null && phone.WaitingForUsb, PhoneWindow, PhoneError);
+                usbPhoneWatcher.Start(hotkeySource);
+            }
             if (island != null) { island.Apply(data.Settings); return; }
             if (data.Settings.HideIsland) return;
             island = new DesktopIsland(() => { Show(); OpenSettings(true); },(channel,clearedThrough) =>
@@ -1146,8 +1158,21 @@ namespace Qige
                 var prefs = data.Settings.Copy();
                 prefs.IslandTodos = todos;
                 return Save(data.Entries,prefs);
-            });
+            }, showPhone: () => PhoneWindow().Show());
             island.Apply(data.Settings);
+        }
+
+        private AndroidPhoneWindow PhoneWindow()
+        {
+            return phone ?? (phone = new AndroidPhoneWindow(phoneTools, manualUsb: () =>
+            {
+                if (usbPhoneWatcher != null) usbPhoneWatcher.ClaimManualUsb();
+            }));
+        }
+
+        private void PhoneError(string message)
+        {
+            if (!disposed) tray.ShowBalloonTip(4000, "USB 手机投屏", message, Forms.ToolTipIcon.Info);
         }
 
         private async Task<string> OpenIslandMusic(MusicWindowAction action)
@@ -1334,6 +1359,8 @@ namespace Qige
             showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
             var showIsland=(CheckBox)w.FindName("ShowIsland");
             showIsland.IsChecked=!data.Settings.HideIsland;
+            var autoUsbMirror=(CheckBox)w.FindName("AutoUsbMirror");
+            autoUsbMirror.IsChecked=!data.Settings.DisableAutoUsbMirror;
             var islandCity=(TextBox)w.FindName("IslandCity");
             islandCity.Text=data.Settings.IslandCity ?? "";
             var widgetChoice=(ComboBox)w.FindName("IslandWidgetChoice");
@@ -1511,6 +1538,7 @@ namespace Qige
                 prefs.TabMode=modes.SelectedIndex;prefs.SearchEntireIndex=scope.SelectedIndex==1;
                 prefs.HideSettingsButton=showSettingsButton.IsChecked!=true;
                 prefs.HideIsland=showIsland.IsChecked!=true;
+                prefs.DisableAutoUsbMirror=autoUsbMirror.IsChecked!=true;
                 prefs.IslandCity=islandCity.Text.Trim();
                 prefs.IslandWidgetMode=(IslandWidget)widgetChoice.SelectedIndex;
                 prefs.IslandMascot=islandMascot.SelectedIndex;
@@ -1576,6 +1604,8 @@ namespace Qige
         {
             disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();releasePanel.Stop();
             if(island != null) island.Dispose();
+            if(usbPhoneWatcher != null) usbPhoneWatcher.Dispose();
+            if(phone != null) phone.Dispose();
             if(hotkey)UnregisterHotKey(hotkeySource.Handle,keyId);
             hotkeySource.Dispose();
             var source = main == null ? null : PresentationSource.FromVisual(main) as HwndSource;

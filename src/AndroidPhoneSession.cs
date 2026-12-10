@@ -69,6 +69,12 @@ namespace Qige
             await StartMirror("--select-usb", connected, token).ConfigureAwait(false);
         }
 
+        internal async Task WaitForAuthorizedUsb(CancellationToken token)
+        {
+            var result = await Execute("adb.exe", "-d wait-for-device", null, Timeout.Infinite, token).ConfigureAwait(false);
+            if (result.Code != 0) throw new IOException("未能等待 USB 手机就绪。请检查 USB 调试和驱动，或从灵动岛手动投屏。");
+        }
+
         internal async Task Mirror(string address, Action connected, CancellationToken token, bool bluetooth = false)
         {
             string endpoint = Endpoint(address);

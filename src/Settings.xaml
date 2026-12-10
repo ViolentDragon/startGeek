@@ -171,6 +171,7 @@
         <TextBlock Style="{StaticResource SectionTitle}" Text="灵动岛"/>
       </Border>
       <CheckBox x:Name="ShowIsland" Content="在主屏幕顶部显示灵动岛" Margin="0,7,0,0" VerticalContentAlignment="Center"/>
+      <CheckBox x:Name="AutoUsbMirror" Content="USB 连接安卓手机时自动投屏" Margin="0,7,0,0" VerticalContentAlignment="Center"/>
       <Label Content="展开时显示的组件" Target="{Binding ElementName=IslandWidgetChoice}"/>
       <ComboBox x:Name="IslandWidgetChoice" AutomationProperties.Name="展开时显示的组件"/>
       <StackPanel x:Name="IslandWeatherOptions">

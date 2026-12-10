@@ -116,6 +116,7 @@ class AndroidPhoneTest
         }
 
         var tools = new AndroidPhoneTools(root, FixtureArchive);
+        await TestUsbInsertion();
         await tools.Prepare(CancellationToken.None);
         var session = new AndroidPhoneSession(tools.DirectoryPath);
         await session.Pair(pairing, "012345", CancellationToken.None);
@@ -167,7 +168,11 @@ class AndroidPhoneTest
             connect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(() => status.Text.Contains("解锁"));
             File.WriteAllText(usbState, "device");
-            await Until(() => File.ReadAllText(log).Contains("scrcpy --select-usb"));
+            await Until(() =>
+            {
+                if (connect.IsEnabled) throw new InvalidOperationException(status.Text);
+                return File.ReadAllText(log).Contains("scrcpy --select-usb");
+            });
             stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(() => connect.IsEnabled);
             Check(!File.ReadAllText(log).Contains("connect ") && !File.ReadAllText(log).Contains("adb -s "), "USB authorization resumes without network commands");
@@ -245,6 +250,70 @@ class AndroidPhoneTest
             await Until(() => ((Button)window.FindName("Connect")).IsEnabled);
             Check(window.IsVisible && (string)((TextBox)window.FindName("Address")).Text == address, "close cancels the mirror and dialog reopens for reconnection");
         }
+    }
+
+    static async Task TestUsbInsertion()
+    {
+        var tools = new AndroidPhoneTools(Path.Combine(root, "auto-usb"), FixtureArchive);
+        string dir = tools.DirectoryPath, log = Path.Combine(dir, "calls"), state = Path.Combine(dir, "usb-state");
+        string hold = Path.Combine(dir, "hold");
+        Directory.CreateDirectory(dir);
+        Func<string,int> calls = prefix => File.Exists(log) ? File.ReadAllLines(log).Count(row => row.StartsWith(prefix)) : 0;
+        File.WriteAllText(state, "unauthorized");
+        AndroidPhoneWindow phone = null;
+        string failure = null;
+        using (var watcher = new AndroidPhoneUsbWatcher(tools, () => phone != null && phone.WaitingForUsb,
+            () => phone ?? (phone = new AndroidPhoneWindow(tools)), msg => failure = msg))
+        {
+            watcher.SetPresent("USB-A", true);
+            watcher.SetPresent("USB-A", true);
+            await Until(() => calls("adb -d wait-for-device") == 1);
+            Check(phone == null && calls("scrcpy ") == 0, "plugging in waits for phone authorization without opening a desktop window");
+            watcher.SetPresent("USB-A", false);
+            watcher.SetPresent("USB-A", true);
+            await Until(() => calls("adb -d wait-for-device") == 2);
+            File.WriteAllText(hold, "");
+            File.WriteAllText(state, "device");
+            await Until(() => calls("scrcpy --select-usb") == 1);
+            Check(!Application.Current.Windows.Cast<Window>().Any(w => w.Title == "手机投屏 · 启格" && w.IsVisible),
+                "granting permission starts USB mirroring directly with the setup window hidden");
+            File.Delete(hold);
+            await Until(() => !phone.WaitingForUsb);
+            watcher.SetPresent("usb-a", true);
+            await Task.Delay(150);
+            Check(calls("scrcpy ") == 1 && calls("adb -d wait-for-device") == 2,
+                "closing scrcpy and repeated notifications leave this insertion dismissed");
+            watcher.SetPresent("USB-A", false);
+            watcher.SetPresent("USB-A", true);
+            await Until(() => calls("scrcpy ") == 2 && !phone.WaitingForUsb);
+            Check(failure == null, "an already authorized phone mirrors again after a physical replug");
+            watcher.SetPresent("USB-A", false);
+            File.WriteAllText(state, "unauthorized");
+            watcher.SetPresent("USB-B", true);
+            await Until(() => calls("adb -d wait-for-device") == 4);
+            watcher.SetPresent("USB-A", true);
+            File.WriteAllText(state, "device");
+            await Task.Delay(400);
+            Check(calls("scrcpy ") == 2, "two attached phones do not start an ambiguous session");
+            watcher.SetPresent("USB-B", false);
+            await Until(() => calls("scrcpy ") == 3 && !phone.WaitingForUsb);
+            watcher.SetPresent("USB-A", false);
+            File.WriteAllText(state, "unauthorized");
+            watcher.SetPresent("USB-A", true);
+            await Until(() => calls("adb -d wait-for-device") == 6);
+            watcher.ClaimManualUsb();
+            File.WriteAllText(state, "device");
+            await Task.Delay(220);
+            Check(calls("scrcpy ") == 3, "manual USB connection takes over the pending automatic request");
+            watcher.SetPresent("USB-A", false);
+            File.WriteAllText(state, "unauthorized");
+            watcher.SetPresent("USB-C", true);
+            await Until(() => calls("adb -d wait-for-device") == 7);
+        }
+        File.WriteAllText(state, "device");
+        await Task.Delay(200);
+        Check(calls("scrcpy ") == 3 && failure == null, "exiting or switching off detection cancels the authorization wait");
+        if (phone != null) phone.Dispose();
     }
 
     static async Task Until(Func<bool> predicate, int seconds = 8)

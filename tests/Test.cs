@@ -78,6 +78,14 @@ class Test
             launcher.StartIsland();
             Assert(panelField.GetValue(launcher) == null && typeof(Launcher).GetField("island", members).GetValue(launcher) == null,
                 "tray startup defers both windows when the desktop island is disabled");
+            var watcherField = typeof(Launcher).GetField("usbPhoneWatcher", members);
+            var watcher = (AndroidPhoneUsbWatcher)watcherField.GetValue(launcher);
+            Assert(watcher != null && (IntPtr)typeof(AndroidPhoneUsbWatcher).GetField("registration", members).GetValue(watcher) != IntPtr.Zero,
+                "tray-only startup registers for Android USB notifications without creating a window");
+            var activeData = (LibraryData)typeof(Launcher).GetField("data", members).GetValue(launcher);
+            activeData.Settings.DisableAutoUsbMirror = true;
+            launcher.StartIsland();
+            Assert(watcherField.GetValue(launcher) == null, "disabling automatic USB mirroring stops the tray watcher");
             var first = launcher.Main;
             first.WindowStartupLocation = WindowStartupLocation.Manual;
             first.Left = -4800; first.Top = 20; first.Width = 920;
@@ -1442,6 +1450,7 @@ class Test
         }
         var settings=prefs.Copy();
         settings.IslandMusicTarget=null;
+        settings.DisableAutoUsbMirror=true;
         var store=new LibraryStore(folder);
         store.Save(new LibraryData { Settings=settings,Entries=new List<AppEntry>
         {
@@ -1529,6 +1538,7 @@ class Test
         var library=store.Load();
         library.Settings=settings.Copy();
         library.Settings.IslandMascotGif=IslandMascot.ImportGif(Path.Combine(root,"island-test.gif"));
+        library.Settings.DisableAutoUsbMirror=true;
         store.Save(library);
         var launcher=new Launcher(folder);
         try

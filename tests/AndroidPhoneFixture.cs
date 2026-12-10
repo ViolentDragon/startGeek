@@ -15,7 +15,7 @@ class AndroidPhoneFixture
         string exe = Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0]);
         string log = Path.Combine(Environment.CurrentDirectory, "calls");
         File.AppendAllText(log, exe + " " + string.Join(" ", args) + "\n");
-        if (exe == "scrcpy") { if (File.Exists("hold")) Thread.Sleep(20000); return 0; }
+        if (exe == "scrcpy") { for (int n = 0; n < 400 && File.Exists("hold"); n++) Thread.Sleep(50); return 0; }
         if (args.SequenceEqual(new[] { "devices" })) { Console.WriteLine("List of devices attached"); if (File.Exists("devices")) Console.Write(File.ReadAllText("devices")); return 0; }
         if (args.SequenceEqual(new[] { "mdns", "services" })) { Console.WriteLine("List of discovered mdns services"); if (File.Exists("mdns")) Console.Write(File.ReadAllText("mdns")); return 0; }
         if (args[0] == "pair")
@@ -26,6 +26,11 @@ class AndroidPhoneFixture
         }
         if (args[0] == "connect") { Console.WriteLine(File.Exists("refuse") ? "cannot connect" : "already connected to " + args[1]); return 0; }
         if (args[0] == "-s") { Console.WriteLine(File.Exists("offline") ? "offline" : "device"); return 0; }
+        if (args.SequenceEqual(new[]{"-d","wait-for-device"}))
+        {
+            while (!File.Exists("usb-state") || File.ReadAllText("usb-state").Trim() != "device") Thread.Sleep(50);
+            return 0;
+        }
         if (args.SequenceEqual(new[]{"-d","get-state"}))
         {
             var state = File.Exists("usb-state") ? File.ReadAllText("usb-state") : "device";

@@ -621,12 +621,35 @@ class Test
             var last = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(list.Items.Count-1);
             Assert((int)list.Tag==8 && list.Items.Count==40 && last.TranslatePoint(new Point(0,last.ActualHeight),w).Y<=groups.TranslatePoint(new Point(),w).Y,
                 "five complete rows of eight icons fit above the bottom dock at default size");
-            var shortLabel=FindVisual<Border>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"NameBackdrop");
-            var wrappedLabel=FindVisual<Border>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1),"NameBackdrop");
-            var fill=((SolidColorBrush)shortLabel.Background).Color;
-            Assert(fill.R==255 && fill.G==255 && fill.B==255 && fill.A>0 && fill.A<255 &&
-                wrappedLabel.ActualHeight>=shortLabel.ActualHeight+15 && wrappedLabel.ActualHeight<=38 &&
-                shortLabel.ActualWidth<wrappedLabel.ActualWidth, "translucent white labels size to both short and two-line app names");
+            var firstTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+            var secondTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1);
+            var shortLabel=FindVisual<TextBlock>(firstTile,"AppName");
+            var wrappedLabel=FindVisual<TextBlock>(secondTile,"AppName");
+            Assert(shortLabel.Background==null && ((Grid)shortLabel.Parent).Background==null &&
+                wrappedLabel.ActualHeight>=shortLabel.ActualHeight+15 && wrappedLabel.ActualHeight<=35 &&
+                shortLabel.ActualWidth<wrappedLabel.ActualWidth,"short and two-line names render directly on the wallpaper");
+            var firstRing=FindVisual<Border>(firstTile,"SelectionRing");
+            var secondRing=FindVisual<Border>(secondTile,"SelectionRing");
+            var search=Find<TextBox>(w,"Search");
+            search.Focus();
+            search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Right)
+                {RoutedEvent=Keyboard.PreviewKeyDownEvent});
+            await Task.Delay(300);
+            Assert(list.SelectedIndex==1 && firstRing.Opacity==0 && secondRing.Opacity==1 &&
+                secondRing.ActualWidth<secondTile.ActualWidth && secondRing.Background==null,
+                "keyboard selection moves the outline to the next icon without painting the cell");
+            var hover=FindVisual<Border>(secondTile,"HoverRim");
+            var lift=(TranslateTransform)((Grid)hover.Parent).RenderTransform;
+            var labelPosition=wrappedLabel.TranslatePoint(new Point(),w);
+            VisualStateManager.GoToState(secondTile,"MouseOver",true);
+            await Task.Delay(250);
+            Assert(hover.Opacity==1 && lift.Y==-2 && wrappedLabel.TranslatePoint(new Point(),w)==labelPosition,
+                "hover lifts just the icon while its label stays still");
+            VisualStateManager.GoToState(secondTile,"Normal",true);
+            VisualStateManager.GoToState(secondTile,"MouseOver",true);
+            VisualStateManager.GoToState(secondTile,"Normal",true);
+            await Task.Delay(250);
+            Assert(hover.Opacity==0 && lift.Y==0 && secondRing.Opacity==1,"rapid hover changes settle without losing keyboard selection");
             var first = (Row)list.Items[0];
             for (int i=0; i<40 && !first.IconHint.Contains("原路径不可用"); i++) await Task.Delay(50);
             Assert(first.Icon==null && first.IconHint.Contains("原路径不可用") && first.IconHint.Contains(first.Entry.Target),

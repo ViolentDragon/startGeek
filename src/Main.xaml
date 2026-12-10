@@ -217,23 +217,10 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
-    <Style x:Key="TileContainer" TargetType="ListBoxItem">
-      <Setter Property="Height" Value="{StaticResource TileRowHeight}"/>
-      <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="VerticalContentAlignment" Value="Stretch"/>
-      <Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="2,0"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-        <Grid>
-          <Border x:Name="Tile" Margin="0,2" Background="Transparent" CornerRadius="18" BorderBrush="Transparent" BorderThickness="1">
-            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
-          </Border>
-        </Grid>
-        <ControlTemplate.Triggers>
-          <Trigger Property="IsSelected" Value="True"><Setter TargetName="Tile" Property="Background" Value="#88EEF2FF"/><Setter TargetName="Tile" Property="BorderBrush" Value="#B5A6A1D8"/></Trigger>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#CCF7F9FF"/><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
-          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
-        </ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
-    </Style>
+    <CubicEase x:Key="TileEase" EasingMode="EaseOut"/>
+    <Storyboard x:Key="SelectedIcon">
+      <DoubleAnimation Storyboard.TargetName="SelectionRing" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+    </Storyboard>
     <Style x:Key="LetterButton" TargetType="Button" BasedOn="{StaticResource ButtonBase}">
       <Setter Property="Foreground" Value="{StaticResource Muted}"/>
       <Style.Triggers>
@@ -383,14 +370,39 @@
             </Border>
           </Grid>
           <Grid Grid.Row="1" x:Name="TileArea">
-            <ListBox x:Name="Results" Tag="6" BorderThickness="0" Background="Transparent" Padding="0" ItemContainerStyle="{StaticResource TileContainer}"
+            <ListBox x:Name="Results" Tag="6" BorderThickness="0" Background="Transparent" Padding="0"
                      ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="软件启动网格" VerticalContentAlignment="Top">
               <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" VerticalAlignment="Top"/></ItemsPanelTemplate></ListBox.ItemsPanel>
-              <ListBox.ItemTemplate><DataTemplate>
-                <Grid x:Name="AppTile" ToolTip="{Binding IconHint}" ContextMenu="{StaticResource TileMenu}" Background="Transparent">
+              <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem">
+                <Setter Property="Height" Value="{StaticResource TileRowHeight}"/>
+                <Setter Property="Margin" Value="2,0"/>
+                <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+                <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                <Grid x:Name="AppTile" Margin="1,3" ToolTip="{Binding IconHint}" ContextMenu="{StaticResource TileMenu}" Background="Transparent">
+                  <VisualStateManager.VisualStateGroups>
+                    <VisualStateGroup x:Name="CommonStates">
+                      <VisualStateGroup.Transitions>
+                        <VisualTransition GeneratedDuration="0:0:0.14" GeneratedEasingFunction="{StaticResource TileEase}"/>
+                      </VisualStateGroup.Transitions>
+                      <VisualState x:Name="Normal"/>
+                      <VisualState x:Name="MouseOver"><Storyboard>
+                        <DoubleAnimation Storyboard.TargetName="IconLift" Storyboard.TargetProperty="Y" To="-2" Duration="0"/>
+                        <DoubleAnimation Storyboard.TargetName="HoverRim" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                      </Storyboard></VisualState>
+                    </VisualStateGroup>
+                    <VisualStateGroup x:Name="SelectionStates">
+                      <VisualStateGroup.Transitions>
+                        <VisualTransition GeneratedDuration="0:0:0.16" GeneratedEasingFunction="{StaticResource TileEase}"/>
+                      </VisualStateGroup.Transitions>
+                      <VisualState x:Name="Unselected"/>
+                      <VisualState x:Name="Selected" Storyboard="{StaticResource SelectedIcon}"/>
+                      <VisualState x:Name="SelectedUnfocused" Storyboard="{StaticResource SelectedIcon}"/>
+                    </VisualStateGroup>
+                  </VisualStateManager.VisualStateGroups>
                   <Button Style="{StaticResource OpenTile}" Command="{Binding Open}" AutomationProperties.Name="{Binding Name}">
                     <StackPanel VerticalAlignment="Center" Margin="4,2,4,0">
                       <Grid Height="60" Width="60">
+                        <Grid.RenderTransform><TranslateTransform x:Name="IconLift"/></Grid.RenderTransform>
                         <Border Background="#BEFFFFFF" BorderBrush="#DDFFFFFF" BorderThickness="1" CornerRadius="16" Margin="1">
                           <Border.Effect><DropShadowEffect Color="#3E527F" Opacity="0.16" BlurRadius="9" ShadowDepth="2"/></Border.Effect>
                         </Border>
@@ -400,14 +412,20 @@
                         <Image Source="{Binding Icon}" Margin="5" RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform">
                           <Image.Effect><DropShadowEffect BlurRadius="4" ShadowDepth="1" Opacity="0.12"/></Image.Effect>
                         </Image>
+                        <Border x:Name="HoverRim" IsHitTestVisible="False" Margin="-1" CornerRadius="17"
+                                BorderBrush="White" BorderThickness="1.5" Opacity="0"/>
+                        <Border x:Name="SelectionRing" IsHitTestVisible="False" Margin="-2" CornerRadius="18"
+                                BorderBrush="{DynamicResource Accent}" BorderThickness="2" Opacity="0">
+                          <Border CornerRadius="16" BorderThickness="1" BorderBrush="#ECFFFFFF"/>
+                        </Border>
                       </Grid>
                       <Grid Height="37" Margin="0,2,0,0">
-                        <Border x:Name="NameBackdrop" Background="#B3FFFFFF" CornerRadius="5" Padding="5,1"
-                                HorizontalAlignment="Center" VerticalAlignment="Top">
-                          <TextBlock Text="{Binding Name}" TextAlignment="Center" FontSize="14" FontWeight="Medium"
-                                     TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineStackingStrategy="BlockLineHeight"
-                                     LineHeight="17" MaxHeight="35" ClipToBounds="True"/>
-                        </Border>
+                        <TextBlock x:Name="AppName" Text="{Binding Name}" TextAlignment="Center" FontSize="14" FontWeight="Medium"
+                                   HorizontalAlignment="Center" VerticalAlignment="Top" Margin="5,1"
+                                   TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineStackingStrategy="BlockLineHeight"
+                                   LineHeight="17" MaxHeight="35" ClipToBounds="True">
+                          <TextBlock.Effect><DropShadowEffect Color="White" BlurRadius="3" ShadowDepth="0" Opacity="0.95"/></TextBlock.Effect>
+                        </TextBlock>
                       </Grid>
                     </StackPanel>
                   </Button>
@@ -422,7 +440,7 @@
                     <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}"/>
                   </Button>
                 </Grid>
-                <DataTemplate.Triggers>
+                <ControlTemplate.Triggers>
                   <MultiDataTrigger><MultiDataTrigger.Conditions>
                     <Condition Binding="{Binding Saved}" Value="True"/><Condition Binding="{Binding IsMouseOver,ElementName=AppTile}" Value="True"/>
                   </MultiDataTrigger.Conditions><Setter TargetName="FavoriteStar" Property="Visibility" Value="Visible"/></MultiDataTrigger>
@@ -430,8 +448,9 @@
                     <Setter TargetName="FavoriteStar" Property="Visibility" Value="Visible"/><Setter TargetName="FavoriteStar" Property="Content" Value="&#xE735;"/>
                     <Setter TargetName="FavoriteStar" Property="Foreground" Value="#77601B"/>
                   </DataTrigger>
-                </DataTemplate.Triggers>
-              </DataTemplate></ListBox.ItemTemplate>
+                </ControlTemplate.Triggers>
+                </ControlTemplate></Setter.Value></Setter>
+              </Style></ListBox.ItemContainerStyle>
             </ListBox>
             <Border x:Name="EmptyView" MaxWidth="400" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="4" CornerRadius="20" Background="#EBF5F7FF" BorderBrush="#D5DFEF" BorderThickness="1" Padding="26,22">
               <StackPanel>

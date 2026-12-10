@@ -1337,6 +1337,10 @@ class Test
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
             var activePet=(IslandPet)((Viewbox)desktop.Content).Child;
             var initial=PetPixels(activePet,3.35);
+            Assert(Enumerable.Range(0,initial.Length/4).All(pixel=>{
+                int offset=pixel*4;
+                return initial[offset]==initial[offset+1] && initial[offset+1]==initial[offset+2];
+            }),"the Luo Xiaohei pose and its companion use a grayscale palette");
             Render(window,"island-xiaohei");
             await Task.Delay(600);
             Assert(!initial.SequenceEqual(PetPixels(activePet)),"the visible island advances its pet animation automatically");

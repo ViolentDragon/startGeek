@@ -17,7 +17,7 @@ namespace Qige
         private readonly AndroidPhoneTools tools;
         private readonly AndroidPhoneSession session;
         private readonly TextBox address, pairAddress;
-        private readonly PasswordBox code;
+        private readonly PasswordBox code, quickCode;
         private readonly TextBlock status;
         private readonly Expander pairSection;
         private readonly Button stop;
@@ -42,10 +42,10 @@ namespace Qige
             address = Find<TextBox>("Address");
             pairAddress = Find<TextBox>("PairAddress");
             code = Find<PasswordBox>("Code");
+            quickCode = Find<PasswordBox>("QuickCode");
             status = Find<TextBlock>("Status");
             pairSection = Find<Expander>("PairSection");
             stop = Find<Button>("Stop");
-            pairSection.IsExpanded = !tools.Ready;
             Find<RadioButton>("UsbMode").Checked += (s,e) => ChangeMode(Link.Usb);
             Find<RadioButton>("LanMode").Checked += (s,e) => ChangeMode(Link.Lan);
             Find<RadioButton>("BluetoothMode").Checked += (s,e) => ChangeMode(Link.Bluetooth);
@@ -54,7 +54,6 @@ namespace Qige
                 try { Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); }
                 catch (System.ComponentModel.Win32Exception) { Message("请在 Windows 设置中打开「蓝牙和设备」。", true); }
             };
-            Find<Button>("Download").Click += (s,e) => Install(null);
             Find<Button>("Import").ToolTip = tools.ArchiveName;
             Find<Button>("Import").Click += (s,e) =>
             {
@@ -66,23 +65,17 @@ namespace Qige
                 string secret = code.Password;
                 code.Clear();
                 Run(t => session.Pair(NetworkEndpoint(pairAddress.Text), secret, t), "正在配对…", "配对成功。请返回无线调试主页填写连接信息。",
-                    () => { pairSection.IsExpanded = false; address.Focus(); });
+                    () => { pairSection.IsExpanded = false; if (mode == Link.Bluetooth) Find<TextBox>("BluetoothPort").Focus(); else address.Focus(); });
             };
-            Find<Button>("Connect").Click += (s,e) =>
-            {
-                Run(t =>
-                {
-                    Action connected = () => Report(t, "手机已就绪，正在打开投屏窗口。可使用鼠标和键盘操作。", true);
-                    if (mode == Link.Usb) return session.MirrorUsb(hint => Report(t, hint, false), connected, t);
-                    return session.Mirror(NetworkEndpoint(address.Text), connected, t, mode == Link.Bluetooth);
-                }, "正在连接手机…", "投屏已结束。");
-            };
+            Find<Button>("Connect").Click += (s,e) => Connect(false);
+            Find<Button>("ManualConnect").Click += (s,e) => Connect(true);
             stop.Click += (s,e) => Cancel();
             window.Closing += (s,e) =>
             {
                 if (disposed) return;
                 e.Cancel = true;
                 code.Clear();
+                quickCode.Clear();
                 Cancel();
                 window.Hide();
             };
@@ -99,19 +92,47 @@ namespace Qige
             address.Text = addresses[(int)next] ?? "";
             pairAddress.Text = pairAddresses[(int)next] ?? "";
             code.Clear();
+            quickCode.Clear();
             bool usb = next == Link.Usb, bluetooth = next == Link.Bluetooth;
             Find<StackPanel>("NetworkFields").Visibility = usb ? Visibility.Collapsed : Visibility.Visible;
-            Find<Button>("BluetoothSettings").Visibility = bluetooth ? Visibility.Visible : Visibility.Collapsed;
-            Find<TextBlock>("ModeHint").Text = usb ? "用数据线连接手机，在开发者选项中开启「USB 调试」。首次连接时，请在手机上允许这台电脑调试。" :
-                bluetooth ? "在手机上开启「蓝牙网络共享」，与电脑配对后，在 Windows 中加入该手机的个人区域网（接入点）。手机需支持并开启「无线调试」；若系统要求，请保持手机已连接 Wi-Fi。" :
-                "将手机与电脑接入同一局域网，在 Android 11 或更高版本手机的开发者选项中开启「无线调试」。";
+            Find<StackPanel>("QuickPair").Visibility = next == Link.Lan ? Visibility.Visible : Visibility.Collapsed;
+            Find<StackPanel>("BluetoothFields").Visibility = Find<StackPanel>("BluetoothHelp").Visibility = bluetooth ? Visibility.Visible : Visibility.Collapsed;
+            Find<Border>("ManualAddress").Visibility = next == Link.Lan ? Visibility.Visible : Visibility.Collapsed;
+            Find<Expander>("Advanced").IsExpanded = false;
+            pairSection.IsExpanded = false;
+            Find<TextBlock>("ModeHint").Text = usb ? "用数据线连接手机，开启开发者选项里的「USB 调试」。首次连接时在手机上点「允许」。" :
+                bluetooth ? "加入手机的蓝牙个人区域网后，开启手机的「无线调试」。首次设置见「更多选项」。" :
+                "手机和电脑连同一局域网。首次连接，在手机的「无线调试」中点「使用配对码配对设备」。";
             Find<TextBlock>("PairLabel").Text = bluetooth ? "配对端口" : "配对 IP 和端口";
-            Find<TextBlock>("AddressLabel").Text = bluetooth ? "连接端口" : "连接 IP 和端口";
-            Find<TextBlock>("AddressHint").Text = bluetooth ? "使用「无线调试」主页的端口，也可粘贴完整地址。手机 IP 从蓝牙网络自动读取。"
-                : "使用「无线调试」主页上的地址，例如 192.168.1.20:37845。";
-            Find<Button>("Connect").Content = usb ? "USB 快速投屏" : bluetooth ? "通过蓝牙投屏" : "连接并投屏";
+            Find<TextBlock>("AddressHint").Text = "填写「无线调试」主页上的 IP 和端口。";
             status.Visibility = Visibility.Collapsed;
             Refresh();
+        }
+
+        private void Connect(bool manual)
+        {
+            bool needsPair = false;
+            string secret = quickCode.Password;
+            quickCode.Clear();
+            Run(async t =>
+            {
+                Action connected = () => Report(t, "手机已就绪，正在打开投屏窗口。", true);
+                if (mode == Link.Usb)
+                    await session.MirrorUsb(hint => Report(t, hint, false), connected, t).ConfigureAwait(false);
+                else if (mode == Link.Bluetooth)
+                    await session.Mirror(NetworkEndpoint(Find<TextBox>("BluetoothPort").Text), connected, t, true).ConfigureAwait(false);
+                else if (manual)
+                    await session.Mirror(address.Text, connected, t).ConfigureAwait(false);
+                else if (secret.Length != 0)
+                    await session.PairAndMirror(secret, connected, t).ConfigureAwait(false);
+                else
+                    needsPair = !await session.MirrorPaired(connected, t).ConfigureAwait(false);
+            }, mode == Link.Lan && !manual ? "正在查找手机…" : "正在连接手机…", "投屏已结束。", () =>
+            {
+                if (!needsPair) return;
+                Message("未找到已授权的无线手机。请打开手机的配对码弹窗，填入六位码后再点「开始投屏」。", false);
+                quickCode.Focus();
+            });
         }
 
         private string NetworkEndpoint(string text)
@@ -138,11 +159,8 @@ namespace Qige
 
         private void Install(string archive)
         {
-            Run(t => tools.Install(archive, t), archive == null ? "正在下载并校验官方组件…" : "正在校验并导入组件…",
-                "投屏组件已就绪。", () => {
-                    if (mode == Link.Usb) Find<Button>("Connect").Focus();
-                    else { pairSection.IsExpanded = true; pairAddress.Focus(); }
-                });
+            Run(t => tools.Install(archive, t), "正在校验并导入组件…", "投屏组件已就绪。",
+                () => { Find<Expander>("Advanced").IsExpanded = false; Find<Button>("Connect").Focus(); }, false);
         }
 
         private void Cancel()
@@ -153,18 +171,28 @@ namespace Qige
             operation.Cancel();
         }
 
-        private async void Run(Func<CancellationToken,Task> action, string working, string complete, Action onSuccess = null)
+        private async void Run(Func<CancellationToken,Task> action, string working, string complete, Action onSuccess = null, bool prepare = true)
         {
             if (operation != null || disposed) return;
             using (var request = new CancellationTokenSource())
             {
                 bool succeeded = false;
+                bool installing = prepare && !tools.Ready;
                 operation = request;
                 stop.Content = "取消";
                 Refresh();
-                Message(working, false);
                 try
                 {
+                    if (installing)
+                    {
+                        Message("首次使用，正在下载并校验投屏组件…", false);
+                        pending = tools.Install(null, request.Token);
+                        await pending;
+                        request.Token.ThrowIfCancellationRequested();
+                        if (disposed) return;
+                        installing = false;
+                    }
+                    Message(working, false);
                     pending = action(request.Token);
                     await pending;
                     request.Token.ThrowIfCancellationRequested();
@@ -174,7 +202,11 @@ namespace Qige
                 }
                 catch (Exception error)
                 {
-                    if (!disposed) Message(request.IsCancellationRequested ? "操作已结束。" : error.Message, !request.IsCancellationRequested);
+                    if (!disposed)
+                    {
+                        string detail = installing ? "组件下载失败。可再点「开始投屏」重试，或在「更多选项」中离线导入官方 ZIP。" : error.Message;
+                        Message(request.IsCancellationRequested ? "操作已结束。" : detail, !request.IsCancellationRequested);
+                    }
                 }
                 finally
                 {
@@ -189,12 +221,15 @@ namespace Qige
         private void Refresh()
         {
             bool idle = operation == null, ready = tools.Ready;
-            Find<Border>("Setup").Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
-            Find<Border>("Setup").IsEnabled = idle;
+            var advanced = Find<Expander>("Advanced");
+            advanced.Visibility = !ready || mode != Link.Usb ? Visibility.Visible : Visibility.Collapsed;
+            advanced.IsEnabled = idle;
+            Find<Button>("Import").Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+            Find<TextBlock>("FirstUse").Visibility = !ready && idle ? Visibility.Visible : Visibility.Collapsed;
             Find<System.Windows.Controls.Primitives.UniformGrid>("Modes").IsEnabled = idle;
-            pairSection.IsEnabled = ready && idle;
-            address.IsEnabled = ready && idle;
-            Find<Button>("Connect").IsEnabled = ready && idle;
+            quickCode.IsEnabled = idle;
+            Find<TextBox>("BluetoothPort").IsEnabled = idle;
+            Find<Button>("Connect").IsEnabled = idle;
             stop.IsEnabled = !idle;
             stop.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
         }

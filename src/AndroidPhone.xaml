@@ -49,7 +49,7 @@
           <TextBlock Text="&#xE8EA;" FontFamily="Segoe MDL2 Assets" FontSize="23" Foreground="#C6D6FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <StackPanel><TextBlock Text="手机投屏" FontSize="21" FontWeight="SemiBold"/>
-          <TextBlock Text="在电脑上查看并操作安卓手机" Style="{StaticResource Hint}"/>
+          <TextBlock Text="使用电脑的鼠标和键盘操作手机" Style="{StaticResource Hint}"/>
         </StackPanel>
       </DockPanel>
       <Border Background="#101925" CornerRadius="7" Padding="3" Margin="0,16,0,0">
@@ -60,41 +60,51 @@
         </UniformGrid>
       </Border>
       <TextBlock Name="ModeHint" Style="{StaticResource Hint}" Margin="0,11,0,4"/>
-      <Button Name="BluetoothSettings" Content="打开 Windows 蓝牙设置" HorizontalAlignment="Left" Visibility="Collapsed" Margin="0,4,0,6"/>
-      <Border Name="Setup" CornerRadius="8" Background="#253346" Padding="12" Margin="0,10,0,0">
-        <StackPanel>
-          <TextBlock Text="首次使用需要 scrcpy 投屏组件" FontWeight="SemiBold"/>
-          <WrapPanel Margin="0,8,0,0">
-            <Button Name="Download" Content="下载官方组件" Margin="0,0,8,0"/>
-            <Button Name="Import" Content="导入官方 ZIP"/>
-          </WrapPanel>
-        </StackPanel>
-      </Border>
-      <StackPanel Name="NetworkFields" Visibility="Collapsed">
-        <Expander Name="PairSection" Header="首次调试配对" Foreground="#D3DFFF" Margin="0,12,0,10" HorizontalContentAlignment="Stretch">
-          <StackPanel Margin="0,9,0,0">
-            <TextBlock Text="在手机上点「使用配对码配对设备」，将弹窗保持打开，输入其中的地址和六位配对码。" Style="{StaticResource Hint}"/>
-            <Grid Margin="0,7,0,8">
-              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="105"/></Grid.ColumnDefinitions>
-              <StackPanel><TextBlock Name="PairLabel" Text="配对 IP 和端口" Margin="0,0,0,4"/><TextBox Name="PairAddress" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=PairLabel}"/></StackPanel>
-              <StackPanel Grid.Column="2"><TextBlock Text="配对码" Margin="0,0,0,4"/><PasswordBox Name="Code" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="6" AutomationProperties.Name="六位配对码"/></StackPanel>
-            </Grid>
-            <Button Name="Pair" Content="配对此手机" HorizontalAlignment="Left"/>
-          </StackPanel>
-        </Expander>
-        <Border BorderThickness="0,1,0,0" BorderBrush="#37465B" Padding="0,13,0,0">
-          <StackPanel>
-            <TextBlock Name="AddressLabel" Text="连接 IP 和端口" FontWeight="SemiBold"/>
-            <TextBlock Name="AddressHint" Style="{StaticResource Hint}" Margin="0,4,0,6"/>
-            <TextBox Name="Address" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=AddressLabel}"/>
-          </StackPanel>
-        </Border>
+      <StackPanel Name="QuickPair" Margin="0,6,0,0" Visibility="Collapsed">
+        <TextBlock Name="QuickLabel" Text="六位配对码（已配对可留空）" Margin="0,0,0,5"/>
+        <PasswordBox Name="QuickCode" Style="{StaticResource Entry}" MaxLength="6" Width="132" HorizontalAlignment="Left"
+                     CaretBrush="White" AutomationProperties.LabeledBy="{Binding ElementName=QuickLabel}"/>
+      </StackPanel>
+      <StackPanel Name="BluetoothFields" Visibility="Collapsed" Margin="0,6,0,0">
+        <TextBlock Name="PortLabel" Text="手机无线调试主页的连接端口" Margin="0,0,0,5"/>
+        <TextBox Name="BluetoothPort" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=PortLabel}"/>
       </StackPanel>
       <WrapPanel Margin="0,12,0,0">
-        <Button Name="Connect" Content="连接并投屏" Background="#BACBFF" Foreground="#16213A" FontWeight="SemiBold" Padding="16,8"/>
+        <Button Name="Connect" Content="开始投屏" Background="#BACBFF" Foreground="#16213A" FontWeight="SemiBold" Padding="16,8"/>
         <Button Name="Stop" Content="取消" Margin="8,0,0,0" Visibility="Collapsed"/>
       </WrapPanel>
-      <TextBlock Name="Status" Style="{StaticResource Hint}" Margin="0,10,0,0" Visibility="Collapsed"/>
+      <TextBlock Name="FirstUse" Text="首次使用会自动下载投屏组件。" Style="{StaticResource Hint}" Margin="0,7,0,0" Visibility="Collapsed"/>
+      <TextBlock Name="Status" Style="{StaticResource Hint}" Margin="0,8,0,0" Visibility="Collapsed"/>
+      <Expander Name="Advanced" Header="更多选项" Foreground="#C8D3E8" Margin="0,15,0,0" HorizontalContentAlignment="Stretch">
+        <StackPanel Margin="0,7,0,0">
+          <StackPanel Name="BluetoothHelp" Visibility="Collapsed">
+            <TextBlock Text="开启手机的蓝牙网络共享，在 Windows 蓝牙设置中加入该手机的个人区域网（接入点）。首次使用还需调试配对。" Style="{StaticResource Hint}"/>
+            <Button Name="BluetoothSettings" Content="打开 Windows 蓝牙设置" HorizontalAlignment="Left" Margin="0,5"/>
+          </StackPanel>
+          <StackPanel Name="NetworkFields" Visibility="Collapsed">
+            <Expander Name="PairSection" Header="手动配对" Foreground="#D3DFFF" Margin="0,5,0,10" HorizontalContentAlignment="Stretch">
+              <StackPanel Margin="0,9,0,0">
+                <TextBlock Text="在手机上点「使用配对码配对设备」，将弹窗保持打开，输入其中的地址和六位配对码。" Style="{StaticResource Hint}"/>
+                <Grid Margin="0,7,0,8">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="105"/></Grid.ColumnDefinitions>
+                  <StackPanel><TextBlock Name="PairLabel" Text="配对 IP 和端口" Margin="0,0,0,4"/><TextBox Name="PairAddress" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=PairLabel}"/></StackPanel>
+                  <StackPanel Grid.Column="2"><TextBlock Text="配对码" Margin="0,0,0,4"/><PasswordBox Name="Code" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="6" AutomationProperties.Name="六位配对码"/></StackPanel>
+                </Grid>
+                <Button Name="Pair" Content="配对此手机" HorizontalAlignment="Left"/>
+              </StackPanel>
+            </Expander>
+            <Border Name="ManualAddress" BorderThickness="0,1,0,0" BorderBrush="#37465B" Padding="0,10,0,0">
+              <StackPanel>
+                <TextBlock Name="AddressLabel" Text="连接 IP 和端口" FontWeight="SemiBold"/>
+                <TextBlock Name="AddressHint" Style="{StaticResource Hint}" Margin="0,4,0,6"/>
+                <TextBox Name="Address" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=AddressLabel}"/>
+                <Button Name="ManualConnect" Content="按地址投屏" HorizontalAlignment="Left" Margin="0,7,0,0"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+          <Button Name="Import" Content="离线导入组件 ZIP" HorizontalAlignment="Left" Margin="0,7,0,0"/>
+        </StackPanel>
+      </Expander>
     </StackPanel>
   </ScrollViewer>
 </Window>

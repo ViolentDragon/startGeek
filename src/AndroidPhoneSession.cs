@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 
 namespace Qige
 {
-    internal sealed class AndroidPhoneSession
+    internal sealed partial class AndroidPhoneSession
     {
         private readonly string tools;
 
@@ -113,7 +113,7 @@ namespace Qige
 
         private sealed class Result { internal int Code; internal string Output, Error; }
 
-        private Task<Result> Execute(string executable, string arguments, string input, int timeout, CancellationToken token)
+        private Task<Result> Execute(string executable, string arguments, string input, int timeout, CancellationToken token, int outputLimit = 1200)
         {
             return Task.Run(() =>
             {
@@ -130,8 +130,8 @@ namespace Qige
                     var stderr = new StringBuilder();
                     var stdoutDone = new TaskCompletionSource<bool>();
                     var stderrDone = new TaskCompletionSource<bool>();
-                    process.OutputDataReceived += (s,e) => Append(stdout, e.Data, stdoutDone);
-                    process.ErrorDataReceived += (s,e) => Append(stderr, e.Data, stderrDone);
+                    process.OutputDataReceived += (s,e) => Append(stdout, e.Data, stdoutDone, outputLimit);
+                    process.ErrorDataReceived += (s,e) => Append(stderr, e.Data, stderrDone, 1200);
                     process.Start();
                     using (token.Register(() => Stop(process)))
                     {
@@ -159,13 +159,13 @@ namespace Qige
             }, token);
         }
 
-        private static void Append(StringBuilder buffer, string line, TaskCompletionSource<bool> done)
+        private static void Append(StringBuilder buffer, string line, TaskCompletionSource<bool> done, int limit)
         {
             if (line == null) { done.TrySetResult(true); return; }
             lock (buffer)
             {
                 buffer.AppendLine(line);
-                if (buffer.Length > 1200) buffer.Remove(0, buffer.Length - 1200);
+                if (buffer.Length > limit) buffer.Remove(0, buffer.Length - limit);
             }
         }
 

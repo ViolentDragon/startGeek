@@ -40,6 +40,8 @@ class AndroidPhoneTest
         string log = Path.Combine(Environment.CurrentDirectory, "calls");
         File.AppendAllText(log, exe + " " + string.Join(" ", args) + "\n");
         if (exe == "scrcpy") { if (File.Exists("hold")) Thread.Sleep(20000); return 0; }
+        if (args.SequenceEqual(new[] { "devices" })) { Console.WriteLine("List of devices attached"); if (File.Exists("devices")) Console.Write(File.ReadAllText("devices")); return 0; }
+        if (args.SequenceEqual(new[] { "mdns", "services" })) { Console.WriteLine("List of discovered mdns services"); if (File.Exists("mdns")) Console.Write(File.ReadAllText("mdns")); return 0; }
         if (args[0] == "pair")
         {
             bool ok = args.Length == 2 && (args[1] == pairing || args[1] == pan + ":38999") && Console.ReadLine() == "012345";
@@ -82,7 +84,26 @@ class AndroidPhoneTest
         if (!string.IsNullOrEmpty(archive))
         {
             var official = new AndroidPhoneTools(Path.Combine(root, "official"));
-            await official.Install(archive == "--online" ? null : archive, CancellationToken.None);
+            using (var initial = new AndroidPhoneWindow(official))
+            {
+                initial.Show();
+                var first = Application.Current.Windows.Cast<Window>().Single(w => w.Title == "手机投屏 · 启格");
+                var begin = (Button)first.FindName("Connect");
+                Check(begin.IsEnabled && !((Button)first.FindName("Import")).IsVisible && !((TextBox)first.FindName("Address")).IsVisible,
+                    "first use offers a single start action before tools are installed");
+                Render(first, "phone-first-use");
+                if (archive == "--online")
+                {
+                    // A deliberately incomplete local code ends the action before contacting any device.
+                    ((RadioButton)first.FindName("LanMode")).IsChecked = true;
+                    ((PasswordBox)first.FindName("QuickCode")).Password = "1";
+                    begin.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Until(() => begin.IsEnabled, 150);
+                    Check(official.Ready && ((TextBlock)first.FindName("Status")).Text.Contains("六位"),
+                        "one click installs verified components and continues into the requested connection");
+                }
+                else await official.Install(archive, CancellationToken.None);
+            }
             Check(official.Ready, "verified official archive installs");
             foreach (string name in new[] { "adb", "scrcpy" })
             {
@@ -156,15 +177,52 @@ class AndroidPhoneTest
             await Until(() => connect.IsEnabled);
             Check(!File.ReadAllText(log).Contains("connect ") && !File.ReadAllText(log).Contains("adb -s "), "USB authorization resumes without network commands");
             ((RadioButton)window.FindName("LanMode")).IsChecked = true;
+            Check(!input.IsVisible && ((PasswordBox)window.FindName("QuickCode")).IsVisible, "LAN needs only the pairing code and hides manual addresses");
+            Render(window, "phone-lan");
+            string discovery = Path.Combine(tools.DirectoryPath, "mdns");
+            string devices = Path.Combine(tools.DirectoryPath, "devices");
+            string pairRow = "adb-mine _adb-tls-pairing._tcp " + pairing + "\n";
+            File.WriteAllText(discovery, pairRow + "adb-other _adb-tls-pairing._tcp 192.0.2.2:38990\n");
+            File.WriteAllText(log, "");
+            ((PasswordBox)window.FindName("QuickCode")).Password = "012345";
+            connect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => connect.IsEnabled && status.Text.Contains("多个"));
+            Check(!File.ReadAllText(log).Contains("adb pair"), "ambiguous discovery never submits the code");
+            File.WriteAllText(discovery, pairRow + "studio-qr _adb-tls-pairing._tcp 192.0.2.3:38991\n" +
+                "adb-neighbor _adb-tls-connect._tcp 192.0.2.2:37990\nadb-mine _adb-tls-connect._tcp " + address + "\n");
+            ((PasswordBox)window.FindName("QuickCode")).Password = "012345";
+            connect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => File.ReadAllText(log).Contains("scrcpy --serial=" + address));
+            stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => connect.IsEnabled);
+            Check(File.ReadAllText(log).Contains("adb pair " + pairing) && !File.ReadAllText(log).Contains("adb connect 192.0.2.2"),
+                "one code pairs and mirrors only the matching host");
+            File.Delete(Path.Combine(tools.DirectoryPath, "hold"));
+            File.WriteAllText(log, "");
+            File.WriteAllText(discovery, "adb-neighbor _adb-tls-connect._tcp 192.0.2.2:37990\nadb-mine _adb-tls-connect._tcp 192.0.2.8:43210\n");
+            var reopened = new AndroidPhoneSession(tools.DirectoryPath);
+            Check(await reopened.MirrorPaired(() => {}, CancellationToken.None) &&
+                File.ReadAllText(log).Contains("scrcpy --serial=192.0.2.8:43210") && !File.ReadAllText(log).Contains("adb pair"),
+                "a new session resolves the remembered phone after its IP and port change");
+            File.WriteAllText(Path.Combine(tools.DirectoryPath, "hold"), "");
+            const string alias = "adb-mine._adb-tls-connect._tcp";
+            File.WriteAllText(devices, "usb-device\tdevice\n" + alias + "\tdevice\n192.0.2.2:2222\toffline\n");
+            File.WriteAllText(log, "");
+            connect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => File.ReadAllText(log).Contains("scrcpy --serial=" + alias));
+            stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => connect.IsEnabled);
+            Check(!File.ReadAllText(log).Contains("adb pair"), "an authorized wireless phone mirrors with no input");
             input.Text = address;
             ((RadioButton)window.FindName("BluetoothMode")).IsChecked = true;
             Render(window, "phone-bluetooth");
-            input.Text = address;
+            ((TextBox)window.FindName("BluetoothPort")).Text = address;
             File.WriteAllText(log, "");
             connect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(() => connect.IsEnabled && status.Text.Contains("个人区域网"));
             Check(File.ReadAllText(log) == "", "missing PAN cannot fall back to Wi-Fi");
             hasPan = true;
+            ((Expander)window.FindName("Advanced")).IsExpanded = true;
             ((Expander)window.FindName("PairSection")).IsExpanded = true;
             ((TextBox)window.FindName("PairAddress")).Text = "38999";
             ((PasswordBox)window.FindName("Code")).Password = "012345";
@@ -179,11 +237,12 @@ class AndroidPhoneTest
                 "Bluetooth streams and disconnects on the PAN even when the user pastes a Wi-Fi IP");
             ((RadioButton)window.FindName("LanMode")).IsChecked = true;
             Check(input.Text == address, "LAN address survives switching to Bluetooth");
+            ((Expander)window.FindName("Advanced")).IsExpanded = true;
             ((Expander)window.FindName("PairSection")).IsExpanded = true;
             Render(window, "phone");
             ((TextBox)window.FindName("Address")).Text = address;
             File.WriteAllText(log, "");
-            ((Button)window.FindName("Connect")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ((Button)window.FindName("ManualConnect")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(() => File.ReadAllText(log).Contains("scrcpy --serial=" + address));
             window.Close();
             await Until(() => File.ReadAllText(log).Contains("adb disconnect " + address));
@@ -193,9 +252,9 @@ class AndroidPhoneTest
         }
     }
 
-    static async Task Until(Func<bool> predicate)
+    static async Task Until(Func<bool> predicate, int seconds = 8)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(8);
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
         while (DateTime.UtcNow < deadline)
         {
             try { if (predicate()) return; } catch (IOException) { }

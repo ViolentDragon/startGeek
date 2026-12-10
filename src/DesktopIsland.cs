@@ -23,6 +23,7 @@ namespace Qige
     internal sealed class DesktopIsland : IDisposable
     {
         private readonly Window window;
+        private AndroidPhoneWindow phone;
         private readonly StackPanel details;
         private readonly FrameworkElement edge;
         private readonly Button toggle, access, clear, music;
@@ -106,6 +107,10 @@ namespace Qige
             var settingsItem=new MenuItem { Header="灵动岛设置", InputGestureText="F5" };
             settingsItem.Click+=(sender,args)=>{SetExpanded(false);settings();};
             menu.Items.Add(settingsItem);
+            var phoneItem = new MenuItem { Header = "手机投屏" };
+            phoneItem.Click += (sender,args) => OpenPhone();
+            menu.Items.Add(phoneItem);
+            Find<Button>("OpenPhone").Click += (sender,args) => OpenPhone();
             window.ContextMenu=menu;
             menu.Closed+=(sender,args)=>{ if(!disposed && !window.IsMouseOver) collapse.Start(); };
             Find<Button>("SystemNotifications").Click += (sender,args) => { SetExpanded(false); OpenNotifications(); };
@@ -119,6 +124,13 @@ namespace Qige
         }
 
         private T Find<T>(string name) where T : class { return (T)window.FindName(name); }
+
+        private void OpenPhone()
+        {
+            SetExpanded(false);
+            if (phone == null) phone = new AndroidPhoneWindow();
+            phone.Show();
+        }
 
         public void Apply(Preferences settings)
         {
@@ -458,6 +470,7 @@ namespace Qige
         public void Dispose()
         {
             disposed = true;
+            if (phone != null) phone.Dispose();
             usb.Dispose();
             widgets.Dispose();
             musicCard.Dispose();

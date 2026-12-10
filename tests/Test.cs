@@ -1109,6 +1109,14 @@ class Test
             window.ContextMenu.IsOpen=false;
             settingsItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Assert(openedSettings,"the island context menu opens settings without a permanent gear button");
+            var phoneItem=window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"手机投屏"));
+            phoneItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var phone=app.Windows.Cast<Window>().Single(item=>item.Title=="手机投屏 · 启格");
+            phone.Close();
+            Click(Find<Button>(window,"OpenPhone"));
+            Assert(phone.IsVisible && app.Windows.Cast<Window>().Count(item=>item.Title==phone.Title)==1,
+                "both island phone entries open the same mirroring window");
+            phone.Close();
             var mascot=Find<ContentControl>(window,"IslandMascot");
             var blackCat=mascot.Content;
             settings.IslandMascot=3; island.Apply(settings);

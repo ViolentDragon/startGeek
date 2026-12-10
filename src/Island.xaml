@@ -191,6 +191,13 @@
             </ScrollViewer>
           </StackPanel>
         </Border>
+        <Button x:Name="OpenPhone" HorizontalAlignment="Left" Margin="5,3" Padding="9,6"
+                Style="{StaticResource IslandButton}" AutomationProperties.Name="手机投屏">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="&#xE8EA;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Margin="0,0,7,0"/>
+            <TextBlock Text="手机投屏"/>
+          </StackPanel>
+        </Button>
         <Border x:Name="IslandWidgetSlot" BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,10">
           <Grid>
           <StackPanel x:Name="IslandWeatherPanel">

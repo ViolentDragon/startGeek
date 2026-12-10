@@ -37,6 +37,7 @@ namespace Qige
         private readonly Func<string,long,Preferences> saveClearedThrough;
         private readonly IslandMusicCard musicCard;
         private readonly IslandWidgets widgets;
+        private readonly IslandUsb usb;
         private readonly Func<bool> shouldTuckForForeground;
         private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
@@ -56,7 +57,7 @@ namespace Qige
         public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
             Func<MusicWindowAction,Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null,
             Func<string,Task<bool>> playWithoutSession = null,Func<List<IslandTodo>,bool> saveTodos = null,
-            Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null)
+            Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
@@ -64,6 +65,7 @@ namespace Qige
                 window = (Window)XamlReader.Load(stream);
             details = Find<StackPanel>("IslandDetails");
             widgets = new IslandWidgets(window,saveTodos,readNews);
+            usb = new IslandUsb(window,() => SetExpanded(true),readUsb ?? UsbVolume.FindConnected);
             edge = Find<FrameworkElement>("IslandEdge");
             toggle = Find<Button>("IslandToggle");
             access = Find<Button>("NotificationAccess");
@@ -111,7 +113,7 @@ namespace Qige
             notificationTick.Tick += async (sender,args) => await RefreshNotifications();
             collapse.Tick += (sender,args) => {
                 collapse.Stop();
-                if (!window.IsMouseOver && !menu.IsOpen && !(window.IsActive && widgets.EditingTodo)) SetExpanded(false);
+                if (!window.IsMouseOver && !menu.IsOpen && !usb.KeepExpanded && !(window.IsActive && widgets.EditingTodo)) SetExpanded(false);
             };
             SystemParameters.StaticPropertyChanged += WorkAreaChanged;
         }
@@ -172,7 +174,7 @@ namespace Qige
             bool next = shouldTuckForForeground();
             if (next == atEdge) return;
             atEdge = next;
-            if (atEdge) SetExpanded(false);
+            if (atEdge && !usb.KeepExpanded) SetExpanded(false);
             UpdateHeader();
             Position();
         }
@@ -218,6 +220,7 @@ namespace Qige
         private void SetExpanded(bool expanded)
         {
             if ((details.Visibility == Visibility.Visible) == expanded) return;
+            if (!expanded && usb.KeepExpanded) usb.CancelSelection();
             details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
             notificationTick.Interval = TimeSpan.FromSeconds(expanded ? 2 : 6);
             UpdateHeader();
@@ -455,6 +458,7 @@ namespace Qige
         public void Dispose()
         {
             disposed = true;
+            usb.Dispose();
             widgets.Dispose();
             musicCard.Dispose();
             CancelWeather();

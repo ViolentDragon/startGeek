@@ -129,6 +129,7 @@ class Test
             await CheckIslandWindowModes();
             CheckIsland();
             await CheckIslandWidgets();
+            await CheckIslandUsb();
             await CheckPetSettings(data.Settings);
             await CheckIslandColdPlay();
             await CheckIslandMusic(data.Settings);
@@ -886,6 +887,76 @@ class Test
             headlines.SetException(new IOException());await Task.Yield();
             Assert(links.Items.Count==1 && Find<TextBlock>(w,"NewsStatus").Text.Contains("重试") && Find<Button>(w,"RefreshNews").IsEnabled,
                 "a failed manual refresh preserves the last news and allows retry");
+        }
+    }
+
+    static async Task WaitForUsb(Func<bool> condition)
+    {
+        var timer=Stopwatch.StartNew();
+        while(!condition() && timer.ElapsedMilliseconds<3500) await Task.Delay(15);
+        if(!condition()) throw new Exception("USB operation timed out");
+    }
+
+    static async Task CheckIslandUsb()
+    {
+        string fixture=Directory.CreateDirectory(Path.Combine(root,"usb-"+Guid.NewGuid().ToString("N"))).FullName;
+        string first=Directory.CreateDirectory(Path.Combine(fixture,"one")).FullName+"\\";
+        string second=Directory.CreateDirectory(Path.Combine(fixture,"two")).FullName+"\\";
+        string original=Path.Combine(fixture,"资料.txt");
+        File.WriteAllText(original,"副本内容");
+        var one=new UsbVolume("U:\\",first,"随身盘");
+        var two=new UsbVolume("V:\\",second,"备份盘");
+        var connected=new UsbVolume[0];
+        using(var island=new DesktopIsland(()=>{},(channel,time)=>null,null,()=>false,readUsb:()=>connected))
+        {
+            var prefs=Preferences.Default();prefs.IslandWidgetMode=IslandWidget.Off;
+            island.Apply(prefs);
+            var w=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
+            var badge=Find<TextBlock>(w,"UsbBadge");
+            var choices=Find<WrapPanel>(w,"UsbChoices");
+            var status=Find<TextBlock>(w,"UsbStatus");
+            var cancel=Find<Button>(w,"CancelUsb");
+            var data=new DataObject(DataFormats.FileDrop,new[]{original});
+            Action changed=()=>PostMessage(new WindowInteropHelper(w).Handle,0x219,new IntPtr(7),IntPtr.Zero);
+            Assert(!badge.IsVisible && FileDrag(w,DragDrop.PreviewDropEvent,data,DragDropEffects.Copy)==DragDropEffects.None,
+                "an empty island cannot accept a disk copy");
+            connected=new[]{one};changed();
+            await WaitForUsb(()=>badge.IsVisible);
+            Assert(Find<TextBlock>(w,"UsbTitle").Text.Contains("U:") && badge.ToolTip.ToString().Contains("随身盘"),
+                "hot-plug detection shows the drive letter and volume label with the widget disabled");
+            File.WriteAllText(first+"资料.txt","原有内容");
+            Assert(FileDrag(w,DragDrop.PreviewDropEvent,data,DragDropEffects.Move)==DragDropEffects.None,"the island refuses move-only disk drops");
+            Assert(FileDrag(w,DragDrop.PreviewDropEvent,data,DragDropEffects.Copy)==DragDropEffects.Copy,"a single drive accepts a file dropped onto the island");
+            await WaitForUsb(()=>status.Text.Contains("已复制 1 个"));
+            Assert(File.ReadAllText(original)=="副本内容" && File.ReadAllText(first+"资料.txt")=="原有内容" &&
+                File.ReadAllText(first+"资料 (2).txt")=="副本内容","copy writes to the drive root, preserves its source, and numbers duplicate names");
+
+            // The second drive appears after the last scan but before the drop.
+            connected=new[]{one,two};
+            FileDrag(w,DragDrop.PreviewDropEvent,data,DragDropEffects.Copy);
+            await WaitForUsb(()=>choices.Children.Count==2);
+            Assert(!File.Exists(second+"资料.txt") && Directory.GetFiles(first).Length==2,
+                "a fresh scan at drop time requires an explicit destination when a second drive has appeared");
+            Render(w,"island-usb-picker");
+            Click(cancel);
+            Assert(choices.Children.Count==0 && !File.Exists(second+"资料.txt"),"cancelling the disk chooser does not copy anything");
+            FileDrag(w,DragDrop.PreviewDropEvent,data,DragDropEffects.Copy);
+            await WaitForUsb(()=>choices.Children.Count==2);
+            connected=new[]{two};changed();
+            await WaitForUsb(()=>choices.Children.Count==1);
+            Assert(!File.Exists(second+"资料.txt"),"unplugging a drive while choosing does not implicitly select the remaining disk");
+            Click((Button)choices.Children[0]);
+            await WaitForUsb(()=>status.Text.Contains("已复制 1 个") && status.Text.Contains("V:"));
+            Assert(File.ReadAllText(second+"资料.txt")=="副本内容","choosing a disk copies to the selected volume");
+
+            var batch=new DataObject(DataFormats.FileDrop,new[]{original,Path.Combine(fixture,"missing.txt")});
+            FileDrag(w,DragDrop.PreviewDropEvent,batch,DragDropEffects.Copy);
+            await WaitForUsb(()=>status.Text.Contains("1/2") && status.Text.Contains("missing.txt"));
+            Assert(File.Exists(second+"资料 (2).txt") && Directory.GetFiles(second,"*.tmp").Length==0,
+                "a partial batch reports the failed file and completed count, without a partial destination file");
+            connected=new UsbVolume[0];changed();
+            await WaitForUsb(()=>!badge.IsVisible);
+            Assert(File.Exists(original),"unplugging clears the indicator and preserves the original file");
         }
     }
 

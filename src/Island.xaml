@@ -108,6 +108,8 @@
       <Grid x:Name="IslandEdge" Width="100" Height="5" Visibility="Collapsed" Background="Transparent"
             AutomationProperties.Name="移入展开灵动岛">
         <Border Width="62" Height="2" CornerRadius="1" VerticalAlignment="Center" Background="#A1AEC8"/>
+        <Border Width="7" Height="3" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="7,0,0,0"
+                Background="#A9DCFF" Visibility="{Binding Visibility,ElementName=UsbBadge}" AutomationProperties.Name="U 盘已连接"/>
         <Ellipse x:Name="EdgeNotificationDot" Width="5" Height="5" Fill="#FF656C" Visibility="Hidden"
                  HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
       </Grid>
@@ -136,6 +138,8 @@
           <ContentControl x:Name="IslandMascot" Width="72" Height="35" VerticalAlignment="Center" IsHitTestVisible="False"
                           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
           <TextBlock x:Name="IslandClock" Margin="12,0" Foreground="#F1F4FC" FontSize="13" VerticalAlignment="Center"/>
+          <TextBlock x:Name="UsbBadge" Visibility="Collapsed" Foreground="{StaticResource IslandAccent}" VerticalAlignment="Center"
+                     Margin="0,0,6,0" FontSize="11" FontWeight="SemiBold" ToolTip="拖入文件可复制到 U 盘"/>
           <Ellipse x:Name="NotificationDot" Width="7" Height="7" Fill="#FF656C" Visibility="Hidden" VerticalAlignment="Center"
                    AutomationProperties.Name="有新通知"/>
         </StackPanel>
@@ -175,6 +179,18 @@
       </Border>
       </StackPanel>
       <StackPanel x:Name="IslandDetails" Width="348" Visibility="Collapsed" Margin="0,0,0,1">
+        <Border x:Name="UsbSection" Visibility="Collapsed" Background="#283449" BorderBrush="#46546B" BorderThickness="0,1,0,0" Padding="14,9">
+          <StackPanel>
+            <DockPanel>
+              <Button x:Name="CancelUsb" Content="取消" DockPanel.Dock="Right" Style="{StaticResource IslandButton}" Padding="7,2" Visibility="Collapsed"/>
+              <TextBlock x:Name="UsbTitle" Text="U 盘" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+            <TextBlock x:Name="UsbStatus" Foreground="{StaticResource SecondaryText}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
+            <ScrollViewer x:Name="UsbChoiceList" MaxHeight="124" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed" Margin="0,5,0,0">
+              <WrapPanel x:Name="UsbChoices"/>
+            </ScrollViewer>
+          </StackPanel>
+        </Border>
         <Border x:Name="IslandWidgetSlot" BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,10">
           <Grid>
           <StackPanel x:Name="IslandWeatherPanel">

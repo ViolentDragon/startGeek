@@ -125,6 +125,7 @@ class Test
             lib.Save(data);Assert(lib.Load().Entries.Count==0,"empty library persistence");
             CheckGroupDrops(data.Settings);
             CheckCollectedOnly(data.Settings);
+            CheckNameSearch(data.Settings);
             CheckGroupDeletion(data.Settings);
             await CheckDenseGrid(data.Settings);
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
@@ -670,6 +671,40 @@ class Test
                 "right-click assignment persists and refreshes both counts and the active filter");
         }
         finally {launcher.Dispose(); w.Close();}
+    }
+    static void CheckNameSearch(Preferences settings)
+    {
+        string folder=Path.Combine(root,"name-search-"+Guid.NewGuid().ToString("N"));
+        var data=new LibraryData { Settings=settings.Copy(), Entries=new List<AppEntry> {
+            new AppEntry { Name="We", Target=Path.Combine(folder,"exact.exe"), KeepOnPanel=true },
+            new AppEntry { Name="wegame", Target=Path.Combine(folder,"game.exe"), KeepOnPanel=true },
+            new AppEntry { Name="Twelve Tools", Target=Path.Combine(folder,"tools.exe"), KeepOnPanel=true },
+            new AppEntry { Name="pdshell15", Target=Path.Combine(folder,"web","pdshell15.exe"), KeepOnPanel=true },
+            new AppEntry { Name="腾讯会议", Target=Path.Combine(folder,"wemeetapp.exe"), KeepOnPanel=true },
+            new AppEntry { Name="微信", Target=Path.Combine(folder,"Weixin.exe"), KeepOnPanel=true },
+            new AppEntry { Name="向日葵", Target=Path.Combine(folder,"AweSun.exe"), KeepOnPanel=true },
+            new AppEntry { Name="分组工具", Target=Path.Combine(folder,"client.exe"), Category="web" }
+        }};
+        data.Settings.SearchEntireIndex=false;
+        data.Settings.DisplayCategory=null;
+        new LibraryStore(folder).Save(data);
+        var launcher=new Launcher(folder);
+        var window=launcher.Main;
+        try
+        {
+            window.WindowStartupLocation=WindowStartupLocation.Manual;window.Left=-4800;window.ShowInTaskbar=false;
+            launcher.Show();
+            var results=Find<ListBox>(window,"Results");
+            var query=Find<TextBox>(window,"Search");
+            query.Text="wE";
+            Assert(results.Items.Cast<Row>().Select(row=>row.Name).SequenceEqual(new[]{"We","wegame","Twelve Tools"}),
+                "library search ranks exact, prefix and substring hits and ignores path, filename and group matches");
+            query.Text="twelve tools";
+            Assert(results.Items.Cast<Row>().Single().Name=="Twelve Tools","all keywords must occur in the same display name");
+            query.Text="微";
+            Assert(results.Items.Cast<Row>().Single().Name=="微信","Chinese display names support substring search");
+        }
+        finally {launcher.Dispose();window.Close();}
     }
     static void CheckCollectedOnly(Preferences settings)
     {

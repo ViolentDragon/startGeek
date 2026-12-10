@@ -113,7 +113,7 @@ namespace Qige
         internal string SearchText { get { return Name + "\n" + Target + "\n" + Category; } }
         public bool Matches(string query)
         {
-            return MatchesTerms(SearchText, query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+            return MatchesTerms(Name ?? "", query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
         }
         internal static bool MatchesTerms(string text, string[] terms)
         {

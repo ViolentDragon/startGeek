@@ -257,7 +257,7 @@ namespace Qige
         private void ScopeChanged()
         {
             UpdateTabs();
-            Get<TextBlock>("SearchHint").Text = Get<RadioButton>("EverythingScope").IsChecked == true ? "输入文件名，在 Everything 索引中搜索" : "搜索软件名称、文件名或分类";
+            Get<TextBlock>("SearchHint").Text = Get<RadioButton>("EverythingScope").IsChecked == true ? "输入文件名，在 Everything 索引中搜索" : "搜索软件名称";
             if (!resettingSearch) { QueueSearch(); search.Focus(); }
         }
         private void RevealSearch()
@@ -472,11 +472,18 @@ namespace Qige
                 return existing.TryGetValue(entry, out row) ? row : MakeRow(entry, true);
             }));
         }
-        private IEnumerable<Row> FilterLibrary(string query)
+        private IEnumerable<Row> FilterLibrary(string query, bool includeEntryDetails = false)
         {
             var terms = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
             if (terms.Length == 0) return libraryRows;
-            return libraryRows.Where(row => AppEntry.MatchesTerms(row.SearchText, terms));
+            if (includeEntryDetails) return libraryRows.Where(row => AppEntry.MatchesTerms(row.SearchText, terms));
+            return libraryRows.Where(row => AppEntry.MatchesTerms(row.Name, terms)).OrderBy(row => NameMatchPriority(row.Name, query));
+        }
+        private static int NameMatchPriority(string name, string query)
+        {
+            if (name.Equals(query, StringComparison.CurrentCultureIgnoreCase)) return 0;
+            if (name.StartsWith(query, StringComparison.CurrentCultureIgnoreCase)) return 1;
+            return 2;
         }
         private void ShowRows(List<Row> rows,string summary)
         {
@@ -1045,7 +1052,7 @@ namespace Qige
             Action<bool> fillList=keepSelection=>{
                 var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (keepSelection) previous.UnionWith(entries.SelectedItems.Cast<Row>().Select(row => row.Entry.Target));
-                var rows = FilterLibrary(filter.Text).ToList();
+                var rows = FilterLibrary(filter.Text, includeEntryDetails: true).ToList();
                 entries.ItemsSource=rows;
                 foreach (var row in rows.Where(row => previous.Contains(row.Entry.Target))) entries.SelectedItems.Add(row);
                 alphabet.SetAvailable(rows.Select(row => row.SortInitial));

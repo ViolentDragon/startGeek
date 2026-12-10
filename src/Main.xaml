@@ -428,7 +428,17 @@
                     </Style.Triggers></Style></Button.Style>
                     <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}"/>
                   </Button>
+                  <Border x:Name="InsertionLine" IsHitTestVisible="False" Visibility="Collapsed" HorizontalAlignment="Left"
+                          VerticalAlignment="Center" Width="5" Height="64" CornerRadius="2.5" Background="{DynamicResource Accent}"
+                          BorderThickness="1" BorderBrush="White"/>
                 </Grid>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="Tag" Value="InsertBefore"><Setter TargetName="InsertionLine" Property="Visibility" Value="Visible"/></Trigger>
+                  <Trigger Property="Tag" Value="InsertAfter">
+                    <Setter TargetName="InsertionLine" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="InsertionLine" Property="HorizontalAlignment" Value="Right"/>
+                  </Trigger>
+                </ControlTemplate.Triggers>
                 </ControlTemplate></Setter.Value></Setter>
               </Style></ListBox.ItemContainerStyle>
             </ListBox>

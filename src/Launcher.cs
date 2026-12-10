@@ -97,6 +97,7 @@ namespace Qige
         private readonly Everything everything;
         private readonly TextBox search;
         private readonly ListBox results;
+        private readonly TileReorder tileReorder;
         private readonly Grid tileArea;
         private readonly ContextMenu panelMenu;
         private readonly ScrollBar tileScroll;
@@ -119,6 +120,7 @@ namespace Qige
         private Action emptyAction;
         private List<Row> matches = new List<Row>();
         private List<Row> libraryRows = new List<Row>();
+        private List<Row> panelRows = new List<Row>();
         private readonly ObservableCollection<Row> visibleTiles = new ObservableCollection<Row>();
         private int columns = 6, visibleRows = 4, topRow;
         private bool updatingScroll;
@@ -142,6 +144,13 @@ namespace Qige
                 menu.Items.Add(new MenuItem { Header = "设置", InputGestureText = "F5", Command = openSettings });
             tileMenu.Opened += (s,e) => PopulateGroupMenu(tileMenu);
             results.ItemsSource = visibleTiles;
+            tileReorder = new TileReorder(results, tileArea, () => CanReorderTiles, MoveTile, direction =>
+            {
+                int next = topRow + direction;
+                if (next < 0 || next > LastTopRow) return false;
+                ScrollTiles(next, next * columns);
+                return true;
+            });
             tileScroll = Get<ScrollBar>("TileScroll");
             tileScroll.ValueChanged += (sender, args) =>
             {
@@ -478,16 +487,45 @@ namespace Qige
         private void IndexLibrary()
         {
             var existing = libraryRows.ToDictionary(row => row.Entry);
-            libraryRows = SortRows(data.Entries.Select(entry =>
+            var rows = data.Entries.Select(entry =>
             {
                 Row row;
                 return existing.TryGetValue(entry, out row) ? row : MakeRow(entry, true);
-            }));
+            }).ToList();
+            libraryRows = SortRows(rows);
+            panelRows = data.Settings.CustomTileOrder ? rows : libraryRows;
+        }
+        private bool CanReorderTiles
+        {
+            get { return !searching && (compactPanel || Get<RadioButton>("Recent").IsChecked != true); }
+        }
+        private void MoveTile(Row sourceRow, Row destination, bool after)
+        {
+            if (!CanReorderTiles || sourceRow == destination) return;
+            var reordered = new List<Row>(matches);
+            if (!reordered.Remove(sourceRow)) return;
+            int target = reordered.IndexOf(destination);
+            if (target < 0) return;
+            reordered.Insert(after ? target + 1 : target, sourceRow);
+            if (reordered.SequenceEqual(matches)) return;
+
+            // Replace only the active group's slots in the full desktop order.
+            var members = new HashSet<Row>(matches);
+            var queue = new Queue<Row>(reordered);
+            var entries = panelRows.Select(row => (members.Contains(row) ? queue.Dequeue() : row).Entry).ToList();
+            var prefs = data.Settings.Copy();
+            prefs.CustomTileOrder = true;
+            int previousTop = topRow;
+            if (!Save(entries, prefs)) return;
+            QueueSearch();
+            int index = matches.IndexOf(sourceRow);
+            if (index >= 0)
+                ScrollTiles(Math.Max(index / columns - visibleRows + 1, Math.Min(previousTop, index / columns)), index);
         }
         private IEnumerable<Row> FilterLibrary(string query, bool includeEntryDetails = false)
         {
             var terms = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-            if (terms.Length == 0) return libraryRows;
+            if (terms.Length == 0) return includeEntryDetails ? libraryRows : panelRows;
             if (includeEntryDetails) return libraryRows.Where(row => AppEntry.MatchesTerms(row.SearchText, terms));
             return libraryRows.Select(row => new { Row = row, Rank = AppEntry.SearchRank(row.Name, row.SearchFileNames, query, terms) })
                 .Where(match => match.Rank >= 0).OrderBy(match => match.Rank).Select(match => match.Row);
@@ -847,6 +885,12 @@ namespace Qige
         }
         private void OnKey(object sender,KeyEventArgs e)
         {
+            if (tileReorder.Dragging)
+            {
+                if (e.Key == Key.Escape) tileReorder.Cancel();
+                e.Handled = true;
+                return;
+            }
             pointerAtLastKey = Mouse.GetPosition(Main);
             if (e.Key == Key.F5 && e.KeyboardDevice.Modifiers == ModifierKeys.None)
             {

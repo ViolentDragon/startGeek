@@ -195,6 +195,7 @@ namespace Qige
         [DataMember] public string DisplayCategory { get; set; }
         [DataMember] public int TabMode { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideSettingsButton { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool CustomTileOrder { get; set; }
         [DataMember(EmitDefaultValue=false)] public AppearanceSettings Appearance { get; set; }
 
         public Preferences Copy() { return (Preferences)MemberwiseClone(); }

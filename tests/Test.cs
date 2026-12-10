@@ -127,6 +127,7 @@ class Test
             CheckCollectedOnly(data.Settings);
             CheckNameSearch(data.Settings);
             CheckGroupDeletion(data.Settings);
+            CheckTileOrder(data.Settings);
             await CheckDenseGrid(data.Settings);
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
@@ -599,6 +600,75 @@ class Test
         }
         finally{if(settings.IsVisible)settings.Close();}
     }
+    static void CheckTileOrder(Preferences settings)
+    {
+        var folder=Path.Combine(root,"tile-order-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        data.Settings=settings.Copy();
+        data.CategoryOrder=new List<string>{"First","Second"};
+        foreach (var name in new[]{"D","B","A","C","E"})
+            data.Entries.Add(new AppEntry{Name=name,Target=Path.Combine(folder,name+".exe"),
+                Category="ACE".Contains(name) ? "First" : "Second"});
+        store.Save(data);
+        var launcher=new Launcher(folder);
+        var w=launcher.Main;
+        try
+        {
+            w.WindowStartupLocation=WindowStartupLocation.Manual; w.Left=-4800;
+            launcher.Show(); w.UpdateLayout();
+            var list=Find<ListBox>(w,"Results");
+            var groups=Find<ListBox>(w,"Groups");
+            var gesture=(TileReorder)typeof(Launcher).GetField("tileReorder",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
+            Func<string> names=()=>String.Concat(list.Items.Cast<Row>().Select(r=>r.Name));
+            Func<int,ListBoxItem> tile=i=>(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(i);
+            Func<int,double,Point> point=(i,x)=>tile(i).TranslatePoint(new Point(tile(i).ActualWidth*x,tile(i).ActualHeight/2),list);
+            Action<int> begin=i=>gesture.Begin((Row)list.Items[i],point(i,0.5));
+            Assert(names()=="ABCDE" && !store.Load().Settings.CustomTileOrder,"existing libraries initially keep their displayed alphabetical order");
+            groups.SelectedIndex=0; w.UpdateLayout();
+            Assert(names()=="ACE","clicking a dock group still filters the grid");
+            begin(0); gesture.Track(point(0,0.5));
+            Assert(!gesture.Finish(point(0,0.5)) && !store.Load().Settings.CustomTileOrder,"stationary clicks remain launch gestures");
+            var launchButton=FindVisual<Grid>(tile(0),"AppTile").Children.OfType<Button>().First();
+            launchButton.CaptureMouse();
+            begin(0);
+            var target=point(2,0.75);
+            gesture.Track(target);
+            var line=FindVisual<Border>(tile(2),"InsertionLine");
+            Assert(Find<Grid>(w,"TileArea").IsMouseCaptured && !launchButton.IsMouseCaptured && line.IsVisible && line.HorizontalAlignment==HorizontalAlignment.Right,
+                "drag takes capture from the launcher button and shows the insertion edge");
+            PressKey(w,Key.Escape);
+            Assert(!gesture.Dragging && !line.IsVisible && w.IsVisible && names()=="ACE","Escape cancels the drag and keeps the panel open");
+            begin(0); gesture.Track(target);
+            var dockPoint=groups.TranslatePoint(new Point(groups.ActualWidth/2,groups.ActualHeight/2),list);
+            Assert(gesture.Finish(dockPoint) && names()=="ACE" && !store.Load().Settings.CustomTileOrder,
+                "dropping over the group dock leaves both software and tabs in place");
+            begin(0); gesture.Track(target); gesture.Finish(target);
+            Assert(names()=="CEA" && ((Row)list.SelectedItem).Name=="A" && w.IsVisible,
+                "drop after a grouped app moves and selects the source without launching it");
+            var saved=store.Load();
+            Assert(String.Concat(saved.Entries.Select(e=>e.Name))=="CBEDA" &&
+                saved.Settings.CustomTileOrder && saved.CategoryOrder.SequenceEqual(new[]{"First","Second"}),
+                "group reordering preserves other groups' slots and the dock order on disk");
+            Find<RadioButton>(w,"AllApps").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); w.UpdateLayout();
+            Assert(names()=="CBEDA","opening the full collection uses the saved tile positions");
+            begin(4); target=point(1,0.25); gesture.Track(target); gesture.Finish(target);
+            Assert(names()=="CABED","drop on the left inserts before the target in the full collection");
+            var search=Find<TextBox>(w,"Search");
+            search.Text="A"; w.UpdateLayout();
+            begin(0); gesture.Track(new Point(2,2));
+            Assert(!gesture.Dragging && names()=="A","filtered results keep their search order");
+        }
+        finally {launcher.Dispose(); w.Close();}
+        launcher=new Launcher(folder); w=launcher.Main;
+        try
+        {
+            w.WindowStartupLocation=WindowStartupLocation.Manual; w.Left=-4800; launcher.Show(); w.UpdateLayout();
+            Assert(String.Concat(Find<ListBox>(w,"Results").Items.Cast<Row>().Select(r=>r.Name))=="CABED",
+                "software order survives a fresh launcher instance");
+        }
+        finally {launcher.Dispose(); w.Close();}
+    }
     static async Task CheckDenseGrid(Preferences settings)
     {
         string folder = Path.Combine(root,"dense-"+Guid.NewGuid().ToString("N"));
@@ -717,6 +787,20 @@ class Test
             Assert(store.Load().Entries.Single(e=>e.Target==first.Entry.Target).Category=="空组" &&
                 !list.Items.Contains(first) && counts.SequenceEqual(new[]{47,1}),
                 "right-click assignment persists and refreshes both counts and the active filter");
+            list.UpdateLayout();
+            var gesture=(TileReorder)typeof(Launcher).GetField("tileReorder",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
+            var moving=(Row)list.Items[0];
+            gesture.Begin(moving,new Point(50,40));
+            gesture.Track(new Point(list.ActualWidth/2,list.ActualHeight-5));
+            for(int i=0;i<15 && list.Items.Contains(moving);i++) await Task.Delay(80);
+            Assert(gesture.Dragging && !list.Items.Contains(moving),"holding a tile near the bottom scrolls to the next grid row");
+            var destination=(Row)list.Items[list.Items.Count-1];
+            last=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(list.Items.Count-1);
+            var release=last.TranslatePoint(new Point(last.ActualWidth*0.75,last.ActualHeight/2),list);
+            gesture.Finish(release);
+            var groupOrder=store.Load().Entries.Where(entry=>entry.Category=="常用").Select(entry=>entry.Name).ToList();
+            Assert(groupOrder.IndexOf(moving.Name)==groupOrder.IndexOf(destination.Name)+1 && list.SelectedItem==moving,
+                "a cross-page drop persists the source after the off-screen destination and restores selection");
         }
         finally {launcher.Dispose(); w.Close();}
     }

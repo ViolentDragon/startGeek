@@ -220,6 +220,7 @@
     <CubicEase x:Key="TileEase" EasingMode="EaseOut"/>
     <Storyboard x:Key="SelectedIcon">
       <DoubleAnimation Storyboard.TargetName="SelectionRing" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+      <DoubleAnimation Storyboard.TargetName="IconLift" Storyboard.TargetProperty="Y" To="-2" Duration="0"/>
     </Storyboard>
     <Style x:Key="LetterButton" TargetType="Button" BasedOn="{StaticResource ButtonBase}">
       <Setter Property="Foreground" Value="{StaticResource Muted}"/>
@@ -379,16 +380,6 @@
                 <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
                 <Grid x:Name="AppTile" Margin="1,3" ToolTip="{Binding IconHint}" ContextMenu="{StaticResource TileMenu}" Background="Transparent">
                   <VisualStateManager.VisualStateGroups>
-                    <VisualStateGroup x:Name="CommonStates">
-                      <VisualStateGroup.Transitions>
-                        <VisualTransition GeneratedDuration="0:0:0.14" GeneratedEasingFunction="{StaticResource TileEase}"/>
-                      </VisualStateGroup.Transitions>
-                      <VisualState x:Name="Normal"/>
-                      <VisualState x:Name="MouseOver"><Storyboard>
-                        <DoubleAnimation Storyboard.TargetName="IconLift" Storyboard.TargetProperty="Y" To="-2" Duration="0"/>
-                        <DoubleAnimation Storyboard.TargetName="HoverRim" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
-                      </Storyboard></VisualState>
-                    </VisualStateGroup>
                     <VisualStateGroup x:Name="SelectionStates">
                       <VisualStateGroup.Transitions>
                         <VisualTransition GeneratedDuration="0:0:0.16" GeneratedEasingFunction="{StaticResource TileEase}"/>
@@ -402,8 +393,6 @@
                     <StackPanel VerticalAlignment="Center" Margin="4,2,4,0">
                       <Grid Height="60" Width="60">
                         <Grid.RenderTransform><TranslateTransform x:Name="IconLift"/></Grid.RenderTransform>
-                        <Border x:Name="HoverRim" IsHitTestVisible="False" Margin="-8,-3,-8,-1" CornerRadius="19"
-                                Background="#E8F3F7FF" BorderBrush="#EB495977" BorderThickness="1.5" Opacity="0"/>
                         <Border x:Name="SelectionRing" IsHitTestVisible="False" Margin="-14,-4,-14,-1" CornerRadius="19"
                                 Background="#F025324B" BorderBrush="#FCFFFFFF" BorderThickness="1.5" Opacity="0">
                           <Grid Margin="4,0">

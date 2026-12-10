@@ -119,6 +119,7 @@ namespace Qige
         private readonly ObservableCollection<Row> visibleTiles = new ObservableCollection<Row>();
         private int columns = 6, visibleRows = 4, topRow;
         private bool updatingScroll;
+        private Point? pointerAtLastKey;
         public Launcher(string directory, EarlyHotkey early = null)
         {
             store = new LibraryStore(directory);
@@ -184,6 +185,15 @@ namespace Qige
             On("SearchTrigger", () => { RevealSearch(); QueueSearch(); search.Focus(); });
             Get<Grid>("TileArea").SizeChanged += (sender, args) => LayoutTiles();
             On("PrevPage", () => TurnPage(-1)); On("NextPage", () => TurnPage(1));
+            results.PreviewMouseMove += (sender, args) =>
+            {
+                if (args.LeftButton != MouseButtonState.Released || args.RightButton != MouseButtonState.Released) return;
+                // A layout update can send another move at the same spot after a key press.
+                if (pointerAtLastKey.HasValue && args.GetPosition(Main) == pointerAtLastKey.Value) return;
+                pointerAtLastKey = null;
+                var tile = ItemsControl.ContainerFromElement(results, args.OriginalSource as DependencyObject) as ListBoxItem;
+                if (tile != null && !tile.IsSelected) tile.IsSelected = true;
+            };
             results.PreviewMouseWheel += (sender, args) =>
             {
                 if (LastTopRow == 0 || args.Delta == 0) return;
@@ -819,6 +829,7 @@ namespace Qige
         }
         private void OnKey(object sender,KeyEventArgs e)
         {
+            pointerAtLastKey = Mouse.GetPosition(Main);
             if (e.Key == Key.F5 && e.KeyboardDevice.Modifiers == ModifierKeys.None)
             {
                 e.Handled = true;
@@ -874,6 +885,7 @@ namespace Qige
         {
             if(!Main.IsEnabled) {foreach(Window child in Main.OwnedWindows) if(child.IsVisible) child.Activate();return;}
             bool modeChanged = compactPanel != compact;
+            pointerAtLastKey = null;
             compactPanel = compact;
             if(!Main.IsVisible || !Main.IsActive || compact || modeChanged) ResetSearch();
             if(!Main.IsVisible) Main.Show();

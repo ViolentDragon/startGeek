@@ -627,29 +627,28 @@ class Test
             var secondRing=FindVisual<Border>(secondTile,"SelectionRing");
             var search=Find<TextBox>(w,"Search");
             search.Focus();
-            search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Right)
-                {RoutedEvent=Keyboard.PreviewKeyDownEvent});
+            Action<UIElement> hover = target => target.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0)
+                {RoutedEvent=Mouse.PreviewMouseMoveEvent});
+            var lift=(TranslateTransform)((Grid)secondRing.Parent).RenderTransform;
+            var labelPosition=wrappedLabel.TranslatePoint(new Point(),w);
+            hover(wrappedLabel);
+            hover(shortLabel);
+            hover(wrappedLabel);
             await Task.Delay(300);
             var selectedSurface=((SolidColorBrush)secondRing.Background).Color;
             Assert(list.SelectedIndex==1 && firstRing.Opacity==0 && secondRing.Opacity==1 &&
                 secondRing.ActualWidth>=80 && secondRing.ActualWidth<secondTile.ActualWidth &&
                 selectedSurface.A>=224 && selectedSurface.R<64 && ((SolidColorBrush)secondRing.BorderBrush).Color.R>=240 &&
                 secondRing.TranslatePoint(new Point(0,secondRing.ActualHeight),w).Y<=wrappedLabel.TranslatePoint(new Point(),w).Y,
-                "keyboard selection moves a dark, light-edged marker around the icon and leaves its name clear");
-            var hover=FindVisual<Border>(secondTile,"HoverRim");
-            var lift=(TranslateTransform)((Grid)hover.Parent).RenderTransform;
-            var labelPosition=wrappedLabel.TranslatePoint(new Point(),w);
-            VisualStateManager.GoToState(secondTile,"MouseOver",true);
+                "moving across tiles transfers the single dark selection marker to the hovered app");
+            Assert(lift.Y==-2 && wrappedLabel.TranslatePoint(new Point(),w)==labelPosition && search.IsKeyboardFocusWithin,
+                "hover lifts the icon without moving its label or taking typing focus");
+            search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Left)
+                {RoutedEvent=Keyboard.PreviewKeyDownEvent});
+            hover(wrappedLabel);
             await Task.Delay(250);
-            var hoverSurface=((SolidColorBrush)hover.Background).Color;
-            Assert(hover.Opacity==1 && hoverSurface.A>=224 && hoverSurface.R>=224 &&
-                hover.ActualWidth<secondRing.ActualWidth && lift.Y==-2 && wrappedLabel.TranslatePoint(new Point(),w)==labelPosition,
-                "the lighter hover surface lifts just the icon while its label stays still");
-            VisualStateManager.GoToState(secondTile,"Normal",true);
-            VisualStateManager.GoToState(secondTile,"MouseOver",true);
-            VisualStateManager.GoToState(secondTile,"Normal",true);
-            await Task.Delay(250);
-            Assert(hover.Opacity==0 && lift.Y==0 && secondRing.Opacity==1,"rapid hover changes settle without losing keyboard selection");
+            Assert(list.SelectedIndex==0 && firstRing.Opacity==1 && secondRing.Opacity==0 && lift.Y==0,
+                "arrow navigation starts at the hovered app and a stationary pointer leaves its selection in place");
             var first = (Row)list.Items[0];
             for (int i=0; i<40 && !first.IconHint.Contains("原路径不可用"); i++) await Task.Delay(50);
             Assert(first.Icon==null && first.IconHint.Contains("原路径不可用") && first.IconHint.Contains(first.Entry.Target),

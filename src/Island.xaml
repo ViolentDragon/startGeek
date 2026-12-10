@@ -29,10 +29,41 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="IslandIconButton" TargetType="Button" BasedOn="{StaticResource IslandButton}">
+      <Setter Property="Width" Value="31"/>
+      <Setter Property="Height" Value="28"/>
+      <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style x:Key="IslandActionGlyph" TargetType="Viewbox">
+      <Setter Property="Width" Value="17"/>
+      <Setter Property="Height" Value="17"/>
+      <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+      <Style.Triggers>
+        <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+            <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="True"/>
+            <Condition Binding="{Binding Path=(SystemParameters.ClientAreaAnimation)}" Value="True"/>
+          </MultiDataTrigger.Conditions>
+          <MultiDataTrigger.EnterActions>
+            <BeginStoryboard Name="GlyphMotion">
+              <Storyboard>
+                <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="RenderTransform.(RotateTransform.Angle)">
+                  <EasingDoubleKeyFrame KeyTime="0:0:0.12" Value="12"/>
+                  <EasingDoubleKeyFrame KeyTime="0:0:0.25" Value="-6"/>
+                  <EasingDoubleKeyFrame KeyTime="0:0:0.38" Value="0"/>
+                </DoubleAnimationUsingKeyFrames>
+              </Storyboard>
+            </BeginStoryboard>
+          </MultiDataTrigger.EnterActions>
+          <MultiDataTrigger.ExitActions><RemoveStoryboard BeginStoryboardName="GlyphMotion"/></MultiDataTrigger.ExitActions>
+        </MultiDataTrigger>
+      </Style.Triggers>
+    </Style>
     <Style x:Key="NoticeFilter" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{StaticResource SecondaryText}"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="0,0,5,0"/>
+      <Setter Property="Margin" Value="0,0,4,3"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
@@ -100,8 +131,28 @@
               <TextBlock x:Name="MusicFeedback" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,0,0,0">
-              <Button x:Name="IslandMusic" Content="音乐" Style="{StaticResource IslandButton}" AutomationProperties.Name="打开音乐"/>
-              <Button x:Name="WeatherSettings" Content="设置" Style="{StaticResource IslandButton}" AutomationProperties.Name="灵动岛设置"/>
+              <Button x:Name="IslandMusic" Style="{StaticResource IslandIconButton}" ToolTip="打开音乐" AutomationProperties.Name="打开音乐">
+                <Grid Width="17" Height="17" IsHitTestVisible="False">
+                  <Border x:Name="MusicBarLeft" Width="2.5" Height="10" HorizontalAlignment="Left" Margin="1,0,0,0"
+                          VerticalAlignment="Center" Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
+                    <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+                  </Border>
+                  <Border x:Name="MusicBarCenter" Width="2.5" Height="16" HorizontalAlignment="Center"
+                          VerticalAlignment="Center" Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
+                    <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+                  </Border>
+                  <Border x:Name="MusicBarRight" Width="2.5" Height="12" HorizontalAlignment="Right" Margin="0,0,1,0"
+                          VerticalAlignment="Center" Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
+                    <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+                  </Border>
+                </Grid>
+              </Button>
+              <Button x:Name="WeatherSettings" Style="{StaticResource IslandIconButton}" ToolTip="灵动岛设置" AutomationProperties.Name="灵动岛设置">
+                <Viewbox Style="{StaticResource IslandActionGlyph}">
+                  <Viewbox.RenderTransform><RotateTransform/></Viewbox.RenderTransform>
+                  <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" Foreground="{StaticResource IslandAccent}" FontSize="16"/>
+                </Viewbox>
+              </Button>
             </StackPanel>
           </Grid>
         </Border>
@@ -110,17 +161,26 @@
             <DockPanel>
               <Button x:Name="NotificationAccess" Content="授权" DockPanel.Dock="Right" Style="{StaticResource IslandButton}"
                       Padding="7,2" Visibility="Collapsed" AutomationProperties.Name="授权读取 Windows 通知"/>
-              <Button x:Name="SystemNotifications" Content="通知中心" DockPanel.Dock="Right" Style="{StaticResource IslandButton}"
-                      Padding="7,2" AutomationProperties.Name="打开 Windows 通知中心"/>
+              <Button x:Name="SystemNotifications" DockPanel.Dock="Right" Style="{StaticResource IslandIconButton}"
+                      ToolTip="打开 Windows 通知中心" AutomationProperties.Name="打开 Windows 通知中心">
+                <Viewbox Style="{StaticResource IslandActionGlyph}">
+                  <Viewbox.RenderTransform><RotateTransform/></Viewbox.RenderTransform>
+                  <Path Width="20" Height="20" Stroke="{StaticResource IslandAccent}" StrokeThickness="1.5"
+                        StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                        Data="M 3,14 L 5,11 V 8 A 5,5 0 0 1 15,8 V 11 L 17,14 Z M 8,17 A 2,2 0 0 0 12,17"/>
+                </Viewbox>
+              </Button>
               <Button x:Name="ClearNotices" Content="一键清除" DockPanel.Dock="Right" Style="{StaticResource IslandButton}"
                       Margin="0,0,3,0" Padding="7,2" IsEnabled="False" AutomationProperties.Name="清除灵动岛通知"/>
               <TextBlock Text="通知" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>
-            <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
-              <RadioButton x:Name="AllNotices" Content="全部" GroupName="IslandNoticeFilter" IsChecked="True" Style="{StaticResource NoticeFilter}"/>
-              <RadioButton x:Name="WeChatNotices" Content="微信" GroupName="IslandNoticeFilter" Style="{StaticResource NoticeFilter}"/>
-              <RadioButton x:Name="CodexNotices" Content="Codex" GroupName="IslandNoticeFilter" Style="{StaticResource NoticeFilter}"/>
-            </StackPanel>
+            <DockPanel x:Name="NoticeFilters" Visibility="Collapsed" Margin="0,5,0,0" AutomationProperties.Name="通知来源">
+              <RadioButton x:Name="AllNotices" Content="全部" GroupName="IslandNoticeFilter" IsChecked="True" Style="{StaticResource NoticeFilter}"
+                           DockPanel.Dock="Left" VerticalAlignment="Top"/>
+              <ScrollViewer MaxHeight="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <WrapPanel x:Name="NoticeCategories"/>
+              </ScrollViewer>
+            </DockPanel>
             <TextBlock x:Name="NotificationStatus" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"/>
             <ScrollViewer x:Name="NoticeScroll" MaxHeight="286" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <ItemsControl x:Name="IslandNotices" ItemTemplate="{StaticResource NoticeRow}"/>

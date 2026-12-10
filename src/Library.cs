@@ -202,10 +202,51 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public long IslandClearedThroughUtcTicks { get; set; }
         [DataMember(EmitDefaultValue=false)] public long IslandWeChatClearedThroughUtcTicks { get; set; }
         [DataMember(EmitDefaultValue=false)] public long IslandCodexClearedThroughUtcTicks { get; set; }
+        [DataMember(EmitDefaultValue=false)] public Dictionary<string,long> IslandSourceClearedThroughUtcTicks { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool CustomTileOrder { get; set; }
         [DataMember(EmitDefaultValue=false)] public AppearanceSettings Appearance { get; set; }
 
         public Preferences Copy() { return (Preferences)MemberwiseClone(); }
+
+        internal void ClearIslandNotices(string sourceKey,long cutoff)
+        {
+            if (sourceKey == null)
+            {
+                IslandClearedThroughUtcTicks = Math.Max(IslandClearedThroughUtcTicks,cutoff);
+                if (IslandWeChatClearedThroughUtcTicks <= cutoff) IslandWeChatClearedThroughUtcTicks = 0;
+                if (IslandCodexClearedThroughUtcTicks <= cutoff) IslandCodexClearedThroughUtcTicks = 0;
+                if (IslandSourceClearedThroughUtcTicks != null)
+                {
+                    var newer = IslandSourceClearedThroughUtcTicks.Where(entry => entry.Value > cutoff).ToDictionary(entry => entry.Key,entry => entry.Value);
+                    IslandSourceClearedThroughUtcTicks = newer.Count == 0 ? null : newer;
+                }
+                return;
+            }
+            var updated = IslandSourceClearedThroughUtcTicks == null ? new Dictionary<string,long>() :
+                new Dictionary<string,long>(IslandSourceClearedThroughUtcTicks);
+            long previous;
+            updated.TryGetValue(sourceKey,out previous);
+            updated[sourceKey] = Math.Max(previous,cutoff);
+            IslandSourceClearedThroughUtcTicks = updated;
+        }
+
+        internal long IslandNoticeCutoff(IslandNotice notice)
+        {
+            long cutoff = IslandClearedThroughUtcTicks, sourceCutoff;
+            if (IslandSourceClearedThroughUtcTicks != null && IslandSourceClearedThroughUtcTicks.TryGetValue(notice.SourceKey,out sourceCutoff))
+                cutoff = Math.Max(cutoff,sourceCutoff);
+
+            // Honor clears saved by versions that stored these two apps separately.
+            string id = notice.AppId ?? "";
+            var ignoreCase = StringComparison.OrdinalIgnoreCase;
+            if (IslandCodexClearedThroughUtcTicks > cutoff && (String.Equals(notice.Source,"Codex",ignoreCase) ||
+                id.StartsWith("OpenAI.Codex",ignoreCase))) cutoff = IslandCodexClearedThroughUtcTicks;
+            if (IslandWeChatClearedThroughUtcTicks > cutoff && (notice.Source == "微信" ||
+                String.Equals(notice.Source,"WeChat",ignoreCase) || String.Equals(notice.Source,"Weixin",ignoreCase) ||
+                id.StartsWith("Tencent.WeChat",ignoreCase) || id.StartsWith("Tencent.Weixin",ignoreCase) ||
+                id.EndsWith("\\Weixin.exe",ignoreCase) || id.EndsWith("\\WeChat.exe",ignoreCase))) cutoff = IslandWeChatClearedThroughUtcTicks;
+            return cutoff;
+        }
 
         internal static bool IsValidShortcut(uint modifiers, uint key)
         {

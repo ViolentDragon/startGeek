@@ -14,6 +14,8 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
@@ -28,27 +30,31 @@ namespace Qige
         private readonly TextBlock clock, date, weather, weatherCredit, notificationStatus, musicFeedback;
         private readonly Ellipse dot, edgeDot;
         private readonly ItemsControl notices;
+        private readonly FrameworkElement noticeFilters;
+        private readonly WrapPanel noticeCategories;
+        private readonly RadioButton allNotices;
+        private readonly ScaleTransform[] musicBars;
         private readonly IslandMascot mascot;
-        private readonly Func<IslandNoticeSource,long,bool> saveClearedThrough;
+        private readonly Func<string,long,Preferences> saveClearedThrough;
         private readonly Func<IEnumerable<Row>> musicPlayers;
         private readonly Func<bool> otherAppForeground;
         private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private readonly DispatcherTimer collapse = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
         private readonly HashSet<uint> seen = new HashSet<uint>();
-        private readonly long[] clearedThrough = new long[3];
+        private Preferences notificationPreferences = Preferences.Default();
         private List<IslandNotice> current = new List<IslandNotice>();
         private List<IslandNotice> visible = new List<IslandNotice>();
         private IslandNotifications feed;
         private ContextMenu musicMenu;
         private bool reading, requesting, disposed, atEdge;
         private int visibilityVersion;
-        private IslandNoticeSource filter;
+        private string filter;
         private string city, noticeError;
         private DateTime nextWeather;
         private CancellationTokenSource weatherRequest;
 
-        public DesktopIsland(Action settings,Func<IslandNoticeSource,long,bool> saveClearedThrough,
+        public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
             Func<IEnumerable<Row>> musicPlayers,Func<bool> otherAppForeground = null)
         {
             this.saveClearedThrough = saveClearedThrough;
@@ -71,6 +77,11 @@ namespace Qige
             dot = Find<Ellipse>("NotificationDot");
             edgeDot = Find<Ellipse>("EdgeNotificationDot");
             notices = Find<ItemsControl>("IslandNotices");
+            noticeFilters = Find<FrameworkElement>("NoticeFilters");
+            noticeCategories = Find<WrapPanel>("NoticeCategories");
+            allNotices = Find<RadioButton>("AllNotices");
+            musicBars = new[]{"MusicBarLeft","MusicBarCenter","MusicBarRight"}
+                .Select(name => (ScaleTransform)Find<Border>(name).RenderTransform).ToArray();
             mascot = new IslandMascot(Find<ContentControl>("IslandMascot"));
             window.MouseEnter += (sender,args) => { collapse.Stop(); SetExpanded(true); };
             window.MouseLeave += (sender,args) => collapse.Start();
@@ -83,9 +94,8 @@ namespace Qige
             access.Click += async (sender,args) => await RequestAccess();
             clear.Click += (sender,args) => ClearNotifications();
             music.Click += (sender,args) => OpenMusic();
-            Find<RadioButton>("AllNotices").Checked += (sender,args) => FilterNotifications(IslandNoticeSource.All);
-            Find<RadioButton>("WeChatNotices").Checked += (sender,args) => FilterNotifications(IslandNoticeSource.WeChat);
-            Find<RadioButton>("CodexNotices").Checked += (sender,args) => FilterNotifications(IslandNoticeSource.Codex);
+            music.IsVisibleChanged += (sender,args) => AnimateMusicIcon();
+            allNotices.Checked += (sender,args) => FilterNotifications(null);
             Find<Button>("WeatherSettings").Click += (sender,args) => { SetExpanded(false); settings(); };
             Find<Button>("SystemNotifications").Click += (sender,args) => { SetExpanded(false); OpenNotifications(); };
             timeTick.Tick += (sender,args) => { UpdateClock(); UpdateForeground(); };
@@ -98,9 +108,7 @@ namespace Qige
 
         public void Apply(Preferences settings)
         {
-            clearedThrough[(int)IslandNoticeSource.All] = settings.IslandClearedThroughUtcTicks;
-            clearedThrough[(int)IslandNoticeSource.WeChat] = settings.IslandWeChatClearedThroughUtcTicks;
-            clearedThrough[(int)IslandNoticeSource.Codex] = settings.IslandCodexClearedThroughUtcTicks;
+            notificationPreferences = settings;
             mascot.Apply(settings.IslandMascot,settings.IslandMascotGif);
             string nextCity = (settings.IslandCity ?? "").Trim();
             if (city != nextCity)
@@ -166,6 +174,23 @@ namespace Qige
         {
             if (args.PropertyName == "WorkArea" || args.PropertyName == "PrimaryScreenWidth" || args.PropertyName == "PrimaryScreenHeight")
                 window.Dispatcher.BeginInvoke(new Action(() => { if (!disposed) Position(); }));
+            if (args.PropertyName == "ClientAreaAnimation")
+                window.Dispatcher.BeginInvoke(new Action(() => { if (!disposed) AnimateMusicIcon(); }));
+        }
+
+        private void AnimateMusicIcon()
+        {
+            for (int i = 0; i < musicBars.Length; i++)
+            {
+                DoubleAnimation pulse = null;
+                if (music.IsVisible && SystemParameters.ClientAreaAnimation)
+                    pulse = new DoubleAnimation(0.45,1,TimeSpan.FromMilliseconds(420 + i * 110))
+                    {
+                        AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever,
+                        EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+                    };
+                musicBars[i].BeginAnimation(ScaleTransform.ScaleYProperty,pulse);
+            }
         }
 
         private void UpdateClock()
@@ -180,6 +205,7 @@ namespace Qige
         {
             if ((details.Visibility == Visibility.Visible) == expanded) return;
             details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            notificationTick.Interval = TimeSpan.FromSeconds(expanded ? 2 : 6);
             UpdateHeader();
             if (!expanded) return;
             UpdateNoticeDot();
@@ -235,35 +261,64 @@ namespace Qige
 
         private void UpdateNotifications(List<IslandNotice> snapshot)
         {
-            current = snapshot.Where(notice => notice.Created.UtcDateTime.Ticks >
-                Math.Max(clearedThrough[(int)IslandNoticeSource.All],clearedThrough[(int)notice.Channel])).ToList();
+            current = snapshot.Where(notice => notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
             seen.IntersectWith(current.Select(notice => notice.Id));
+            UpdateNoticeFilters();
             ShowNotifications();
         }
 
-        private void FilterNotifications(IslandNoticeSource source)
+        private void UpdateNoticeFilters()
         {
+            var sources = current.GroupBy(notice => notice.SourceKey).Select(group => group.First())
+                .OrderBy(notice => notice.Source,StringComparer.CurrentCultureIgnoreCase).ThenBy(notice => notice.SourceKey).ToList();
+            noticeFilters.Visibility = sources.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (filter != null && !sources.Any(source => source.SourceKey == filter)) filter = null;
+            allNotices.IsChecked = filter == null;
+            if (sources.Count == noticeCategories.Children.Count && sources.Zip(noticeCategories.Children.Cast<RadioButton>(),
+                (source,button) => source.SourceKey == (string)button.Tag && source.Source == (string)button.ToolTip).All(same => same)) return;
+
+            noticeCategories.Children.Clear();
+            foreach (var source in sources)
+            {
+                var button = new RadioButton
+                {
+                    Tag = source.SourceKey, ToolTip = source.Source, GroupName = allNotices.GroupName,
+                    Style = allNotices.Style, MaxWidth = 162, IsChecked = source.SourceKey == filter,
+                    Content = new TextBlock { Text = source.Source, TextTrimming = TextTrimming.CharacterEllipsis }
+                };
+                AutomationProperties.SetName(button,source.Source);
+                button.Checked += (sender,args) => FilterNotifications((string)button.Tag);
+                noticeCategories.Children.Add(button);
+            }
+        }
+
+        private void FilterNotifications(string source)
+        {
+            if (source == filter) return;
             filter = source;
             ShowNotifications();
         }
 
         private IEnumerable<IslandNotice> FilteredNotices()
         {
-            return filter == IslandNoticeSource.All ? current : current.Where(notice => notice.Channel == filter);
+            return filter == null ? current : current.Where(notice => notice.SourceKey == filter);
         }
 
         private void ShowNotifications()
         {
             var snapshot = FilteredNotices().Take(16).ToList();
             if (visible.Count != snapshot.Count || visible.Zip(snapshot,(old,next) => old.Id == next.Id &&
-                old.Title == next.Title && old.Message == next.Message && old.Source == next.Source && old.Created == next.Created).Any(equal => !equal))
+                old.Title == next.Title && old.Message == next.Message && old.SourceKey == next.SourceKey && old.Source == next.Source &&
+                old.Created == next.Created).Any(equal => !equal))
                 notices.ItemsSource = snapshot;
             visible = snapshot;
-            string title = filter == IslandNoticeSource.WeChat ? "微信" : filter == IslandNoticeSource.Codex ? "Codex" : "";
-            clear.Content = title.Length == 0 ? "一键清除" : "清除 " + title;
-            AutomationProperties.SetName(clear,title.Length == 0 ? "清除灵动岛通知" : "清除 " + title + " 通知");
+            string title = filter == null || snapshot.Count == 0 ? null : snapshot[0].Source;
+            clear.Content = title == null ? "一键清除" : "清除此类";
+            string clearLabel = title == null ? "清除所有灵动岛通知" : "清除 " + title + " 通知";
+            clear.ToolTip = clearLabel;
+            AutomationProperties.SetName(clear,clearLabel);
             clear.IsEnabled = visible.Count > 0;
-            notificationStatus.Text = noticeError ?? (title.Length == 0 ? "暂无 Windows 通知" : "暂无 " + title + " 通知");
+            notificationStatus.Text = noticeError ?? "暂无 Windows 通知";
             notificationStatus.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateNoticeDot();
         }
@@ -271,9 +326,10 @@ namespace Qige
         private void ClearNotifications()
         {
             if (visible.Count == 0) return;
-            long cutoff = Math.Max(DateTime.UtcNow.Ticks,visible.Max(notice => notice.Created.UtcDateTime.Ticks));
-            if (!saveClearedThrough(filter,cutoff)) return;
-            clearedThrough[(int)filter] = cutoff;
+            long cutoff = Math.Max(DateTime.UtcNow.Ticks,FilteredNotices().Max(notice => notice.Created.UtcDateTime.Ticks));
+            var updated = saveClearedThrough(filter,cutoff);
+            if (updated == null) return;
+            notificationPreferences = updated;
             UpdateNotifications(current);
         }
 

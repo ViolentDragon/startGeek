@@ -1027,10 +1027,8 @@ namespace Qige
             island = new DesktopIsland(() => { Show(); OpenSettings(true); },(channel,clearedThrough) =>
             {
                 var prefs = data.Settings.Copy();
-                if (channel == IslandNoticeSource.WeChat) prefs.IslandWeChatClearedThroughUtcTicks = clearedThrough;
-                else if (channel == IslandNoticeSource.Codex) prefs.IslandCodexClearedThroughUtcTicks = clearedThrough;
-                else prefs.IslandClearedThroughUtcTicks = clearedThrough;
-                return Save(data.Entries,prefs);
+                prefs.ClearIslandNotices(channel,clearedThrough);
+                return Save(data.Entries,prefs) ? data.Settings : null;
             },IslandMusicPlayers);
             island.Apply(data.Settings);
         }

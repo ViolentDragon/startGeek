@@ -811,13 +811,13 @@ class Test
         var store=new LibraryStore(Path.Combine(root,"island-"+Guid.NewGuid().ToString("N")));
         var data=store.Load();
         var settings=data.Settings;
+        var arrival=DateTimeOffset.UtcNow.AddSeconds(-5);
+        settings.IslandCodexClearedThroughUtcTicks=arrival.AddSeconds(-1).Ticks;
         var player=new Row{Entry=new AppEntry{Name="测试音乐"},Open=new ClickCommand(()=>openedMusic=true)};
         using(var island=new DesktopIsland(()=>{},(channel,cutoff)=>{
-            if(channel==IslandNoticeSource.WeChat) settings.IslandWeChatClearedThroughUtcTicks=cutoff;
-            else if(channel==IslandNoticeSource.Codex) settings.IslandCodexClearedThroughUtcTicks=cutoff;
-            else settings.IslandClearedThroughUtcTicks=cutoff;
+            settings.ClearIslandNotices(channel,cutoff);
             store.Save(data);
-            return true;
+            return store.Load().Settings;
         },()=>new[]{player},()=>external))
         {
             island.Apply(settings);
@@ -830,44 +830,61 @@ class Test
             Assert(Find<TextBlock>(window,"IslandClock").Text.StartsWith(DateTime.Now.ToString("yyyy年M月d日")),
                 "desktop island clock includes year, month and day");
             var update=typeof(DesktopIsland).GetMethod("UpdateNotifications",BindingFlags.NonPublic|BindingFlags.Instance);
-            var sample=new IslandNotice { Id=7, Source="微信", Channel=IslandNoticeSource.WeChat, Title="新通知", Message="仅用于验证灵动岛", Created=DateTimeOffset.Now };
-            var codex=new IslandNotice { Id=8, Source="Codex", Channel=IslandNoticeSource.Codex, Title="测试通知", Message="用于验证独立清除", Created=DateTimeOffset.Now };
-            update.Invoke(island,new object[]{new List<IslandNotice>{sample,codex}});
+            var categories=Find<WrapPanel>(window,"NoticeCategories");
+            var filters=Find<FrameworkElement>(window,"NoticeFilters");
+            Assert(categories.Children.Count==0 && filters.Visibility==Visibility.Collapsed,"an empty notification feed has no category chips");
+            var browser=new IslandNotice { Id=7, Source="Chrome", AppId="Chrome.Profile.Main", Title="下载完成", Message="仅用于验证灵动岛", Created=arrival };
+            var codex=new IslandNotice { Id=8, Source="Codex", AppId="OpenAI.Codex_2p2nqsd0c76g0!App", Title="任务完成", Message="用于验证独立清除", Created=arrival };
+            var oldCodex=new IslandNotice { Id=6, Source="ChatGPT", AppId=codex.AppId, Title="已清除的旧通知", Created=arrival.AddSeconds(-2) };
+            var outlook=new IslandNotice { Id=9, Source="Outlook", Title="新邮件", Message="用于验证动态分类", Created=arrival.AddSeconds(1) };
+            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,browser,codex,oldCodex}});
             var dot=Find<FrameworkElement>(window,"NotificationDot");
             Assert(dot.IsVisible,"new Windows notification produces a red dot in the collapsed island");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
             window.UpdateLayout();
             Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && !dot.IsVisible &&
-                Find<ItemsControl>(window,"IslandNotices").Items.Count==2 && Find<TextBlock>(window,"WeatherLine").Text.Contains("城市"),
+                Find<ItemsControl>(window,"IslandNotices").Items.Count==3 && Find<TextBlock>(window,"WeatherLine").Text.Contains("城市"),
                 "hover opens notification details and weather and acknowledges the red dot");
+            Assert(filters.IsVisible && categories.Children.Cast<RadioButton>().Select(button=>(string)button.ToolTip)
+                .SequenceEqual(new[]{"Chrome","Codex","Outlook"}),"notification categories reflect current Windows senders including senders without an app ID");
+            var musicIcon=Find<Button>(window,"IslandMusic");
+            var musicBar=(ScaleTransform)Find<Border>(window,"MusicBarCenter").RenderTransform;
+            Assert(musicIcon.Content is Grid && (string)musicIcon.ToolTip=="打开音乐" &&
+                Find<Button>(window,"WeatherSettings").Content is Viewbox && Find<Button>(window,"SystemNotifications").Content is Viewbox &&
+                musicBar.HasAnimatedProperties==SystemParameters.ClientAreaAnimation,
+                "island actions use labeled icons and the music animation respects system preferences");
             Render(window,"desktop-island");
             var notices=Find<ItemsControl>(window,"IslandNotices");
             var clear=Find<Button>(window,"ClearNotices");
-            Find<RadioButton>(window,"WeChatNotices").IsChecked=true;
-            Assert(notices.Items.Count==1 && notices.Items[0]==sample && clear.IsEnabled,"WeChat filter exposes its own clear action");
+            var chromeFilter=categories.Children.Cast<RadioButton>().Single(button=>(string)button.ToolTip=="Chrome");
+            chromeFilter.IsChecked=true;
+            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,browser,codex,oldCodex}});
+            Assert(notices.Items.Count==1 && notices.Items[0]==browser && clear.IsEnabled && chromeFilter.IsChecked==true &&
+                categories.Children.Contains(chromeFilter),"refresh preserves the selected source and offers its own clear action");
             Click(clear);
             island.Apply(store.Load().Settings);
-            update.Invoke(island,new object[]{new List<IslandNotice>{sample,codex}});
-            Assert(notices.Items.Count==0 && !clear.IsEnabled && store.Load().Settings.IslandWeChatClearedThroughUtcTicks>0,
-                "cleared WeChat items stay hidden on refresh and the cutoff is persisted");
-            Find<RadioButton>(window,"CodexNotices").IsChecked=true;
-            Assert(notices.Items.Count==1 && notices.Items[0]==codex,"clearing WeChat preserves Codex notifications");
-            Find<RadioButton>(window,"AllNotices").IsChecked=true;
+            var renamedBrowser=new IslandNotice { Id=browser.Id, Source="Google Chrome", AppId="chrome.profile.main", Created=arrival };
+            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,renamedBrowser,codex,oldCodex}});
+            Assert(notices.Items.Cast<IslandNotice>().SequenceEqual(new[]{outlook,codex}) && Find<RadioButton>(window,"AllNotices").IsChecked==true &&
+                categories.Children.Count==2 && store.Load().Settings.IslandSourceClearedThroughUtcTicks.ContainsKey(browser.SourceKey),
+                "per-source clears survive a restart and sender rename, hide empty categories, and preserve other sources");
             Click(clear);
-            update.Invoke(island,new object[]{new List<IslandNotice>{sample,codex}});
-            Assert(notices.Items.Count==0,"one-click clear suppresses older items from all sources");
+            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,renamedBrowser,codex,oldCodex}});
+            Assert(notices.Items.Count==0 && !filters.IsVisible && !clear.IsEnabled,"one-click clear suppresses older items from all sources");
             external=true;
             typeof(DesktopIsland).GetMethod("UpdateForeground",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(island,null);
             window.UpdateLayout();
             Assert(Find<FrameworkElement>(window,"IslandEdge").IsVisible && !Find<Button>(window,"IslandToggle").IsVisible &&
-                Math.Abs(window.Top-workArea.Top)<1 && window.ActualHeight<12,"foreground apps tuck the island against the top edge");
-            var fresh=new IslandNotice { Id=9, Source="微信", Channel=IslandNoticeSource.WeChat, Title="新消息", Message="", Created=DateTimeOffset.Now.AddSeconds(2) };
-            update.Invoke(island,new object[]{new List<IslandNotice>{fresh,sample,codex}});
+                Math.Abs(window.Top-workArea.Top)<1 && window.ActualHeight<12 && !musicBar.HasAnimatedProperties,
+                "foreground apps tuck the island against the top edge and stop hidden music animation");
+            var fresh=new IslandNotice { Id=10, Source="Docker Desktop", AppId="DockerDesktop", Title="新消息", Message="", Created=DateTimeOffset.Now.AddSeconds(2) };
+            update.Invoke(island,new object[]{new List<IslandNotice>{fresh,renamedBrowser,codex}});
             Assert(Find<FrameworkElement>(window,"EdgeNotificationDot").IsVisible,"new notifications still show a dot on the tucked island");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
-            Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && notices.Items.Count==1 && notices.Items[0]==fresh,
-                "the screen-edge hover opens the island and shows notifications newer than the clear action");
-            Click(Find<Button>(window,"IslandMusic"));
+            Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && notices.Items.Count==1 && notices.Items[0]==fresh &&
+                categories.Children.Count==1 && (string)((RadioButton)categories.Children[0]).ToolTip=="Docker Desktop",
+                "screen-edge hover reveals newly arrived notifications and their new category after a global clear");
+            Click(musicIcon);
             var menu=(ContextMenu)typeof(DesktopIsland).GetField("musicMenu",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
             var musicItem=(MenuItem)menu.Items[0];
             musicItem.Command.Execute(null);
@@ -884,8 +901,6 @@ class Test
             settings.IslandMascotGif=IslandMascot.ImportGif(gif);
             settings.IslandMascot=IslandMascot.GifChoice; island.Apply(settings);
             Assert(mascot.Content is Image && ((Image)mascot.Content).Source!=null,"a local GIF can replace the built-in mascot");
-            Assert(IslandNotifications.IdentifySource("ChatGPT","OpenAI.Codex_2p2nqsd0c76g0!App")==IslandNoticeSource.Codex &&
-                IslandNotifications.IdentifySource("微信","Weixin")==IslandNoticeSource.WeChat,"Windows app identities distinguish Codex and WeChat");
             settings.HideIsland=true;
             island.Apply(settings);
             Assert(!window.IsVisible,"turning the island off hides its window");

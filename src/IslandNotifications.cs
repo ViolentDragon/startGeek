@@ -7,16 +7,18 @@ using System.Threading.Tasks;
 
 namespace Qige
 {
-    internal enum IslandNoticeSource { All, WeChat, Codex }
-
     internal sealed class IslandNotice
     {
         public uint Id { get; set; }
+        public string AppId { get; set; }
         public string Source { get; set; }
         public string Title { get; set; }
         public string Message { get; set; }
         public DateTimeOffset Created { get; set; }
-        public IslandNoticeSource Channel { get; set; }
+        public string SourceKey
+        {
+            get { return !String.IsNullOrWhiteSpace(AppId) ? "app:" + AppId.ToUpperInvariant() : "name:" + Source.ToUpperInvariant(); }
+        }
         public string TimeLabel { get { return Created.LocalDateTime.ToString("HH:mm"); } }
     }
 
@@ -65,13 +67,15 @@ namespace Qige
                 try
                 {
                     var app = Value(record,"AppInfo");
+                    notice.AppId = ((string)Value(app,"AppUserModelId") ?? "").Trim();
                     string source = (string)Value(Value(app,"DisplayInfo"),"DisplayName");
-                    if (!String.IsNullOrWhiteSpace(source)) notice.Source = source;
-                    notice.Channel = IdentifySource(source,(string)Value(app,"AppUserModelId"));
-                    if (notice.Channel == IslandNoticeSource.WeChat) notice.Source = "微信";
-                    if (notice.Channel == IslandNoticeSource.Codex) notice.Source = "Codex";
+                    if (!String.IsNullOrWhiteSpace(source)) notice.Source = source.Trim();
+                }
+                catch (TargetInvocationException) { } // An app may have been removed while its toast is still present.
+                try
+                {
                     var visual = Value(Value(record,"Notification"),"Visual");
-                    var binding = visual.GetType().GetMethod("GetBinding").Invoke(visual,new object[]{"ToastGeneric"});
+                    var binding = visual == null ? null : visual.GetType().GetMethod("GetBinding").Invoke(visual,new object[]{"ToastGeneric"});
                     if (binding != null)
                     {
                         var elements = (IEnumerable)binding.GetType().GetMethod("GetTextElements").Invoke(binding,null);
@@ -82,22 +86,10 @@ namespace Qige
                         notice.Message = message.Length <= 280 ? message : message.Substring(0,277) + "…";
                     }
                 }
-                catch (TargetInvocationException) { } // An app may have been removed while its toast is still present.
+                catch (TargetInvocationException) { }
                 notices.Add(notice);
             }
             return notices.OrderByDescending(notice => notice.Created).ToList();
-        }
-
-        internal static IslandNoticeSource IdentifySource(string name,string appId)
-        {
-            string id = appId ?? "";
-            if (String.Equals(name,"Codex",StringComparison.OrdinalIgnoreCase) ||
-                id.StartsWith("OpenAI.Codex",StringComparison.OrdinalIgnoreCase)) return IslandNoticeSource.Codex;
-            if (String.Equals(name,"微信",StringComparison.Ordinal) || String.Equals(name,"WeChat",StringComparison.OrdinalIgnoreCase) ||
-                String.Equals(name,"Weixin",StringComparison.OrdinalIgnoreCase) || id.StartsWith("Tencent.WeChat",StringComparison.OrdinalIgnoreCase) ||
-                id.StartsWith("Tencent.Weixin",StringComparison.OrdinalIgnoreCase) || id.EndsWith("\\Weixin.exe",StringComparison.OrdinalIgnoreCase) ||
-                id.EndsWith("\\WeChat.exe",StringComparison.OrdinalIgnoreCase)) return IslandNoticeSource.WeChat;
-            return IslandNoticeSource.All;
         }
 
         private async Task<object> CallAsync(MethodInfo method, object[] arguments)
@@ -111,7 +103,8 @@ namespace Qige
 
         private static object Value(object value,string property)
         {
-            return value.GetType().GetProperty(property).GetValue(value);
+            var member = value == null ? null : value.GetType().GetProperty(property);
+            return member == null ? null : member.GetValue(value);
         }
     }
 }

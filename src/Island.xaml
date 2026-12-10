@@ -224,7 +224,7 @@
             <DockPanel>
               <Button x:Name="RefreshNews" DockPanel.Dock="Right" Content="刷新" Style="{StaticResource IslandButton}" Padding="7,2" AutomationProperties.Name="刷新新闻"/>
               <TextBlock Text="即时新闻" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
-              <TextBlock Text="中国新闻网" Margin="8,0,0,0" Foreground="{StaticResource SecondaryText}" FontSize="11" VerticalAlignment="Center"/>
+              <TextBlock x:Name="NewsSource" Text="IT之家" Margin="8,0,0,0" Foreground="{StaticResource SecondaryText}" FontSize="11" VerticalAlignment="Center"/>
             </DockPanel>
             <TextBlock x:Name="NewsStatus" Foreground="{StaticResource SecondaryText}" FontSize="12" Margin="0,5,0,0"/>
             <ItemsControl x:Name="NewsItems" Margin="0,3,0,0">

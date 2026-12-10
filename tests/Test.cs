@@ -862,14 +862,18 @@ class Test
             Assert(items.Items.Count==0 && store.Load().Settings.IslandTodos.Count==0,"deleting a todo also removes its saved entry");
             prefs.IslandWidgetMode=IslandWidget.News;
             island.Apply(prefs);
-            Assert(reads==1 && Find<StackPanel>(w,"IslandNewsPanel").IsVisible,"opening the news component starts its feed");
+            Assert(reads==1 && Find<StackPanel>(w,"IslandNewsPanel").IsVisible && Find<TextBlock>(w,"NewsSource").Text=="IT之家",
+                "opening the news component starts its feed and shows IT Home as the source");
             prefs.IslandWidgetMode=IslandWidget.Off;
             island.Apply(prefs);
             Assert(token.IsCancellationRequested,"switching off cancels an in-flight news request");
-            string rss="<rss><channel><item><title>不可打开</title><link>file:///test</link></item><item><title>今日新闻</title><link>https://example.org/1</link></item><item><title>重复</title><link>https://example.org/1</link></item></channel></rss>";
+            string rss="<rss version=\"2.0\"><channel><title>IT之家</title><item><title>不可打开</title><link>file:///test</link></item>"+
+                "<item><title><![CDATA[今日科技资讯]]></title><link>https://www.ithome.com/0/000/037.htm</link></item>"+
+                "<item><title>重复</title><link>https://www.ithome.com/0/000/037.htm</link></item></channel></rss>";
             List<IslandHeadline> parsed;
             using(var stream=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(rss))) parsed=IslandNews.Parse(stream);
-            Assert(parsed.Count==1 && parsed[0].Title=="今日新闻","RSS returns distinct readable headlines with web links");
+            Assert(parsed.Count==1 && parsed[0].Title=="今日科技资讯" && parsed[0].Link.Host=="www.ithome.com",
+                "IT Home RSS returns distinct readable headlines with original article links");
             headlines.SetResult(parsed);await Task.Yield();
             var links=Find<ItemsControl>(w,"NewsItems");
             Assert(links.Items.Count==0,"late news results are discarded after switching components");

@@ -18,7 +18,7 @@ namespace Qige
 
     internal static class IslandNews
     {
-        private static readonly Uri Feed = new Uri("https://www.chinanews.com.cn/rss/scroll-news.xml");
+        private static readonly Uri Feed = new Uri("https://www.ithome.com/rss/");
         private static readonly HttpClient Client = new HttpClient(new HttpClientHandler {
             SslProtocols = SslProtocols.Tls12, AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
         }) { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 2 * 1024 * 1024 };

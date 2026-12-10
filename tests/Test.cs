@@ -193,6 +193,12 @@ class Test
                 Assert(!w.IsVisible && File.ReadAllText(Path.Combine(dir,"opened.ok"))=="ok","click result launches marker application");
                 var opened=lib.Load().Entries.Single(entry=>entry.LastOpenedUtcTicks>0);
                 Assert(opened.Target==((Row)list.SelectedItem).Entry.Target,"record the launched library entry only after successful activation");
+                launcher.Show();
+                search.Text="Marker";
+                PressKey(w,Key.Down);
+                PressKey(w,Key.Enter);
+                Assert(!w.IsVisible && lib.Load().Entries.Single(entry=>entry.Target==opened.Target).LastOpenedUtcTicks>opened.LastOpenedUtcTicks,
+                    "Enter launches the selected filtered result after leaving the query editor");
                 openFullView();
                 var recentView=Find<RadioButton>(w,"Recent");
                 recentView.IsChecked=true;recentView.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -650,6 +656,48 @@ class Test
             await Task.Delay(250);
             Assert(list.SelectedIndex==0 && firstRing.Opacity==1 && secondRing.Opacity==0 && lift.Y==0,
                 "arrow navigation starts at the hovered app and a stationary pointer leaves its selection in place");
+            var area=Find<Grid>(w,"TileArea");
+            search.Text="App 0";
+            search.CaretIndex=search.Text.Length;
+            Assert(list.Items.Count>=5 && list.Items.Count<40,"query narrows the grid to several navigable results");
+            foreach (var direction in new[]{Key.Down,Key.Up})
+            {
+                search.Focus();
+                list.SelectedIndex=2;
+                var selected=list.SelectedItem;
+                Assert(PressKey(w,direction) && area.IsKeyboardFocused && list.SelectedItem==selected,
+                    direction+" leaves the query editor without moving the selected result");
+                PressKey(w,Key.Right);
+                PressKey(w,Key.Right);
+                PressKey(w,Key.Left);
+                Assert(list.SelectedIndex==3 && area.IsKeyboardFocused && search.Text=="App 0" && search.CaretIndex==5,
+                    "successive horizontal arrows navigate the filtered list after "+direction);
+            }
+            PressKey(w,Key.Back);
+            Assert(search.IsKeyboardFocusWithin && search.Text=="App ","backspace from result navigation continues editing the query");
+            search.Text="App 0";
+            search.CaretIndex=2;
+            Assert(!PressKey(w,Key.Left) && search.IsKeyboardFocusWithin,"horizontal editing keys remain with the focused query editor");
+            var blank=(UIElement)w.InputHitTest(new Point(12,150));
+            blank.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left){RoutedEvent=Mouse.MouseDownEvent});
+            Assert(area.IsKeyboardFocused && PressKey(w,Key.Right) && list.SelectedIndex==1,"clicking panel space enables horizontal result navigation");
+            // Reopen for a fresh pointer gesture after the off-screen keyboard tests.
+            launcher.Show();
+            search.Text="App 0";search.CaretIndex=search.Text.Length;
+            list.UpdateLayout();
+            var resultLabel=FindVisual<TextBlock>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(3),"AppName");
+            hover(resultLabel);
+            Assert(area.IsKeyboardFocused && list.SelectedIndex==3 && PressKey(w,Key.Left) && list.SelectedIndex==2,
+                "hovering a filtered result hands it to the arrow keys");
+            PressKey(w,Key.D7);
+            PostMessage(new WindowInteropHelper(w).Handle,0x0102,new IntPtr('7'),IntPtr.Zero);
+            await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+            Assert(search.IsKeyboardFocusWithin && search.Text=="App 07" && list.Items.Count==1,
+                "typing from the results resumes the same query and refilters it");
+            search.Text="NoSuchMatch";
+            Assert(list.Items.Count==0 && PressKey(w,Key.Down) && area.IsKeyboardFocused && list.SelectedIndex==-1,
+                "the editor also releases focus when the filtered list is empty");
+            search.Clear();
             var first = (Row)list.Items[0];
             for (int i=0; i<40 && !first.IconHint.Contains("原路径不可用"); i++) await Task.Delay(50);
             Assert(first.Icon==null && first.IconHint.Contains("原路径不可用") && first.IconHint.Contains(first.Entry.Target),
@@ -933,6 +981,13 @@ class Test
         await driver.Task;
     }
     static void Click(Button button) { button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+    static bool PressKey(Window window,Key key)
+    {
+        var args=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(window),0,key)
+            {RoutedEvent=Keyboard.PreviewKeyDownEvent};
+        Keyboard.FocusedElement.RaiseEvent(args);
+        return args.Handled;
+    }
     static void OpenContextMenuAt(Window window,Point point)
     {
         // Use WPF's mouse context-menu dispatch on the off-screen test window without moving the system pointer.

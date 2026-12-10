@@ -369,7 +369,7 @@
               </StackPanel>
             </Border>
           </Grid>
-          <Grid Grid.Row="1" x:Name="TileArea">
+          <Grid Grid.Row="1" x:Name="TileArea" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">
             <ListBox x:Name="Results" Tag="6" BorderThickness="0" Background="Transparent" Padding="0"
                      ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="软件启动网格" VerticalContentAlignment="Top">
               <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" VerticalAlignment="Top"/></ItemsPanelTemplate></ListBox.ItemsPanel>

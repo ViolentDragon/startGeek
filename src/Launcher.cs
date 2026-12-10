@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
@@ -96,6 +97,7 @@ namespace Qige
         private readonly Everything everything;
         private readonly TextBox search;
         private readonly ListBox results;
+        private readonly Grid tileArea;
         private readonly ContextMenu panelMenu;
         private readonly ScrollBar tileScroll;
         private readonly AlphabetBar tileAlphabet;
@@ -132,6 +134,7 @@ namespace Qige
             Main.Width = Math.Min(Main.Width, Math.Max(Main.MinWidth, SystemParameters.WorkArea.Width - 36));
             Main.Height = Math.Min(Main.Height, Math.Max(Main.MinHeight, SystemParameters.WorkArea.Height - 36));
             search = Get<TextBox>("Search"); results = Get<ListBox>("Results");
+            tileArea = Get<Grid>("TileArea");
             var tileMenu = (ContextMenu)Main.Resources["TileMenu"];
             panelMenu = (ContextMenu)Main.Resources["PanelMenu"];
             var openSettings = new ClickCommand(Settings);
@@ -184,7 +187,13 @@ namespace Qige
             On("SettingsButton",Settings);
             On("CloseButton",Main.Hide);
             On("SearchTrigger", () => { RevealSearch(); QueueSearch(); search.Focus(); });
-            Get<Grid>("TileArea").SizeChanged += (sender, args) => LayoutTiles();
+            tileArea.SizeChanged += (sender, args) => LayoutTiles();
+            Main.MouseLeftButtonDown += (sender, args) =>
+            {
+                var hit = args.OriginalSource as Visual;
+                var bar = Get<Grid>("SearchBar");
+                if (hit != null && hit != bar && !bar.IsAncestorOf(hit)) LeaveQueryEditor();
+            };
             On("PrevPage", () => TurnPage(-1)); On("NextPage", () => TurnPage(1));
             results.PreviewMouseMove += (sender, args) =>
             {
@@ -194,6 +203,7 @@ namespace Qige
                 pointerAtLastKey = null;
                 var tile = ItemsControl.ContainerFromElement(results, args.OriginalSource as DependencyObject) as ListBoxItem;
                 if (tile != null && !tile.IsSelected) tile.IsSelected = true;
+                LeaveQueryEditor();
             };
             results.PreviewMouseWheel += (sender, args) =>
             {
@@ -831,6 +841,10 @@ namespace Qige
             try { Process.Start("explorer.exe", "/select,\"" + Path.GetFullPath(entry.Target) + "\""); }
             catch (Exception ex) { Notify("无法打开文件位置。 " + ex.Message); }
         }
+        private bool LeaveQueryEditor()
+        {
+            return searching && search.Text.Length > 0 && !composing && search.IsKeyboardFocusWithin && tileArea.Focus();
+        }
         private void OnKey(object sender,KeyEventArgs e)
         {
             pointerAtLastKey = Mouse.GetPosition(Main);
@@ -840,7 +854,24 @@ namespace Qige
                 if (!e.IsRepeat) Settings();
                 return;
             }
-            if (!searching && StartsTextEntry(e.Key, Keyboard.Modifiers))
+            bool browsing = tileArea.IsKeyboardFocused;
+            if (browsing && !composing)
+            {
+                var modifiers = e.KeyboardDevice.Modifiers;
+                RoutedCommand edit = null;
+                if (modifiers == ModifierKeys.None && e.Key == Key.Back) edit = EditingCommands.Backspace;
+                if (modifiers == ModifierKeys.None && e.Key == Key.Delete) edit = EditingCommands.Delete;
+                if ((modifiers == ModifierKeys.Control && e.Key == Key.V) ||
+                    (modifiers == ModifierKeys.Shift && e.Key == Key.Insert)) edit = ApplicationCommands.Paste;
+                if (edit != null)
+                {
+                    search.Focus();
+                    if (edit.CanExecute(null,search)) edit.Execute(null,search);
+                    e.Handled = true;
+                    return;
+                }
+            }
+            if ((!searching || browsing) && StartsTextEntry(e.Key, Keyboard.Modifiers))
             {
                 RevealSearch();
                 search.Focus();
@@ -854,9 +885,11 @@ namespace Qige
             }
             if(e.Key==Key.O && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;PickFiles();return;}
             if(e.Key==Key.F && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;RevealSearch(); QueueSearch(); search.Focus();search.SelectAll();return;}
-            if(e.Key==Key.Enter && (search.IsKeyboardFocusWithin || (results.IsKeyboardFocusWithin && !(Keyboard.FocusedElement is Button))))
+            if(e.Key==Key.Enter && (browsing || search.IsKeyboardFocusWithin || (results.IsKeyboardFocusWithin && !(Keyboard.FocusedElement is Button))))
             {e.Handled=true;Launch(results.SelectedItem as Row);return;}
-            if (!(search.IsKeyboardFocusWithin || results.IsKeyboardFocusWithin) || matches.Count == 0) return;
+            if ((e.Key == Key.Up || e.Key == Key.Down) && e.KeyboardDevice.Modifiers == ModifierKeys.None && LeaveQueryEditor())
+            { e.Handled = true; return; }
+            if (!(browsing || search.IsKeyboardFocusWithin || results.IsKeyboardFocusWithin) || matches.Count == 0) return;
             if (e.Key == Key.PageDown || e.Key == Key.PageUp)
             { e.Handled = true; TurnPage(e.Key == Key.PageDown ? 1 : -1); return; }
             bool horizontal = e.Key == Key.Left || e.Key == Key.Right;
@@ -868,8 +901,8 @@ namespace Qige
             int next = Math.Max(0, Math.Min(matches.Count - 1, current + step));
             int row = Math.Max(next / columns - visibleRows + 1, Math.Min(topRow, next / columns));
             ScrollTiles(row, next);
-            // Keep Enter bound to the selected tile while the user navigates from the search box.
-            search.Focus();
+            if (searching && search.Text.Length > 0) tileArea.Focus();
+            else search.Focus();
         }
         private static bool StartsTextEntry(Key key, ModifierKeys modifiers)
         {

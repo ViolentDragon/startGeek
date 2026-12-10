@@ -103,6 +103,11 @@ namespace Qige
             }
         }
 
+        internal static string SourceKey(string source)
+        {
+            return "taskbar:" + DisplayName(source ?? "").ToUpperInvariant();
+        }
+
         internal void Record(string app,DateTimeOffset received)
         {
             Record(new IslandNotice { Source = DisplayName(app) },received);
@@ -119,7 +124,7 @@ namespace Qige
             alert.Id = ++sequence;
             alert.Created = received;
             alert.Message = "请打开应用查看。";
-            alert.TaskbarSourceKey = "taskbar:" + name.ToUpperInvariant();
+            alert.TaskbarSourceKey = SourceKey(name);
             if (previous != null && previous.TargetProcessStarted == alert.TargetProcessStarted && previous.TargetWindow == alert.TargetWindow)
                 alert.ConversationNotices = previous.ConversationNotices;
             latest[name] = alert;

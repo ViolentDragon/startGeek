@@ -175,6 +175,7 @@ class Test
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
             CheckIsland();
+            await CheckIslandNoticePrompt();
             CheckIslandTaskbarNotices();
             await CheckIslandNoticeOpen();
             await CheckIslandWidgets();
@@ -1063,6 +1064,59 @@ class Test
         }
         finally {borderless.Close();}
     }
+    static async Task CheckIslandNoticePrompt()
+    {
+        Window window;
+        using (var markup = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
+            window = (Window)System.Windows.Markup.XamlReader.Load(markup);
+        window.Left = -4800;
+        window.Top = 0;
+        var slot = Find<Grid>(window,"IslandClockSlot");
+        var clock = Find<TextBlock>(window,"IslandClock");
+        var prompt = Find<TextBlock>(window,"IslandNoticePrompt");
+        var banner = new IslandNoticePrompt(slot,clock,prompt);
+        var timer = (DispatcherTimer)typeof(IslandNoticePrompt).GetField("hold", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(banner);
+        timer.Interval = TimeSpan.FromMilliseconds(1200);
+        clock.Text = "2026年1月2日 08:31";
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            double width = window.ActualWidth;
+            banner.Start();
+            var now = DateTimeOffset.UtcNow.AddMilliseconds(5);
+            var old = new IslandNotice { Id=4, Source="Windows", Created=now.AddMinutes(-1) };
+            banner.Observe(new[]{old});
+            Assert(prompt.Visibility==Visibility.Hidden,"previous notifications do not animate when the island starts");
+
+            var flash = new IslandNotice { Id=5, Source="微信", TaskbarSourceKey="taskbar:微信", Created=now };
+            banner.Observe(new[]{flash});
+            Assert(prompt.IsVisible && prompt.Text=="叮……收到新通知啦" &&
+                ((TranslateTransform)prompt.RenderTransform).HasAnimatedProperties==SystemParameters.ClientAreaAnimation,
+                "a new notification flips into the clock slot and respects Windows animation preferences");
+            var enriched = flash.WithConversation(6,IslandConversation.FromRow("测试联系人 [3条]","test-row"),now);
+            var toast = new IslandNotice { Id=7, Source="WeChat", Created=now };
+            banner.Observe(new[]{enriched});
+            banner.Observe(new[]{toast});
+            banner.Observe(new[]{toast});
+            Assert(prompt.Text=="叮……收到新通知啦","conversation details, a matching toast and repeated polling keep one greeting");
+
+            var another = new IslandNotice { Id=8, Source="邮件", Created=now };
+            banner.Observe(new[]{another,toast});
+            window.UpdateLayout();
+            Assert(prompt.Text=="叮……2 条新通知" && Math.Abs(window.ActualWidth-width)<1 &&
+                Math.Abs(prompt.ActualWidth-clock.ActualWidth)<1,"notifications arriving together share a fixed-width flip page");
+            await Task.Delay(280);
+            Render(window,"island-notice-prompt");
+            for (int attempt=0; attempt<35 && prompt.IsVisible; attempt++) await Task.Delay(60);
+            Assert(!prompt.IsVisible && ((TranslateTransform)clock.RenderTransform).Y==0,
+                "the flip animation returns automatically to the clock");
+            banner.Observe(new[]{another,toast});
+            Assert(!prompt.IsVisible,"the next notification poll does not replay the greeting");
+        }
+        finally { banner.Stop(); window.Close(); }
+    }
+
     static void CheckIslandTaskbarNotices()
     {
         var alerts = new IslandTaskbarNotices();
@@ -1210,10 +1264,12 @@ class Test
             var browser=new IslandNotice { Id=7, Source="Chrome", AppId="Chrome.Profile.Main", Title="下载完成", Message="仅用于验证灵动岛", Created=arrival };
             var codex=new IslandNotice { Id=8, Source="Codex", AppId="OpenAI.Codex_2p2nqsd0c76g0!App", Title="任务完成", Message="用于验证独立清除", Created=arrival };
             var oldCodex=new IslandNotice { Id=6, Source="ChatGPT", AppId=codex.AppId, Title="已清除的旧通知", Created=arrival.AddSeconds(-2) };
-            var outlook=new IslandNotice { Id=9, Source="Outlook", Title="新邮件", Message="用于验证动态分类", Created=arrival.AddSeconds(1) };
+            var outlook=new IslandNotice { Id=9, Source="Outlook", Title="新邮件", Message="用于验证动态分类", Created=DateTimeOffset.UtcNow };
             update.Invoke(island,new object[]{new List<IslandNotice>{outlook,browser,codex,oldCodex}});
             var dot=Find<FrameworkElement>(window,"NotificationDot");
             Assert(dot.IsVisible,"new Windows notification produces a red dot in the collapsed island");
+            Assert(Find<TextBlock>(window,"IslandNoticePrompt").Text=="叮……收到新通知啦",
+                "the desktop island passes newly received notifications to the clock prompt");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
             window.UpdateLayout();
             Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && !dot.IsVisible &&
@@ -1254,7 +1310,8 @@ class Test
                 "a fullscreen app tucks the island against the top edge and stops hidden music animation");
             var fresh=new IslandNotice { Id=10, Source="Docker Desktop", AppId="DockerDesktop", Title="新消息", Message="", Created=DateTimeOffset.Now.AddSeconds(2) };
             update.Invoke(island,new object[]{new List<IslandNotice>{fresh,renamedBrowser,codex}});
-            Assert(Find<FrameworkElement>(window,"EdgeNotificationDot").IsVisible,"new notifications still show a dot on the tucked island");
+            Assert(Find<FrameworkElement>(window,"EdgeNotificationDot").IsVisible && !Find<TextBlock>(window,"IslandNoticePrompt").IsVisible,
+                "new notifications still show a dot on the tucked island without revealing the clock prompt");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
             Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && notices.Items.Count==1 && notices.Items[0]==fresh &&
                 categories.Children.Count==1 && (string)((RadioButton)categories.Children[0]).ToolTip=="Docker Desktop",

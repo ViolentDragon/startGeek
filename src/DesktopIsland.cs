@@ -36,6 +36,7 @@ namespace Qige
         private readonly RadioButton allNotices;
         private readonly ScaleTransform[] musicBars;
         private readonly IslandMascot mascot;
+        private readonly IslandNoticePrompt noticePrompt;
         private readonly Func<string,long,Preferences> saveClearedThrough;
         private readonly IslandMusicCard musicCard;
         private readonly IslandWidgets widgets;
@@ -81,6 +82,7 @@ namespace Qige
             musicCard = new IslandMusicCard(window,openMusic,readTrack ?? new IslandPlayback().Read,
                 playWithoutSession ?? IslandPlayback.ToggleNetEaseWithoutSession);
             clock = Find<TextBlock>("IslandClock");
+            noticePrompt = new IslandNoticePrompt(Find<Grid>("IslandClockSlot"),clock,Find<TextBlock>("IslandNoticePrompt"));
             date = Find<TextBlock>("IslandDate");
             weather = Find<TextBlock>("WeatherLine");
             weatherCredit = Find<TextBlock>("WeatherCredit");
@@ -170,6 +172,7 @@ namespace Qige
                 taskbarNotices.Stop();
                 collapse.Stop();
                 CancelWeather();
+                noticePrompt.Stop();
                 window.Hide();
                 SetExpanded(false);
                 return;
@@ -180,6 +183,7 @@ namespace Qige
                 UpdateForeground();
                 Position();
                 UpdateClock();
+                noticePrompt.Start();
                 window.Show();
                 taskbarNotices.Start(window);
                 timeTick.Start();
@@ -354,6 +358,7 @@ namespace Qige
         private void UpdateNotifications(List<IslandNotice> snapshot)
         {
             current = snapshot.Where(notice => notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
+            noticePrompt.Observe(current);
             seen.IntersectWith(current.Select(notice => notice.NoticeKey));
             UpdateNoticeFilters();
             ShowNotifications();
@@ -533,6 +538,7 @@ namespace Qige
         public void Dispose()
         {
             disposed = true;
+            noticePrompt.Stop();
             if (phone != null) phone.Dispose();
             usb.Dispose();
             widgets.Dispose();

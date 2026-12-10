@@ -184,7 +184,12 @@
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <ContentControl x:Name="IslandMascot" Width="72" Height="35" VerticalAlignment="Center" IsHitTestVisible="False"
                           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-          <TextBlock x:Name="IslandClock" Margin="12,0" Foreground="#F1F4FC" FontSize="13" VerticalAlignment="Center"/>
+          <Grid x:Name="IslandClockSlot" Height="22" Margin="12,0" VerticalAlignment="Center" ClipToBounds="True">
+            <TextBlock x:Name="IslandClock" Foreground="#F1F4FC" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <TextBlock x:Name="IslandNoticePrompt" Width="{Binding ActualWidth,ElementName=IslandClock}"
+                       Foreground="{StaticResource IslandAccent}" FontSize="13" FontWeight="SemiBold" TextAlignment="Center"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="Hidden" IsHitTestVisible="False"/>
+          </Grid>
           <TextBlock x:Name="UsbBadge" Visibility="Collapsed" Foreground="{StaticResource IslandAccent}" VerticalAlignment="Center"
                      Margin="0,0,6,0" FontSize="11" FontWeight="SemiBold" ToolTip="拖入文件可复制到 U 盘"/>
           <Ellipse x:Name="NotificationDot" Width="7" Height="7" Fill="#FF656C" Visibility="Hidden" VerticalAlignment="Center"

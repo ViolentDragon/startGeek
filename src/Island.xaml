@@ -7,6 +7,7 @@
   <Window.Resources>
     <SolidColorBrush x:Key="SecondaryText" Color="#B3BFD6"/>
     <SolidColorBrush x:Key="IslandAccent" Color="#BCCBFF"/>
+    <SolidColorBrush x:Key="MusicSelected" Color="#3A4763"/>
     <Style x:Key="IslandButton" TargetType="Button">
       <Setter Property="Foreground" Value="{StaticResource IslandAccent}"/>
       <Setter Property="Background" Value="Transparent"/>
@@ -110,6 +111,25 @@
         <Ellipse x:Name="EdgeNotificationDot" Width="5" Height="5" Fill="#FF656C" Visibility="Hidden"
                  HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
       </Grid>
+      <StackPanel x:Name="IslandHeader">
+      <DockPanel>
+      <Button x:Name="IslandMusic" DockPanel.Dock="Right" Margin="0,2,6,2" VerticalAlignment="Center"
+              Style="{StaticResource IslandIconButton}" AutomationProperties.Name="打开网易云音乐">
+        <Grid Width="17" Height="17" IsHitTestVisible="False">
+          <Border x:Name="MusicBarLeft" Width="2.5" Height="10" HorizontalAlignment="Left" Margin="1,0,0,0"
+                  Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
+            <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+          </Border>
+          <Border x:Name="MusicBarCenter" Width="2.5" Height="16" HorizontalAlignment="Center"
+                  Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
+            <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+          </Border>
+          <Border x:Name="MusicBarRight" Width="2.5" Height="12" HorizontalAlignment="Right" Margin="0,0,1,0"
+                  Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
+            <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+          </Border>
+        </Grid>
+      </Button>
       <Button x:Name="IslandToggle" MinWidth="224" Height="37" Style="{StaticResource IslandButton}" Padding="8,0"
               AutomationProperties.Name="展开或收起灵动岛">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -120,42 +140,49 @@
                    AutomationProperties.Name="有新通知"/>
         </StackPanel>
       </Button>
-      <StackPanel x:Name="IslandDetails" Width="348" Visibility="Collapsed" Margin="0,0,0,1">
-        <Border BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,10">
+      </DockPanel>
+      <Border x:Name="MusicCard" Width="332" CornerRadius="12" Background="#303B50" Padding="11,9" Margin="8,1,8,7"
+              Visibility="Collapsed" AutomationProperties.Name="音乐播放卡">
+        <StackPanel>
           <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel>
-              <TextBlock x:Name="IslandDate" Foreground="{StaticResource SecondaryText}" FontSize="12"/>
-              <TextBlock x:Name="WeatherLine" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="15" Margin="0,5,0,0"/>
-              <TextBlock x:Name="WeatherCredit" Text="天气数据 Open-Meteo" FontSize="10" Margin="0,4,0,0"
-                         Foreground="{StaticResource SecondaryText}" Visibility="Collapsed"/>
-              <TextBlock x:Name="MusicFeedback" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed"/>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid Width="40" Height="40" VerticalAlignment="Center">
+              <Ellipse Fill="#202838" Stroke="#526076"/>
+              <Ellipse Width="27" Height="27" Stroke="#445269"/>
+              <Ellipse Width="16" Height="16" Fill="#B4BFF2"/>
+              <Ellipse Width="4" Height="4" Fill="#293244"/>
+              <Border CornerRadius="6"><Border.Background><ImageBrush x:Name="AlbumArt" Stretch="UniformToFill"/></Border.Background></Border>
+            </Grid>
+            <StackPanel Grid.Column="1" Margin="9,0,6,0" VerticalAlignment="Center">
+              <TextBlock x:Name="TrackTitle" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="TrackArtist" FontSize="11" Foreground="{StaticResource SecondaryText}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,0,0,0">
-              <Button x:Name="IslandMusic" Style="{StaticResource IslandIconButton}" ToolTip="打开音乐" AutomationProperties.Name="打开音乐">
-                <Grid Width="17" Height="17" IsHitTestVisible="False">
-                  <Border x:Name="MusicBarLeft" Width="2.5" Height="10" HorizontalAlignment="Left" Margin="1,0,0,0"
-                          VerticalAlignment="Center" Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
-                    <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
-                  </Border>
-                  <Border x:Name="MusicBarCenter" Width="2.5" Height="16" HorizontalAlignment="Center"
-                          VerticalAlignment="Center" Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
-                    <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
-                  </Border>
-                  <Border x:Name="MusicBarRight" Width="2.5" Height="12" HorizontalAlignment="Right" Margin="0,0,1,0"
-                          VerticalAlignment="Center" Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
-                    <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
-                  </Border>
-                </Grid>
-              </Button>
-              <Button x:Name="WeatherSettings" Style="{StaticResource IslandIconButton}" ToolTip="灵动岛设置" AutomationProperties.Name="灵动岛设置">
-                <Viewbox Style="{StaticResource IslandActionGlyph}">
-                  <Viewbox.RenderTransform><RotateTransform/></Viewbox.RenderTransform>
-                  <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" Foreground="{StaticResource IslandAccent}" FontSize="16"/>
-                </Viewbox>
-              </Button>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="PreviousTrack" Content="&#xE892;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IslandIconButton}"
+                      Width="26" ToolTip="上一首" AutomationProperties.Name="上一首"/>
+              <Button x:Name="PlayPause" Content="&#xE768;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IslandIconButton}"
+                      Background="#475575" Width="31" Height="31" ToolTip="播放" AutomationProperties.Name="播放"/>
+              <Button x:Name="NextTrack" Content="&#xE893;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IslandIconButton}"
+                      Width="26" ToolTip="下一首" AutomationProperties.Name="下一首"/>
             </StackPanel>
           </Grid>
+          <DockPanel x:Name="PlayerHelp" Margin="0,6,0,0">
+            <Button x:Name="ShowPlayer" DockPanel.Dock="Right" Content="打开播放器" Padding="6,2" FontSize="11"
+                    Style="{StaticResource IslandButton}"/>
+            <TextBlock x:Name="MusicFeedback" Foreground="{StaticResource SecondaryText}" FontSize="11"
+                       TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,4,0"/>
+          </DockPanel>
+        </StackPanel>
+      </Border>
+      </StackPanel>
+      <StackPanel x:Name="IslandDetails" Width="348" Visibility="Collapsed" Margin="0,0,0,1">
+        <Border BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,10">
+          <StackPanel>
+            <TextBlock x:Name="IslandDate" Foreground="{StaticResource SecondaryText}" FontSize="12"/>
+            <TextBlock x:Name="WeatherLine" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="15" Margin="0,5,0,0"/>
+            <TextBlock x:Name="WeatherCredit" Text="天气数据 Open-Meteo" FontSize="10" Margin="0,4,0,0"
+                       Foreground="{StaticResource SecondaryText}" Visibility="Collapsed"/>
+          </StackPanel>
         </Border>
         <Border BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,8,14,12">
           <StackPanel>

@@ -869,6 +869,10 @@ namespace Qige
             if(row==null) return;
             try { row.Entry.Launch(); }
             catch(Exception ex){Notify("无法打开「"+row.Name+"」。 "+ex.Message);return;}
+            RecordLaunch(row);
+        }
+        private void RecordLaunch(Row row)
+        {
             Main.Hide();
             if (row.Saved)
             {
@@ -1052,7 +1056,8 @@ namespace Qige
                     libraryRows.FirstOrDefault(item => String.Equals(item.Entry.Target,target,StringComparison.OrdinalIgnoreCase));
                 if (row != null)
                 {
-                    row.Open.Execute(null);
+                    row.Entry.Launch();
+                    RecordLaunch(row);
                     return null;
                 }
                 if (!useDefault)

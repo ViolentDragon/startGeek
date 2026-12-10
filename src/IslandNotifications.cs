@@ -26,11 +26,6 @@ namespace Qige
     // portable .NET Framework build independent of a particular Windows SDK installation.
     internal sealed class IslandNotifications
     {
-        private static readonly MethodInfo AsTask = typeof(System.WindowsRuntimeSystemExtensions).GetMethods()
-            .Single(method => method.Name == "AsTask" && method.IsGenericMethodDefinition &&
-                method.GetGenericArguments().Length == 1 && method.GetParameters().Length == 1 &&
-                method.GetParameters()[0].ParameterType.GetGenericTypeDefinition().FullName == "Windows.Foundation.IAsyncOperation`1");
-
         private readonly Type listenerType;
         private readonly object listener;
 
@@ -47,14 +42,14 @@ namespace Qige
 
         public async Task RequestAccess()
         {
-            if (listener != null) await CallAsync(listenerType.GetMethod("RequestAccessAsync"),null);
+            if (listener != null) await WinRtOperation.Call(listener,listenerType.GetMethod("RequestAccessAsync"));
         }
 
         public async Task<List<IslandNotice>> Read()
         {
             var method = listenerType.GetMethod("GetNotificationsAsync");
             var kind = Enum.Parse(method.GetParameters()[0].ParameterType,"Toast");
-            var records = (IEnumerable)await CallAsync(method,new[]{kind}).ConfigureAwait(false);
+            var records = (IEnumerable)await WinRtOperation.Call(listener,method,kind).ConfigureAwait(false);
             var notices = new List<IslandNotice>();
             foreach (object record in records)
             {
@@ -90,15 +85,6 @@ namespace Qige
                 notices.Add(notice);
             }
             return notices.OrderByDescending(notice => notice.Created).ToList();
-        }
-
-        private async Task<object> CallAsync(MethodInfo method, object[] arguments)
-        {
-            var operation = method.Invoke(listener,arguments);
-            var resultType = method.ReturnType.GetGenericArguments()[0];
-            var task = (Task)AsTask.MakeGenericMethod(resultType).Invoke(null,new[]{operation});
-            await task.ConfigureAwait(false);
-            return task.GetType().GetProperty("Result").GetValue(task);
         }
 
         private static object Value(object value,string property)

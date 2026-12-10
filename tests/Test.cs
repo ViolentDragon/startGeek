@@ -843,17 +843,21 @@ class Test
     }
     static void CheckIsland()
     {
-        bool fullscreen=false, openedMusic=false;
+        bool fullscreen=false, openedSettings=false;
+        int musicOpens=0, skips=0, pauses=0;
+        var musicTrack=new IslandTrack { Title="海边的早晨",Artist="测试歌手",Playing=true,
+            Next=()=>{skips++;return Task.FromResult(true);} };
+        musicTrack.PlayPause=()=>{pauses++;musicTrack.Playing=false;return Task.FromResult(true);};
         var store=new LibraryStore(Path.Combine(root,"island-"+Guid.NewGuid().ToString("N")));
         var data=store.Load();
         var settings=data.Settings;
         var arrival=DateTimeOffset.UtcNow.AddSeconds(-5);
         settings.IslandCodexClearedThroughUtcTicks=arrival.AddSeconds(-1).Ticks;
-        using(var island=new DesktopIsland(()=>{},(channel,cutoff)=>{
+        using(var island=new DesktopIsland(()=>openedSettings=true,(channel,cutoff)=>{
             settings.ClearIslandNotices(channel,cutoff);
             store.Save(data);
             return store.Load().Settings;
-        },()=>{openedMusic=true;return Task.FromResult<string>(null);},()=>fullscreen))
+        },()=>{musicOpens++;return Task.FromResult<string>(null);},()=>fullscreen,key=>Task.FromResult(musicTrack)))
         {
             island.Apply(settings);
             var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
@@ -885,7 +889,7 @@ class Test
             var musicIcon=Find<Button>(window,"IslandMusic");
             var musicBar=(ScaleTransform)Find<Border>(window,"MusicBarCenter").RenderTransform;
             Assert(musicIcon.Content is Grid && (string)musicIcon.ToolTip=="打开网易云音乐" &&
-                Find<Button>(window,"WeatherSettings").Content is Viewbox && Find<Button>(window,"SystemNotifications").Content is Viewbox &&
+                window.FindName("WeatherSettings")==null && Find<Button>(window,"SystemNotifications").Content is Viewbox &&
                 musicBar.HasAnimatedProperties==SystemParameters.ClientAreaAnimation,
                 "island actions use labeled icons and the music animation respects system preferences");
             Render(window,"desktop-island");
@@ -921,12 +925,31 @@ class Test
                 categories.Children.Count==1 && (string)((RadioButton)categories.Children[0]).ToolTip=="Docker Desktop",
                 "screen-edge hover reveals newly arrived notifications and their new category after a global clear");
             Click(musicIcon);
-            Assert(openedMusic,"one click on the music icon opens the configured player");
+            var card=Find<Border>(window,"MusicCard");
+            Assert(musicOpens==1 && card.IsVisible && Find<TextBlock>(window,"TrackTitle").Text==musicTrack.Title &&
+                Find<TextBlock>(window,"TrackArtist").Text==musicTrack.Artist && !Find<Button>(window,"PreviousTrack").IsEnabled,
+                "first music click launches the selected player and shows its metadata and available controls");
+            Click(Find<Button>(window,"PlayPause")); Click(Find<Button>(window,"NextTrack"));
+            Assert(pauses==1 && skips==1 && (string)Find<Button>(window,"PlayPause").ToolTip=="播放",
+                "music controls act on the displayed session and refresh the playback state");
+            Click(musicIcon); Click(musicIcon);
+            Assert(card.IsVisible && musicOpens==1 && (string)musicIcon.ToolTip=="收起音乐卡片",
+                "the same button hides and reopens the music card without relaunching the player");
+            Render(window,"island-music-card");
             Click(Find<Button>(window,"IslandToggle"));
             fullscreen=false;
             updateFullscreen.Invoke(island,null);
             Assert(Find<Button>(window,"IslandToggle").IsVisible && !Find<FrameworkElement>(window,"IslandEdge").IsVisible &&
                 Math.Abs(window.Top-workArea.Top-6)<1,"leaving fullscreen restores the clock and normal island position");
+            Assert(card.IsVisible && !Find<StackPanel>(window,"IslandDetails").IsVisible,
+                "music stays visible when the normal island details are folded");
+            var islandButton=Find<Button>(window,"IslandToggle");
+            OpenContextMenuAt(window,islandButton.TranslatePoint(new Point(10,10),window));
+            Assert(window.ContextMenu.IsOpen,"right-clicking the island header shows its settings menu");
+            var settingsItem=window.ContextMenu.Items.Cast<MenuItem>().Single(item=>(string)item.Header=="灵动岛设置");
+            window.ContextMenu.IsOpen=false;
+            settingsItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(openedSettings,"the island context menu opens settings without a permanent gear button");
             var mascot=Find<ContentControl>(window,"IslandMascot");
             var blackCat=mascot.Content;
             settings.IslandMascot=3; island.Apply(settings);
@@ -945,6 +968,10 @@ class Test
     }
     static async Task CheckIslandMusic(Preferences prefs)
     {
+        Assert(IslandPlayback.Matches(IslandPlayback.PlayerKey(null),@"D:\Program\CloudMusic\cloudmusic.exe") &&
+            !IslandPlayback.Matches("cloudmusic","Chrome.exe") && !IslandPlayback.Matches("cloudmusic","uninstall-cloudmusic.exe") &&
+            IslandPlayback.Matches("mswindowsmusic:","Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
+            "the music card identifies the configured session without taking over an unrelated media app");
         string folder=Path.Combine(root,"island-music-"+Guid.NewGuid().ToString("N"));
         string netEase=Path.Combine(folder,"netease","cloudmusic.exe"), alternate=Path.Combine(folder,"qq","QQMusic.exe");
         foreach(string player in new[]{netEase,alternate})
@@ -989,7 +1016,7 @@ class Test
                 Click(music);
                 marker=Path.Combine(Path.GetDirectoryName(alternate),"opened.ok");
                 for(int i=0;i<15 && !File.Exists(marker);i++) await Task.Delay(70);
-                Assert(File.Exists(marker) && (string)music.ToolTip=="打开音乐播放器","the music icon opens the saved replacement player immediately");
+                Assert(File.Exists(marker) && (string)music.ToolTip=="收起音乐卡片","the music icon opens the saved replacement player immediately");
             }
             finally {panel.Close();}
         }

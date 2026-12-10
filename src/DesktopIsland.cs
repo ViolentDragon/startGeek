@@ -26,7 +26,7 @@ namespace Qige
         private readonly StackPanel details;
         private readonly FrameworkElement edge;
         private readonly Button toggle, access, clear, music;
-        private readonly TextBlock clock, date, weather, weatherCredit, notificationStatus, musicFeedback;
+        private readonly TextBlock clock, date, weather, weatherCredit, notificationStatus;
         private readonly Ellipse dot, edgeDot;
         private readonly ItemsControl notices;
         private readonly FrameworkElement noticeFilters;
@@ -35,7 +35,7 @@ namespace Qige
         private readonly ScaleTransform[] musicBars;
         private readonly IslandMascot mascot;
         private readonly Func<string,long,Preferences> saveClearedThrough;
-        private readonly Func<Task<string>> openMusic;
+        private readonly IslandMusicCard musicCard;
         private readonly Func<bool> shouldTuckForForeground;
         private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
@@ -53,10 +53,9 @@ namespace Qige
         private CancellationTokenSource weatherRequest;
 
         public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
-            Func<Task<string>> openMusic,Func<bool> shouldTuckForForeground = null)
+            Func<Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null)
         {
             this.saveClearedThrough = saveClearedThrough;
-            this.openMusic = openMusic;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
                 window = (Window)XamlReader.Load(stream);
@@ -66,7 +65,7 @@ namespace Qige
             access = Find<Button>("NotificationAccess");
             clear = Find<Button>("ClearNotices");
             music = Find<Button>("IslandMusic");
-            musicFeedback = Find<TextBlock>("MusicFeedback");
+            musicCard = new IslandMusicCard(window,openMusic,readTrack ?? new IslandPlayback().Read);
             clock = Find<TextBlock>("IslandClock");
             date = Find<TextBlock>("IslandDate");
             weather = Find<TextBlock>("WeatherLine");
@@ -86,19 +85,25 @@ namespace Qige
             window.PreviewKeyDown += (sender,args) =>
             {
                 if (args.Key == Key.Escape) { SetExpanded(false); args.Handled = true; }
+                if (args.Key == Key.F5 && Keyboard.Modifiers==ModifierKeys.None)
+                { args.Handled=true; if(!args.IsRepeat) settings(); }
             };
             window.SizeChanged += (sender,args) => Position();
             toggle.Click += (sender,args) => SetExpanded(details.Visibility != Visibility.Visible);
             access.Click += async (sender,args) => await RequestAccess();
             clear.Click += (sender,args) => ClearNotifications();
-            music.Click += async (sender,args) => await OpenMusic();
             music.IsVisibleChanged += (sender,args) => AnimateMusicIcon();
             allNotices.Checked += (sender,args) => FilterNotifications(null);
-            Find<Button>("WeatherSettings").Click += (sender,args) => { SetExpanded(false); settings(); };
+            var menu=new ContextMenu();
+            var settingsItem=new MenuItem { Header="灵动岛设置", InputGestureText="F5" };
+            settingsItem.Click+=(sender,args)=>{SetExpanded(false);settings();};
+            menu.Items.Add(settingsItem);
+            window.ContextMenu=menu;
+            menu.Closed+=(sender,args)=>{ if(!disposed && !window.IsMouseOver) collapse.Start(); };
             Find<Button>("SystemNotifications").Click += (sender,args) => { SetExpanded(false); OpenNotifications(); };
             timeTick.Tick += (sender,args) => { UpdateClock(); UpdateForeground(); };
             notificationTick.Tick += async (sender,args) => await RefreshNotifications();
-            collapse.Tick += (sender,args) => { collapse.Stop(); if (!window.IsMouseOver) SetExpanded(false); };
+            collapse.Tick += (sender,args) => { collapse.Stop(); if (!window.IsMouseOver && !menu.IsOpen) SetExpanded(false); };
             SystemParameters.StaticPropertyChanged += WorkAreaChanged;
         }
 
@@ -107,10 +112,7 @@ namespace Qige
         public void Apply(Preferences settings)
         {
             notificationPreferences = settings;
-            string musicLabel = String.IsNullOrEmpty(settings.IslandMusicTarget) ? "打开网易云音乐" : "打开音乐播放器";
-            music.ToolTip = musicLabel;
-            AutomationProperties.SetName(music,musicLabel);
-            musicFeedback.Visibility = Visibility.Collapsed;
+            musicCard.Apply(settings.IslandMusicTarget);
             mascot.Apply(settings.IslandMascot,settings.IslandMascotGif);
             string nextCity = (settings.IslandCity ?? "").Trim();
             if (city != nextCity)
@@ -168,7 +170,7 @@ namespace Qige
         private void UpdateHeader()
         {
             bool parked = atEdge && details.Visibility != Visibility.Visible;
-            toggle.Visibility = parked ? Visibility.Collapsed : Visibility.Visible;
+            Find<StackPanel>("IslandHeader").Visibility = parked ? Visibility.Collapsed : Visibility.Visible;
             edge.Visibility = parked ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -390,23 +392,6 @@ namespace Qige
             KeyEvent(win,0,2,UIntPtr.Zero);
         }
 
-        private async Task OpenMusic()
-        {
-            if (!music.IsEnabled) return;
-            music.IsEnabled = false;
-            musicFeedback.Visibility = Visibility.Collapsed;
-            try
-            {
-                string error = await openMusic();
-                if (!disposed && !String.IsNullOrEmpty(error))
-                {
-                    musicFeedback.Text = error;
-                    musicFeedback.Visibility = Visibility.Visible;
-                }
-            }
-            finally { music.IsEnabled = true; }
-        }
-
         private static bool ShouldTuckForForeground()
         {
             IntPtr foreground = GetForegroundWindow();
@@ -460,6 +445,7 @@ namespace Qige
         public void Dispose()
         {
             disposed = true;
+            musicCard.Dispose();
             CancelWeather();
             timeTick.Stop();
             notificationTick.Stop();

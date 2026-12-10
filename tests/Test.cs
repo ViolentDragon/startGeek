@@ -129,6 +129,7 @@ class Test
             await CheckIslandWindowModes();
             CheckIsland();
             await CheckPetSettings(data.Settings);
+            await CheckIslandColdPlay();
             await CheckIslandMusic(data.Settings);
             CheckGroupDeletion(data.Settings);
             CheckTileOrder(data.Settings);
@@ -967,6 +968,28 @@ class Test
             island.Apply(settings);
             Assert(!window.IsVisible,"turning the island off hides its window");
             Assert(IslandWeather.Describe(0)=="晴" && IslandWeather.Describe(73)=="下雪","weather conditions have localized labels");
+        }
+    }
+    static async Task CheckIslandColdPlay()
+    {
+        var starting=new TaskCompletionSource<string>();
+        int opens=0,plays=0;
+        string player=null;
+        using(var island=new DesktopIsland(()=>{},(source,cutoff)=>null,()=>{opens++;return starting.Task;},
+            ()=>false,target=>Task.FromResult<IslandTrack>(null),target=>{player=target;plays++;return Task.FromResult(true);}))
+        {
+            island.Apply(Preferences.Default());
+            var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
+            Click(Find<Button>(window,"IslandMusic"));
+            var play=Find<Button>(window,"PlayPause");
+            Assert(play.IsEnabled,"the music card offers Play before the selected player publishes a session");
+            Click(play);
+            Assert(opens==1 && !play.IsEnabled && plays==0,"a cold playback click waits for the pending launch and cannot send a duplicate command");
+            starting.SetResult(null);
+            for(int i=0;i<15 && (!play.IsEnabled || plays==0);i++) await Task.Delay(40);
+            Assert(opens==1 && plays==1 && player=="" && play.IsEnabled && !Find<DockPanel>(window,"PlayerHelp").IsVisible,
+                "the play button starts the configured NetEase player without any Windows media session or manual steps");
+            Render(window,"island-cold-play");
         }
     }
     static async Task CheckIslandMusic(Preferences prefs)

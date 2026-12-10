@@ -1,8 +1,10 @@
 using System;
 using System.Collections;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -58,6 +60,72 @@ namespace Qige
                 leaf.Equals("NetEaseMusic",comparison) || leaf.Equals("NetEaseCloudMusic",comparison) ||
                 leaf.Equals("网易云音乐",comparison) || leaf.StartsWith("NetEase.CloudMusic_",comparison);
         }
+
+        internal static async Task<bool> ToggleNetEaseWithoutSession(string target)
+        {
+            if (!String.Equals(PlayerKey(target),"cloudmusic",StringComparison.OrdinalIgnoreCase)) return false;
+            IntPtr player=NetEaseWindow();
+            if (player==IntPtr.Zero) return false;
+
+            IntPtr previous=GetForegroundWindow();
+            bool minimized=IsIconic(player);
+            try
+            {
+                if (minimized) ShowWindowAsync(player,9);
+                if (previous!=player)
+                {
+                    SetForegroundWindow(player);
+                    await Task.Delay(75);
+                }
+                // Ctrl+P is NetEase's in-app shortcut. Never send it to another foreground window.
+                if (GetForegroundWindow()!=player || ShortcutKeysDown()) return false;
+                const byte Control=0x11, P=0x50;
+                KeyEvent(Control,0,0,UIntPtr.Zero);
+                KeyEvent(P,0,0,UIntPtr.Zero);
+                KeyEvent(P,0,2,UIntPtr.Zero);
+                KeyEvent(Control,0,2,UIntPtr.Zero);
+                await Task.Delay(90);
+                return true;
+            }
+            finally
+            {
+                bool playerHasFocus=GetForegroundWindow()==player;
+                if (minimized && playerHasFocus) ShowWindowAsync(player,6);
+                if (playerHasFocus && previous!=IntPtr.Zero && previous!=player) SetForegroundWindow(previous);
+            }
+        }
+
+        private static IntPtr NetEaseWindow()
+        {
+            var processes=Process.GetProcessesByName("cloudmusic");
+            try
+            {
+                foreach (var process in processes)
+                {
+                    IntPtr window=process.MainWindowHandle;
+                    if (window==IntPtr.Zero) continue;
+                    var kind=new StringBuilder(32);
+                    GetClassName(window,kind,kind.Capacity);
+                    if (kind.ToString()=="OrpheusBrowserHost") return window;
+                }
+                return IntPtr.Zero;
+            }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+
+        private static bool ShortcutKeysDown()
+        {
+            return new[]{0x10,0x11,0x12,0x50,0x5B,0x5C}.Any(key => GetAsyncKeyState(key)<0);
+        }
+
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window,StringBuilder name,int length);
+        [DllImport("user32.dll",EntryPoint="keybd_event")]
+        private static extern void KeyEvent(byte key,byte scan,uint flags,UIntPtr extra);
 
         internal async Task<IslandTrack> Read(string target)
         {

@@ -53,7 +53,8 @@ namespace Qige
         private CancellationTokenSource weatherRequest;
 
         public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
-            Func<Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null)
+            Func<Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null,
+            Func<string,Task<bool>> playWithoutSession = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
@@ -65,7 +66,8 @@ namespace Qige
             access = Find<Button>("NotificationAccess");
             clear = Find<Button>("ClearNotices");
             music = Find<Button>("IslandMusic");
-            musicCard = new IslandMusicCard(window,openMusic,readTrack ?? new IslandPlayback().Read);
+            musicCard = new IslandMusicCard(window,openMusic,readTrack ?? new IslandPlayback().Read,
+                playWithoutSession ?? IslandPlayback.ToggleNetEaseWithoutSession);
             clock = Find<TextBlock>("IslandClock");
             date = Find<TextBlock>("IslandDate");
             weather = Find<TextBlock>("WeatherLine");

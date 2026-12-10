@@ -104,6 +104,7 @@ namespace Qige
         private readonly AlphabetBar tileAlphabet;
         private readonly ImageSource defaultBackdrop;
         private Window settingsWindow;
+        private DesktopIsland island;
         private Window Owner { get { return settingsWindow ?? Main; } }
         private readonly DispatcherTimer debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
         private readonly DispatcherTimer checkIndex = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -1018,13 +1019,33 @@ namespace Qige
         }
         private void Settings()
         {
-            if(settingsWindow!=null){settingsWindow.Activate();return;}
+            OpenSettings(false);
+        }
+
+        internal void StartIsland()
+        {
+            island = new DesktopIsland(() => { Show(); OpenSettings(true); });
+            island.Apply(data.Settings);
+        }
+
+        private void OpenSettings(bool panelOptions)
+        {
+            if(settingsWindow!=null)
+            {
+                if(panelOptions) ((RadioButton)settingsWindow.FindName("OptionsTab")).IsChecked = true;
+                settingsWindow.Activate();return;
+            }
             Window w;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) w=(Window)XamlReader.Load(stream);
             w.Resources.MergedDictionaries.Add(Main.Resources); w.Owner=Main;
             GlassSurface.ConfigureDialog(w);
             settingsWindow=w;
-            try{ConfigureSettings(w);w.ShowDialog();}
+            try
+            {
+                ConfigureSettings(w);
+                if(panelOptions) ((RadioButton)w.FindName("OptionsTab")).IsChecked = true;
+                w.ShowDialog();
+            }
             finally
             {
                 Get<Grid>("PanelBackdrop").Opacity = (data.Settings.Appearance ?? AppearanceSettings.Default()).BackdropOpacity;
@@ -1059,6 +1080,10 @@ namespace Qige
             modes.SelectedIndex=Math.Max(0,Math.Min(4,data.Settings.TabMode));
             var showSettingsButton=(CheckBox)w.FindName("ShowSettingsButton");
             showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
+            var showIsland=(CheckBox)w.FindName("ShowIsland");
+            showIsland.IsChecked=!data.Settings.HideIsland;
+            var islandCity=(TextBox)w.FindName("IslandCity");
+            islandCity.Text=data.Settings.IslandCity ?? "";
             var shortcut=(TextBox)w.FindName("Hotkey");
             uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
             shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
@@ -1188,6 +1213,8 @@ namespace Qige
                 prefs.Key=shortcutKey;prefs.Modifiers=shortcutModifiers;prefs.EverythingInstance=instance.Text.Trim();prefs.DisplayCategory=selected.Key;
                 prefs.TabMode=modes.SelectedIndex;prefs.SearchEntireIndex=scope.SelectedIndex==1;
                 prefs.HideSettingsButton=showSettingsButton.IsChecked!=true;
+                prefs.HideIsland=showIsland.IsChecked!=true;
+                prefs.IslandCity=islandCity.Text.Trim();
                 if(prefs.EverythingInstance.IndexOfAny(new[]{'"','\\'})>=0){status.Text="实例名不能包含引号或反斜杠。";return;}
                 bool rebind=!hotkey || prefs.Key!=data.Settings.Key || prefs.Modifiers!=data.Settings.Modifiers;
                 int altId=keyId==7270?7271:7270;
@@ -1204,6 +1231,7 @@ namespace Qige
                         return;
                     }
                     if(rebind){if(hotkey)UnregisterHotKey(handle,keyId);keyId=altId;hotkey=true;rebind=false;}
+                    if(island != null) island.Apply(data.Settings);
                     group=prefs.DisplayCategory;RebuildGroups();ResetSearch();w.DialogResult=true;
                 }
                 catch(Exception ex){status.Text="保存启动设置失败。 "+ex.GetBaseException().Message;}
@@ -1237,6 +1265,7 @@ namespace Qige
         private void Notify(string message){MessageBox.Show(Owner,message,"启格",MessageBoxButton.OK,MessageBoxImage.Information);}
         public void Dispose()
         {
+            if(island != null) island.Dispose();
             disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();
             if(hotkey)UnregisterHotKey(handle,keyId);
             tray.Visible=false;tray.Dispose();everything.Dispose();

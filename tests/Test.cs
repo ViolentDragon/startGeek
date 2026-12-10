@@ -126,6 +126,7 @@ class Test
             CheckGroupDrops(data.Settings);
             CheckCollectedOnly(data.Settings);
             CheckNameSearch(data.Settings);
+            CheckIsland();
             CheckGroupDeletion(data.Settings);
             CheckTileOrder(data.Settings);
             await CheckDenseGrid(data.Settings);
@@ -803,6 +804,35 @@ class Test
                 "a cross-page drop persists the source after the off-screen destination and restores selection");
         }
         finally {launcher.Dispose(); w.Close();}
+    }
+    static void CheckIsland()
+    {
+        using(var island=new DesktopIsland(()=>{}))
+        {
+            var settings=Preferences.Default();
+            island.Apply(settings);
+            var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
+            window.UpdateLayout();
+            var workArea=SystemParameters.WorkArea;
+            Assert(window.IsVisible && window.Topmost && !window.ShowActivated && !window.ShowInTaskbar &&
+                Math.Abs(window.Left+window.ActualWidth/2-(workArea.Left+workArea.Width/2))<2 && Math.Abs(window.Top-workArea.Top-6)<1,
+                "desktop island defaults to a non-activating window at the primary top center");
+            var update=typeof(DesktopIsland).GetMethod("UpdateNotifications",BindingFlags.NonPublic|BindingFlags.Instance);
+            var sample=new IslandNotice { Id=7, Source="系统测试", Title="新通知", Message="仅用于验证灵动岛", Created=DateTimeOffset.Now };
+            update.Invoke(island,new object[]{new List<IslandNotice>{sample}});
+            var dot=Find<FrameworkElement>(window,"NotificationDot");
+            Assert(dot.IsVisible,"new Windows notification produces a red dot in the collapsed island");
+            window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+            window.UpdateLayout();
+            Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && !dot.IsVisible &&
+                Find<ItemsControl>(window,"IslandNotices").Items.Count==1 && Find<TextBlock>(window,"WeatherLine").Text.Contains("城市"),
+                "hover opens notification details and weather and acknowledges the red dot");
+            Render(window,"desktop-island");
+            settings.HideIsland=true;
+            island.Apply(settings);
+            Assert(!window.IsVisible,"turning the island off hides its window");
+            Assert(IslandWeather.Describe(0)=="晴" && IslandWeather.Describe(73)=="下雪","weather conditions have localized labels");
+        }
     }
     static void CheckNameSearch(Preferences settings)
     {

@@ -9,6 +9,9 @@ $refs = @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFram
 $arguments = @('/nologo','/target:winexe','/optimize+','/platform:anycpu','/codepage:65001',"/out:$target","/resource:$PSScriptRoot\Main.xaml,Main.xaml","/resource:$PSScriptRoot\Settings.xaml,Settings.xaml","/resource:$PSScriptRoot\StarTide.jpg,StarTide.jpg","/win32icon:$PSScriptRoot\Qige.ico","/win32manifest:$PSScriptRoot\app.manifest")
 foreach ($ref in $refs) { $arguments += '/reference:' + (Join-Path $framework $ref) }
 $arguments += (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs').FullName
+$arguments += '/reference:' + (Join-Path $framework 'System.Runtime.WindowsRuntime.dll')
+$arguments += '/reference:' + (Join-Path $framework 'System.Net.Http.dll')
+$arguments += "/resource:$PSScriptRoot\Island.xaml,Island.xaml"
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed ($LASTEXITCODE)" }
 

@@ -39,6 +39,7 @@ namespace Qige
                     using(var launcher=new Launcher(folder,early))
                     {
                         app.MainWindow=launcher.Main;
+                        launcher.StartIsland();
                         var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
                             if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(launcher.Show));
                         },null,Timeout.Infinite,false);

@@ -168,6 +168,13 @@
       <CheckBox x:Name="ShowSettingsButton" Content="在面板显示设置齿轮" Margin="0,12,0,0" VerticalContentAlignment="Center"/>
       <TextBlock Text="隐藏齿轮后，可按 F5 或右键面板选择「设置」。" FontSize="12" Foreground="#53657E" Margin="0,4,0,0" TextWrapping="Wrap"/>
       <Border BorderBrush="#CBD4E5" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
+        <TextBlock Style="{StaticResource SectionTitle}" Text="灵动岛"/>
+      </Border>
+      <CheckBox x:Name="ShowIsland" Content="在主屏幕顶部显示灵动岛" Margin="0,7,0,0" VerticalContentAlignment="Center"/>
+      <Label Content="天气城市" Target="{Binding ElementName=IslandCity}"/>
+      <TextBox x:Name="IslandCity" MaxLength="80" MinHeight="34" AutomationProperties.Name="天气城市"/>
+      <TextBlock Text="填写城市后，把鼠标移到灵动岛即可查看天气。" FontSize="12" Foreground="#53657E" Margin="0,4,0,0" TextWrapping="Wrap"/>
+      <Border BorderBrush="#CBD4E5" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
         <TextBlock Style="{StaticResource SectionTitle}" Text="快捷键与启动"/>
       </Border>
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

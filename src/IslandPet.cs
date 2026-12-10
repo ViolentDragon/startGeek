@@ -8,7 +8,7 @@ namespace Qige
     internal sealed class IslandPet : FrameworkElement
     {
         internal readonly int Choice;
-        private readonly Drawing body, head, eyes, tail, frontLeg, backLeg;
+        private readonly Drawing body, head, eyes, tail, frontLeg, backLeg, companion;
         private readonly Brush shadow = Paint("#66414E68");
         private readonly string coat, shade, light, ink;
         private double seconds;
@@ -24,9 +24,12 @@ namespace Qige
                 new[]{"#91A9C2","#617B97","#EFF4FA","#34465E"},
                 new[]{"#FFBD99","#D98E73","#FFF0D8","#724E53"}
             };
-            coat=colors[choice][0]; shade=colors[choice][1]; light=colors[choice][2]; ink=colors[choice][3];
+            bool xiaohei=choice==IslandMascot.LuoXiaoheiChoice;
+            var palette=xiaohei ? new[]{"#151D24","#202934","#F0F5DC","#64847D"} : colors[choice];
+            coat=palette[0]; shade=palette[1]; light=palette[2]; ink=palette[3];
             body=Draw(Body); head=Draw(Head); eyes=Draw(Eyes); tail=Draw(Tail);
             frontLeg=Draw(d=>Leg(d,false)); backLeg=Draw(d=>Leg(d,true));
+            if(xiaohei) companion=Draw(XiaoheiCompanion);
         }
 
         internal void Pose(double elapsed) { seconds=elapsed; InvalidateVisual(); }
@@ -40,9 +43,10 @@ namespace Qige
             double travel=progress-Math.Sin(progress*2*Math.PI)/(2*Math.PI);
             double stride=Math.Sin(progress*6*Math.PI);
             double play=beat>2.83 && beat<3.83 ? Math.Sin((beat-2.83)*Math.PI) : 0;
+            bool xiaohei=Choice==IslandMascot.LuoXiaoheiChoice;
             double hop=Choice==2 || Choice==1 ? 5.8*play : 1.6*play;
             double lift=Math.Abs(stride)*(Choice==2 ? 2.7 : 1.6)+hop;
-            double x=4+43*(left ? 1-travel : travel);
+            double x=4+(xiaohei ? 39 : 43)*(left ? 1-travel : travel);
             d.PushTransform(new TranslateTransform(x,0));
             d.DrawEllipse(shadow,null,new Point(31,49),18-hop,1.7);
             d.PushTransform(new ScaleTransform(left ? -1 : 1,1,32,0));
@@ -52,9 +56,15 @@ namespace Qige
             DrawLeg(d,43,38,swing,backLeg);
             d.PushTransform(new RotateTransform(7*Math.Sin(seconds*4.7)+(Choice==3 ? -14 : 17)*play,17,32));
             d.DrawDrawing(tail); d.Pop();
+            if(companion!=null && play>0.04)
+            {
+                d.PushOpacity(Math.Min(1,play*5));
+                d.PushTransform(new TranslateTransform(-2*play,-5*play));
+                d.DrawDrawing(companion); d.Pop(); d.Pop();
+            }
             d.DrawDrawing(body);
             DrawLeg(d,19,37,swing,frontLeg);
-            DrawLeg(d,39,37,-swing-(Choice==0 || Choice==4 ? 56*play : 0),frontLeg);
+            DrawLeg(d,39,37,-swing-(Choice==0 || Choice==4 || xiaohei ? 56*play : 0),frontLeg);
             d.PushTransform(new RotateTransform(2.7*stride+(Choice==3 ? -17 : 8)*play,42,29));
             d.DrawDrawing(head);
             double blink=Math.Abs(beat-3.53);
@@ -92,7 +102,9 @@ namespace Qige
         private void Leg(DrawingContext d,bool far)
         {
             string color=far ? shade : coat;
-            if(Choice==1)
+            if(Choice==IslandMascot.LuoXiaoheiChoice)
+                Path(d,"M-2,-2 Q1,-3 3,0 L2.5,6 Q6,7 6,9 Q5,11 0,11 Q-3,11 -3,8 Z",color,ink,1);
+            else if(Choice==1)
             {
                 Path(d,"M-2,0 L2,0 L3,8 L-1,8 Z",color,ink);
                 Path(d,"M-2,7 Q0,6 2,7 Q6,6 7,10 Q7,12 4,12 L-2,12 Z",ink);
@@ -105,7 +117,9 @@ namespace Qige
         }
         private void Tail(DrawingContext d)
         {
-            if(Choice==1)
+            if(Choice==IslandMascot.LuoXiaoheiChoice)
+                Path(d,"M20,36 C14,40 4,39 2,33 C0,27 6,24 9,20 C12,16 11,13 8,11 C5,9 5,6 8,5 C12,4 17,8 18,13 C20,20 15,24 11,28 C8,31 13,34 18,31 Z",coat,ink,1.25);
+            else if(Choice==1)
             {
                 Path(d,"M21,28 Q13,32 12,24 Q10,20 8,23 Q7,28 10,32 Q14,38 22,33 Z",coat,ink);
                 Dot(d,10,21,2,2,light);
@@ -127,6 +141,11 @@ namespace Qige
         }
         private void Body(DrawingContext d)
         {
+            if(Choice==IslandMascot.LuoXiaoheiChoice)
+            {
+                Path(d,"M14,32 C16,26 23,25 30,27 Q37,28 44,26 C50,26 52,33 48,38 Q43,43 33,42 L23,42 Q13,42 14,32 Z",coat,ink,1.4);
+                return;
+            }
             if(Choice==1)
             {
                 Path(d,"M24,17 Q30,14 36,17 Q41,14 47,17 L49,32 Q48,40 42,41 L24,40 Q19,39 20,34 L20,22 Q20,18 24,17 Z",coat,ink);
@@ -149,6 +168,13 @@ namespace Qige
         }
         private void Head(DrawingContext d)
         {
+            if(Choice==IslandMascot.LuoXiaoheiChoice)
+            {
+                Path(d,"M29,22 Q27,16 31,12 L28.5,4 Q27.5,1 31,2 L40,9 Q45,8 49,9 L58,2 Q61,0 61,4 L59.5,15 Q64,19 63,26 C62,33 56,36 47,36 C37,36 28,32 29,22 Z",coat,ink,1.4);
+                Path(d,"M31,5 L38,10 Q34,11 33,13.5 Z M51,10 L58,5 L57,14 Q55,11 51,10 Z","#76CFA8");
+                Dot(d,49,31,1.4,1.05,"#8FD8E3");
+                return;
+            }
             if(Choice==1)
             {
                 Path(d,"M31,9 Q34,5 39,7 Q43,4 48,7 Q55,5 57,10 Q59,13 57,17 Q60,23 56,27 Q55,32 48,31 Q42,34 37,31 Q30,32 30,26 Q26,22 29,17 Q27,12 31,9 Z",coat,ink);
@@ -181,10 +207,22 @@ namespace Qige
         }
         private void Eyes(DrawingContext d)
         {
+            if(Choice==IslandMascot.LuoXiaoheiChoice)
+            {
+                Dot(d,40.5,22,6.6,8.4,light); Dot(d,54,21.8,5.95,8.0,light);
+                Dot(d,42.2,22.8,2.15,3.2,coat); Dot(d,55.6,22.5,2.05,3.0,coat);
+                return;
+            }
             string eyeColor=Choice==0 ? "#BEF4C4" : ink;
             Dot(d,42.5,20.5,2.0,2.8,eyeColor); Dot(d,53,20.3,1.65,2.35,eyeColor);
             string glint=Choice==0 ? ink : "#FFFFFF";
             Dot(d,43,19.6,0.7,0.85,glint); Dot(d,53.3,19.6,0.55,0.63,glint);
+        }
+
+        private void XiaoheiCompanion(DrawingContext d)
+        {
+            Path(d,"M1,43 Q1,39 5,39 Q9,39 9,43 Q9,47 5,47 Q1,47 1,43 Z",coat,ink,1);
+            Dot(d,4,42.5,1,1.25,light); Dot(d,6.8,42.5,1,1.25,light);
         }
     }
 }

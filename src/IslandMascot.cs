@@ -14,8 +14,10 @@ namespace Qige
 {
     internal sealed class IslandMascot : IDisposable
     {
-        internal static readonly string[] Names = { "夜影黑猫", "泡泡海绵", "云朵绵羊", "巡星灰狼", "蜜桃小猫", "自定义 GIF" };
+        internal static readonly string[] Names = { "夜影黑猫", "泡泡海绵", "云朵绵羊", "巡星灰狼", "蜜桃小猫", "自定义 GIF", "罗小黑" };
+        // Keep the persisted value of older GIF selections.
         internal const int GifChoice = 5;
+        internal const int LuoXiaoheiChoice = 6;
         private const int MaxGifBytes = 2 * 1024 * 1024;
         private readonly ContentControl host;
         private readonly DispatcherTimer timer = new DispatcherTimer();
@@ -41,9 +43,11 @@ namespace Qige
             host.IsVisibleChanged += VisibilityChanged;
         }
 
+        internal static int NormalizeChoice(int choice) { return choice>=0 && choice<Names.Length ? choice : 0; }
+
         public void Apply(int choice,string data)
         {
-            choice = Math.Max(0,Math.Min(GifChoice,choice));
+            choice = NormalizeChoice(choice);
             if (choice == selected && data == gifData) return;
             selected = choice;
             gifData = data;

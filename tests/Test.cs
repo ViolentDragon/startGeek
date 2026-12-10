@@ -1289,8 +1289,9 @@ class Test
                 Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
                 var choice=Find<ComboBox>(dialog,"IslandMascotChoice");
                 var preview=Find<ContentControl>(dialog,"IslandPetPreview");
-                for(int i=0;i<IslandMascot.GifChoice;i++)
+                for(int i=0;i<IslandMascot.Names.Length;i++)
                 {
+                    if(i==IslandMascot.GifChoice) continue;
                     choice.SelectedIndex=i;
                     var pet=(IslandPet)((Viewbox)preview.Content).Child;
                     Assert(pet.Choice==i && !PetPixels(pet,1.2).SequenceEqual(PetPixels(pet,3.35)),
@@ -1306,14 +1307,16 @@ class Test
                 Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
                 var choice=Find<ComboBox>(dialog,"IslandMascotChoice");
                 Assert(choice.SelectedIndex==0 && desktop.Content==original,"closing the preview discards the draft");
-                choice.SelectedIndex=3;
+                choice.SelectedIndex=IslandMascot.LuoXiaoheiChoice;
                 Click(Find<Button>(dialog,"Apply"));
             });
-            Assert(store.Load().Settings.IslandMascot==3 && ((IslandPet)((Viewbox)desktop.Content).Child).Choice==3,
-                "saving commits the previewed pet to the live island and the library together");
+            Assert(store.Load().Settings.IslandMascot==IslandMascot.LuoXiaoheiChoice &&
+                ((IslandPet)((Viewbox)desktop.Content).Child).Choice==IslandMascot.LuoXiaoheiChoice,
+                "saving commits the selected Luo Xiaohei pet to the live island and the library together");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
             var activePet=(IslandPet)((Viewbox)desktop.Content).Child;
-            var initial=PetPixels(activePet);
+            var initial=PetPixels(activePet,3.35);
+            Render(window,"island-xiaohei");
             await Task.Delay(600);
             Assert(!initial.SequenceEqual(PetPixels(activePet)),"the visible island advances its pet animation automatically");
             var gifPrefs=store.Load().Settings;

@@ -1238,7 +1238,7 @@ namespace Qige
             widgetChoice.SelectedIndex=(int)data.Settings.EffectiveWidget;
             var islandMascot=(ComboBox)w.FindName("IslandMascotChoice");
             islandMascot.ItemsSource=IslandMascot.Names;
-            islandMascot.SelectedIndex=Math.Max(0,Math.Min(IslandMascot.GifChoice,data.Settings.IslandMascot));
+            islandMascot.SelectedIndex=IslandMascot.NormalizeChoice(data.Settings.IslandMascot);
             var islandMusic=(ComboBox)w.FindName("IslandMusicChoice");
             FillIslandMusicChoices(islandMusic,data.Settings.IslandMusicTarget);
             ((Button)w.FindName("PickIslandMusic")).Click+=(sender,args)=>{

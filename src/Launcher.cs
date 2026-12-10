@@ -45,9 +45,25 @@ namespace Qige
         private bool loading;
         private string iconStatus;
         private DateTime retryAfter;
-        private BitmapSource image;
-        public BitmapSource Icon { get { if (image == null && !loading && DateTime.UtcNow >= retryAfter) Fetch(); return image; } }
-        public Visibility Placeholder { get { return image == null ? Visibility.Visible : Visibility.Hidden; } }
+        private WeakReference<BitmapSource> cachedIcon;
+        private BitmapSource CachedIcon
+        {
+            get
+            {
+                BitmapSource image;
+                return cachedIcon != null && cachedIcon.TryGetTarget(out image) ? image : null;
+            }
+        }
+        public BitmapSource Icon
+        {
+            get
+            {
+                var image = CachedIcon;
+                if (image == null && !loading && DateTime.UtcNow >= retryAfter) Fetch();
+                return image;
+            }
+        }
+        public Visibility Placeholder { get { return CachedIcon == null ? Visibility.Visible : Visibility.Hidden; } }
         public event PropertyChangedEventHandler PropertyChanged;
         internal void RetryUnavailableIcon()
         {
@@ -56,6 +72,7 @@ namespace Qige
         private async void Fetch()
         {
             loading = true;
+            BitmapSource image;
             try { image = await Discovery.LoadIcon(Entry, Entry.IconPng); }
             catch(Exception) { image = null; }
             if (image == null)
@@ -64,7 +81,11 @@ namespace Qige
                 iconStatus = missing ? "原路径不可用，请从新位置重新添加软件。" : "暂未取得软件图标，可在「编辑软件」中选择图标。";
                 retryAfter = DateTime.UtcNow.AddSeconds(10);
             }
-            else iconStatus = null;
+            else
+            {
+                iconStatus = null;
+                cachedIcon = new WeakReference<BitmapSource>(image);
+            }
             loading = false;
             if (PropertyChanged != null)
             {
@@ -72,6 +93,7 @@ namespace Qige
                 if (image == null) return;
                 PropertyChanged(this,new PropertyChangedEventArgs("Icon"));
                 PropertyChanged(this,new PropertyChangedEventArgs("Placeholder"));
+                GC.KeepAlive(image);
             }
         }
     }
@@ -94,32 +116,37 @@ namespace Qige
     internal sealed class Launcher : IDisposable
     {
         private const string WindowsMusicTarget = "mswindowsmusic:";
-        public readonly Window Main;
+        private Window main;
+        public Window Main { get { return main ?? CreatePanel(); } }
         private readonly LibraryStore store;
         private LibraryData data;
-        private readonly Everything everything;
-        private readonly TextBox search;
-        private readonly ListBox results;
-        private readonly TileReorder tileReorder;
-        private readonly Grid tileArea;
-        private readonly ContextMenu panelMenu;
-        private readonly ScrollBar tileScroll;
-        private readonly AlphabetBar tileAlphabet;
-        private readonly ImageSource defaultBackdrop;
+        private Everything everything;
+        private TextBox search;
+        private ListBox results;
+        private TileReorder tileReorder;
+        private Grid tileArea;
+        private ContextMenu panelMenu;
+        private ScrollBar tileScroll;
+        private AlphabetBar tileAlphabet;
+        private ImageSource defaultBackdrop;
+        private ImageSource DefaultWallpaper { get { return defaultBackdrop ?? (defaultBackdrop = DefaultBackdrop.Load()); } }
         private Window settingsWindow;
         private DesktopIsland island;
+        private bool islandStarted;
         private Window Owner { get { return settingsWindow ?? Main; } }
         private readonly DispatcherTimer debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
         private readonly DispatcherTimer checkIndex = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(6) };
         private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
-        private readonly HwndSource source;
-        private readonly IntPtr handle;
+        private readonly HwndSource hotkeySource;
         private int keyId = 7270, revision;
         private bool hotkey, searching, composing, exiting, available, disposed;
         private bool compactPanel = true;
         private bool resettingSearch, hasIndexQuery;
+        private bool warnedAboutLibrary;
         private string group;
-        private bool buildingTabs;
+        private bool buildingTabs, releasingPanel, recentView;
+        private Rect panelBounds = Rect.Empty;
         private bool autoShowTabs;
         private Action emptyAction;
         private List<Row> matches = new List<Row>();
@@ -133,12 +160,32 @@ namespace Qige
         {
             store = new LibraryStore(directory);
             data = store.Load();
+            group = data.Settings.DisplayCategory;
+            hotkeySource = new HwndSource(new HwndSourceParameters("Qige.Hotkey") { ParentWindow = new IntPtr(-3) });
+            hotkeySource.AddHook(Messages);
+            if (early != null) early.ReleaseBinding();
+            hotkey = BindHotkey(keyId, data.Settings);
+            SetupTray();
+            debounce.Tick += (s,e) => { debounce.Stop(); Refresh(); };
+            checkIndex.Tick += (s,e) => { if (UpdateIndex()) QueueSearch(); };
+            releasePanel.Tick += (s,e) => ReleasePanel();
+        }
+        private Window CreatePanel()
+        {
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
-                Main = (Window)XamlReader.Load(stream);
-            defaultBackdrop = DefaultBackdrop.Load();
+                main = (Window)XamlReader.Load(stream);
             ApplyAppearance();
-            Main.Width = Math.Min(Main.Width, Math.Max(Main.MinWidth, SystemParameters.WorkArea.Width - 36));
-            Main.Height = Math.Min(Main.Height, Math.Max(Main.MinHeight, SystemParameters.WorkArea.Height - 36));
+            if (panelBounds.IsEmpty)
+            {
+                Main.Width = Math.Min(Main.Width, Math.Max(Main.MinWidth, SystemParameters.WorkArea.Width - 36));
+                Main.Height = Math.Min(Main.Height, Math.Max(Main.MinHeight, SystemParameters.WorkArea.Height - 36));
+            }
+            else
+            {
+                Main.WindowStartupLocation = WindowStartupLocation.Manual;
+                Main.Left = panelBounds.Left; Main.Top = panelBounds.Top;
+                Main.Width = panelBounds.Width; Main.Height = panelBounds.Height;
+            }
             search = Get<TextBox>("Search"); results = Get<ListBox>("Results");
             tileArea = Get<Grid>("TileArea");
             var tileMenu = (ContextMenu)Main.Resources["TileMenu"];
@@ -166,14 +213,10 @@ namespace Qige
                 if (index >= 0) ScrollTiles(index / columns, index);
             });
             Get<ContentControl>("TileAlphabet").Content = tileAlphabet;
-            handle = new WindowInteropHelper(Main).EnsureHandle();
-            source = HwndSource.FromHwnd(handle); source.AddHook(Messages);
-            everything = new Everything();
-            if(early!=null)early.ReleaseBinding();
-            hotkey = BindHotkey(keyId,data.Settings);
-
-            Main.Closing += (s,e) => { if(!exiting) {e.Cancel=true; Main.Hide();} };
-            Main.Loaded += (s,e) => { search.Focus(); if(store.Warning != null) Notify(store.Warning); };
+            Main.SourceInitialized += (s,e) => HwndSource.FromHwnd(new WindowInteropHelper((Window)s).Handle).AddHook(Messages);
+            Main.Closing += (s,e) => { if (!exiting && !releasingPanel) { e.Cancel = true; ((Window)s).Hide(); } };
+            Main.IsVisibleChanged += PanelVisibilityChanged;
+            Main.Loaded += (s,e) => { search.Focus(); if (store.Warning != null && !warnedAboutLibrary) { warnedAboutLibrary = true; Notify(store.Warning); } };
             Main.PreviewKeyDown += OnKey;
             TextCompositionManager.AddPreviewTextInputStartHandler(search, (s,e) => { composing = true; RevealSearch(); });
             TextCompositionManager.AddPreviewTextInputUpdateHandler(search, (s,e) => { composing = true; RevealSearch(); });
@@ -240,10 +283,6 @@ namespace Qige
             };
             search.GotKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];
             search.LostKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Stroke"];
-            debounce.Tick += (s,e) => {debounce.Stop(); Refresh();};
-            checkIndex.Tick += (s,e) => { if(Main.IsVisible && Global && UpdateIndex()) QueueSearch(); };
-            SetupTray();
-            group = data.Settings.DisplayCategory;
             foreach (var view in new[] { "AllApps", "Recent" })
                 Get<RadioButton>(view).Checked += (s,e) => { if (!buildingTabs) ShowDesktopView(); };
             Get<RadioButton>("AllApps").Click += (s,e) => { if (group != null) ShowDesktopView(); };
@@ -264,8 +303,56 @@ namespace Qige
                 finally { buildingTabs = false; }
                 group = item.Key; QueueSearch(); search.Focus();
             };
-            IndexLibrary(); RebuildGroups(); ResetSearch();
-            checkIndex.Start();
+            IndexLibrary(); RebuildGroups();
+            if (recentView && group == null) Get<RadioButton>("Recent").IsChecked = true;
+            ResetSearch();
+            return main;
+        }
+
+        private void PanelVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+        {
+            releasePanel.Stop();
+            UpdateIndexPolling();
+            if ((bool)args.NewValue) return;
+            revision++;
+            debounce.Stop();
+            if (!exiting && !releasingPanel) releasePanel.Start();
+        }
+
+        private async void ReleasePanel()
+        {
+            releasePanel.Stop();
+            if (main == null || main.IsVisible) return;
+            if (settingsWindow != null || main.OwnedWindows.Cast<Window>().Any(child => child.IsVisible))
+            { releasePanel.Start(); return; }
+            panelBounds = main.RestoreBounds;
+            recentView = Get<RadioButton>("Recent").IsChecked == true;
+            revision++;
+            debounce.Stop();
+            if (everything != null) { everything.Dispose(); everything = null; }
+            panelMenu.IsOpen = false;
+            results.ItemsSource = null;
+            visibleTiles.Clear();
+            if (ReferenceEquals(Application.Current.MainWindow, main)) Application.Current.MainWindow = null;
+            releasingPanel = true;
+            try { main.Close(); }
+            finally { releasingPanel = false; }
+            main = null;
+            search = null; results = null; tileArea = null; tileReorder = null;
+            panelMenu = null; tileScroll = null; tileAlphabet = null;
+            defaultBackdrop = null;
+            emptyAction = null;
+            libraryRows.Clear(); panelRows.Clear(); matches.Clear();
+            await Task.Yield();
+            if (disposed || main != null) return;
+            // Release WPF's unmanaged image buffers even if the tray stays idle without further allocations.
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false);
+            await Task.Delay(350);
+            if (disposed || main != null) return;
+            foreach (Window window in Application.Current.Windows)
+                if (window.IsVisible && (island == null || !island.CanTrimWorkingSet(window))) return;
+            // Return inactive pages to Windows once per idle transition.
+            K32EmptyWorkingSet(GetCurrentProcess());
         }
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
         private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
@@ -310,9 +397,10 @@ namespace Qige
         }
         private void DispatcherAfterComposition()
         {
-            Main.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            var panel = main;
+            panel.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
             {
-                if(!composing && search.Text.Length == 0) { SetSearchVisible(false); QueueSearch(); }
+                if (main == panel && !composing && search.Text.Length == 0) { SetSearchVisible(false); QueueSearch(); }
             }));
         }
         private void ResetSearch()
@@ -331,6 +419,7 @@ namespace Qige
         private void QueueSearch()
         {
             revision++; debounce.Stop();
+            UpdateIndexPolling();
             bool empty = search.Text.Length == 0;
             Get<TextBlock>("SearchHint").Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             Get<Button>("ClearButton").Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
@@ -414,6 +503,11 @@ namespace Qige
             bool changed=now!=available; available=now;
             return changed;
         }
+        private void UpdateIndexPolling()
+        {
+            if (main != null && main.IsVisible && Global) checkIndex.Start();
+            else checkIndex.Stop();
+        }
         private async void Refresh()
         {
             int request=revision;
@@ -446,6 +540,7 @@ namespace Qige
                 Empty("连接 Everything 后搜索全盘软件","请启动 Everything。使用命名实例时，可在设置中填写实例名。","启动 Everything",()=>StartEverything()); return;
             }
             if(query.Length==0) {ShowRows(new List<Row>(),"");Empty("查找电脑上的软件","输入名称，搜索已索引的软件启动器。",null,null); return;}
+            if (everything == null) everything = new Everything();
             var found=await everything.Search("ext:"+LauncherFiles.Extensions+" "+query,data.Settings.EverythingInstance);
             if(request!=revision || disposed) return;
             if(found.Error!=null) {ShowRows(new List<Row>(),"搜索失败"); Empty("暂时无法搜索",found.Error,"重试",QueueSearch);return;}
@@ -827,9 +922,8 @@ namespace Qige
             try { store.Save(proposed); }
             catch(Exception ex){Notify("无法保存收纳库。 "+ex.Message);return false;}
             data = proposed;
-            IndexLibrary();
             group = current;
-            RebuildGroups();
+            if (main != null) { IndexLibrary(); RebuildGroups(); }
             return true;
         }
         private void ManageGroups()
@@ -856,7 +950,7 @@ namespace Qige
         private void ApplyAppearance()
         {
             var appearance = data.Settings.Appearance ?? AppearanceSettings.Default();
-            var image = CustomIcons.Read(appearance.BackgroundPng) ?? defaultBackdrop;
+            var image = appearance.Opacity > 0 ? CustomIcons.Read(appearance.BackgroundPng) ?? DefaultWallpaper : null;
             Get<Border>("Frame").Background = appearance.GlassTint();
             Get<Border>("WallpaperLayer").Background = appearance.ImageBrush(image);
             Get<Grid>("PanelBackdrop").Opacity = appearance.BackdropOpacity;
@@ -869,16 +963,16 @@ namespace Qige
             if(row==null) return;
             try { row.Entry.Launch(); }
             catch(Exception ex){Notify("无法打开「"+row.Name+"」。 "+ex.Message);return;}
-            RecordLaunch(row);
+            RecordLaunch(row.Entry, row.Saved);
         }
-        private void RecordLaunch(Row row)
+        private void RecordLaunch(AppEntry entry, bool saved)
         {
-            Main.Hide();
-            if (row.Saved)
+            if (main != null) main.Hide();
+            if (saved)
             {
-                var opened = row.Entry.Clone();
+                var opened = entry.Clone();
                 opened.LastOpenedUtcTicks = DateTime.UtcNow.Ticks;
-                Save(data.Entries.Select(entry => entry == row.Entry ? opened : entry).ToList(), data.Settings);
+                Save(data.Entries.Select(item => item == entry ? opened : item).ToList(), data.Settings);
             }
         }
         private void RevealFile(AppEntry entry)
@@ -972,14 +1066,17 @@ namespace Qige
         }
         private void ShowPanel(bool compact)
         {
-            if(!Main.IsEnabled) {foreach(Window child in Main.OwnedWindows) if(child.IsVisible) child.Activate();return;}
             bool modeChanged = compactPanel != compact;
+            if (main != null && !main.IsEnabled)
+            { foreach (Window child in main.OwnedWindows) if (child.IsVisible) child.Activate(); return; }
             pointerAtLastKey = null;
             compactPanel = compact;
-            if(!Main.IsVisible || !Main.IsActive || compact || modeChanged) ResetSearch();
-            if(!Main.IsVisible) Main.Show();
-            if(Main.WindowState==WindowState.Minimized) Main.WindowState=WindowState.Normal;
-            Main.Activate(); SetForegroundWindow(handle); search.Focus();search.SelectAll();
+            bool panelExists = main != null;
+            var panel = Main;
+            if (panelExists && (!panel.IsVisible || !panel.IsActive || compact || modeChanged)) ResetSearch();
+            if (!panel.IsVisible) panel.Show();
+            if (panel.WindowState == WindowState.Minimized) panel.WindowState = WindowState.Normal;
+            panel.Activate(); SetForegroundWindow(new WindowInteropHelper(panel).Handle); search.Focus();search.SelectAll();
             foreach (var row in visibleTiles) row.RetryUnavailableIcon();
             if(Global && UpdateIndex()) QueueSearch();
         }
@@ -1004,7 +1101,7 @@ namespace Qige
         {
             // The draggable part of the panel receives a non-client right click instead of a WPF mouse event.
             const int WM_NCRBUTTONUP = 0x00A5, HTCAPTION = 2;
-            if (message == WM_NCRBUTTONUP && w.ToInt32() == HTCAPTION && Main.IsEnabled)
+            if (message == WM_NCRBUTTONUP && w.ToInt32() == HTCAPTION && main != null && main.IsEnabled)
             {
                 panelMenu.PlacementTarget = Main;
                 panelMenu.IsOpen = true;
@@ -1012,11 +1109,11 @@ namespace Qige
                 return IntPtr.Zero;
             }
             if(message==0x312 && w.ToInt32()==keyId)
-            {handled=true;if(Main.IsVisible && Main.IsActive && Main.IsEnabled) Main.Hide();else Show();}
+            {handled=true;if(main != null && main.IsVisible && main.IsActive && main.IsEnabled) main.Hide();else Show();}
             return IntPtr.Zero;
         }
         private bool BindHotkey(int id, Preferences prefs)
-        {return RegisterHotKey(handle,id,prefs.Modifiers|0x4000,prefs.Key);}
+        {return RegisterHotKey(hotkeySource.Handle,id,prefs.Modifiers|0x4000,prefs.Key);}
         private static string ShortcutLabel(uint modifiers, uint virtualKey)
         {
             var key = KeyInterop.KeyFromVirtualKey((int)virtualKey);
@@ -1031,6 +1128,14 @@ namespace Qige
 
         internal void StartIsland()
         {
+            islandStarted = true;
+            UpdateIsland();
+        }
+        private void UpdateIsland()
+        {
+            if (!islandStarted) return;
+            if (island != null) { island.Apply(data.Settings); return; }
+            if (data.Settings.HideIsland) return;
             island = new DesktopIsland(() => { Show(); OpenSettings(true); },(channel,clearedThrough) =>
             {
                 var prefs = data.Settings.Copy();
@@ -1058,11 +1163,12 @@ namespace Qige
                 }
 
                 bool useDefault = String.IsNullOrEmpty(target);
-                var row = useDefault ? libraryRows.FirstOrDefault(item => IsAvailableMusicEntry(item.Entry) && IsNetEaseMusic(item.Entry)) :
-                    libraryRows.FirstOrDefault(item => String.Equals(item.Entry.Target,target,StringComparison.OrdinalIgnoreCase));
-                if (row != null)
+                var entry = useDefault ? data.Entries.Where(item => IsNetEaseMusic(item) && IsAvailableMusicEntry(item))
+                    .OrderBy(item => AlphabetBar.Initial(item.Name)).ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).FirstOrDefault() :
+                    data.Entries.FirstOrDefault(item => String.Equals(item.Target,target,StringComparison.OrdinalIgnoreCase));
+                if (entry != null)
                 {
-                    if (await ApplyIslandMusicWindow(row.Entry,action)) RecordLaunch(row);
+                    if (await ApplyIslandMusicWindow(entry,action)) RecordLaunch(entry, true);
                     return null;
                 }
                 if (!useDefault)
@@ -1080,7 +1186,7 @@ namespace Qige
                 if (await IslandPlayback.SetNetEaseWindow(null,action==MusicWindowAction.Show) || action==MusicWindowAction.Hide) return null;
                 var menu = await Discovery.StartMenu(CancellationToken.None);
                 if (disposed) return null;
-                var player = menu.Entries.FirstOrDefault(entry => IsAvailableMusicEntry(entry) && IsNetEaseMusic(entry));
+                var player = menu.Entries.FirstOrDefault(item => IsAvailableMusicEntry(item) && IsNetEaseMusic(item));
                 if (player == null) return "未找到网易云音乐。可在设置中选择其他播放器。";
                 await ApplyIslandMusicWindow(player,action);
                 return null;
@@ -1313,7 +1419,7 @@ namespace Qige
             var library=(RadioButton)w.FindName("LibraryTab");
             var options=(RadioButton)w.FindName("OptionsTab");
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
-            var appearance=new AppearanceEditor(w, data.Settings.Appearance, defaultBackdrop, value => Get<Grid>("PanelBackdrop").Opacity = value);
+            var appearance=new AppearanceEditor(w, data.Settings.Appearance, DefaultWallpaper, value => Get<Grid>("PanelBackdrop").Opacity = value);
             Action showTab=()=>{
                 ((Grid)w.FindName("LibraryPane")).Visibility=library.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
                 ((ScrollViewer)w.FindName("OptionsPane")).Visibility=options.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
@@ -1428,12 +1534,12 @@ namespace Qige
                         if(appliedTask)LoginTask.Configure(scheduled,data.Settings);
                         return;
                     }
-                    if(rebind){if(hotkey)UnregisterHotKey(handle,keyId);keyId=altId;hotkey=true;rebind=false;}
-                    if(island != null) island.Apply(data.Settings);
+                    if(rebind){if(hotkey)UnregisterHotKey(hotkeySource.Handle,keyId);keyId=altId;hotkey=true;rebind=false;}
+                    UpdateIsland();
                     group=prefs.DisplayCategory;RebuildGroups();ResetSearch();w.DialogResult=true;
                 }
                 catch(Exception ex){status.Text="保存启动设置失败。 "+ex.GetBaseException().Message;}
-                finally{if(rebind)UnregisterHotKey(handle,altId);}
+                finally{if(rebind)UnregisterHotKey(hotkeySource.Handle,altId);}
             };
         }
         private void StartEverything(string requestedInstance = null)
@@ -1460,17 +1566,27 @@ namespace Qige
                 Get<TextBlock>("EmptyDescription").Text="已请求启动 Everything，连接就绪后将自动刷新。";
             }catch(Exception ex){Notify("无法启动 Everything。 "+ex.Message);}
         }
-        private void Notify(string message){MessageBox.Show(Owner,message,"启格",MessageBoxButton.OK,MessageBoxImage.Information);}
+        private void Notify(string message)
+        {
+            var owner = settingsWindow ?? main;
+            if (owner == null) MessageBox.Show(message,"启格",MessageBoxButton.OK,MessageBoxImage.Information);
+            else MessageBox.Show(owner,message,"启格",MessageBoxButton.OK,MessageBoxImage.Information);
+        }
         public void Dispose()
         {
+            disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();releasePanel.Stop();
             if(island != null) island.Dispose();
-            disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();
-            if(hotkey)UnregisterHotKey(handle,keyId);
-            tray.Visible=false;tray.Dispose();everything.Dispose();
-            if(!source.IsDisposed) source.RemoveHook(Messages);
+            if(hotkey)UnregisterHotKey(hotkeySource.Handle,keyId);
+            hotkeySource.Dispose();
+            var source = main == null ? null : PresentationSource.FromVisual(main) as HwndSource;
+            if (source != null && !source.IsDisposed) source.RemoveHook(Messages);
+            tray.Visible=false;tray.Dispose();
+            if (everything != null) everything.Dispose();
         }
         [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);
         [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd,int id);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] private static extern bool K32EmptyWorkingSet(IntPtr process);
     }
 }

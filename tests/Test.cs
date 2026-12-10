@@ -13,6 +13,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Interop;
 using System.Windows.Threading;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Input;
@@ -61,9 +62,55 @@ class Test
         }
         finally {wallpaper.Background=background;}
     }
+    static async Task CheckPanelLifetime()
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        string folder = Path.Combine(root, "lifetime-" + Guid.NewGuid().ToString("N"));
+        var store = new LibraryStore(folder);
+        var data = store.Load();
+        data.Settings.HideIsland = true;
+        data.Entries.Add(AppEntry.FromFile(Path.Combine(dir, "QigeMarker.exe"), ""));
+        store.Save(data);
+        var launcher = new Launcher(folder);
+        var panelField = typeof(Launcher).GetField("main", members);
+        try
+        {
+            launcher.StartIsland();
+            Assert(panelField.GetValue(launcher) == null && typeof(Launcher).GetField("island", members).GetValue(launcher) == null,
+                "tray startup defers both windows when the desktop island is disabled");
+            var first = launcher.Main;
+            first.WindowStartupLocation = WindowStartupLocation.Manual;
+            first.Left = -4800; first.Top = 20; first.Width = 920;
+            launcher.Show();
+            first.Hide();
+            launcher.Show();
+            Assert(first.IsVisible && ReferenceEquals(launcher.Main, first), "quick reopening keeps the warm panel");
+            var bounds = first.RestoreBounds;
+            bool closed = false;
+            first.Closed += (sender, args) => closed = true;
+            first.Hide();
+            typeof(Launcher).GetMethod("ReleasePanel", members).Invoke(launcher, null);
+            Assert(closed && panelField.GetValue(launcher) == null, "tray idle closes the panel and drops its reference");
+
+            var hotkeySource = (HwndSource)typeof(Launcher).GetField("hotkeySource", members).GetValue(launcher);
+            PostMessage(hotkeySource.Handle, 0x0312, new IntPtr(7270), IntPtr.Zero);
+            for (int attempt = 0; attempt < 30 && panelField.GetValue(launcher) == null; attempt++) await Task.Delay(20);
+            var reopened = (Window)panelField.GetValue(launcher);
+            Assert(reopened != null && reopened.IsVisible && reopened.Left == bounds.Left && reopened.Width == bounds.Width &&
+                Find<ListBox>(reopened, "Results").Items.Count == 1, "tray hotkey recreates the panel with its size, position and collection");
+        }
+        finally
+        {
+            var remaining = (Window)panelField.GetValue(launcher);
+            launcher.Dispose();
+            if (remaining != null) remaining.Close();
+        }
+    }
+
     static async void Run()
     {
         try{
+            await CheckPanelLifetime();
             var copies = Path.Combine(root,"copies");
             string latest = Path.Combine(copies,@"current\TwinApp\TwinApp.exe");
             string older = Path.Combine(copies,@"old\TwinApp\TwinApp.exe");
@@ -129,6 +176,7 @@ class Test
             await CheckIslandWindowModes();
             CheckIsland();
             CheckIslandTaskbarNotices();
+            await CheckIslandNoticeOpen();
             await CheckIslandWidgets();
             await CheckIslandUsb();
             await CheckPetSettings(data.Settings);
@@ -1052,6 +1100,78 @@ class Test
         var fresh=alerts.Merge(windows).Single(item=>item.Source=="钉钉");
         Assert(fresh.NoticeKey!=debounce.NoticeKey && fresh.Created.UtcDateTime.Ticks>preferences.IslandNoticeCutoff(fresh),
             "new taskbar reminders are visible after clearing that source");
+
+        var chat = IslandConversation.FromRow("测试联系人 已置顶 [3条] 消息预览","row/3");
+        var group = IslandConversation.FromRow("测试群聊 [99+条] 消息预览","row/8");
+        Assert(chat.Name=="测试联系人" && chat.Count=="3" && group.Count=="99+" &&
+            IslandConversation.FromRow("测试联系人 18:03 消息预览","row/3")==null,
+            "conversation summaries use explicit unread badges and omit chat previews");
+        alerts.Record("Weixin",now.AddSeconds(14));
+        var chatArrival=alerts.Merge(new List<IslandNotice>()).Single(item=>item.Source=="微信");
+        alerts.SetConversations(chatArrival,new List<IslandConversation>{chat,group});
+        var summarized=alerts.Merge(new List<IslandNotice>()).Where(item=>item.Source=="微信").ToArray();
+        Assert(summarized.Length==2 && summarized[0].PreviewTitle=="收到「测试联系人」的 3 条消息" &&
+            String.IsNullOrEmpty(summarized[0].Message) && summarized[1].PreviewTitle.Contains("99+ 条消息"),
+            "the notice feed lists exact conversation unread counts by sender without adding a generic duplicate");
+        alerts.Record("Weixin",now.AddSeconds(20));
+        Assert(alerts.Merge(new List<IslandNotice>()).Any(item=>item.NoticeKey==summarized[0].NoticeKey),
+            "another application flash does not make unchanged conversation counts new again");
+    }
+
+    static async Task CheckIslandNoticeOpen()
+    {
+        var target=new Window { Title="通知打开验证", Width=200, Height=80, Left=-4100, Top=50,
+            WindowStartupLocation=WindowStartupLocation.Manual, ShowActivated=false, ShowInTaskbar=false };
+        var first=new ChatFixtureButton { Content="测试联系人 [3条] 示例" };
+        var second=new ChatFixtureButton { Content="另一位联系人 [1条] 示例" };
+        var panel=new StackPanel();
+        panel.Children.Add(first);
+        panel.Children.Add(second);
+        target.Content=panel;
+        int opened=0;
+        first.Click+=(sender,args)=>opened++;
+        second.Click+=(sender,args)=>opened+=10;
+        target.Show();
+        try
+        {
+            using(var process=Process.GetCurrentProcess())
+            {
+                var notice=new IslandNotice
+                {
+                    Source="通知打开验证", TargetWindow=new WindowInteropHelper(target).Handle,
+                    TargetProcess=(uint)process.Id, TargetProcessName=process.ProcessName, TargetProcessStarted=process.StartTime
+                };
+                Assert(notice.CanOpen && await Task.Run(()=>IslandNoticeActions.Open(notice))==IslandNoticeOpen.Application,
+                    "clicking a taskbar reminder can activate the exact app window that emitted it");
+                notice.Conversation=await Task.Run(()=>{
+                    var window=AutomationElement.FromHandle(notice.TargetWindow);
+                    var row=window.FindFirst(TreeScope.Descendants,new PropertyCondition(
+                        AutomationElement.NameProperty,"测试联系人 [3条] 示例"));
+                    return IslandConversation.FromRow(row.Current.Name,String.Join("/",row.GetRuntimeId()));
+                });
+                Assert(await Task.Run(()=>IslandNoticeActions.OpenWeChatConversation(notice)), "a conversation reminder resolves and invokes its one matching accessibility row");
+                await Task.Delay(70);
+                Assert(opened==1,"conversation activation opened only the selected fixture chat");
+                second.Content=first.Content;
+                Assert(!await Task.Run(()=>IslandNoticeActions.OpenWeChatConversation(notice)) && opened==1,
+                    "conversation activation leaves same-name chats untouched when the result is ambiguous");
+                notice.TargetProcessStarted=notice.TargetProcessStarted.AddSeconds(-1);
+                Assert(await Task.Run(()=>IslandNoticeActions.Open(notice))==IslandNoticeOpen.Unavailable,
+                    "notification activation rejects a stale app window identity");
+            }
+        }
+        finally { target.Close(); }
+    }
+
+    private sealed class ChatFixtureButton : Button
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() { return new ChatFixturePeer(this); }
+    }
+
+    private sealed class ChatFixturePeer : ButtonAutomationPeer
+    {
+        internal ChatFixturePeer(Button owner) : base(owner) { }
+        protected override string GetClassNameCore() { return "mmui::ChatSessionCell"; }
     }
 
     static void CheckIsland()
@@ -1139,6 +1259,25 @@ class Test
             Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && notices.Items.Count==1 && notices.Items[0]==fresh &&
                 categories.Children.Count==1 && (string)((RadioButton)categories.Children[0]).ToolTip=="Docker Desktop",
                 "screen-edge hover reveals newly arrived notifications and their new category after a global clear");
+            var taskbar = new IslandTaskbarNotices();
+            taskbar.Record("Weixin",fresh.Created.AddSeconds(2));
+            taskbar.Record("DingTalk",fresh.Created.AddSeconds(1));
+            var weChat=taskbar.Merge(new List<IslandNotice>()).First();
+            taskbar.SetConversations(weChat,new List<IslandConversation>{IslandConversation.FromRow("测试联系人 [3条]","preview-row")});
+            update.Invoke(island,new object[]{taskbar.Merge(new List<IslandNotice>{fresh})});
+            window.UpdateLayout();
+            var headings = new[]{"微信提醒","钉钉提醒","Docker Desktop"};
+            var titles=new[]{"收到「测试联系人」的 3 条消息",null,fresh.Title};
+            for(int index=0;index<headings.Length;index++)
+            {
+                var row = notices.ItemContainerGenerator.ContainerFromIndex(index);
+                var heading = FindVisual<TextBlock>(row,"NoticeHeading");
+                var title = FindVisual<TextBlock>(row,"NoticeTitle");
+                Assert(heading.Text==headings[index] && (titles[index]==null ? title.Visibility==Visibility.Collapsed :
+                    title.IsVisible && title.Text==titles[index]),"notification shows the source and available details for "+headings[index]);
+            }
+            Render(window,"island-notification-sources");
+            update.Invoke(island,new object[]{new List<IslandNotice>{fresh,renamedBrowser,codex}});
             Click(musicIcon);
             var card=Find<Border>(window,"MusicCard");
             Assert(musicActions.SequenceEqual(new[]{MusicWindowAction.Background}) && card.IsVisible &&

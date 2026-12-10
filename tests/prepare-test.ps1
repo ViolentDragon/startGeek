@@ -61,6 +61,7 @@ $arguments += "/resource:$source\AndroidPhone.xaml,AndroidPhone.xaml"
 $arguments += & (Join-Path $source 'phone-resources.ps1')
 $arguments += '/r:'+(Join-Path $framework 'System.IO.Compression.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationProvider.dll')
+$arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationClient.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationTypes.dll')
 & $csc @arguments
 if ($LASTEXITCODE -ne 0) {throw 'test compile failed'}

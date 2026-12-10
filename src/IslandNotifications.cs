@@ -16,6 +16,12 @@ namespace Qige
         public string Message { get; set; }
         public DateTimeOffset Created { get; set; }
         internal string TaskbarSourceKey { get; set; }
+        internal IntPtr TargetWindow { get; set; }
+        internal uint TargetProcess { get; set; }
+        internal string TargetProcessName { get; set; }
+        internal DateTime TargetProcessStarted { get; set; }
+        internal IslandConversation Conversation { get; set; }
+        internal List<IslandNotice> ConversationNotices { get; set; }
         private string groupedSourceKey;
         internal ulong NoticeKey { get { return (TaskbarSourceKey == null ? 0UL : 1UL << 32) | Id; } }
         public string SourceKey
@@ -27,6 +33,23 @@ namespace Qige
             }
         }
         public string TimeLabel { get { return Created.LocalDateTime.ToString("HH:mm"); } }
+        public string Heading { get { return TaskbarSourceKey == null ? Source : Source + "提醒"; } }
+        public string PreviewTitle { get { return Conversation == null ? Title :
+            "收到「" + Conversation.Name + "」的 " + Conversation.Count + " 条消息"; } }
+        public bool HasTitle { get { return !String.IsNullOrWhiteSpace(PreviewTitle); } }
+        public bool CanOpen { get { return TargetWindow != IntPtr.Zero || IslandNoticeActions.IsRegisteredAppId(AppId); } }
+        public string OpenLabel { get { return Conversation == null ? "打开 " + Source : "打开 " + Source + " 中「" + Conversation.Name + "」的会话"; } }
+
+        internal IslandNotice WithConversation(uint id,IslandConversation conversation,DateTimeOffset arrived)
+        {
+            var item = (IslandNotice)MemberwiseClone();
+            item.Id = id;
+            item.Conversation = conversation;
+            item.ConversationNotices = null;
+            item.Created = arrived;
+            item.Message = "";
+            return item;
+        }
 
         internal IslandNotice WithToastSource(IslandNotice toast)
         {

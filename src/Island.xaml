@@ -7,6 +7,7 @@
   <Window.Resources>
     <SolidColorBrush x:Key="SecondaryText" Color="#B3BFD6"/>
     <SolidColorBrush x:Key="IslandAccent" Color="#BCCBFF"/>
+    <SolidColorBrush x:Key="IslandButtonHover" Color="#304058"/>
     <SolidColorBrush x:Key="MusicSelected" Color="#3A4763"/>
     <Style x:Key="IslandButton" TargetType="Button">
       <Setter Property="Foreground" Value="{StaticResource IslandAccent}"/>
@@ -22,7 +23,7 @@
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#304058"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource IslandButtonHover}"/></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.5"/></Trigger>
             </ControlTemplate.Triggers>
@@ -84,14 +85,58 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="NoticeAction" TargetType="Button">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#F1F4FC"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="NoticeSurface" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="1" CornerRadius="4">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <MultiTrigger>
+                <MultiTrigger.Conditions>
+                  <Condition Property="IsEnabled" Value="True"/>
+                  <Condition Property="IsMouseOver" Value="True"/>
+                </MultiTrigger.Conditions>
+                <Setter TargetName="NoticeSurface" Property="Background" Value="#29364A"/>
+              </MultiTrigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="NoticeSurface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers><Trigger Property="IsEnabled" Value="True"><Setter Property="Cursor" Value="Hand"/></Trigger></Style.Triggers>
+    </Style>
     <DataTemplate x:Key="NoticeRow">
-      <Border BorderBrush="#313C50" BorderThickness="0,0,0,1" Padding="0,9,0,8">
-        <StackPanel>
+      <Border BorderBrush="#313C50" BorderThickness="0,0,0,1">
+        <Button x:Name="OpenNotice" Style="{StaticResource NoticeAction}" IsEnabled="{Binding CanOpen}" ToolTip="{Binding OpenLabel}"
+                AutomationProperties.Name="{Binding OpenLabel}">
+        <StackPanel Margin="0,8,0,7">
           <DockPanel>
-            <TextBlock DockPanel.Dock="Right" Text="{Binding TimeLabel}" Foreground="{StaticResource SecondaryText}" FontSize="11" Margin="8,0,2,0"/>
-            <TextBlock Text="{Binding Source}" Foreground="{StaticResource IslandAccent}" FontSize="11" TextTrimming="CharacterEllipsis"/>
+            <TextBlock DockPanel.Dock="Right" Text="›" Foreground="{StaticResource IslandAccent}" FontSize="15"
+                       Margin="6,0,2,0" VerticalAlignment="Center" IsHitTestVisible="False">
+              <TextBlock.Style><Style TargetType="TextBlock">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers><DataTrigger Binding="{Binding CanOpen}" Value="True">
+                  <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger></Style.Triggers>
+              </Style></TextBlock.Style>
+            </TextBlock>
+            <TextBlock DockPanel.Dock="Right" Text="{Binding TimeLabel}" Foreground="{StaticResource SecondaryText}"
+                       FontSize="11" Margin="8,0,2,0" VerticalAlignment="Center"/>
+            <TextBlock x:Name="NoticeHeading" Text="{Binding Heading}" Foreground="{StaticResource IslandAccent}" FontSize="13"
+                       FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Heading}"/>
           </DockPanel>
-          <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+          <TextBlock x:Name="NoticeTitle" Text="{Binding PreviewTitle}" FontSize="13" TextTrimming="CharacterEllipsis" Margin="0,3,0,0">
+            <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
+              <DataTrigger Binding="{Binding HasTitle}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+            </Style.Triggers></Style></TextBlock.Style>
+          </TextBlock>
           <TextBlock FontSize="12" Text="{Binding Message}" Foreground="{StaticResource SecondaryText}"
                      MaxHeight="34" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
             <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
@@ -99,6 +144,7 @@
             </Style.Triggers></Style></TextBlock.Style>
           </TextBlock>
         </StackPanel>
+        </Button>
       </Border>
     </DataTemplate>
   </Window.Resources>
@@ -134,6 +180,7 @@
       </Button>
       <Button x:Name="IslandToggle" MinWidth="224" Height="37" Style="{StaticResource IslandButton}" Padding="8,0"
               AutomationProperties.Name="展开或收起灵动岛">
+        <Button.Resources><SolidColorBrush x:Key="IslandButtonHover" Color="Transparent"/></Button.Resources>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <ContentControl x:Name="IslandMascot" Width="72" Height="35" VerticalAlignment="Center" IsHitTestVisible="False"
                           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
@@ -296,6 +343,8 @@
               </ScrollViewer>
             </DockPanel>
             <TextBlock x:Name="NotificationStatus" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"/>
+            <TextBlock x:Name="NoticeOpenStatus" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12"
+                       Margin="0,5,0,0" Visibility="Collapsed"/>
             <ScrollViewer x:Name="NoticeScroll" MaxHeight="286" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <ItemsControl x:Name="IslandNotices" ItemTemplate="{StaticResource NoticeRow}"/>
             </ScrollViewer>

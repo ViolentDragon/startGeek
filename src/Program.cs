@@ -6,7 +6,7 @@ using System.Windows;
 
 [assembly: AssemblyTitle("启格 · 软件收纳")]
 [assembly: AssemblyProduct("启格")]
-[assembly: AssemblyVersion("3.2.18.0")]
+[assembly: AssemblyVersion("3.2.20.0")]
 
 namespace Qige
 {
@@ -38,7 +38,6 @@ namespace Qige
                     string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QigeLauncher");
                     using(var launcher=new Launcher(folder,early))
                     {
-                        app.MainWindow=launcher.Main;
                         launcher.StartIsland();
                         var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
                             if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(launcher.Show));

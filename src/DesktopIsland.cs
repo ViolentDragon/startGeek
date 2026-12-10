@@ -28,6 +28,7 @@ namespace Qige
         private readonly FrameworkElement edge;
         private readonly Button toggle, access, clear, music;
         private readonly TextBlock clock, date, weather, weatherCredit, notificationStatus;
+        private readonly TextBlock noticeOpenStatus;
         private readonly Ellipse dot, edgeDot;
         private readonly ItemsControl notices;
         private readonly FrameworkElement noticeFilters;
@@ -51,6 +52,7 @@ namespace Qige
         private List<IslandNotice> visible = new List<IslandNotice>();
         private IslandNotifications feed;
         private bool reading, requesting, disposed, atEdge;
+        private bool readingChats, openingNotice;
         private int visibilityVersion;
         private string filter;
         private string city, noticeError;
@@ -83,9 +85,11 @@ namespace Qige
             weather = Find<TextBlock>("WeatherLine");
             weatherCredit = Find<TextBlock>("WeatherCredit");
             notificationStatus = Find<TextBlock>("NotificationStatus");
+            noticeOpenStatus = Find<TextBlock>("NoticeOpenStatus");
             dot = Find<Ellipse>("NotificationDot");
             edgeDot = Find<Ellipse>("EdgeNotificationDot");
             notices = Find<ItemsControl>("IslandNotices");
+            notices.AddHandler(Button.ClickEvent,new RoutedEventHandler(OpenNotice));
             noticeFilters = Find<FrameworkElement>("NoticeFilters");
             noticeCategories = Find<WrapPanel>("NoticeCategories");
             allNotices = Find<RadioButton>("AllNotices");
@@ -121,6 +125,7 @@ namespace Qige
             timeTick.Tick += (sender,args) => { UpdateClock(); UpdateForeground(); };
             notificationTick.Tick += async (sender,args) => await RefreshNotifications();
             taskbarNotices.Changed += UpdateCombinedNotifications;
+            taskbarNotices.Received += ReadConversations;
             collapse.Tick += (sender,args) => {
                 collapse.Stop();
                 if (!window.IsMouseOver && !menu.IsOpen && !usb.KeepExpanded && !(window.IsActive && widgets.EditingTodo)) SetExpanded(false);
@@ -309,6 +314,43 @@ namespace Qige
             UpdateNotifications(taskbarNotices.Merge(windowsNotices));
         }
 
+        private async void ReadConversations(IslandNotice alert)
+        {
+            if (readingChats || alert.Source != "微信" || alert.TargetWindow == IntPtr.Zero) return;
+            readingChats = true;
+            int version = visibilityVersion;
+            try
+            {
+                var conversations = await Task.Run(() => IslandNoticeActions.ReadWeChat(alert));
+                if (!disposed && version == visibilityVersion) taskbarNotices.SetConversations(alert,conversations);
+            }
+            finally { readingChats = false; }
+        }
+
+        private async void OpenNotice(object sender,RoutedEventArgs args)
+        {
+            var button = args.OriginalSource as Button;
+            var item = button == null ? null : button.DataContext as IslandNotice;
+            if (item == null || openingNotice || !item.CanOpen) return;
+            openingNotice = true;
+            noticeOpenStatus.Visibility = Visibility.Collapsed;
+            try
+            {
+                var result = await Task.Run(() => IslandNoticeActions.Open(item));
+                if (disposed) return;
+                if (result == IslandNoticeOpen.Conversation || result == IslandNoticeOpen.Application && item.Conversation == null)
+                    SetExpanded(false);
+                else
+                {
+                    noticeOpenStatus.Text = result == IslandNoticeOpen.Application
+                        ? "已打开" + item.Source + "，当前会话无法直接定位。"
+                        : "无法打开" + item.Source + "。";
+                    noticeOpenStatus.Visibility = Visibility.Visible;
+                }
+            }
+            finally { openingNotice = false; }
+        }
+
         private void UpdateNotifications(List<IslandNotice> snapshot)
         {
             current = snapshot.Where(notice => notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
@@ -358,7 +400,7 @@ namespace Qige
         {
             var snapshot = FilteredNotices().Take(16).ToList();
             if (visible.Count != snapshot.Count || visible.Zip(snapshot,(old,next) => old.NoticeKey == next.NoticeKey &&
-                old.Title == next.Title && old.Message == next.Message && old.SourceKey == next.SourceKey && old.Source == next.Source &&
+                old.PreviewTitle == next.PreviewTitle && old.Message == next.Message && old.SourceKey == next.SourceKey && old.Source == next.Source &&
                 old.Created == next.Created).Any(equal => !equal))
                 notices.ItemsSource = snapshot;
             visible = snapshot;

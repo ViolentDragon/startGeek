@@ -60,6 +60,7 @@ $arguments += "/resource:$source\Island.xaml,Island.xaml"
 $arguments += "/resource:$source\AndroidPhone.xaml,AndroidPhone.xaml"
 $arguments += '/r:'+(Join-Path $framework 'System.IO.Compression.FileSystem.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationProvider.dll')
+$arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationClient.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationTypes.dll')
 & $csc @arguments
 if ($LASTEXITCODE -ne 0) {throw 'test compile failed'}

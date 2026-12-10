@@ -20,6 +20,7 @@ namespace Qige
         private uint sequence;
 
         internal event Action Changed;
+        internal event Action<IslandNotice> Received;
 
         internal void Start(Window window)
         {
@@ -44,13 +45,13 @@ namespace Qige
         {
             if (message == shellMessage && kind.ToInt64() == ShellFlash && appWindow != IntPtr.Zero)
             {
-                string app = ResolveApp(appWindow);
+                var app = ResolveApp(appWindow);
                 if (app != null) Record(app,DateTimeOffset.Now);
             }
             return IntPtr.Zero;
         }
 
-        private static string ResolveApp(IntPtr window)
+        private static IslandNotice ResolveApp(IntPtr window)
         {
             uint pid;
             GetWindowThreadProcessId(window,out pid);
@@ -61,13 +62,23 @@ namespace Qige
                 {
                     string name = process.ProcessName;
                     string display = DisplayName(name);
-                    if (display != name) return display;
-                    try
+                    if (display == name)
                     {
-                        string product = process.MainModule.FileVersionInfo.ProductName;
-                        return DisplayName(String.IsNullOrWhiteSpace(product) ? name : product.Trim());
+                        try
+                        {
+                            string product = process.MainModule.FileVersionInfo.ProductName;
+                            if (!String.IsNullOrWhiteSpace(product)) display = DisplayName(product.Trim());
+                        }
+                        catch (Win32Exception) { }
                     }
-                    catch (Win32Exception) { return name; }
+                    DateTime started;
+                    try { started = process.StartTime; }
+                    catch (Win32Exception) { return new IslandNotice { Source = display }; }
+                    return new IslandNotice
+                    {
+                        Source = display, TargetWindow = window, TargetProcess = pid,
+                        TargetProcessName = name, TargetProcessStarted = started
+                    };
                 }
             }
             catch (ArgumentException) { return null; }
@@ -94,17 +105,41 @@ namespace Qige
 
         internal void Record(string app,DateTimeOffset received)
         {
-            string name = DisplayName(app);
+            Record(new IslandNotice { Source = DisplayName(app) },received);
+        }
+
+        private void Record(IslandNotice alert,DateTimeOffset received)
+        {
+            string name = alert.Source;
             IslandNotice previous;
             if (latest.TryGetValue(name,out previous) && received >= previous.Created &&
                 received - previous.Created < TimeSpan.FromSeconds(4)) return;
             if (previous == null && latest.Count == MaxSources)
                 latest.Remove(latest.OrderBy(pair => pair.Value.Created).First().Key);
-            latest[name] = new IslandNotice
+            alert.Id = ++sequence;
+            alert.Created = received;
+            alert.Message = "请打开应用查看。";
+            alert.TaskbarSourceKey = "taskbar:" + name.ToUpperInvariant();
+            if (previous != null && previous.TargetProcessStarted == alert.TargetProcessStarted && previous.TargetWindow == alert.TargetWindow)
+                alert.ConversationNotices = previous.ConversationNotices;
+            latest[name] = alert;
+            var notify = Changed;
+            if (notify != null) notify();
+            var receivedAlert = Received;
+            if (receivedAlert != null) receivedAlert(alert);
+        }
+
+        internal void SetConversations(IslandNotice arrival,List<IslandConversation> sessions)
+        {
+            var alert = latest.Values.FirstOrDefault(item => item.NoticeKey == arrival.NoticeKey);
+            if (alert == null || sessions == null) return;
+            var old = alert.ConversationNotices ?? new List<IslandNotice>();
+            alert.ConversationNotices = sessions.Select(session =>
             {
-                Id = ++sequence, Created = received, Source = name, Title = "任务栏提醒", Message = "请打开应用查看。",
-                TaskbarSourceKey = "taskbar:" + name.ToUpperInvariant()
-            };
+                var same = old.FirstOrDefault(item => item.Conversation.RowId == session.RowId &&
+                    item.Conversation.Name == session.Name && item.Conversation.Count == session.Count);
+                return same ?? alert.WithConversation(++sequence,session,arrival.Created);
+            }).ToList();
             var notify = Changed;
             if (notify != null) notify();
         }
@@ -127,7 +162,9 @@ namespace Qige
                     }
                     if (alert.SourceKey == alert.TaskbarSourceKey) latest[pair.Key] = alert = alert.WithToastSource(toast);
                 }
-                result.Add(alert);
+                if (alert.ConversationNotices == null || alert.ConversationNotices.Count == 0) result.Add(alert);
+                else result.AddRange(alert.ConversationNotices.Select(chat =>
+                    alert.SourceKey == alert.TaskbarSourceKey ? chat : chat.WithToastSource(alert)));
             }
             return result.OrderByDescending(item => item.Created).ToList();
         }

@@ -1036,7 +1036,12 @@ namespace Qige
                 var prefs = data.Settings.Copy();
                 prefs.ClearIslandNotices(channel,clearedThrough);
                 return Save(data.Entries,prefs) ? data.Settings : null;
-            },OpenIslandMusic);
+            },OpenIslandMusic,saveTodos: todos =>
+            {
+                var prefs = data.Settings.Copy();
+                prefs.IslandTodos = todos;
+                return Save(data.Entries,prefs);
+            });
             island.Apply(data.Settings);
         }
 
@@ -1225,6 +1230,12 @@ namespace Qige
             showIsland.IsChecked=!data.Settings.HideIsland;
             var islandCity=(TextBox)w.FindName("IslandCity");
             islandCity.Text=data.Settings.IslandCity ?? "";
+            var widgetChoice=(ComboBox)w.FindName("IslandWidgetChoice");
+            var weatherOptions=(StackPanel)w.FindName("IslandWeatherOptions");
+            widgetChoice.ItemsSource=new[]{"天气","待办","新闻","关闭组件"};
+            widgetChoice.SelectionChanged+=(sender,args)=>weatherOptions.Visibility=
+                widgetChoice.SelectedIndex==(int)IslandWidget.Weather ? Visibility.Visible : Visibility.Collapsed;
+            widgetChoice.SelectedIndex=(int)data.Settings.EffectiveWidget;
             var islandMascot=(ComboBox)w.FindName("IslandMascotChoice");
             islandMascot.ItemsSource=IslandMascot.Names;
             islandMascot.SelectedIndex=Math.Max(0,Math.Min(IslandMascot.GifChoice,data.Settings.IslandMascot));
@@ -1395,6 +1406,7 @@ namespace Qige
                 prefs.HideSettingsButton=showSettingsButton.IsChecked!=true;
                 prefs.HideIsland=showIsland.IsChecked!=true;
                 prefs.IslandCity=islandCity.Text.Trim();
+                prefs.IslandWidgetMode=(IslandWidget)widgetChoice.SelectedIndex;
                 prefs.IslandMascot=islandMascot.SelectedIndex;
                 if (prefs.IslandMascot==IslandMascot.GifChoice && String.IsNullOrEmpty(mascotGif))
                 { status.Text="请先导入 GIF，或选择一个内置桌宠。"; return; }

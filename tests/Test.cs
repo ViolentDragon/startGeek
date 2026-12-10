@@ -128,6 +128,7 @@ class Test
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
             CheckIsland();
+            await CheckIslandWidgets();
             await CheckPetSettings(data.Settings);
             await CheckIslandColdPlay();
             await CheckIslandMusic(data.Settings);
@@ -404,10 +405,16 @@ class Test
                     Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
                     var toggle=Find<CheckBox>(dialog,"ShowSettingsButton");
                     Assert(toggle.IsChecked==false,"F5 reaches the hidden gear preference");
+                    var widgetChoice=Find<ComboBox>(dialog,"IslandWidgetChoice");
+                    Assert(widgetChoice.SelectedIndex==(int)IslandWidget.Weather && widgetChoice.Items.Count==4,"settings offer all four island widgets with weather as default");
+                    widgetChoice.SelectedIndex=(int)IslandWidget.Off;
+                    Assert(Find<StackPanel>(dialog,"IslandWeatherOptions").Visibility==Visibility.Collapsed &&
+                        lib.Load().Settings.IslandWidgetMode==IslandWidget.Weather,"changing the widget only updates the draft until saved");
                     toggle.IsChecked=true;
                     Click(Find<Button>(dialog,"Apply"));
                 });
                 Assert(settingsButton.IsVisible && !lib.Load().Settings.HideSettingsButton,"F5 can restore the gear and persist the change");
+                Assert(lib.Load().Settings.IslandWidgetMode==IslandWidget.Off,"saving settings persists the selected widget mode");
                 groups.SelectedItem=groups.Items.Cast<CategoryItem>().First(g=>g.Key=="新建分组");
                 Assert(list.Items.Count==1 && ((Row)list.Items[0]).Name=="自定义软件名","group tab filters software");
                 var extraPrefs=lib.Load();
@@ -812,6 +819,72 @@ class Test
         }
         finally {launcher.Dispose(); w.Close();}
     }
+    static async Task CheckIslandWidgets()
+    {
+        var store=new LibraryStore(Path.Combine(root,"widgets-"+Guid.NewGuid().ToString("N")));
+        var data=store.Load();
+        var prefs=data.Settings;
+        int reads=0;
+        var headlines=new TaskCompletionSource<List<IslandHeadline>>();
+        CancellationToken token=CancellationToken.None;
+        using(var island=new DesktopIsland(()=>{},(source,cutoff)=>null,null,()=>false,saveTodos:tasks=>{
+            data.Settings.IslandTodos=tasks;
+            store.Save(data);
+            return true;
+        },readNews:ct=>{reads++;token=ct;return headlines.Task;}))
+        {
+            var w=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
+            island.Apply(prefs);
+            w.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+            Assert(Find<StackPanel>(w,"IslandWeatherPanel").IsVisible && reads==0,"existing settings show weather without loading news");
+            prefs.IslandWidgetMode=IslandWidget.Todos;
+            island.Apply(prefs);
+            Assert(Find<StackPanel>(w,"IslandTodoPanel").IsVisible && !Find<StackPanel>(w,"IslandWeatherPanel").IsVisible,"todo replaces the weather panel");
+            var input=Find<TextBox>(w,"TodoInput");
+            var add=Find<Button>(w,"AddTodo");
+            input.Text="  "; Assert(!add.IsEnabled,"empty todo input cannot be added");
+            input.Text="  核对清单  "; Click(add);
+            var items=Find<ItemsControl>(w,"TodoItems");
+            w.UpdateLayout();
+            FindVisual<CheckBox>(items,"").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert(store.Load().Settings.IslandTodos.Single().Done && ((IslandTodo)items.Items[0]).Text=="核对清单" && input.Text=="",
+                "adding and checking a todo persists its trimmed title and completion");
+            prefs.IslandWidgetMode=IslandWidget.Off;
+            island.Apply(prefs);
+            Assert(!Find<Border>(w,"IslandWidgetSlot").IsVisible && Find<Button>(w,"SystemNotifications").IsVisible && reads==0,
+                "turning off the widget removes its complete section and leaves notifications available");
+            prefs.IslandWidgetMode=IslandWidget.Todos;
+            island.Apply(prefs);w.UpdateLayout();
+            FindVisual<CheckBox>(items,"").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert(!store.Load().Settings.IslandTodos.Single().Done,"a completed todo survives mode changes and can be reopened");
+            Render(w,"island-todos");
+            w.UpdateLayout();Click(FindVisual<Button>(items,""));
+            Assert(items.Items.Count==0 && store.Load().Settings.IslandTodos.Count==0,"deleting a todo also removes its saved entry");
+            prefs.IslandWidgetMode=IslandWidget.News;
+            island.Apply(prefs);
+            Assert(reads==1 && Find<StackPanel>(w,"IslandNewsPanel").IsVisible,"opening the news component starts its feed");
+            prefs.IslandWidgetMode=IslandWidget.Off;
+            island.Apply(prefs);
+            Assert(token.IsCancellationRequested,"switching off cancels an in-flight news request");
+            string rss="<rss><channel><item><title>不可打开</title><link>file:///test</link></item><item><title>今日新闻</title><link>https://example.org/1</link></item><item><title>重复</title><link>https://example.org/1</link></item></channel></rss>";
+            List<IslandHeadline> parsed;
+            using(var stream=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(rss))) parsed=IslandNews.Parse(stream);
+            Assert(parsed.Count==1 && parsed[0].Title=="今日新闻","RSS returns distinct readable headlines with web links");
+            headlines.SetResult(parsed);await Task.Yield();
+            var links=Find<ItemsControl>(w,"NewsItems");
+            Assert(links.Items.Count==0,"late news results are discarded after switching components");
+            prefs.IslandWidgetMode=IslandWidget.News;
+            island.Apply(prefs);
+            Assert(links.Items.Count==1 && reads==2,"switching back displays the requested headlines");
+            Render(w,"island-news");
+            headlines=new TaskCompletionSource<List<IslandHeadline>>();
+            Click(Find<Button>(w,"RefreshNews"));
+            headlines.SetException(new IOException());await Task.Yield();
+            Assert(links.Items.Count==1 && Find<TextBlock>(w,"NewsStatus").Text.Contains("重试") && Find<Button>(w,"RefreshNews").IsEnabled,
+                "a failed manual refresh preserves the last news and allows retry");
+        }
+    }
+
     static async Task CheckIslandWindowModes()
     {
         var fixture=new Window { ShowActivated=false, ShowInTaskbar=false, WindowStartupLocation=WindowStartupLocation.Manual,

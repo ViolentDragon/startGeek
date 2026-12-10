@@ -175,13 +175,67 @@
       </Border>
       </StackPanel>
       <StackPanel x:Name="IslandDetails" Width="348" Visibility="Collapsed" Margin="0,0,0,1">
-        <Border BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,10">
-          <StackPanel>
+        <Border x:Name="IslandWidgetSlot" BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,10">
+          <Grid>
+          <StackPanel x:Name="IslandWeatherPanel">
             <TextBlock x:Name="IslandDate" Foreground="{StaticResource SecondaryText}" FontSize="12"/>
             <TextBlock x:Name="WeatherLine" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="15" Margin="0,5,0,0"/>
             <TextBlock x:Name="WeatherCredit" Text="天气数据 Open-Meteo" FontSize="10" Margin="0,4,0,0"
                        Foreground="{StaticResource SecondaryText}" Visibility="Collapsed"/>
           </StackPanel>
+          <StackPanel x:Name="IslandTodoPanel" Visibility="Collapsed">
+            <DockPanel Margin="0,0,0,7">
+              <TextBlock x:Name="TodoCount" DockPanel.Dock="Right" FontSize="11" Foreground="{StaticResource SecondaryText}" VerticalAlignment="Center"/>
+              <TextBlock Text="待办" FontWeight="SemiBold" FontSize="14"/>
+            </DockPanel>
+            <ScrollViewer MaxHeight="124" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <ItemsControl x:Name="TodoItems">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate><DockPanel Margin="0,1">
+                    <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource IslandIconButton}" ToolTip="删除待办" AutomationProperties.Name="{Binding Text,StringFormat=删除待办 {0}}"/>
+                    <CheckBox IsChecked="{Binding Done,Mode=OneWay}" Foreground="#F1F4FC" VerticalContentAlignment="Center" Padding="5,0" ToolTip="{Binding Text}">
+                      <TextBlock Text="{Binding Text}" TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
+                          <DataTrigger Binding="{Binding Done}" Value="True">
+                            <Setter Property="TextDecorations" Value="Strikethrough"/><Setter Property="Foreground" Value="{StaticResource SecondaryText}"/>
+                          </DataTrigger>
+                        </Style.Triggers></Style></TextBlock.Style>
+                      </TextBlock>
+                    </CheckBox>
+                  </DockPanel></DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+            <DockPanel Margin="0,5,0,0">
+              <Button x:Name="AddTodo" DockPanel.Dock="Right" Content="添加" Style="{StaticResource IslandButton}" Margin="6,0,0,0" IsEnabled="False"/>
+              <Grid>
+                <TextBox x:Name="TodoInput" MaxLength="200" VerticalContentAlignment="Center" Padding="7,3" Background="#29364A" Foreground="#F1F4FC"
+                         BorderBrush="#53647C" CaretBrush="White" AutomationProperties.Name="新待办" ToolTip="输入待办，按回车添加"/>
+                <TextBlock Text="输入待办，回车添加" IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0" FontSize="12" Foreground="{StaticResource SecondaryText}">
+                  <TextBlock.Style><Style TargetType="TextBlock">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                    <Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=TodoInput}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+                  </Style></TextBlock.Style>
+                </TextBlock>
+              </Grid>
+            </DockPanel>
+          </StackPanel>
+          <StackPanel x:Name="IslandNewsPanel" Visibility="Collapsed">
+            <DockPanel>
+              <Button x:Name="RefreshNews" DockPanel.Dock="Right" Content="刷新" Style="{StaticResource IslandButton}" Padding="7,2" AutomationProperties.Name="刷新新闻"/>
+              <TextBlock Text="即时新闻" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+              <TextBlock Text="中国新闻网" Margin="8,0,0,0" Foreground="{StaticResource SecondaryText}" FontSize="11" VerticalAlignment="Center"/>
+            </DockPanel>
+            <TextBlock x:Name="NewsStatus" Foreground="{StaticResource SecondaryText}" FontSize="12" Margin="0,5,0,0"/>
+            <ItemsControl x:Name="NewsItems" Margin="0,3,0,0">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <TextBlock Margin="0,3" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}">
+                  <Hyperlink NavigateUri="{Binding Link}" Foreground="#E2E9FF" TextDecorations="{x:Null}"><Run Text="{Binding Title,Mode=OneWay}"/></Hyperlink>
+                </TextBlock>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+          </Grid>
         </Border>
         <Border BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,8,14,12">
           <StackPanel>

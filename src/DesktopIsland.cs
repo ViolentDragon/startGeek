@@ -36,6 +36,7 @@ namespace Qige
         private readonly IslandMascot mascot;
         private readonly Func<string,long,Preferences> saveClearedThrough;
         private readonly IslandMusicCard musicCard;
+        private readonly IslandWidgets widgets;
         private readonly Func<bool> shouldTuckForForeground;
         private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
@@ -54,13 +55,15 @@ namespace Qige
 
         public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
             Func<MusicWindowAction,Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null,
-            Func<string,Task<bool>> playWithoutSession = null)
+            Func<string,Task<bool>> playWithoutSession = null,Func<List<IslandTodo>,bool> saveTodos = null,
+            Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
                 window = (Window)XamlReader.Load(stream);
             details = Find<StackPanel>("IslandDetails");
+            widgets = new IslandWidgets(window,saveTodos,readNews);
             edge = Find<FrameworkElement>("IslandEdge");
             toggle = Find<Button>("IslandToggle");
             access = Find<Button>("NotificationAccess");
@@ -84,6 +87,7 @@ namespace Qige
             mascot = new IslandMascot(Find<ContentControl>("IslandMascot"));
             window.MouseEnter += (sender,args) => { collapse.Stop(); SetExpanded(true); };
             window.MouseLeave += (sender,args) => collapse.Start();
+            window.Deactivated += (sender,args) => { if (!window.IsMouseOver) collapse.Start(); };
             window.PreviewKeyDown += (sender,args) =>
             {
                 if (args.Key == Key.Escape) { SetExpanded(false); args.Handled = true; }
@@ -105,7 +109,10 @@ namespace Qige
             Find<Button>("SystemNotifications").Click += (sender,args) => { SetExpanded(false); OpenNotifications(); };
             timeTick.Tick += (sender,args) => { UpdateClock(); UpdateForeground(); };
             notificationTick.Tick += async (sender,args) => await RefreshNotifications();
-            collapse.Tick += (sender,args) => { collapse.Stop(); if (!window.IsMouseOver && !menu.IsOpen) SetExpanded(false); };
+            collapse.Tick += (sender,args) => {
+                collapse.Stop();
+                if (!window.IsMouseOver && !menu.IsOpen && !(window.IsActive && widgets.EditingTodo)) SetExpanded(false);
+            };
             SystemParameters.StaticPropertyChanged += WorkAreaChanged;
         }
 
@@ -117,7 +124,7 @@ namespace Qige
             musicCard.Apply(settings.IslandMusicTarget);
             mascot.Apply(settings.IslandMascot,settings.IslandMascotGif);
             string nextCity = (settings.IslandCity ?? "").Trim();
-            if (city != nextCity)
+            if (city != nextCity || widgets.Mode != settings.EffectiveWidget)
             {
                 city = nextCity;
                 CancelWeather();
@@ -137,6 +144,7 @@ namespace Qige
                 SetExpanded(false);
                 return;
             }
+            widgets.Apply(settings);
             if (!window.IsVisible)
             {
                 UpdateForeground();
@@ -350,7 +358,7 @@ namespace Qige
 
         private async void RefreshWeather()
         {
-            if (String.IsNullOrEmpty(city) || weatherRequest != null || DateTime.UtcNow < nextWeather) return;
+            if (widgets.Mode != IslandWidget.Weather || String.IsNullOrEmpty(city) || weatherRequest != null || DateTime.UtcNow < nextWeather) return;
             var request = new CancellationTokenSource();
             weatherRequest = request;
             string requestedCity = city;
@@ -447,6 +455,7 @@ namespace Qige
         public void Dispose()
         {
             disposed = true;
+            widgets.Dispose();
             musicCard.Dispose();
             CancelWeather();
             timeTick.Stop();

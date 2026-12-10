@@ -171,9 +171,12 @@
         <TextBlock Style="{StaticResource SectionTitle}" Text="灵动岛"/>
       </Border>
       <CheckBox x:Name="ShowIsland" Content="在主屏幕顶部显示灵动岛" Margin="0,7,0,0" VerticalContentAlignment="Center"/>
-      <Label Content="天气城市" Target="{Binding ElementName=IslandCity}"/>
-      <TextBox x:Name="IslandCity" MaxLength="80" MinHeight="34" AutomationProperties.Name="天气城市"/>
-      <TextBlock Text="填写城市后，把鼠标移到灵动岛即可查看天气。" FontSize="12" Foreground="#53657E" Margin="0,4,0,0" TextWrapping="Wrap"/>
+      <Label Content="展开时显示的组件" Target="{Binding ElementName=IslandWidgetChoice}"/>
+      <ComboBox x:Name="IslandWidgetChoice" AutomationProperties.Name="展开时显示的组件"/>
+      <StackPanel x:Name="IslandWeatherOptions">
+        <Label Content="天气城市" Target="{Binding ElementName=IslandCity}"/>
+        <TextBox x:Name="IslandCity" MaxLength="80" MinHeight="34" AutomationProperties.Name="天气城市"/>
+      </StackPanel>
       <Label Content="灵动岛桌宠" Target="{Binding ElementName=IslandMascotChoice}"/>
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="148"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

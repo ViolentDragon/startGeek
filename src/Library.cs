@@ -187,6 +187,15 @@ namespace Qige
         }
     }
 
+    public enum IslandWidget { Weather, Todos, News, Off }
+
+    [DataContract]
+    public sealed class IslandTodo
+    {
+        [DataMember] public string Text { get; set; }
+        [DataMember] public bool Done { get; set; }
+    }
+
     [DataContract]
     public sealed class Preferences
     {
@@ -199,6 +208,13 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool HideSettingsButton { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideIsland { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IslandCity { get; set; }
+        [DataMember(EmitDefaultValue=false)] public IslandWidget IslandWidgetMode { get; set; }
+        [DataMember(EmitDefaultValue=false)] public List<IslandTodo> IslandTodos { get; set; }
+
+        internal IslandWidget EffectiveWidget
+        {
+            get { return Enum.IsDefined(typeof(IslandWidget),IslandWidgetMode) ? IslandWidgetMode : IslandWidget.Weather; }
+        }
         [DataMember(EmitDefaultValue=false)] public int IslandMascot { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IslandMascotGif { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IslandMusicTarget { get; set; }

@@ -22,6 +22,7 @@ namespace Qige
     internal sealed class IslandPlayback
     {
         private const string ManagerName="Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows, ContentType=WindowsRuntime";
+        private readonly IslandNetEaseMetadata netEase=new IslandNetEaseMetadata();
         private object manager;
         private string lastTarget, playerKey, coverKey;
         private ImageSource cover;
@@ -129,13 +130,39 @@ namespace Qige
 
         internal async Task<IslandTrack> Read(string target)
         {
+            if (playerKey==null || lastTarget!=target) { playerKey=PlayerKey(target); lastTarget=target; }
+            if (!Matches("cloudmusic",playerKey)) return await ReadSession();
+
+            IslandTrack session=null;
+            try { session=await ReadSession(); }
+            catch (NotSupportedException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (COMException) { }
+            catch (System.Reflection.TargetInvocationException) { }
+            if (session!=null && session.Cover!=null && session.PlayPause!=null &&
+                !String.IsNullOrWhiteSpace(session.Title) && !String.IsNullOrWhiteSpace(session.Artist)) return session;
+
+            var local=await netEase.Read(target);
+            if (session==null || local==null) return session ?? local;
+            if (String.IsNullOrWhiteSpace(session.Title)) session.Title=local.Title;
+            if (String.Equals(session.Title,local.Title,StringComparison.Ordinal) &&
+                (String.IsNullOrWhiteSpace(session.Artist) || String.Equals(session.Artist,local.Artist,StringComparison.Ordinal)))
+            {
+                if (String.IsNullOrWhiteSpace(session.Artist)) session.Artist=local.Artist;
+                if (session.Cover==null) session.Cover=local.Cover;
+            }
+            if (session.PlayPause==null) session.PlayPause=local.PlayPause;
+            return session;
+        }
+
+        private async Task<IslandTrack> ReadSession()
+        {
             if (manager==null)
             {
                 var type=Type.GetType(ManagerName);
                 if (type==null) throw new NotSupportedException();
                 manager=await WinRtOperation.Call(null,type.GetMethod("RequestAsync"));
             }
-            if (playerKey==null || lastTarget!=target) { playerKey=PlayerKey(target); lastTarget=target; }
             object session=((IEnumerable)Invoke(manager,"GetSessions")).Cast<object>().FirstOrDefault(
                 item=>Matches(playerKey,(string)Property(item,"SourceAppUserModelId")));
             if (session==null) { coverKey=null; cover=null; return null; }
@@ -179,13 +206,18 @@ namespace Qige
                     using (var stream=(Stream)convert.Invoke(null,new object[]{input}))
                     {
                         if (!stream.CanSeek || stream.Length>4*1024*1024 || stream.Length==0) return null;
-                        var image=new BitmapImage();
-                        image.BeginInit(); image.CacheOption=BitmapCacheOption.OnLoad; image.DecodePixelWidth=96;
-                        image.StreamSource=stream; image.EndInit(); image.Freeze(); return image;
+                        return DecodeCover(stream);
                     }
                 }
             }
             catch (Exception) { return null; } // Artwork is optional, including for live streams.
+        }
+
+        internal static ImageSource DecodeCover(Stream input)
+        {
+            var image=new BitmapImage();
+            image.BeginInit(); image.CacheOption=BitmapCacheOption.OnLoad; image.DecodePixelWidth=96;
+            image.StreamSource=input; image.EndInit(); image.Freeze(); return image;
         }
     }
 }

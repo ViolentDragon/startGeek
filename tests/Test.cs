@@ -998,6 +998,7 @@ class Test
             !IslandPlayback.Matches("cloudmusic","Chrome.exe") && !IslandPlayback.Matches("cloudmusic","uninstall-cloudmusic.exe") &&
             IslandPlayback.Matches("mswindowsmusic:","Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
             "the music card identifies the configured session without taking over an unrelated media app");
+        CheckNetEaseHistory();
         string folder=Path.Combine(root,"island-music-"+Guid.NewGuid().ToString("N"));
         string netEase=Path.Combine(folder,"netease","cloudmusic.exe"), alternate=Path.Combine(folder,"qq","QQMusic.exe");
         foreach(string player in new[]{netEase,alternate})
@@ -1047,6 +1048,46 @@ class Test
             finally {panel.Close();}
         }
     }
+    static void CheckNetEaseHistory()
+    {
+        string path=Path.Combine(root,"netease-history-"+Guid.NewGuid().ToString("N")+".dat");
+        IntPtr database;
+        Assert(TestSqliteOpen(System.Text.Encoding.UTF8.GetBytes(path+"\0"),out database)==0,"NetEase history fixture can be opened");
+        try
+        {
+            const string sql="CREATE TABLE historyTracks (playtime INTEGER,id TEXT,jsonStr TEXT);"+
+                "INSERT INTO historyTracks VALUES (20,'2','{\"name\":\"新曲目\",\"artists\":[{\"name\":\"测试歌手\"}],"+
+                "\"album\":{\"picUrl\":\"http://p3.music.126.net/test/cover.jpg\"}}');"+
+                "INSERT INTO historyTracks VALUES (10,'1','{\"name\":\"旧曲目\"}');";
+            if(TestSqliteExec(database,System.Text.Encoding.UTF8.GetBytes(sql+"\0"),IntPtr.Zero,IntPtr.Zero,IntPtr.Zero)!=0)
+                throw new InvalidOperationException("Could not seed the NetEase history fixture.");
+        }
+        finally {TestSqliteClose(database);}
+        var record=IslandNetEaseMetadata.ReadLatest(path);
+        var cover=record==null || record.Album==null ? null : IslandNetEaseMetadata.CoverUri(record.Album.Picture);
+        Assert(record!=null && record.Title=="新曲目" && record.Artists.Single().Name=="测试歌手" && cover!=null &&
+            cover.Scheme=="https" && cover.Host=="p3.music.126.net" && IslandNetEaseMetadata.ReadLatest(path+".missing")==null,
+            "NetEase fallback reads the most recently played song, artist, and cover from the local database");
+        if(TestSqliteOpen(System.Text.Encoding.UTF8.GetBytes(path+"\0"),out database)!=0)
+            throw new InvalidOperationException("Could not update the NetEase history fixture.");
+        try
+        {
+            const string changed="INSERT INTO historyTracks VALUES (30,'3','{\"name\":\"切换后的曲目\"}');";
+            if(TestSqliteExec(database,System.Text.Encoding.UTF8.GetBytes(changed+"\0"),IntPtr.Zero,IntPtr.Zero,IntPtr.Zero)!=0)
+                throw new InvalidOperationException("Could not record the changed NetEase track.");
+        }
+        finally {TestSqliteClose(database);}
+        Assert(IslandNetEaseMetadata.ReadLatest(path).Title=="切换后的曲目","NetEase fallback refreshes the song after a change in the player");
+        Assert(IslandNetEaseMetadata.CoverUri("https://p3.music.126.net.example.org/cover.png")==null &&
+            IslandNetEaseMetadata.CoverUri("file:///private.png")==null,"NetEase history artwork is restricted to the provider's HTTPS image hosts");
+    }
+
+    [DllImport("winsqlite3.dll",EntryPoint="sqlite3_open",CallingConvention=CallingConvention.Cdecl)]
+    static extern int TestSqliteOpen(byte[] path,out IntPtr handle);
+    [DllImport("winsqlite3.dll",EntryPoint="sqlite3_exec",CallingConvention=CallingConvention.Cdecl)]
+    static extern int TestSqliteExec(IntPtr handle,byte[] sql,IntPtr callback,IntPtr context,IntPtr error);
+    [DllImport("winsqlite3.dll",EntryPoint="sqlite3_close",CallingConvention=CallingConvention.Cdecl)]
+    static extern int TestSqliteClose(IntPtr handle);
     static async Task CheckPetSettings(Preferences settings)
     {
         string folder=Path.Combine(root,"pet-preview");

@@ -119,6 +119,7 @@ namespace Qige
         private Window main;
         public Window Main { get { return main ?? CreatePanel(); } }
         private readonly LibraryStore store;
+        private readonly string dataDirectory;
         private LibraryData data;
         private Everything everything;
         private TextBox search;
@@ -161,6 +162,7 @@ namespace Qige
         private Point? pointerAtLastKey;
         public Launcher(string directory, EarlyHotkey early = null)
         {
+            dataDirectory = directory;
             store = new LibraryStore(directory);
             data = store.Load();
             group = data.Settings.DisplayCategory;
@@ -1158,7 +1160,7 @@ namespace Qige
                 var prefs = data.Settings.Copy();
                 prefs.IslandTodos = todos;
                 return Save(data.Entries,prefs);
-            }, showPhone: () => PhoneWindow().Show());
+            }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory);
             island.Apply(data.Settings);
         }
 

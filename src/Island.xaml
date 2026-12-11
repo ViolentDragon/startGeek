@@ -189,6 +189,8 @@
             <TextBlock x:Name="IslandNoticePrompt" Width="{Binding ActualWidth,ElementName=IslandClock}"
                        Foreground="{StaticResource IslandAccent}" FontSize="13" FontWeight="SemiBold" TextAlignment="Center"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="Hidden" IsHitTestVisible="False"/>
+            <Button x:Name="OpenIslandPrompt" Style="{StaticResource IslandButton}" Padding="0" Visibility="Collapsed"
+                    ToolTip="{Binding OpenLabel}" AutomationProperties.Name="{Binding OpenLabel}"/>
           </Grid>
           <TextBlock x:Name="UsbBadge" Visibility="Collapsed" Foreground="{StaticResource IslandAccent}" VerticalAlignment="Center"
                      Margin="0,0,6,0" FontSize="11" FontWeight="SemiBold" ToolTip="拖入文件可复制到 U 盘"/>

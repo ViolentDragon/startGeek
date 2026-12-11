@@ -15,6 +15,7 @@ namespace Qige
     {
         private const int ShellFlash = 0x8006;
         private const int MaxSources = 48;
+        private readonly Func<IslandNotice,bool> isRead;
         private readonly Dictionary<string,IslandNotice> latest = new Dictionary<string,IslandNotice>(StringComparer.OrdinalIgnoreCase);
         private HwndSource listener;
         private int shellMessage;
@@ -24,6 +25,11 @@ namespace Qige
 
         internal event Action Changed;
         internal event Action<IslandNotice> Received;
+
+        internal IslandTaskbarNotices(Func<IslandNotice,bool> isRead = null)
+        {
+            this.isRead = isRead;
+        }
 
         internal void Start(Window window)
         {
@@ -141,8 +147,13 @@ namespace Qige
             alert.Created = received;
             alert.Message = "请打开应用查看。";
             alert.TaskbarSourceKey = SourceKey(name);
-            if (previous != null && previous.TargetProcessStarted == alert.TargetProcessStarted && previous.TargetWindow == alert.TargetWindow)
-                alert.ConversationNotices = previous.ConversationNotices;
+            if (previous != null && previous.ConversationNotices != null &&
+                previous.TargetProcessStarted == alert.TargetProcessStarted && previous.TargetWindow == alert.TargetWindow)
+            {
+                // An opened chat may have one unread message again on the next flash.
+                // Reuse the old row ID only for conversations still awaiting a click.
+                alert.ConversationNotices = previous.ConversationNotices.Where(chat => isRead == null || !isRead(chat)).ToList();
+            }
             latest[name] = alert;
             var notify = Changed;
             if (notify != null) notify();

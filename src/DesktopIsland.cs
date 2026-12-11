@@ -38,6 +38,8 @@ namespace Qige
         private readonly ScaleTransform[] musicBars;
         private readonly IslandMascot mascot;
         private readonly IslandNoticePrompt noticePrompt;
+        private readonly IslandNoticeHistory noticeHistory;
+        private readonly Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice;
         private readonly Func<string,long,Preferences> saveClearedThrough;
         private readonly IslandMusicCard musicCard;
         private readonly IslandWidgets widgets;
@@ -47,9 +49,10 @@ namespace Qige
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private readonly DispatcherTimer collapse = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
         private readonly HashSet<ulong> seen = new HashSet<ulong>();
-        private readonly IslandTaskbarNotices taskbarNotices = new IslandTaskbarNotices();
+        private readonly IslandTaskbarNotices taskbarNotices;
         private Preferences notificationPreferences = Preferences.Default();
         private List<IslandNotice> windowsNotices = new List<IslandNotice>();
+        private List<IslandNotice> noticeSnapshot = new List<IslandNotice>();
         private List<IslandNotice> current = new List<IslandNotice>();
         private List<IslandNotice> visible = new List<IslandNotice>();
         private IslandNotifications feed;
@@ -68,9 +71,13 @@ namespace Qige
             Func<MusicWindowAction,Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null,
             Func<string,Task<bool>> playWithoutSession = null,Func<List<IslandTodo>,bool> saveTodos = null,
             Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null,
-            Action<string> openUsbFolder = null, Action showPhone = null)
+            Action<string> openUsbFolder = null, Action showPhone = null, string noticeDirectory = null,
+            Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null)
         {
             this.saveClearedThrough = saveClearedThrough;
+            noticeHistory = new IslandNoticeHistory(noticeDirectory);
+            taskbarNotices = new IslandTaskbarNotices(noticeHistory.IsRead);
+            this.openNotice = openNotice ?? (async (item,token) => (await IslandNoticeWorker.Run(item,true,token)).Opened);
             this.showPhone = showPhone;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
@@ -87,6 +94,7 @@ namespace Qige
                 playWithoutSession ?? IslandPlayback.ToggleNetEaseWithoutSession);
             clock = Find<TextBlock>("IslandClock");
             noticePrompt = new IslandNoticePrompt(Find<Grid>("IslandClockSlot"),clock,Find<TextBlock>("IslandNoticePrompt"));
+            Find<Button>("OpenIslandPrompt").Click += OpenNotice;
             date = Find<TextBlock>("IslandDate");
             weather = Find<TextBlock>("WeatherLine");
             weatherCredit = Find<TextBlock>("WeatherCredit");
@@ -305,6 +313,7 @@ namespace Qige
                 if (disposed || version != visibilityVersion) return;
                 noticeError = null;
                 access.Visibility = Visibility.Collapsed;
+                noticeHistory.RetainToasts(snapshot);
                 windowsNotices = snapshot;
                 UpdateCombinedNotifications();
             }
@@ -339,7 +348,7 @@ namespace Qige
         private async void ReadPendingChat()
         {
             var alert = pendingChatAlert;
-            if (alert == null || inspectedAlert == alert.NoticeKey || chatRead != null || noticeOpen != null ||
+            if (alert == null || inspectedAlert == alert.NoticeKey || noticeHistory.IsRead(alert) || chatRead != null || noticeOpen != null ||
                 disposed || !window.IsVisible || details.Visibility != Visibility.Visible) return;
             using (var request = new CancellationTokenSource())
             {
@@ -364,6 +373,7 @@ namespace Qige
             var item = button == null ? null : button.DataContext as IslandNotice;
             if (item == null || !item.CanOpen) return;
             args.Handled = true;
+            if (!current.Any(notice => notice.NoticeKey == item.NoticeKey && notice.Created == item.Created)) return;
             CancelNoticeWork();
             SetExpanded(false);
             noticeOpenStatus.Visibility = Visibility.Collapsed;
@@ -372,9 +382,14 @@ namespace Qige
                 noticeOpen = request;
                 try
                 {
-                    var result = (await IslandNoticeWorker.Run(item,true,request.Token)).Opened;
-                    if (disposed || request.IsCancellationRequested || result == IslandNoticeOpen.Conversation ||
-                        result == IslandNoticeOpen.Application && item.Conversation == null) return;
+                    var result = await openNotice(item,request.Token);
+                    if (disposed || request.IsCancellationRequested) return;
+                    if (result == IslandNoticeOpen.Conversation || result == IslandNoticeOpen.Application)
+                    {
+                        noticeHistory.MarkRead(item,noticeSnapshot);
+                        UpdateNotifications(noticeSnapshot);
+                        if (result == IslandNoticeOpen.Conversation || item.Conversation == null) return;
+                    }
                     noticeOpenStatus.Text = result == IslandNoticeOpen.Application ? "已打开" + item.Source + "，请在应用中选择会话。" :
                         result == IslandNoticeOpen.ForegroundDenied ? "请点击任务栏中的" + item.Source + "继续。" :
                         result == IslandNoticeOpen.TimedOut ? item.Source + "暂未响应，请从任务栏打开。" : "无法打开" + item.Source + "。";
@@ -392,7 +407,9 @@ namespace Qige
 
         private void UpdateNotifications(List<IslandNotice> snapshot)
         {
-            current = snapshot.Where(notice => notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
+            noticeSnapshot = snapshot;
+            current = snapshot.Where(notice => !noticeHistory.IsRead(notice) &&
+                notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
             noticePrompt.Observe(current);
             seen.IntersectWith(current.Select(notice => notice.NoticeKey));
             UpdateNoticeFilters();
@@ -462,7 +479,7 @@ namespace Qige
             var updated = saveClearedThrough(filter,cutoff);
             if (updated == null) return;
             notificationPreferences = updated;
-            UpdateNotifications(current);
+            UpdateNotifications(noticeSnapshot);
         }
 
         private void UpdateNoticeDot()

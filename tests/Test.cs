@@ -194,6 +194,7 @@ class Test
             await CheckIslandWindowModes();
             CheckIsland();
             await CheckIslandNoticePrompt();
+            await CheckIslandReadNotices();
             CheckIslandTaskbarNotices();
             await CheckIslandNoticeOpen();
             await CheckIslandWidgets();
@@ -1113,11 +1114,14 @@ class Test
                 ((TranslateTransform)prompt.RenderTransform).HasAnimatedProperties==SystemParameters.ClientAreaAnimation,
                 "a new notification flips into the clock slot and respects Windows animation preferences");
             var enriched = flash.WithConversation(6,IslandConversation.FromRow("测试联系人 [3条]","test-row"),now);
-            var toast = new IslandNotice { Id=7, Source="WeChat", Created=now };
+            var toast = new IslandNotice { Id=7, Source="WeChat", AppId="Tencent.WeChat", Created=now };
             banner.Observe(new[]{enriched});
+            var action = Find<Button>(window,"OpenIslandPrompt");
+            Assert(action.DataContext == enriched,"a prompt follows the enriched conversation instead of the original taskbar flash");
             banner.Observe(new[]{toast});
             banner.Observe(new[]{toast});
-            Assert(prompt.Text=="叮……收到新通知啦","conversation details, a matching toast and repeated polling keep one greeting");
+            Assert(prompt.Text=="叮……收到新通知啦" && action.IsVisible && action.DataContext == toast,
+                "conversation details, a matching toast and repeated polling keep one greeting with a live target");
 
             var another = new IslandNotice { Id=8, Source="邮件", Created=now };
             banner.Observe(new[]{another,toast});
@@ -1127,7 +1131,7 @@ class Test
             await Task.Delay(280);
             Render(window,"island-notice-prompt");
             for (int attempt=0; attempt<35 && prompt.IsVisible; attempt++) await Task.Delay(60);
-            Assert(!prompt.IsVisible && ((TranslateTransform)clock.RenderTransform).Y==0,
+            Assert(!prompt.IsVisible && !action.IsVisible && action.DataContext==null && ((TranslateTransform)clock.RenderTransform).Y==0,
                 "the flip animation returns automatically to the clock");
             banner.Observe(new[]{another,toast});
             Assert(!prompt.IsVisible,"the next notification poll does not replay the greeting");
@@ -1135,9 +1139,82 @@ class Test
         finally { banner.Stop(); window.Close(); }
     }
 
+    static async Task CheckIslandReadNotices()
+    {
+        const BindingFlags members=BindingFlags.NonPublic|BindingFlags.Instance;
+        var directory=Path.Combine(root,"notice-read-"+Guid.NewGuid().ToString("N"));
+        var opened=new List<IslandNotice>();
+        Task<IslandNoticeOpen> result=Task.FromResult(IslandNoticeOpen.Application);
+        using(var island=new DesktopIsland(()=>{},(key,time)=>null,null,()=>false,noticeDirectory:directory,
+            openNotice:(notice,token)=>{opened.Add(notice);return result;}))
+        {
+            island.Apply(Preferences.Default());
+            var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            var update=typeof(DesktopIsland).GetMethod("UpdateNotifications",members);
+            Action<IslandNotice[]> refresh=items=>{update.Invoke(island,new object[]{items.ToList()});window.UpdateLayout();};
+            var list=Find<ItemsControl>(window,"IslandNotices");
+            var prompt=Find<Button>(window,"OpenIslandPrompt");
+            var details=Find<StackPanel>(window,"IslandDetails");
+            var now=DateTimeOffset.UtcNow.AddMilliseconds(10);
+            var older=new IslandNotice{Id=801,Source="邮件",AppId="Test.Mail",Created=now};
+            var latest=new IslandNotice{Id=802,Source="邮件",AppId="Test.Mail",Created=now.AddSeconds(1),Message="私密测试正文"};
+            refresh(new[]{latest,older});
+            var hit=window.InputHitTest(prompt.TranslatePoint(new Point(prompt.ActualWidth/2,prompt.ActualHeight/2),window)) as FrameworkElement;
+            Assert(prompt.IsVisible && prompt.DataContext==latest && hit!=null && (hit==prompt || hit.TemplatedParent==prompt),
+                "the visible flip prompt receives pointer input and targets the latest arrival in a batch");
+            Click(prompt);
+            Assert(opened.SequenceEqual(new[]{latest}) && !details.IsVisible && list.Items.Count==1 && list.Items[0]==older,
+                "opening the flip prompt removes only the selected notification and does not toggle the panel");
+            refresh(new[]{latest,older});
+            var history=new IslandNoticeHistory(directory);
+            Assert(list.Items.Count==1 && history.IsRead(latest) && !history.IsRead(older) &&
+                !File.ReadAllText(Path.Combine(directory,"island-read.txt")).Contains(latest.Message),
+                "Windows polling and restarting the island keep opened toasts hidden without storing their text");
+
+            result=Task.FromResult(IslandNoticeOpen.ForegroundDenied);
+            Click(Find<Button>(window,"IslandToggle"));
+            window.UpdateLayout();
+            Click(FindVisual<Button>(list,"OpenNotice"));
+            Assert(opened.Last()==older && list.Items.Count==1 && Find<TextBlock>(window,"NoticeOpenStatus").Visibility==Visibility.Visible,
+                "failed activation keeps the exact notification available for another attempt");
+
+            var pending=new TaskCompletionSource<IslandNoticeOpen>();
+            result=pending.Task;
+            Click(Find<Button>(window,"IslandToggle"));
+            window.UpdateLayout();
+            Click(FindVisual<Button>(list,"OpenNotice"));
+            var next=new IslandNotice{Id=latest.Id,Source=latest.Source,AppId=latest.AppId,Created=now.AddSeconds(2)};
+            refresh(new[]{next,older});
+            pending.SetResult(IslandNoticeOpen.Application);
+            await Task.Yield();
+            Assert(list.Items.Count==1 && list.Items[0]==next && prompt.DataContext==next && !history.IsRead(next),
+                "a delayed row activation leaves a newer toast with a reused ID intact");
+
+            var source=new IslandNotice{Id=9,Source="微信",TaskbarSourceKey="taskbar:微信",Created=now,TargetWindow=new IntPtr(1)};
+            var first=source.WithConversation(10,new IslandConversation("甲","1","row1"),now);
+            var second=source.WithConversation(11,new IslandConversation("乙","2","row2"),now);
+            refresh(new[]{first,second});
+            result=Task.FromResult(IslandNoticeOpen.Conversation);
+            Click(Find<Button>(window,"IslandToggle"));
+            window.UpdateLayout();
+            Click(FindVisual<Button>(list,"OpenNotice"));
+            refresh(new[]{first.WithToastSource(older),second});
+            Assert(opened.Last()==first && list.Items.Count==1 && list.Items[0]==second,
+                "opening one conversation does not remove sibling reminders even when their time and app match");
+            result=Task.FromResult(IslandNoticeOpen.Application);
+            Click(prompt);
+            refresh(new[]{first,second});
+            Assert(opened.Last()==second && list.Items.Count==0 && !prompt.IsVisible &&
+                !Find<Button>(window,"ClearNotices").IsEnabled && !Find<FrameworkElement>(window,"NotificationDot").IsVisible &&
+                !Find<FrameworkElement>(window,"NoticeFilters").IsVisible,
+                "the final app jump clears the last row, prompt, badge and empty filters together");
+        }
+    }
+
     static void CheckIslandTaskbarNotices()
     {
-        var alerts = new IslandTaskbarNotices();
+        var history = new IslandNoticeHistory(null);
+        var alerts = new IslandTaskbarNotices(history.IsRead);
         var now = DateTimeOffset.Now;
         var windows = new List<IslandNotice>();
         int changes=0;
@@ -1188,6 +1265,15 @@ class Test
         alerts.Record("Weixin",now.AddSeconds(20));
         Assert(alerts.Merge(new List<IslandNotice>()).Any(item=>item.NoticeKey==summarized[0].NoticeKey),
             "another application flash does not make unchanged conversation counts new again");
+        history.MarkRead(summarized[0],summarized);
+        IslandNotice nextFlash=null;
+        alerts.Received+=item=>nextFlash=item;
+        alerts.Record("Weixin",now.AddSeconds(25));
+        alerts.SetConversations(nextFlash,new List<IslandConversation>{chat,group});
+        var refreshed=alerts.Merge(new List<IslandNotice>()).Where(item=>item.Source=="微信").ToArray();
+        Assert(refreshed.Length==2 && !history.IsRead(refreshed[0]) && refreshed[0].Created==nextFlash.Created &&
+            refreshed[1].NoticeKey==summarized[1].NoticeKey,
+            "a new message with the same badge count reopens only the previously read conversation");
     }
 
     static async Task CheckIslandNoticeOpen()
@@ -1223,7 +1309,7 @@ class Test
                     return IslandConversation.FromRow(row.Current.Name,String.Join("/",row.GetRuntimeId()));
                 });
                 Assert(await Task.Run(()=>IslandNoticeActions.OpenWeChatConversation(notice,()=>true)), "a conversation reminder resolves and invokes its one matching accessibility row");
-                await Task.Delay(70);
+                for (int attempt=0; opened==0 && attempt<50; attempt++) await Task.Delay(20);
                 Assert(opened==1,"conversation activation opened only the selected fixture chat");
                 second.Content=first.Content;
                 Assert(!await Task.Run(()=>IslandNoticeActions.OpenWeChatConversation(notice,()=>true)) && opened==1,

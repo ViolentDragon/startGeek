@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -57,6 +59,59 @@ namespace Qige
             grouped.groupedSourceKey = toast.SourceKey;
             grouped.Source = toast.Source;
             return grouped;
+        }
+    }
+
+    // Keep read state local to the island. Windows can return the same toast after
+    // a restart, while taskbar IDs are allocated only for this running instance.
+    internal sealed class IslandNoticeHistory
+    {
+        private readonly string file;
+        private readonly HashSet<string> toasts = new HashSet<string>();
+        private readonly HashSet<ulong> alerts = new HashSet<ulong>();
+
+        internal IslandNoticeHistory(string directory)
+        {
+            if (directory == null) return;
+            file = Path.Combine(directory,"island-read.txt");
+            try { if (File.Exists(file)) toasts.UnionWith(File.ReadLines(file)); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private static string ToastKey(IslandNotice item)
+        {
+            return item.Id.ToString(CultureInfo.InvariantCulture) + "/" +
+                item.Created.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture);
+        }
+
+        internal bool IsRead(IslandNotice item)
+        {
+            return item.TaskbarSourceKey != null ? alerts.Contains(item.NoticeKey) :
+                toasts.Count != 0 && toasts.Contains(ToastKey(item));
+        }
+
+        internal void RetainToasts(IEnumerable<IslandNotice> snapshot)
+        {
+            if (toasts.Count != 0) toasts.IntersectWith(snapshot.Select(ToastKey));
+        }
+
+        internal void MarkRead(IslandNotice item,IEnumerable<IslandNotice> snapshot)
+        {
+            if (item.TaskbarSourceKey != null)
+            {
+                alerts.IntersectWith(snapshot.Select(entry => entry.NoticeKey));
+                alerts.Add(item.NoticeKey);
+                return;
+            }
+            if (!toasts.Add(ToastKey(item)) || file == null) return;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.WriteAllLines(file,toasts);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 

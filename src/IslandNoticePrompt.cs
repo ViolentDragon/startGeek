@@ -18,17 +18,19 @@ namespace Qige
 
         private readonly Grid slot;
         private readonly TextBlock prompt;
+        private readonly Button open;
         private readonly TranslateTransform clockOffset = new TranslateTransform();
         private readonly TranslateTransform promptOffset;
         private readonly DispatcherTimer hold = new DispatcherTimer { Interval = HoldTime };
-        private readonly Dictionary<ulong,DateTimeOffset> toasts = new Dictionary<ulong,DateTimeOffset>();
-        private readonly Dictionary<string,Flash> flashes = new Dictionary<string,Flash>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<ulong,Arrival> toasts = new Dictionary<ulong,Arrival>();
+        private readonly Dictionary<string,Arrival> flashes = new Dictionary<string,Arrival>(StringComparer.OrdinalIgnoreCase);
         private DateTimeOffset listeningSince = DateTimeOffset.MaxValue;
-        private int displayedCount;
+        private int page = 1;
 
-        private sealed class Flash
+        private sealed class Arrival
         {
             public DateTimeOffset Created;
+            public int Page;
             public bool MatchedToast;
         }
 
@@ -36,6 +38,7 @@ namespace Qige
         {
             this.slot = slot;
             this.prompt = prompt;
+            open = (Button)slot.FindName("OpenIslandPrompt");
             clock.RenderTransform = clockOffset;
             promptOffset = new TranslateTransform(0, slot.Height);
             prompt.RenderTransform = promptOffset;
@@ -57,44 +60,55 @@ namespace Qige
         {
             var cutoff = DateTimeOffset.UtcNow - Freshness;
             if (listeningSince > cutoff) cutoff = listeningSince;
-            foreach (var key in toasts.Where(item => item.Value <= cutoff).Select(item => item.Key).ToArray()) toasts.Remove(key);
+            foreach (var key in toasts.Where(item => item.Value.Created <= cutoff).Select(item => item.Key).ToArray()) toasts.Remove(key);
             foreach (var key in flashes.Where(item => item.Value.Created <= cutoff).Select(item => item.Key).ToArray()) flashes.Remove(key);
 
-            int count = 0;
+            // Reconcile the current page with the live list, including enriched chat rows
+            // and Windows toasts that replace a taskbar flash during the animation.
+            var active = new HashSet<Arrival>();
+            IslandNotice latest = null;
             foreach (var notice in notices)
             {
-                if (notice.Created > cutoff && RememberArrival(notice)) count++;
+                if (notice.Created <= cutoff) continue;
+                var arrival = RememberArrival(notice);
+                if (arrival.Page != page || arrival.Created != notice.Created || !active.Add(arrival)) continue;
+                if (latest == null || notice.Created > latest.Created) latest = notice;
             }
-            if (count == 0 || !slot.IsVisible) return;
+            if (latest == null)
+            {
+                if (hold.IsEnabled) ResetPage();
+                return;
+            }
 
-            bool inProgress = hold.IsEnabled;
-            displayedCount = Math.Min(100, (inProgress ? displayedCount : 0) + count);
-            prompt.Text = displayedCount == 1 ? "叮……收到新通知啦" :
-                "叮……" + (displayedCount == 100 ? "99+" : displayedCount.ToString()) + " 条新通知";
-            if (inProgress) return;
+            open.DataContext = latest;
+            open.Visibility = latest.CanOpen ? Visibility.Visible : Visibility.Collapsed;
+            prompt.Text = active.Count == 1 ? "叮……收到新通知啦" :
+                "叮……" + (active.Count > 99 ? "99+" : active.Count.ToString()) + " 条新通知";
+            if (hold.IsEnabled) return;
             hold.Start();
             TurnPage(true, SystemParameters.ClientAreaAnimation);
         }
 
-        private bool RememberArrival(IslandNotice notice)
+        private Arrival RememberArrival(IslandNotice notice)
         {
-            Flash flash;
+            Arrival known;
             if (notice.TaskbarSourceKey != null)
             {
                 // Conversation previews replace the original flash while retaining its source and arrival time.
-                if (flashes.TryGetValue(notice.TaskbarSourceKey, out flash) && flash.Created >= notice.Created) return false;
-                flashes[notice.TaskbarSourceKey] = new Flash { Created = notice.Created };
-                return true;
+                if (flashes.TryGetValue(notice.TaskbarSourceKey, out known) && known.Created >= notice.Created) return known;
+                return flashes[notice.TaskbarSourceKey] = new Arrival { Created = notice.Created, Page = slot.IsVisible ? page : 0 };
             }
 
-            DateTimeOffset known;
-            if (toasts.TryGetValue(notice.NoticeKey, out known) && known >= notice.Created) return false;
-            toasts[notice.NoticeKey] = notice.Created;
-            if (!flashes.TryGetValue(IslandTaskbarNotices.SourceKey(notice.Source), out flash) || flash.MatchedToast ||
-                (notice.Created - flash.Created).Duration() > ToastMatchWindow) return true;
-
-            flash.MatchedToast = true;
-            return false;
+            if (toasts.TryGetValue(notice.NoticeKey, out known) && known.Created >= notice.Created) return known;
+            var toast = new Arrival { Created = notice.Created, Page = slot.IsVisible ? page : 0 };
+            Arrival flash;
+            if (flashes.TryGetValue(IslandTaskbarNotices.SourceKey(notice.Source), out flash) && !flash.MatchedToast &&
+                (notice.Created - flash.Created).Duration() <= ToastMatchWindow)
+            {
+                flash.MatchedToast = true;
+                toast.Page = flash.Page;
+            }
+            return toasts[notice.NoticeKey] = toast;
         }
 
         private void ResetPage()
@@ -106,6 +120,12 @@ namespace Qige
         private void TurnPage(bool show, bool animate)
         {
             if (show) prompt.Visibility = Visibility.Visible;
+            else
+            {
+                page++;
+                open.Visibility = Visibility.Collapsed;
+                open.DataContext = null;
+            }
             Move(clockOffset, show ? -slot.Height : 0, animate);
             Move(promptOffset, show ? 0 : slot.Height, animate, show ? null : (EventHandler)((sender,args) =>
             {

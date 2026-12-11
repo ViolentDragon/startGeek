@@ -195,6 +195,7 @@ class Test
             CheckIsland();
             await CheckIslandNoticePrompt();
             await CheckIslandReadNotices();
+            CheckIslandBrowserNotices();
             CheckIslandTaskbarNotices();
             await CheckIslandNoticeOpen();
             await CheckIslandWidgets();
@@ -1158,13 +1159,14 @@ class Test
             var now=DateTimeOffset.UtcNow.AddMilliseconds(10);
             var older=new IslandNotice{Id=801,Source="邮件",AppId="Test.Mail",Created=now};
             var latest=new IslandNotice{Id=802,Source="邮件",AppId="Test.Mail",Created=now.AddSeconds(1),Message="私密测试正文"};
-            refresh(new[]{latest,older});
+            var site=new IslandNotice{Id=803,Source="网页",AppId="MSEdge.Profile.Default",Created=now.AddSeconds(2)};
+            refresh(new[]{site,latest,older});
             var hit=window.InputHitTest(prompt.TranslatePoint(new Point(prompt.ActualWidth/2,prompt.ActualHeight/2),window)) as FrameworkElement;
             Assert(prompt.IsVisible && prompt.DataContext==latest && hit!=null && (hit==prompt || hit.TemplatedParent==prompt),
                 "the visible flip prompt receives pointer input and targets the latest arrival in a batch");
             Click(prompt);
             Assert(opened.SequenceEqual(new[]{latest}) && !details.IsVisible && list.Items.Count==1 && list.Items[0]==older,
-                "opening the flip prompt removes only the selected notification and does not toggle the panel");
+                "opening the flip prompt skips the newer browser toast and removes only the selected email");
             refresh(new[]{latest,older});
             var history=new IslandNoticeHistory(directory);
             Assert(list.Items.Count==1 && history.IsRead(latest) && !history.IsRead(older) &&
@@ -1209,6 +1211,33 @@ class Test
                 !Find<FrameworkElement>(window,"NoticeFilters").IsVisible,
                 "the final app jump clears the last row, prompt, badge and empty filters together");
         }
+    }
+
+    static void CheckIslandBrowserNotices()
+    {
+        foreach(var id in new[]{"Chrome", "chrome.Profile.Main", "MSEdge._crx_example", "Microsoft.MicrosoftEdge_8wekyb3d8bbwe!MicrosoftEdge",
+            "FirefoxToast-308046B0AF4A39CB", "FirefoxPortableToast-BC7263892AF97FE2", @"C:\Apps\Brave\brave.exe"})
+            Assert(IslandBrowserSource.Matches(new IslandNotice{Source="网页通知",AppId=id}),
+                "the browser app ID identifies a site notification from "+id);
+        Assert(IslandBrowserSource.Matches(new IslandNotice{Source="Google Chrome"}) &&
+            IslandBrowserSource.Matches(new IslandNotice{Source="Microsoft Edge"}) &&
+            IslandBrowserSource.Matches(new IslandNotice{Source="Mozilla Firefox"}) &&
+            IslandBrowserSource.Matches(new IslandNotice{Source="网页",TargetProcessName="QQBrowser"}),
+            "browser display names and a browser process are recognized without an app ID");
+        Assert(!IslandBrowserSource.Matches(new IslandNotice{Source="微信",Title="Chrome",Message="Microsoft Edge 浏览器"}) &&
+            !IslandBrowserSource.Matches(new IslandNotice{Source="Microsoft Edge WebView2",TargetProcessName="msedgewebview2"}) &&
+            !IslandBrowserSource.Matches(new IslandNotice{Source="Chrome Remote Desktop",AppId="ChromeRemoteDesktop"}) &&
+            !IslandBrowserSource.Matches(new IslandNotice{Source="Codex",AppId="OpenAI.Codex_123!App"}),
+            "message content, embedded web views and similar app names do not mute unrelated software");
+
+        var alerts=new IslandTaskbarNotices();
+        int changed=0,received=0;
+        alerts.Changed+=()=>changed++;
+        alerts.Received+=notice=>received++;
+        foreach(var app in new[]{"chrome","msedge.exe","FIREFOX","360se","QQ浏览器","搜狗高速浏览器","Brave","Opera","Vivaldi"})
+            alerts.Record(app,DateTimeOffset.Now);
+        Assert(changed==0 && received==0 && alerts.Merge(new List<IslandNotice>()).Count==0,
+            "browser taskbar flashes never enter the notification cache or trigger an update");
     }
 
     static void CheckIslandTaskbarNotices()
@@ -1415,22 +1444,29 @@ class Test
             var categories=Find<WrapPanel>(window,"NoticeCategories");
             var filters=Find<FrameworkElement>(window,"NoticeFilters");
             Assert(categories.Children.Count==0 && filters.Visibility==Visibility.Collapsed,"an empty notification feed has no category chips");
-            var browser=new IslandNotice { Id=7, Source="Chrome", AppId="Chrome.Profile.Main", Title="下载完成", Message="仅用于验证灵动岛", Created=arrival };
+            var browser=new IslandNotice { Id=70, Source="网页推送", AppId="Chrome.Profile.Main", Created=DateTimeOffset.UtcNow.AddSeconds(1) };
+            var dot=Find<FrameworkElement>(window,"NotificationDot");
+            update.Invoke(island,new object[]{new List<IslandNotice>{browser}});
+            Assert(!dot.IsVisible && !Find<TextBlock>(window,"IslandNoticePrompt").IsVisible &&
+                Find<ItemsControl>(window,"IslandNotices").Items.Count==0 && categories.Children.Count==0 &&
+                !Find<Button>(window,"ClearNotices").IsEnabled,
+                "browser-only traffic leaves the clock, badge, categories and notification list empty");
+            var calendar=new IslandNotice { Id=7, Source="Calendar", AppId="Calendar.Profile.Main", Title="日程提醒", Message="仅用于验证灵动岛", Created=arrival };
             var codex=new IslandNotice { Id=8, Source="Codex", AppId="OpenAI.Codex_2p2nqsd0c76g0!App", Title="任务完成", Message="用于验证独立清除", Created=arrival };
             var oldCodex=new IslandNotice { Id=6, Source="ChatGPT", AppId=codex.AppId, Title="已清除的旧通知", Created=arrival.AddSeconds(-2) };
             var outlook=new IslandNotice { Id=9, Source="Outlook", Title="新邮件", Message="用于验证动态分类", Created=DateTimeOffset.UtcNow };
-            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,browser,codex,oldCodex}});
-            var dot=Find<FrameworkElement>(window,"NotificationDot");
+            update.Invoke(island,new object[]{new List<IslandNotice>{browser,outlook,calendar,codex,oldCodex}});
             Assert(dot.IsVisible,"new Windows notification produces a red dot in the collapsed island");
-            Assert(Find<TextBlock>(window,"IslandNoticePrompt").Text=="叮……收到新通知啦",
-                "the desktop island passes newly received notifications to the clock prompt");
+            Assert(Find<TextBlock>(window,"IslandNoticePrompt").Text=="叮……收到新通知啦" &&
+                Find<Button>(window,"OpenIslandPrompt").DataContext==outlook,
+                "a newer browser toast does not change the greeting count or redirect the prompt from the real message");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
             window.UpdateLayout();
             Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && !dot.IsVisible &&
                 Find<ItemsControl>(window,"IslandNotices").Items.Count==3 && Find<TextBlock>(window,"WeatherLine").Text.Contains("城市"),
                 "hover opens notification details and weather and acknowledges the red dot");
             Assert(filters.IsVisible && categories.Children.Cast<RadioButton>().Select(button=>(string)button.ToolTip)
-                .SequenceEqual(new[]{"Chrome","Codex","Outlook"}),"notification categories reflect current Windows senders including senders without an app ID");
+                .SequenceEqual(new[]{"Calendar","Codex","Outlook"}),"notification categories exclude browsers and still include senders without an app ID");
             var musicIcon=Find<Button>(window,"IslandMusic");
             var musicBar=(ScaleTransform)Find<Border>(window,"MusicBarCenter").RenderTransform;
             Assert(musicIcon.Content is Grid && (string)musicIcon.ToolTip=="展开音乐卡片" &&
@@ -1440,20 +1476,20 @@ class Test
             Render(window,"desktop-island");
             var notices=Find<ItemsControl>(window,"IslandNotices");
             var clear=Find<Button>(window,"ClearNotices");
-            var chromeFilter=categories.Children.Cast<RadioButton>().Single(button=>(string)button.ToolTip=="Chrome");
-            chromeFilter.IsChecked=true;
-            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,browser,codex,oldCodex}});
-            Assert(notices.Items.Count==1 && notices.Items[0]==browser && clear.IsEnabled && chromeFilter.IsChecked==true &&
-                categories.Children.Contains(chromeFilter),"refresh preserves the selected source and offers its own clear action");
+            var calendarFilter=categories.Children.Cast<RadioButton>().Single(button=>(string)button.ToolTip=="Calendar");
+            calendarFilter.IsChecked=true;
+            update.Invoke(island,new object[]{new List<IslandNotice>{browser,outlook,calendar,codex,oldCodex}});
+            Assert(notices.Items.Count==1 && notices.Items[0]==calendar && clear.IsEnabled && calendarFilter.IsChecked==true &&
+                categories.Children.Contains(calendarFilter),"refresh preserves the selected source and offers its own clear action");
             Click(clear);
             island.Apply(store.Load().Settings);
-            var renamedBrowser=new IslandNotice { Id=browser.Id, Source="Google Chrome", AppId="chrome.profile.main", Created=arrival };
-            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,renamedBrowser,codex,oldCodex}});
+            var renamedCalendar=new IslandNotice { Id=calendar.Id, Source="My Calendar", AppId="calendar.profile.main", Created=arrival };
+            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,renamedCalendar,codex,oldCodex}});
             Assert(notices.Items.Cast<IslandNotice>().SequenceEqual(new[]{outlook,codex}) && Find<RadioButton>(window,"AllNotices").IsChecked==true &&
-                categories.Children.Count==2 && store.Load().Settings.IslandSourceClearedThroughUtcTicks.ContainsKey(browser.SourceKey),
+                categories.Children.Count==2 && store.Load().Settings.IslandSourceClearedThroughUtcTicks.ContainsKey(calendar.SourceKey),
                 "per-source clears survive a restart and sender rename, hide empty categories, and preserve other sources");
             Click(clear);
-            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,renamedBrowser,codex,oldCodex}});
+            update.Invoke(island,new object[]{new List<IslandNotice>{outlook,renamedCalendar,codex,oldCodex}});
             Assert(notices.Items.Count==0 && !filters.IsVisible && !clear.IsEnabled,"one-click clear suppresses older items from all sources");
             var updateFullscreen=typeof(DesktopIsland).GetMethod("UpdateForeground",BindingFlags.NonPublic|BindingFlags.Instance);
             fullscreen=true;
@@ -1463,7 +1499,11 @@ class Test
                 Math.Abs(window.Top)<1 && window.ActualHeight<12 && !musicBar.HasAnimatedProperties,
                 "a fullscreen app tucks the island against the top edge and stops hidden music animation");
             var fresh=new IslandNotice { Id=10, Source="Docker Desktop", AppId="DockerDesktop", Title="新消息", Message="", Created=DateTimeOffset.Now.AddSeconds(2) };
-            update.Invoke(island,new object[]{new List<IslandNotice>{fresh,renamedBrowser,codex}});
+            var edgeToast=new IslandNotice { Id=71, Source="Microsoft Edge", Created=fresh.Created.AddSeconds(1) };
+            update.Invoke(island,new object[]{new List<IslandNotice>{edgeToast}});
+            Assert(!Find<FrameworkElement>(window,"EdgeNotificationDot").IsVisible && notices.Items.Count==0,
+                "a browser toast cannot light the fullscreen edge indicator");
+            update.Invoke(island,new object[]{new List<IslandNotice>{edgeToast,fresh,renamedCalendar,codex}});
             Assert(Find<FrameworkElement>(window,"EdgeNotificationDot").IsVisible && !Find<TextBlock>(window,"IslandNoticePrompt").IsVisible,
                 "new notifications still show a dot on the tucked island without revealing the clock prompt");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
@@ -1488,7 +1528,7 @@ class Test
                     title.IsVisible && title.Text==titles[index]),"notification shows the source and available details for "+headings[index]);
             }
             Render(window,"island-notification-sources");
-            update.Invoke(island,new object[]{new List<IslandNotice>{fresh,renamedBrowser,codex}});
+            update.Invoke(island,new object[]{new List<IslandNotice>{fresh,renamedCalendar,codex}});
             Click(musicIcon);
             var card=Find<Border>(window,"MusicCard");
             Assert(musicActions.SequenceEqual(new[]{MusicWindowAction.Background}) && card.IsVisible &&

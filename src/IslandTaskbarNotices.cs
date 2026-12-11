@@ -95,7 +95,7 @@ namespace Qige
                     }
                     DateTime started;
                     try { started = process.StartTime; }
-                    catch (Win32Exception) { return new IslandNotice { Source = display }; }
+                    catch (Win32Exception) { return new IslandNotice { Source = display, TargetProcessName = name }; }
                     return new IslandNotice
                     {
                         Source = display, TargetWindow = window, TargetProcess = pid,
@@ -138,6 +138,7 @@ namespace Qige
 
         private void Record(IslandNotice alert,DateTimeOffset received)
         {
+            if (IslandBrowserSource.Matches(alert)) return;
             string name = alert.Source;
             IslandNotice previous;
             if (latest.TryGetValue(name,out previous) && received - previous.Created < TimeSpan.FromSeconds(4)) return;

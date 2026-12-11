@@ -408,7 +408,7 @@ namespace Qige
         private void UpdateNotifications(List<IslandNotice> snapshot)
         {
             noticeSnapshot = snapshot;
-            current = snapshot.Where(notice => !noticeHistory.IsRead(notice) &&
+            current = snapshot.Where(notice => !IslandBrowserSource.Matches(notice) && !noticeHistory.IsRead(notice) &&
                 notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
             noticePrompt.Observe(current);
             seen.IntersectWith(current.Select(notice => notice.NoticeKey));

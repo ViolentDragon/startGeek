@@ -160,6 +160,8 @@ namespace Qige
                     if (!String.IsNullOrWhiteSpace(source)) notice.Source = source.Trim();
                 }
                 catch (TargetInvocationException) { } // An app may have been removed while its toast is still present.
+                // Skip browser content before extracting text or matching a website to a taskbar sender.
+                if (IslandBrowserSource.Matches(notice)) continue;
                 try
                 {
                     var visual = Value(Value(record,"Notification"),"Visual");

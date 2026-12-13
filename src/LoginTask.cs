@@ -1,16 +1,24 @@
 using System;
 using System.IO;
-using System.Reflection;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Windows.Forms;
 
 namespace Qige
 {
-    internal static class LoginTask
+    internal sealed class LoginTask
     {
         private const string Source = "Qige.Launcher";
+        private const int RestartCount = 2;
+        private const string RestartInterval = "PT1M";
+        private readonly string executable;
         private static string Sid { get { using(var user=WindowsIdentity.GetCurrent())return user.User.Value; } }
+
+        internal LoginTask(string executable)
+        {
+            this.executable = Path.GetFullPath(executable);
+        }
         private static dynamic Connect()
         {
             var service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
@@ -23,17 +31,17 @@ namespace Qige
             catch(FileNotFoundException){return null;}
             catch(COMException ex){if(ex.ErrorCode==unchecked((int)0x80070002))return null;throw;}
         }
-        public static bool IsEnabled()
+        public bool IsEnabled()
         {
             dynamic service=Connect();
             try
             {
                 dynamic task=Existing(service.GetFolder(@"\"),"QigeLauncher_"+Sid);
-                return task!=null && task.Enabled && task.Definition.RegistrationInfo.Source==Source;
+                return task != null && task.Enabled && IsOwned(task);
             }
             finally{Marshal.ReleaseComObject(service);}
         }
-        public static void Configure(bool enabled,Preferences prefs)
+        public void Configure(bool enabled,Preferences prefs)
         {
             string sid=Sid,name="QigeLauncher_"+sid;
             dynamic service=Connect();
@@ -41,22 +49,64 @@ namespace Qige
             {
                 dynamic root=service.GetFolder(@"\");
                 dynamic existing=Existing(root,name);
-                if(existing!=null && existing.Definition.RegistrationInfo.Source!=Source)
+                if(existing!=null && !IsOwned(existing))
                     throw new InvalidOperationException("同名任务已被其他程序使用。");
                 if(!enabled){if(existing!=null)root.DeleteTask(name,0);return;}
-                dynamic task=service.NewTask(0);
-                task.RegistrationInfo.Source=Source;task.RegistrationInfo.Description="登录后立即在后台启动启格并注册呼出快捷键。";
-                task.Principal.UserId=sid;task.Principal.LogonType=3;task.Principal.RunLevel=0;
-                dynamic trigger=task.Triggers.Create(9);trigger.UserId=sid;trigger.Delay="PT0S";
-                task.Settings.DisallowStartIfOnBatteries=false;task.Settings.StopIfGoingOnBatteries=false;
-                task.Settings.ExecutionTimeLimit="PT0S";task.Settings.MultipleInstances=2;task.Settings.Priority=5;
-                dynamic action=task.Actions.Create(0);
-                action.Path=Assembly.GetExecutingAssembly().Location;
-                action.WorkingDirectory=Path.GetDirectoryName((string)action.Path);
-                action.Arguments="--startup "+prefs.Modifiers+" "+prefs.Key;
-                root.RegisterTaskDefinition(name,task,6,sid,null,3,null);
+                Register(service,root,name,sid,Arguments(prefs),6);
             }
             finally{Marshal.ReleaseComObject(service);}
+        }
+
+        internal void Repair(Preferences prefs)
+        {
+            string sid=Sid,name="QigeLauncher_"+sid;
+            dynamic service=Connect();
+            try
+            {
+                dynamic root=service.GetFolder(@"\");
+                dynamic existing=Existing(root,name);
+                if (existing==null || !existing.Enabled || !IsOwned(existing)) return;
+                string arguments=Arguments(prefs);
+                dynamic definition=existing.Definition;
+                if (definition.Actions.Count==1 && definition.Triggers.Count==1)
+                {
+                    dynamic action=definition.Actions.Item(1);
+                    dynamic trigger=definition.Triggers.Item(1);
+                    dynamic settings=definition.Settings;
+                    if (action.Type==0 && trigger.Type==9 && trigger.Enabled &&
+                        String.Equals((string)action.Path,executable,StringComparison.OrdinalIgnoreCase) &&
+                        String.Equals((string)action.WorkingDirectory,Path.GetDirectoryName(executable),StringComparison.OrdinalIgnoreCase) &&
+                        action.Arguments==arguments && !settings.RunOnlyIfIdle && !settings.RunOnlyIfNetworkAvailable &&
+                        !settings.DisallowStartIfOnBatteries && !settings.StopIfGoingOnBatteries &&
+                        settings.ExecutionTimeLimit=="PT0S" && settings.RestartCount==RestartCount &&
+                        settings.RestartInterval==RestartInterval) return;
+                }
+                Register(service,root,name,sid,arguments,4);
+            }
+            finally{Marshal.ReleaseComObject(service);}
+        }
+
+        private static bool IsOwned(dynamic task) { return task.Definition.RegistrationInfo.Source==Source; }
+
+        private static string Arguments(Preferences prefs)
+        {
+            return String.Format(CultureInfo.InvariantCulture,"--startup {0} {1}",prefs.Modifiers,prefs.Key);
+        }
+
+        private void Register(dynamic service,dynamic root,string name,string sid,string arguments,int flags)
+        {
+            dynamic task=service.NewTask(0);
+            task.RegistrationInfo.Source=Source;task.RegistrationInfo.Description="登录后立即在后台启动启格并注册呼出快捷键。";
+            task.Principal.UserId=sid;task.Principal.LogonType=3;task.Principal.RunLevel=0;
+            dynamic trigger=task.Triggers.Create(9);trigger.UserId=sid;trigger.Delay="PT0S";
+            task.Settings.DisallowStartIfOnBatteries=false;task.Settings.StopIfGoingOnBatteries=false;
+            task.Settings.ExecutionTimeLimit="PT0S";task.Settings.MultipleInstances=2;task.Settings.Priority=5;
+            task.Settings.RestartInterval=RestartInterval;task.Settings.RestartCount=RestartCount;
+            dynamic action=task.Actions.Create(0);
+            action.Path=executable;
+            action.WorkingDirectory=Path.GetDirectoryName(executable);
+            action.Arguments=arguments;
+            root.RegisterTaskDefinition(name,task,flags,sid,null,3,null);
         }
     }
 

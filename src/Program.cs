@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows;
+using System.Windows.Threading;
 
 [assembly: AssemblyTitle("启格 · 软件收纳")]
 [assembly: AssemblyProduct("启格")]
@@ -15,10 +16,10 @@ namespace Qige
         [STAThread]
         private static void Main(string[] args)
         {
+            bool startup=args.Length>0 && args[0]=="--startup";
             try
             {
                 if (args.Length == 1 && args[0] == IslandNoticeWorker.Argument) { Environment.ExitCode = IslandNoticeWorker.Serve(); return; }
-                bool startup=args.Length>0 && args[0]=="--startup";
                 bool first;
                 using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Qige.Launcher.Show.15B62A",out first))
                 {
@@ -37,9 +38,11 @@ namespace Qige
                     {
                     var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
                     string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QigeLauncher");
-                    using(var launcher=new Launcher(folder,early))
+                    var loginTask=new LoginTask(Assembly.GetExecutingAssembly().Location);
+                    using(var launcher=new Launcher(folder,early,loginTask))
                     {
                         launcher.StartIsland();
+                        app.Dispatcher.BeginInvoke(new Action(launcher.RepairLoginTask),DispatcherPriority.ApplicationIdle);
                         var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
                             if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(launcher.Show));
                         },null,Timeout.Infinite,false);
@@ -57,7 +60,11 @@ namespace Qige
             }
             catch(Exception error)
             {
-                MessageBox.Show(error.GetBaseException().Message,"启格无法启动",MessageBoxButton.OK,MessageBoxImage.Error);
+                Environment.ExitCode=1;
+                if (!startup)
+                    MessageBox.Show(error.GetBaseException().Message,"启格无法启动",MessageBoxButton.OK,MessageBoxImage.Error);
+                else
+                    System.Diagnostics.Trace.TraceError(error.ToString());
             }
         }
     }

@@ -143,6 +143,7 @@ namespace Qige
         private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(6) };
         private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
         private readonly HwndSource hotkeySource;
+        private readonly LoginTask loginTask;
         private int keyId = 7270, revision;
         private bool hotkey, searching, composing, exiting, available, disposed;
         private bool compactPanel = true;
@@ -160,8 +161,9 @@ namespace Qige
         private int columns = 6, visibleRows = 4, topRow;
         private bool updatingScroll;
         private Point? pointerAtLastKey;
-        public Launcher(string directory, EarlyHotkey early = null)
+        public Launcher(string directory, EarlyHotkey early = null, LoginTask loginTask = null)
         {
+            this.loginTask = loginTask;
             dataDirectory = directory;
             store = new LibraryStore(directory);
             data = store.Load();
@@ -1136,6 +1138,15 @@ namespace Qige
             islandStarted = true;
             UpdateIsland();
         }
+
+        internal void RepairLoginTask()
+        {
+            if (disposed || loginTask == null) return;
+            try { loginTask.Repair(data.Settings); }
+            catch (COMException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.IO.IOException) { }
+        }
         private void UpdateIsland()
         {
             if (!islandStarted) return;
@@ -1440,7 +1451,7 @@ namespace Qige
             };
             var autoStart=(CheckBox)w.FindName("AutoStart");
             bool scheduled=false;
-            try{scheduled=LoginTask.IsEnabled();autoStart.IsChecked=scheduled;}
+            try{autoStart.IsEnabled=loginTask!=null;scheduled=autoStart.IsEnabled && loginTask.IsEnabled();autoStart.IsChecked=scheduled;}
             catch(Exception ex){autoStart.IsEnabled=false;((TextBlock)w.FindName("StartState")).Text="无法读取登录任务。 "+ex.Message;}
             if(autoStart.IsEnabled)((TextBlock)w.FindName("StartState")).Text="登录任务无延迟，后台先注册快捷键。";
             if(!hotkey)status.Text="快捷键被占用，可在「面板与启动」中更换。";
@@ -1558,10 +1569,10 @@ namespace Qige
                 bool appliedTask=false;
                 try
                 {
-                    if(changeTask){LoginTask.Configure(desired,prefs);appliedTask=true;}
+                    if(changeTask){loginTask.Configure(desired,prefs);appliedTask=true;}
                     if(!Save(data.Entries,prefs))
                     {
-                        if(appliedTask)LoginTask.Configure(scheduled,data.Settings);
+                        if(appliedTask)loginTask.Configure(scheduled,data.Settings);
                         return;
                     }
                     if(rebind){if(hotkey)UnregisterHotKey(hotkeySource.Handle,keyId);keyId=altId;hotkey=true;rebind=false;}

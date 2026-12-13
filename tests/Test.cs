@@ -543,8 +543,8 @@ class Test
                 Assert(settings.FindName(id)!=null,"settings entry "+id);
             Render(settings,"settings-library");
             Find<RadioButton>(settings,"OptionsTab").IsChecked=true;
-            // Keep the shortcut test from rewriting the user's Windows login task.
-            Find<CheckBox>(settings,"AutoStart").IsEnabled=false;
+            Assert(!Find<CheckBox>(settings,"AutoStart").IsEnabled,
+                "test launchers cannot read or rewrite the user's Windows login task");
             Find<ComboBox>(settings,"TabStyle").SelectedIndex=2;
             var defaultGroup=Find<ComboBox>(settings,"DefaultGroup");
             defaultGroup.SelectedItem=defaultGroup.Items.Cast<CategoryItem>().Single(item=>item.Key=="新建分组");

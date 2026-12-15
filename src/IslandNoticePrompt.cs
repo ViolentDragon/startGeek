@@ -103,6 +103,7 @@ namespace Qige
             var toast = new Arrival { Created = notice.Created, Page = slot.IsVisible ? page : 0 };
             Arrival flash;
             if (flashes.TryGetValue(IslandTaskbarNotices.SourceKey(notice.Source), out flash) && !flash.MatchedToast &&
+                flash.Created.LocalDateTime.Date == notice.LocalDay &&
                 (notice.Created - flash.Created).Duration() <= ToastMatchWindow)
             {
                 flash.MatchedToast = true;

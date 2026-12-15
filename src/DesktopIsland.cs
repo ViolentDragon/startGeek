@@ -45,6 +45,7 @@ namespace Qige
         private readonly IslandWidgets widgets;
         private readonly IslandUsb usb;
         private readonly Func<bool> shouldTuckForForeground;
+        private readonly Func<DateTime> localNow;
         private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private readonly DispatcherTimer collapse = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
@@ -72,7 +73,7 @@ namespace Qige
             Func<string,Task<bool>> playWithoutSession = null,Func<List<IslandTodo>,bool> saveTodos = null,
             Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null,
             Action<string> openUsbFolder = null, Action showPhone = null, string noticeDirectory = null,
-            Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null)
+            Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null, Func<DateTime> localNow = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             noticeHistory = new IslandNoticeHistory(noticeDirectory);
@@ -80,6 +81,7 @@ namespace Qige
             this.openNotice = openNotice ?? (async (item,token) => (await IslandNoticeWorker.Run(item,true,token)).Opened);
             this.showPhone = showPhone;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
+            this.localNow = localNow ?? (() => DateTime.Now);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
                 window = (Window)XamlReader.Load(stream);
             details = Find<StackPanel>("IslandDetails");
@@ -258,12 +260,16 @@ namespace Qige
 
         private void UpdateClock()
         {
-            var now = DateTime.Now;
+            var now = localNow();
             if (now.Ticks / TimeSpan.TicksPerMinute == displayedClock.Ticks / TimeSpan.TicksPerMinute) return;
+            bool dayChanged = now.Date != displayedClock.Date;
+            displayedClock = now;
             var locale = CultureInfo.GetCultureInfo("zh-CN");
             clock.Text = now.ToString("yyyy年M月d日 HH:mm",locale);
-            if (now.Date != displayedClock.Date) date.Text = now.ToString("yyyy年M月d日 dddd",locale);
-            displayedClock = now;
+            if (!dayChanged) return;
+            date.Text = now.ToString("yyyy年M月d日 dddd",locale);
+            noticeOpenStatus.Visibility = Visibility.Collapsed;
+            UpdateCombinedNotifications();
         }
 
         private void SetExpanded(bool expanded)
@@ -335,12 +341,20 @@ namespace Qige
 
         private void UpdateCombinedNotifications()
         {
+            var today = localNow().Date;
+            windowsNotices.RemoveAll(notice => notice.LocalDay != today);
+            taskbarNotices.RetainDay(today);
+            if (pendingChatAlert != null && pendingChatAlert.LocalDay != today)
+            {
+                pendingChatAlert = null;
+                if (chatRead != null) chatRead.Cancel();
+            }
             UpdateNotifications(taskbarNotices.Merge(windowsNotices));
         }
 
         private void ReadConversations(IslandNotice alert)
         {
-            if (alert.Source != "微信" || alert.TargetWindow == IntPtr.Zero) return;
+            if (alert.Source != "微信" || alert.TargetWindow == IntPtr.Zero || alert.LocalDay != localNow().Date) return;
             pendingChatAlert = alert;
             ReadPendingChat();
         }
@@ -348,7 +362,8 @@ namespace Qige
         private async void ReadPendingChat()
         {
             var alert = pendingChatAlert;
-            if (alert == null || inspectedAlert == alert.NoticeKey || noticeHistory.IsRead(alert) || chatRead != null || noticeOpen != null ||
+            if (alert == null || alert.LocalDay != localNow().Date || inspectedAlert == alert.NoticeKey ||
+                noticeHistory.IsRead(alert) || chatRead != null || noticeOpen != null ||
                 disposed || !window.IsVisible || details.Visibility != Visibility.Visible) return;
             using (var request = new CancellationTokenSource())
             {
@@ -371,7 +386,7 @@ namespace Qige
         {
             var button = args.OriginalSource as Button;
             var item = button == null ? null : button.DataContext as IslandNotice;
-            if (item == null || !item.CanOpen) return;
+            if (item == null || !item.CanOpen || item.LocalDay != localNow().Date) return;
             args.Handled = true;
             if (!current.Any(notice => notice.NoticeKey == item.NoticeKey && notice.Created == item.Created)) return;
             CancelNoticeWork();
@@ -383,7 +398,7 @@ namespace Qige
                 try
                 {
                     var result = await openNotice(item,request.Token);
-                    if (disposed || request.IsCancellationRequested) return;
+                    if (disposed || request.IsCancellationRequested || item.LocalDay != localNow().Date) return;
                     if (result == IslandNoticeOpen.Conversation || result == IslandNoticeOpen.Application)
                     {
                         noticeHistory.MarkRead(item,noticeSnapshot);
@@ -407,8 +422,9 @@ namespace Qige
 
         private void UpdateNotifications(List<IslandNotice> snapshot)
         {
-            noticeSnapshot = snapshot;
-            current = snapshot.Where(notice => !IslandBrowserSource.Matches(notice) && !noticeHistory.IsRead(notice) &&
+            var today = localNow().Date;
+            noticeSnapshot = snapshot.Where(notice => notice.LocalDay == today).ToList();
+            current = noticeSnapshot.Where(notice => !IslandBrowserSource.Matches(notice) && !noticeHistory.IsRead(notice) &&
                 notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
             noticePrompt.Observe(current);
             seen.IntersectWith(current.Select(notice => notice.NoticeKey));

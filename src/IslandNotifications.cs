@@ -35,6 +35,7 @@ namespace Qige
             }
         }
         public string TimeLabel { get { return Created.LocalDateTime.ToString("HH:mm"); } }
+        internal DateTime LocalDay { get { return Created.LocalDateTime.Date; } }
         public string Heading { get { return TaskbarSourceKey == null ? Source : Source + "提醒"; } }
         public string PreviewTitle { get { return Conversation == null ? Title :
             "收到「" + Conversation.Name + "」的 " + Conversation.Count + " 条消息"; } }
@@ -144,6 +145,7 @@ namespace Qige
             var kind = Enum.Parse(method.GetParameters()[0].ParameterType,"Toast");
             var records = (IEnumerable)await WinRtOperation.Call(listener,method,kind).ConfigureAwait(false);
             var notices = new List<IslandNotice>();
+            var today = DateTime.Today;
             foreach (object record in records)
             {
                 var notice = new IslandNotice
@@ -152,6 +154,7 @@ namespace Qige
                     Created = (DateTimeOffset)Value(record,"CreationTime"),
                     Source = "Windows 通知", Title = "", Message = ""
                 };
+                if (notice.LocalDay != today) continue;
                 try
                 {
                     var app = Value(record,"AppInfo");

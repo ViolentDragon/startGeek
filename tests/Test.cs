@@ -193,6 +193,7 @@ class Test
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
             CheckIsland();
+            CheckIslandNoticeDay();
             await CheckIslandNoticePrompt();
             await CheckIslandReadNotices();
             CheckIslandBrowserNotices();
@@ -1084,6 +1085,48 @@ class Test
         }
         finally {borderless.Close();}
     }
+    static void CheckIslandNoticeDay()
+    {
+        const BindingFlags members = BindingFlags.NonPublic | BindingFlags.Instance;
+        var midnight = DateTime.Today.AddDays(2);
+        var now = midnight.AddSeconds(-1);
+        using (var island = new DesktopIsland(() => {},(source,cutoff) => null,null,() => false,localNow: () => now))
+        {
+            island.Apply(Preferences.Default());
+            var window = (Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            var toasts = (List<IslandNotice>)typeof(DesktopIsland).GetField("windowsNotices",members).GetValue(island);
+            var taskbar = (IslandTaskbarNotices)typeof(DesktopIsland).GetField("taskbarNotices",members).GetValue(island);
+            var refresh = typeof(DesktopIsland).GetMethod("UpdateCombinedNotifications",members);
+            var tick = typeof(DesktopIsland).GetMethod("UpdateClock",members);
+            var list = Find<ItemsControl>(window,"IslandNotices");
+            var prompt = Find<TextBlock>(window,"IslandNoticePrompt");
+            var dot = Find<FrameworkElement>(window,"NotificationDot");
+            var categories = Find<FrameworkElement>(window,"NoticeFilters");
+            var yesterday = new IslandNotice { Id=901,Source="邮件",Created=new DateTimeOffset(now.AddDays(-1)) };
+            var beforeMidnight = new IslandNotice { Id=902,Source="邮件",Created=new DateTimeOffset(now) };
+
+            toasts.AddRange(new[]{yesterday,beforeMidnight});
+            refresh.Invoke(island,null);
+            taskbar.Record("DingTalk",new DateTimeOffset(now));
+            Assert(list.Items.Count==2 && list.Items.Contains(beforeMidnight) && !list.Items.Contains(yesterday) && prompt.IsVisible,
+                "the island skips earlier local dates and shows the last second of the current day");
+
+            now = midnight;
+            tick.Invoke(island,null);
+            Assert(list.Items.Count==0 && !prompt.IsVisible && dot.Visibility==Visibility.Hidden &&
+                categories.Visibility==Visibility.Collapsed && !Find<Button>(window,"ClearNotices").IsEnabled && toasts.Count==0,
+                "the clock clears yesterday's notifications, prompt, badge and categories at midnight without polling Windows");
+
+            var afterMidnight = new IslandNotice { Id=903,Source="邮件",Created=new DateTimeOffset(now) };
+            toasts.AddRange(new[]{beforeMidnight,afterMidnight});
+            refresh.Invoke(island,null);
+            taskbar.Record("DingTalk",new DateTimeOffset(now));
+            Assert(list.Items.Count==2 && list.Items.Contains(afterMidnight) && !list.Items.Contains(beforeMidnight) &&
+                list.Items.Cast<IslandNotice>().Single(item => item.TaskbarSourceKey!=null).LocalDay==now.Date,
+                "midnight itself belongs to the new day and yesterday's alerts stay hidden on the next refresh");
+        }
+    }
+
     static async Task CheckIslandNoticePrompt()
     {
         Window window;

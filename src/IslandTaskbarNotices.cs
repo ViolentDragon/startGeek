@@ -141,14 +141,17 @@ namespace Qige
             if (IslandBrowserSource.Matches(alert)) return;
             string name = alert.Source;
             IslandNotice previous;
-            if (latest.TryGetValue(name,out previous) && received - previous.Created < TimeSpan.FromSeconds(4)) return;
+            latest.TryGetValue(name,out previous);
+            bool sameDay = previous != null && previous.LocalDay == received.LocalDateTime.Date;
+            if (previous != null && (received < previous.Created ||
+                sameDay && received - previous.Created < TimeSpan.FromSeconds(4))) return;
             if (previous == null && latest.Count == MaxSources)
                 latest.Remove(latest.OrderBy(pair => pair.Value.Created).First().Key);
             alert.Id = ++sequence;
             alert.Created = received;
             alert.Message = "请打开应用查看。";
             alert.TaskbarSourceKey = SourceKey(name);
-            if (previous != null && previous.ConversationNotices != null &&
+            if (sameDay && previous.ConversationNotices != null &&
                 previous.TargetProcessStarted == alert.TargetProcessStarted && previous.TargetWindow == alert.TargetWindow)
             {
                 // An opened chat may have one unread message again on the next flash.
@@ -175,6 +178,12 @@ namespace Qige
             }).ToList();
             var notify = Changed;
             if (notify != null) notify();
+        }
+
+        internal void RetainDay(DateTime today)
+        {
+            foreach (var entry in latest.Where(pair => pair.Value.LocalDay != today).ToArray())
+                latest.Remove(entry.Key);
         }
 
         internal List<IslandNotice> Merge(List<IslandNotice> toasts)

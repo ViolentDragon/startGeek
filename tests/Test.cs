@@ -80,6 +80,8 @@ class Test
         var data = store.Load();
         data.Settings.HideIsland = true;
         data.Entries.Add(AppEntry.FromFile(Path.Combine(dir, "QigeMarker.exe"), ""));
+        for (int i = 0; i < 47; i++)
+            data.Entries.Add(new AppEntry { Name = "测试软件 " + i, Target = Path.Combine(folder, "App" + i + ".exe") });
         store.Save(data);
         var launcher = new Launcher(folder);
         var panelField = typeof(Launcher).GetField("main", members);
@@ -98,11 +100,16 @@ class Test
             Assert(watcherField.GetValue(launcher) == null, "disabling automatic USB mirroring stops the tray watcher");
             var first = launcher.Main;
             first.WindowStartupLocation = WindowStartupLocation.Manual;
-            first.Left = -4800; first.Top = 20; first.Width = 920;
+            first.Left = -4800; first.Top = 20; first.Width = 1180; first.Height = 686;
             launcher.Show();
             first.Hide();
             launcher.Show();
             Assert(first.IsVisible && ReferenceEquals(launcher.Main, first), "quick reopening keeps the warm panel");
+            first.UpdateLayout();
+            var initialResults = Find<ListBox>(first, "Results");
+            int expectedColumns = (int)initialResults.Tag;
+            int expectedTiles = initialResults.Items.Count;
+            Assert(expectedColumns > 6 && expectedTiles > expectedColumns, "the panel recreation fixture fills multiple rows at a non-default column count");
             var bounds = first.RestoreBounds;
             bool closed = false;
             first.Closed += (sender, args) => closed = true;
@@ -115,7 +122,14 @@ class Test
             for (int attempt = 0; attempt < 30 && panelField.GetValue(launcher) == null; attempt++) await Task.Delay(20);
             var reopened = (Window)panelField.GetValue(launcher);
             Assert(reopened != null && reopened.IsVisible && reopened.Left == bounds.Left && reopened.Width == bounds.Width &&
-                Find<ListBox>(reopened, "Results").Items.Count == 1, "tray hotkey recreates the panel with its size, position and collection");
+                Find<ListBox>(reopened, "Results").Items.Count == expectedTiles, "tray hotkey recreates the panel with its size, position and collection");
+            reopened.UpdateLayout();
+            var reopenedResults = Find<ListBox>(reopened, "Results");
+            var tile = (ListBoxItem)reopenedResults.ItemContainerGenerator.ContainerFromIndex(0);
+            double rowHeight = (double)reopened.Resources["TileRowHeight"];
+            Assert(Convert.ToInt32(reopenedResults.Tag) == expectedColumns &&
+                LayoutInformation.GetLayoutSlot(tile).Height >= rowHeight - 1,
+                "reopening a released panel retains its measured column count and full-height tile rows");
         }
         finally
         {

@@ -201,6 +201,7 @@ namespace Qige
             foreach (var menu in new[] { panelMenu, tileMenu })
                 menu.Items.Add(new MenuItem { Header = "设置", InputGestureText = "F5", Command = openSettings });
             tileMenu.Opened += (s,e) => PopulateGroupMenu(tileMenu);
+            results.Tag = columns;
             results.ItemsSource = visibleTiles;
             tileReorder = new TileReorder(results, tileArea, () => CanReorderTiles, MoveTile, direction =>
             {

@@ -795,12 +795,14 @@ class Test
             var secondTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1);
             var shortLabel=FindVisual<TextBlock>(firstTile,"AppName");
             var wrappedLabel=FindVisual<TextBlock>(secondTile,"AppName");
-            Assert(new[]{shortLabel,wrappedLabel}.All(label=>label.FontFamily.Source.Split(',')[0]=="SimHei" &&
-                label.FontWeight==FontWeights.Bold && ((SolidColorBrush)label.Foreground).Color==Colors.Black),
-                "desktop icon labels use bold black SimHei for short and wrapped names");
+            Assert(new[]{shortLabel,wrappedLabel}.All(label=>label.FontFamily.Source.Split(',')[0]=="Microsoft YaHei UI" &&
+                label.FontSize==14 && label.FontWeight==FontWeights.Normal && ((SolidColorBrush)label.Foreground).Color==Colors.Black),
+                "desktop icon labels use 14-DIP regular Microsoft YaHei UI for short and wrapped names");
             Assert(shortLabel.Background==null && ((Grid)shortLabel.Parent).Background==null &&
-                wrappedLabel.ActualHeight>=shortLabel.ActualHeight+15 && wrappedLabel.ActualHeight<=35 &&
+                wrappedLabel.ActualHeight>=shortLabel.ActualHeight+16 &&
+                wrappedLabel.ActualHeight<=wrappedLabel.MaxHeight+1/VisualTreeHelper.GetDpi(wrappedLabel).DpiScaleY+0.01 &&
                 shortLabel.ActualWidth<wrappedLabel.ActualWidth,"short and two-line names render directly on the wallpaper");
+            Render(w,"grid-font");
             var firstRing=FindVisual<Border>(firstTile,"SelectionRing");
             var secondRing=FindVisual<Border>(secondTile,"SelectionRing");
             var search=Find<TextBox>(w,"Search");

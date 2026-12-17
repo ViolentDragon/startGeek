@@ -6,6 +6,9 @@
       <Setter Property="FontSize" Value="16"/><Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Foreground" Value="#24314A"/>
     </Style>
+    <DataTemplate x:Key="DockOptionName">
+      <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+    </DataTemplate>
     <Style TargetType="ComboBoxItem">
       <Setter Property="Foreground" Value="#24314A"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
@@ -106,6 +109,9 @@
         <RadioButton x:Name="OptionsTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" AutomationProperties.Name="面板与启动">
           <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE765;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="面板与启动"/></StackPanel>
         </RadioButton>
+        <RadioButton x:Name="DockTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" AutomationProperties.Name="Dock">
+          <StackPanel Orientation="Horizontal"><TextBlock Text="&#xECA5;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="Dock"/></StackPanel>
+        </RadioButton>
         <RadioButton x:Name="AppearanceTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" AutomationProperties.Name="外观">
           <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE790;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="外观"/></StackPanel>
         </RadioButton>
@@ -167,7 +173,6 @@
       </Grid>
       <CheckBox x:Name="ShowSettingsButton" Content="在面板显示设置齿轮" Margin="0,12,0,0" VerticalContentAlignment="Center"/>
       <TextBlock Text="隐藏齿轮后，可按 F5 或右键面板选择「设置」。" FontSize="12" Foreground="#53657E" Margin="0,4,0,0" TextWrapping="Wrap"/>
-      <CheckBox x:Name="ShowDock" Content="在主屏幕底部显示 Dock" Margin="0,12,0,0"/>
       <Border BorderBrush="#CBD4E5" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
         <TextBlock Style="{StaticResource SectionTitle}" Text="灵动岛"/>
       </Border>
@@ -232,6 +237,71 @@
       </Grid>
       <TextBlock Text="呼出后直接打字搜索，按 Esc 收起搜索，再按一次隐藏面板。" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#53657E"/>
     </StackPanel></ScrollViewer>
+    <ScrollViewer Grid.Row="1" x:Name="DockPane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="0,0,12,0">
+        <CheckBox x:Name="ShowDock" Content="在桌面显示 Dock" MinHeight="28" VerticalContentAlignment="Center"/>
+        <StackPanel x:Name="DockControls" Margin="0,8,0,0">
+          <Border Height="100" BorderBrush="#CDD8EA" BorderThickness="1" CornerRadius="9" Background="#E9EFF9" ClipToBounds="True">
+            <Grid>
+              <TextBlock Text="桌面预览" Margin="10,7,10,0" VerticalAlignment="Top" FontSize="12" Foreground="#53657E"/>
+              <Border x:Name="DockPreviewPlate" VerticalAlignment="Bottom" Padding="8,6" BorderBrush="#95ACC7" CornerRadius="12">
+                <StackPanel x:Name="DockPreviewItems" Orientation="Horizontal"/>
+              </Border>
+            </Grid>
+          </Border>
+          <Grid Margin="0,11,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Text="外观与位置" Style="{StaticResource SectionTitle}"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <Label Content="显示器" Target="{Binding ElementName=DockMonitor}"/>
+                  <ComboBox x:Name="DockMonitor" ItemTemplate="{StaticResource DockOptionName}" SelectedValuePath="Device" AutomationProperties.Name="Dock 显示器"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <Label Content="位置" Target="{Binding ElementName=DockAlignment}"/>
+                  <ComboBox x:Name="DockAlignment" AutomationProperties.Name="Dock 位置"/>
+                </StackPanel>
+              </Grid>
+              <Label Content="背景材质" Target="{Binding ElementName=DockMaterial}"/>
+              <ComboBox x:Name="DockMaterial" AutomationProperties.Name="Dock 背景材质"/>
+              <Grid Margin="0,3,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <Label Target="{Binding ElementName=DockScale}"><TextBlock Text="{Binding Value,ElementName=DockScale,StringFormat='大小 {0:0}%'}"/></Label>
+                  <Slider x:Name="DockScale" Minimum="65" Maximum="135" TickFrequency="5" IsSnapToTickEnabled="True" AutomationProperties.Name="Dock 大小"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <Label Target="{Binding ElementName=DockOffset}"><TextBlock Text="{Binding Value,ElementName=DockOffset,StringFormat='离底边 {0:0} px'}"/></Label>
+                  <Slider x:Name="DockOffset" Minimum="0" Maximum="80" TickFrequency="2" IsSnapToTickEnabled="True" AutomationProperties.Name="Dock 底边间距"/>
+                </StackPanel>
+              </Grid>
+              <WrapPanel Margin="0,7,0,0">
+                <CheckBox x:Name="DockMagnify" Content="悬停放大图标" Margin="0,3,12,3" VerticalAlignment="Center"/>
+                <CheckBox x:Name="DockRunning" Content="显示未固定的运行中软件" Margin="0,3,12,3" VerticalAlignment="Center"/>
+              </WrapPanel>
+              <Button x:Name="DockResetStyle" Content="恢复默认参数" Style="{DynamicResource Outline}" HorizontalAlignment="Left" Margin="0,7,0,0"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Text="固定软件" Style="{StaticResource SectionTitle}"/>
+              <Label Content="从收纳库添加" Target="{Binding ElementName=DockAvailableApps}"/>
+              <DockPanel Margin="0,0,0,7">
+                <Button x:Name="DockAddPin" Content="固定" DockPanel.Dock="Right" Style="{DynamicResource Outline}" Margin="8,0,0,0"/>
+                <ComboBox x:Name="DockAvailableApps" ItemTemplate="{StaticResource DockOptionName}" AutomationProperties.Name="选择要固定的软件"/>
+              </DockPanel>
+              <ListBox x:Name="DockPinnedApps" Height="118" Background="#F8FAFF" BorderBrush="#BCC8DA" Padding="2"
+                       DisplayMemberPath="Name" AutomationProperties.Name="Dock 固定软件顺序" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+              <WrapPanel Margin="0,7,0,0">
+                <Button x:Name="DockPinUp" Content="上移" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
+                <Button x:Name="DockPinDown" Content="下移" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
+                <Button x:Name="DockRemovePin" Content="取消固定" Style="{DynamicResource Outline}"/>
+              </WrapPanel>
+            </StackPanel>
+          </Grid>
+        </StackPanel>
+      </StackPanel>
+    </ScrollViewer>
     <ScrollViewer Grid.Row="1" x:Name="AppearancePane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
       <StackPanel Margin="0,0,12,0">
         <TextBlock Text="面板预览" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>

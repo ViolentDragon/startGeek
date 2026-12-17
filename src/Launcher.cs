@@ -1213,7 +1213,7 @@ namespace Qige
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(data.Settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
-            dock.Apply(destinations,(data.Settings.Appearance ?? AppearanceSettings.Default()).Accent);
+            dock.Apply(destinations,(data.Settings.Appearance ?? AppearanceSettings.Default()).Accent,data.Settings.Dock);
         }
 
         private int DockPinIndex(string path)
@@ -1484,7 +1484,7 @@ namespace Qige
         {
             ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
             ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
-            foreach (var pane in new[] { "OptionsPane", "AppearancePane" })
+            foreach (var pane in new[] { "OptionsPane", "AppearancePane", "DockPane" })
                 ((ScrollViewer)w.FindName(pane)).Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var entries=(ListBox)w.FindName("Entries");
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
@@ -1509,8 +1509,7 @@ namespace Qige
             showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
             var showIsland=(CheckBox)w.FindName("ShowIsland");
             showIsland.IsChecked=!data.Settings.HideIsland;
-            var showDock=(CheckBox)w.FindName("ShowDock");
-            showDock.IsChecked=!data.Settings.HideDock;
+            var dockEditor=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? SuggestedDockPins());
             var autoUsbMirror=(CheckBox)w.FindName("AutoUsbMirror");
             autoUsbMirror.IsChecked=!data.Settings.DisableAutoUsbMirror;
             var islandCity=(TextBox)w.FindName("IslandCity");
@@ -1598,18 +1597,22 @@ namespace Qige
             var library=(RadioButton)w.FindName("LibraryTab");
             var options=(RadioButton)w.FindName("OptionsTab");
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
+            var dockTab=(RadioButton)w.FindName("DockTab");
             var appearance=new AppearanceEditor(w, data.Settings.Appearance, DefaultWallpaper, value => Get<Grid>("PanelBackdrop").Opacity = value);
             Action showTab=()=>{
                 ((Grid)w.FindName("LibraryPane")).Visibility=library.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
                 ((ScrollViewer)w.FindName("OptionsPane")).Visibility=options.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
                 ((ScrollViewer)w.FindName("AppearancePane")).Visibility=appearanceTab.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
-                ((TextBlock)w.FindName("PageTitle")).Text=options.IsChecked==true?"面板与启动":appearanceTab.IsChecked==true?"外观":"软件管理";
+                ((ScrollViewer)w.FindName("DockPane")).Visibility=dockTab.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+                ((TextBlock)w.FindName("PageTitle")).Text=options.IsChecked==true?"面板与启动":dockTab.IsChecked==true?"Dock":appearanceTab.IsChecked==true?"外观":"软件管理";
                 apply.Visibility=library.IsChecked==true?Visibility.Collapsed:Visibility.Visible;
                 if(options.IsChecked==true)indexState();
+                if(dockTab.IsChecked==true)dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
             };
             library.Checked+=(s,e)=>showTab();
             options.Checked+=(s,e)=>showTab();
             appearanceTab.Checked+=(s,e)=>showTab();
+            dockTab.Checked+=(s,e)=>showTab();
             Action fillGroups=()=>{
                 var groups=Groups();
                 groups.Insert(0, new CategoryItem { Key=null, Name="全部收纳", Count=data.Entries.Count });
@@ -1677,6 +1680,16 @@ namespace Qige
             ((Button)w.FindName("ImportMenu")).Click+=(s,e)=>{Import(null);refresh();};
             ((Button)w.FindName("StartIndex")).Click+=(s,e)=>{StartEverything(instance.Text.Trim());indexState();};
             apply.Click+=(s,e)=>{
+                if (dockTab.IsChecked==true)
+                {
+                    var updated=data.Settings.Copy();
+                    updated.HideDock=!dockEditor.Visible;
+                    updated.Dock=dockEditor.Settings;
+                    if (dockEditor.PinsChanged) updated.DockPins=dockEditor.Pins;
+                    else if (dockEditor.Visible && updated.DockPins==null) updated.DockPins=SuggestedDockPins();
+                    if (Save(data.Entries,updated)) w.DialogResult=true;
+                    return;
+                }
                 if (appearanceTab.IsChecked == true)
                 {
                     var updated = data.Settings.Copy();
@@ -1690,7 +1703,6 @@ namespace Qige
                 prefs.TabMode=modes.SelectedIndex;prefs.SearchEntireIndex=scope.SelectedIndex==1;
                 prefs.HideSettingsButton=showSettingsButton.IsChecked!=true;
                 prefs.HideIsland=showIsland.IsChecked!=true;
-                prefs.HideDock=showDock.IsChecked!=true;
                 prefs.DisableAutoUsbMirror=autoUsbMirror.IsChecked!=true;
                 prefs.IslandCity=islandCity.Text.Trim();
                 prefs.IslandWidgetMode=(IslandWidget)widgetChoice.SelectedIndex;

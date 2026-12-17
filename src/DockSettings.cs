@@ -1,0 +1,251 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Media;
+using Forms = System.Windows.Forms;
+
+namespace Qige
+{
+    public enum DockMaterial { Glass, Solid, Clear }
+    public enum DockAlignment { Center, Left, Right }
+
+    [DataContract]
+    public sealed class DockSettings
+    {
+        [DataMember(EmitDefaultValue=false)] public int Scale { get; set; }
+        [DataMember(EmitDefaultValue=false)] public DockMaterial Material { get; set; }
+        [DataMember(EmitDefaultValue=false)] public DockAlignment Alignment { get; set; }
+        [DataMember(EmitDefaultValue=false)] public int BottomOffset { get; set; }
+        [DataMember(EmitDefaultValue=false)] public string Monitor { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool DisableMagnification { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool HideRunningApps { get; set; }
+
+        internal DockSettings Normalized()
+        {
+            return new DockSettings {
+                Scale=Scale == 0 ? 100 : Math.Max(65,Math.Min(135,Scale)),
+                Material=Enum.IsDefined(typeof(DockMaterial),Material) ? Material : DockMaterial.Glass,
+                Alignment=Enum.IsDefined(typeof(DockAlignment),Alignment) ? Alignment : DockAlignment.Center,
+                BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), Monitor=Monitor ?? "",
+                DisableMagnification=DisableMagnification, HideRunningApps=HideRunningApps
+            };
+        }
+
+        internal bool Matches(DockSettings other)
+        {
+            return Scale == other.Scale && Material == other.Material && Alignment == other.Alignment &&
+                BottomOffset == other.BottomOffset && String.Equals(Monitor,other.Monitor,StringComparison.OrdinalIgnoreCase) &&
+                DisableMagnification == other.DisableMagnification && HideRunningApps == other.HideRunningApps;
+        }
+    }
+
+    internal sealed class DockSettingsEditor
+    {
+        private readonly CheckBox show, magnify, running;
+        private readonly ComboBox material, alignment, monitor, available;
+        private readonly Slider scale, offset;
+        private readonly ListBox pinned;
+        private readonly Button add, remove, up, down;
+        private readonly Border previewPlate;
+        private readonly StackPanel previewItems;
+        private readonly List<string> paths;
+        private readonly List<string> original;
+        private List<AppEntry> collection;
+
+        internal bool Visible { get { return show.IsChecked == true; } }
+        internal List<string> Pins { get { return new List<string>(paths); } }
+        internal bool PinsChanged { get { return !paths.SequenceEqual(original,StringComparer.OrdinalIgnoreCase); } }
+
+        internal DockSettings Settings
+        {
+            get
+            {
+                return new DockSettings {
+                    Scale=(int)scale.Value, Material=(DockMaterial)material.SelectedIndex,
+                    Alignment=(DockAlignment)alignment.SelectedIndex, BottomOffset=(int)offset.Value,
+                    Monitor=monitor.SelectedValue as string, DisableMagnification=magnify.IsChecked!=true,
+                    HideRunningApps=running.IsChecked!=true
+                }.Normalized();
+            }
+        }
+
+        internal DockSettingsEditor(Window window,Preferences preferences,IEnumerable<string> initialPins)
+        {
+            show=(CheckBox)window.FindName("ShowDock");
+            magnify=(CheckBox)window.FindName("DockMagnify");
+            running=(CheckBox)window.FindName("DockRunning");
+            material=(ComboBox)window.FindName("DockMaterial");
+            alignment=(ComboBox)window.FindName("DockAlignment");
+            monitor=(ComboBox)window.FindName("DockMonitor");
+            available=(ComboBox)window.FindName("DockAvailableApps");
+            scale=(Slider)window.FindName("DockScale");
+            offset=(Slider)window.FindName("DockOffset");
+            pinned=(ListBox)window.FindName("DockPinnedApps");
+            add=(Button)window.FindName("DockAddPin");
+            remove=(Button)window.FindName("DockRemovePin");
+            up=(Button)window.FindName("DockPinUp");
+            down=(Button)window.FindName("DockPinDown");
+            previewPlate=(Border)window.FindName("DockPreviewPlate");
+            previewItems=(StackPanel)window.FindName("DockPreviewItems");
+            paths=ValidPinPaths(initialPins).ToList();
+            original=new List<string>(paths);
+            material.ItemsSource=new[]{"毛玻璃","实色","透明"};
+            alignment.ItemsSource=new[]{"底部居中","底部靠左","底部靠右"};
+            var displays=Forms.Screen.AllScreens;
+            var choices=new List<DisplayChoice> { new DisplayChoice("", "主显示器") };
+            for(int i=0;i<displays.Length;i++)
+                if(!displays[i].Primary)
+                    choices.Add(new DisplayChoice(displays[i].DeviceName,"显示器 "+(i+1)+" · "+displays[i].Bounds.Width+" × "+displays[i].Bounds.Height));
+            var settings=(preferences.Dock ?? new DockSettings()).Normalized();
+            if(!choices.Any(choice=>choice.Device==settings.Monitor) && !String.IsNullOrEmpty(settings.Monitor))
+                choices.Add(new DisplayChoice(settings.Monitor,"已选显示器（未连接）"));
+            monitor.ItemsSource=choices;
+            show.IsChecked=!preferences.HideDock;
+            Load(settings);
+            foreach(var check in new[]{ show,magnify,running })
+            {
+                check.Checked+=(s,e)=>UpdatePreview();
+                check.Unchecked+=(s,e)=>UpdatePreview();
+            }
+            foreach(var combo in new[]{ material,alignment,monitor })
+                combo.SelectionChanged+=(s,e)=>UpdatePreview();
+            scale.ValueChanged+=(s,e)=>UpdatePreview();
+            offset.ValueChanged+=(s,e)=>UpdatePreview();
+            ((Button)window.FindName("DockResetStyle")).Click+=(s,e)=>Load(new DockSettings().Normalized());
+            available.SelectionChanged+=(s,e)=>UpdateButtons();
+            pinned.SelectionChanged+=(s,e)=>UpdateButtons();
+            add.Click+=(s,e)=>{
+                var entry=available.SelectedItem as AppEntry;
+                if(entry==null) return;
+                paths.Add(entry.Target);
+                UpdateLists(entry.Target);
+            };
+            remove.Click+=(s,e)=>{
+                var entry=pinned.SelectedItem as AppEntry;
+                if(entry==null) return;
+                paths.RemoveAll(path=>String.Equals(path,entry.Target,StringComparison.OrdinalIgnoreCase));
+                UpdateLists(null);
+            };
+            up.Click+=(s,e)=>MovePin(-1);
+            down.Click+=(s,e)=>MovePin(1);
+        }
+
+        private void Load(DockSettings settings)
+        {
+            scale.Value=settings.Scale;
+            offset.Value=settings.BottomOffset;
+            material.SelectedIndex=(int)settings.Material;
+            alignment.SelectedIndex=(int)settings.Alignment;
+            monitor.SelectedValue=settings.Monitor;
+            magnify.IsChecked=!settings.DisableMagnification;
+            running.IsChecked=!settings.HideRunningApps;
+            UpdatePreview();
+        }
+
+        internal void RefreshEntries(IEnumerable<AppEntry> entries,IEnumerable<string> currentPins)
+        {
+            if (!PinsChanged)
+            {
+                paths.Clear();
+                paths.AddRange(ValidPinPaths(currentPins));
+                original.Clear();
+                original.AddRange(paths);
+            }
+            collection=entries.Where(entry=>entry.IsShellApp || DesktopDock.IsDockFile(entry.Target))
+                .OrderBy(entry=>entry.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
+            var selected=pinned.SelectedItem as AppEntry;
+            UpdateLists(selected==null ? null : selected.Target);
+        }
+
+        private static IEnumerable<string> ValidPinPaths(IEnumerable<string> pins)
+        {
+            return pins.Where(path=>!String.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase);
+        }
+
+        private void MovePin(int direction)
+        {
+            var entry=pinned.SelectedItem as AppEntry;
+            var displayed=pinned.Items.Cast<AppEntry>().ToList();
+            int index=displayed.IndexOf(entry), next=index+direction;
+            if(index<0 || next<0 || next>=displayed.Count) return;
+            int from=paths.FindIndex(path=>String.Equals(path,entry.Target,StringComparison.OrdinalIgnoreCase));
+            int to=paths.FindIndex(path=>String.Equals(path,displayed[next].Target,StringComparison.OrdinalIgnoreCase));
+            paths.RemoveAt(from);
+            paths.Insert(to,entry.Target);
+            UpdateLists(entry.Target);
+        }
+
+        private void UpdateLists(string target)
+        {
+            var lookup=collection.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
+            pinned.ItemsSource=paths.Where(lookup.ContainsKey).Select(path=>lookup[path]).ToList();
+            if(target!=null && lookup.ContainsKey(target)) pinned.SelectedItem=lookup[target];
+            var fixedPaths=new HashSet<string>(paths,StringComparer.OrdinalIgnoreCase);
+            available.ItemsSource=collection.Where(entry=>!fixedPaths.Contains(entry.Target)).ToList();
+            available.SelectedIndex=available.Items.Count>0?0:-1;
+            UpdateButtons();
+            UpdatePreviewItems();
+            UpdatePreview();
+        }
+
+        private void UpdateButtons()
+        {
+            add.IsEnabled=available.SelectedIndex>=0;
+            remove.IsEnabled=pinned.SelectedIndex>=0;
+            up.IsEnabled=pinned.SelectedIndex>0;
+            down.IsEnabled=pinned.SelectedIndex>=0 && pinned.SelectedIndex<pinned.Items.Count-1;
+        }
+
+        private void UpdatePreview()
+        {
+            var settings=Settings;
+            previewPlate.Visibility=Visible ? Visibility.Visible : Visibility.Hidden;
+            previewPlate.HorizontalAlignment=settings.Alignment==DockAlignment.Left ? HorizontalAlignment.Left :
+                settings.Alignment==DockAlignment.Right ? HorizontalAlignment.Right : HorizontalAlignment.Center;
+            previewPlate.Margin=new Thickness(10,0,10,8+settings.BottomOffset*0.3);
+            previewPlate.Background=DesktopDock.PreviewBrush(settings.Material);
+            previewPlate.BorderThickness=settings.Material==DockMaterial.Clear ? new Thickness(0) : new Thickness(1);
+            if(previewItems.Children.Count==1 && previewItems.Children[0] is TextBlock)
+                ((TextBlock)previewItems.Children[0]).Foreground=settings.Material==DockMaterial.Solid ? Brushes.White : Brushes.DarkSlateGray;
+            double factor=settings.Scale/100.0;
+            previewItems.LayoutTransform=new ScaleTransform(factor,factor);
+        }
+
+        private void UpdatePreviewItems()
+        {
+            previewItems.Children.Clear();
+            var apps=pinned.Items.Cast<AppEntry>().Take(6).ToList();
+            if(apps.Count==0)
+            {
+                previewItems.Children.Add(new TextBlock { Text="暂无固定软件",Height=24,Foreground=Brushes.White,
+                    VerticalAlignment=VerticalAlignment.Center });
+                return;
+            }
+            foreach(var entry in apps)
+            {
+                var row=new Row { Entry=entry };
+                var slot=new Grid { Width=24,Height=24,Margin=new Thickness(4,0,4,0) };
+                var fallback=new TextBlock { Text="\uE756",FontFamily=new FontFamily("Segoe MDL2 Assets"),
+                    FontSize=17,Foreground=new SolidColorBrush(Color.FromRgb(129,139,164)),
+                    HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
+                fallback.SetBinding(UIElement.VisibilityProperty,new Binding("Placeholder") { Source=row });
+                var image=new Image();
+                image.SetBinding(Image.SourceProperty,new Binding("Icon") { Source=row });
+                slot.Children.Add(fallback);
+                slot.Children.Add(image);
+                previewItems.Children.Add(slot);
+            }
+        }
+
+        private sealed class DisplayChoice
+        {
+            public string Device { get; private set; }
+            public string Name { get; private set; }
+            internal DisplayChoice(string device,string name) { Device=device; Name=name; }
+        }
+    }
+}

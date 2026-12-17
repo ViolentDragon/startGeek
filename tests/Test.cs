@@ -558,6 +558,7 @@ class Test
     }
 
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
 
@@ -669,6 +670,25 @@ class Test
                     Click(tile);
                     for (int attempt=0;attempt<20 && IsIconic(handle);attempt++) await Task.Delay(40);
                     Assert(!IsIconic(handle),"clicking a running Dock icon restores the existing window");
+                    await CheckDockSettingsPage(launcher,second.Target);
+                    window.UpdateLayout();
+                    var configured=store.Load().Settings;
+                    Assert(configured.Dock.Scale==120 && configured.Dock.BottomOffset==16 &&
+                        configured.Dock.Material==DockMaterial.Solid && configured.Dock.Alignment==DockAlignment.Left &&
+                        configured.Dock.DisableMagnification && configured.Dock.HideRunningApps &&
+                        configured.DockPins.SequenceEqual(new[]{second.Target,first.Target}),
+                        "Dock settings save appearance, running apps preference and pin order together");
+                    Assert(tiles.Children.OfType<Button>().Count()==2 && ((ScaleTransform)layout.LayoutTransform).ScaleX==1.2 &&
+                        Math.Abs(window.Left-SystemParameters.WorkArea.Left)<1,
+                        "saving Dock settings updates the live Dock without adding settings controls or unpinned running software");
+                    pin.Invoke(launcher,new object[]{AppEntry.FromFile(Assembly.GetExecutingAssembly().Location,"")});
+                    var pinnedFixture=tiles.Children.OfType<Button>().Single(item=>AutomationProperties.GetName(item)==label);
+                    ShowWindowAsync(handle,7); // SW_SHOWMINNOACTIVE
+                    for (int attempt=0;attempt<25 && !IsIconic(handle);attempt++) await Task.Delay(40);
+                    Assert(IsIconic(handle),"the fixed application fixture has a minimized window");
+                    Click(pinnedFixture);
+                    for (int attempt=0;attempt<25 && IsIconic(handle);attempt++) await Task.Delay(40);
+                    Assert(!IsIconic(handle),"a pinned program can resume its existing window with the unpinned running section hidden");
                 }
                 finally
                 {
@@ -679,6 +699,46 @@ class Test
             Assert(!window.IsVisible && store.Load().Settings.HideDock,"the desktop Dock can be turned off independently");
         }
     }
+
+    static async Task CheckDockSettingsPage(Launcher launcher,string target)
+    {
+        var owner=launcher.Main;
+        owner.WindowStartupLocation=WindowStartupLocation.Manual;
+        owner.Left=-4800;
+        owner.Top=0;
+        owner.ShowInTaskbar=false;
+        owner.Show();
+        try
+        {
+            var driver=owner.Dispatcher.InvokeAsync(() =>
+            {
+                var settings=owner.OwnedWindows.Cast<Window>().Single(item=>item.Title=="启格设置");
+                try
+                {
+                    Find<RadioButton>(settings,"DockTab").IsChecked=true;
+                    Assert(Find<ScrollViewer>(settings,"DockPane").IsVisible && !Find<ScrollViewer>(settings,"OptionsPane").IsVisible &&
+                        Find<TextBlock>(settings,"PageTitle").Text=="Dock","Dock opens its own settings page");
+                    Find<Slider>(settings,"DockScale").Value=120;
+                    Find<Slider>(settings,"DockOffset").Value=16;
+                    Find<ComboBox>(settings,"DockMaterial").SelectedIndex=(int)DockMaterial.Solid;
+                    Find<ComboBox>(settings,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
+                    Find<CheckBox>(settings,"DockMagnify").IsChecked=false;
+                    Find<CheckBox>(settings,"DockRunning").IsChecked=false;
+                    var choices=Find<ComboBox>(settings,"DockAvailableApps");
+                    choices.SelectedItem=choices.Items.Cast<AppEntry>().Single(entry=>entry.Target==target);
+                    Click(Find<Button>(settings,"DockAddPin"));
+                    Click(Find<Button>(settings,"DockPinUp"));
+                    Render(settings,"settings-dock");
+                    Click(Find<Button>(settings,"Apply"));
+                }
+                finally { if(settings.IsVisible)settings.Close(); }
+            },DispatcherPriority.Background);
+            Click(Find<Button>(owner,"SettingsButton"));
+            await driver.Task;
+        }
+        finally { owner.Hide(); }
+    }
+
     static async Task<uint> CheckSettings(Window owner,Launcher launcher,string root)
     {
         await Task.Delay(100);

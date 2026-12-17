@@ -14,6 +14,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using Forms = System.Windows.Forms;
 
 namespace Qige
 {
@@ -26,7 +27,8 @@ namespace Qige
         private readonly Border surface;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly DockGlassEdge glassEdge = new DockGlassEdge();
-        private readonly Brush solidPlate = GlassBrush(Color.FromRgb(69,81,102),Color.FromRgb(29,37,53));
+        private static readonly Brush solidPlate = GlassBrush(Color.FromRgb(69,81,102),Color.FromRgb(29,37,53));
+        private static readonly Brush previewGlass = GlassBrush(Color.FromArgb(190,229,242,255),Color.FromArgb(203,110,135,172));
         private readonly Brush glassPlate = GlassBrush(Color.FromArgb(130,62,70,84),Color.FromArgb(157,19,25,39));
         private readonly Brush solidEdge = new SolidColorBrush(Color.FromArgb(130,202,219,241));
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
@@ -46,6 +48,8 @@ namespace Qige
         private int dragSource = -1, dropSlot = -1;
         private Point dragStart;
         private IntPtr handle;
+        private DockSettings settings = new DockSettings().Normalized();
+        private Rect workArea;
         private bool dragging, dirty, busy, disposed, positioningBackdrop;
 
         internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry> pinApp,Action<string,int> editPin)
@@ -188,7 +192,15 @@ namespace Qige
 
         private static LinearGradientBrush GlassBrush(Color upper, Color lower)
         {
-            return new LinearGradientBrush(upper,lower,new Point(0,0),new Point(0,1));
+            var brush=new LinearGradientBrush(upper,lower,new Point(0,0),new Point(0,1));
+            brush.Freeze();
+            return brush;
+        }
+
+        internal static Brush PreviewBrush(DockMaterial material)
+        {
+            if (material==DockMaterial.Clear) return Brushes.Transparent;
+            return material==DockMaterial.Solid ? solidPlate : previewGlass;
         }
 
         internal static bool IsDockFile(string path)
@@ -197,10 +209,22 @@ namespace Qige
             return Paths.Equals(extension,".exe") || Paths.Equals(extension,".lnk") || Paths.Equals(extension,".appref-ms");
         }
 
-        internal void Apply(IEnumerable<AppEntry> entries,Color color)
+        internal void Apply(IEnumerable<AppEntry> entries,Color color,DockSettings preferences=null)
         {
             var next=entries.ToList();
-            if (pins.SequenceEqual(next) && accent.Color == color) return;
+            var updated=(preferences ?? new DockSettings()).Normalized();
+            bool changed=!settings.Matches(updated);
+            if (!changed && pins.SequenceEqual(next) && accent.Color == color) return;
+            settings=updated;
+            if (changed)
+            {
+                double factor=settings.Scale/100.0;
+                layout.LayoutTransform=new ScaleTransform(factor,factor);
+                bool showPlate=settings.Material!=DockMaterial.Clear;
+                surface.Opacity=showPlate?1:0;
+                glassEdge.Opacity=showPlate?1:0;
+                ResizeForWorkArea();
+            }
             pins=next;
             accent=new SolidColorBrush(color);
             dropMarker.Background=accent;
@@ -233,7 +257,8 @@ namespace Qige
             var pinnedPrograms = new HashSet<string>(pins.Select(entry=>entry.ComparisonTarget),Paths);
             for (int index=0;index<pins.Count;index++)
                 items.Children.Add(AppTile(pins[index],running.Any(app=>Paths.Equals(app.Entry.Target,pins[index].ComparisonTarget)),index));
-            var unpinned=running.Where(app=>!pinnedPrograms.Contains(app.Entry.Target)).ToList();
+            var unpinned=settings.HideRunningApps ? new List<DockApplication>() :
+                running.Where(app=>!pinnedPrograms.Contains(app.Entry.Target)).ToList();
             if (pins.Count > 0 && unpinned.Count > 0)
             {
                 var divider=new Canvas { Width=0, Height=TileHeight, IsHitTestVisible=false };
@@ -313,7 +338,7 @@ namespace Qige
 
         private void SetHover(Button button)
         {
-            if (button != null && dragging) return;
+            if (button != null && (dragging || settings.DisableMagnification)) return;
             if (hovered == button) return;
             hovered=button;
             var buttons=items.Children.OfType<Button>().ToArray();
@@ -323,6 +348,13 @@ namespace Qige
                 var scale=(ScaleTransform)buttons[i].Tag;
                 int distance=center < 0 ? 3 : Math.Abs(center-i);
                 double size=distance == 0 ? 1.43 : distance == 1 ? 1.19 : distance == 2 ? 1.06 : 1;
+                if (!SystemParameters.ClientAreaAnimation)
+                {
+                    scale.BeginAnimation(ScaleTransform.ScaleXProperty,null);
+                    scale.BeginAnimation(ScaleTransform.ScaleYProperty,null);
+                    scale.ScaleX=scale.ScaleY=size;
+                    continue;
+                }
                 var animation=new DoubleAnimation(size,TimeSpan.FromMilliseconds(145))
                 {
                     EasingFunction=new CubicEase { EasingMode=EasingMode.EaseOut }
@@ -395,7 +427,9 @@ namespace Qige
 
         private void WorkAreaChanged(object sender,System.ComponentModel.PropertyChangedEventArgs args)
         {
-            if (args.PropertyName != "WorkArea" && args.PropertyName != "HighContrast") return;
+            if (args.PropertyName != "WorkArea" && args.PropertyName != "HighContrast" &&
+                args.PropertyName != "VirtualScreenWidth" && args.PropertyName != "VirtualScreenHeight" &&
+                args.PropertyName != "VirtualScreenLeft" && args.PropertyName != "VirtualScreenTop") return;
             window.Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (!disposed) ResizeForWorkArea();
@@ -404,15 +438,29 @@ namespace Qige
 
         private void ResizeForWorkArea()
         {
-            scroll.MaxWidth=Math.Max(64,SystemParameters.WorkArea.Width-55);
+            workArea=SystemParameters.WorkArea;
+            if (!String.IsNullOrEmpty(settings.Monitor))
+            {
+                var screen=Forms.Screen.AllScreens.FirstOrDefault(candidate=>String.Equals(candidate.DeviceName,settings.Monitor,StringComparison.OrdinalIgnoreCase));
+                if(screen!=null && !screen.Primary)
+                {
+                    var bounds=screen.WorkingArea;
+                    var dpi=VisualTreeHelper.GetDpi(window);
+                    workArea=new Rect(bounds.Left/dpi.DpiScaleX,bounds.Top/dpi.DpiScaleY,
+                        bounds.Width/dpi.DpiScaleX,bounds.Height/dpi.DpiScaleY);
+                }
+            }
+            scroll.MaxWidth=Math.Max(64,workArea.Width/(settings.Scale/100.0)-55);
             Position();
         }
 
         private void Position()
         {
-            Rect work=SystemParameters.WorkArea;
-            window.Left=work.Left+Math.Max(0,(work.Width-window.ActualWidth)/2);
-            window.Top=work.Bottom-Math.Max(TileHeight+HoverSpace+10,window.ActualHeight)-2;
+            double free=Math.Max(0,workArea.Width-window.ActualWidth);
+            double distance=settings.Alignment==DockAlignment.Left ? 0 : settings.Alignment==DockAlignment.Right ? free : free/2;
+            window.Left=workArea.Left+distance;
+            double height=Math.Max((TileHeight+HoverSpace+10)*settings.Scale/100,window.ActualHeight);
+            window.Top=Math.Max(workArea.Top,workArea.Bottom-height-2-settings.BottomOffset);
             QueueBackdropPosition();
         }
 
@@ -424,17 +472,25 @@ namespace Qige
             {
                 positioningBackdrop=false;
                 if (disposed || !window.IsVisible) return;
-                if (!surface.IsVisible) { backdrop.Hide(); glassEdge.Dispose(); return; }
+                if (!surface.IsVisible || settings.Material!=DockMaterial.Glass)
+                {
+                    backdrop.Hide();
+                    glassEdge.Dispose();
+                    surface.Background=solidPlate;
+                    surface.BorderBrush=solidEdge;
+                    return;
+                }
                 var topLeft=surface.PointToScreen(new Point());
                 var bottomRight=surface.PointToScreen(new Point(surface.ActualWidth,surface.ActualHeight));
                 int left=(int)Math.Round(topLeft.X), top=(int)Math.Round(topLeft.Y);
                 var bounds=new Int32Rect(left,top,(int)Math.Round(bottomRight.X)-left,(int)Math.Round(bottomRight.Y)-top);
                 var dpi=VisualTreeHelper.GetDpi(surface);
-                int radius=(int)Math.Round(PlateRadius*dpi.DpiScaleX);
+                double scale=dpi.DpiScaleX*settings.Scale/100;
+                int radius=(int)Math.Round(PlateRadius*scale);
                 bool applied=backdrop.Show(new WindowInteropHelper(window).Handle,bounds,radius);
                 surface.Background=applied ? glassPlate : solidPlate;
                 surface.BorderBrush=applied ? Brushes.Transparent : solidEdge;
-                if (applied) glassEdge.SetPlate(bounds,radius,dpi.DpiScaleX);
+                if (applied) glassEdge.SetPlate(bounds,radius,scale);
                 else glassEdge.Dispose();
             }));
         }

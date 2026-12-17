@@ -207,6 +207,8 @@ namespace Qige
         [DataMember] public int TabMode { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideSettingsButton { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideIsland { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool HideDock { get; set; }
+        [DataMember(EmitDefaultValue=false)] public List<string> DockPins { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableAutoUsbMirror { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IslandCity { get; set; }
         [DataMember(EmitDefaultValue=false)] public IslandWidget IslandWidgetMode { get; set; }

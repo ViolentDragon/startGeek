@@ -28,6 +28,12 @@ class Test
     static void Assert(bool ok, string msg){if(!ok)throw new Exception(msg);Console.WriteLine("PASS "+msg);}
     [STAThread] static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--dock-window")
+        {
+            var fixture = new Application();
+            return fixture.Run(new Window { Title="Dock window fixture", Width=320, Height=220,
+                ShowActivated=false, WindowState=WindowState.Minimized });
+        }
         if (args.Length == 1 && args[0] == IslandNoticeWorker.Argument)
         {
             string stalled = Environment.GetEnvironmentVariable("QIGE_TEST_STALLED_NOTICE");
@@ -143,6 +149,7 @@ class Test
     {
         try{
             await CheckPanelLifetime();
+            await CheckDesktopDock();
             var copies = Path.Combine(root,"copies");
             string latest = Path.Combine(copies,@"current\TwinApp\TwinApp.exe");
             string older = Path.Combine(copies,@"old\TwinApp\TwinApp.exe");
@@ -548,6 +555,73 @@ class Test
                 ClickSettingsAction(w,"ExitButton");
             }
         }catch(Exception e){Console.WriteLine(e.ToString());app.Shutdown(1);}
+    }
+
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+
+    static async Task CheckDesktopDock()
+    {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        string folder=Path.Combine(root,"dock-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        var first=new AppEntry { Name="工作台", Target=Path.Combine(folder,"First.exe"), Category="测试",
+            KeepOnPanel=true, IconPng=BuiltInIcon.All[0].Png };
+        var second=new AppEntry { Name="图像工具", Target=Path.Combine(folder,"Second.exe"), Category="测试",
+            KeepOnPanel=true, IconPng=BuiltInIcon.All[1].Png };
+        data.Entries.AddRange(new[]{first,second});
+        store.Save(data);
+        using (var launcher=new Launcher(folder))
+        {
+            launcher.StartDock();
+            var pin=typeof(Launcher).GetMethod("PinDock",members);
+            pin.Invoke(launcher,new object[]{first});
+            pin.Invoke(launcher,new object[]{second});
+            var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="启格 Dock");
+            window.UpdateLayout();
+            var tiles=FindVisual<StackPanel>(window,"DockItems");
+            Assert(window.IsVisible && !window.ShowInTaskbar && tiles.Children.Count==2 &&
+                store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
+                "the desktop Dock displays and persists its pins independently from the launcher panel");
+            var firstTile=(Button)tiles.Children[0];
+            firstTile.ContextMenu.Items.OfType<MenuItem>().Single(item=>(string)item.Header=="向右移动")
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(store.Load().Settings.DockPins.SequenceEqual(new[]{second.Target,first.Target}),
+                "the Dock can reorder its pinned apps");
+            await Task.Delay(150);
+            Render(window,"desktop-dock");
+            ((Button)tiles.Children[1]).ContextMenu.Items.OfType<MenuItem>().Single(item=>(string)item.Header=="从 Dock 取消固定")
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var unpinned=store.Load();
+            Assert(unpinned.Settings.DockPins.SequenceEqual(new[]{second.Target}) && unpinned.Entries.Count==2,
+                "unpinning an app from the Dock keeps it in the collection");
+            using (var fixture=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--dock-window")
+                { UseShellExecute=false, CreateNoWindow=true }))
+            {
+                try
+                {
+                    string label=AppEntry.FromFile(Assembly.GetExecutingAssembly().Location,"").Name;
+                    Button tile=null;
+                    for (int attempt=0;attempt<70 && tile==null;attempt++)
+                    {
+                        await Task.Delay(60);
+                        tile=tiles.Children.OfType<Button>().FirstOrDefault(item=>Equals(item.ToolTip,label));
+                    }
+                    fixture.Refresh();
+                    var handle=fixture.MainWindowHandle;
+                    Assert(tile!=null && handle!=IntPtr.Zero && IsIconic(handle),"the Dock lists a running app while its window is minimized");
+                    Click(tile);
+                    for (int attempt=0;attempt<20 && IsIconic(handle);attempt++) await Task.Delay(40);
+                    Assert(!IsIconic(handle),"clicking a running Dock icon restores the existing window");
+                }
+                finally
+                {
+                    if (!fixture.HasExited && (!fixture.CloseMainWindow() || !fixture.WaitForExit(1000))) fixture.Kill();
+                }
+            }
+            typeof(Launcher).GetMethod("SetDockVisible",members).Invoke(launcher,new object[]{false});
+            Assert(!window.IsVisible && store.Load().Settings.HideDock,"the desktop Dock can be turned off independently");
+        }
     }
     static async Task<uint> CheckSettings(Window owner,Launcher launcher,string root)
     {
@@ -1080,6 +1154,7 @@ class Test
             fixture.WindowState=WindowState.Maximized;
             await Task.Delay(80);
             Assert(DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"maximized windows on the primary screen tuck the island away from the toolbar");
+            Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle,includeMaximized:false),"a maximized app keeps the bottom Dock visible");
 
             fixture.WindowState=WindowState.Minimized;
             Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"minimized windows leave the island in its normal position");
@@ -1095,6 +1170,7 @@ class Test
             var handle=new WindowInteropHelper(borderless).Handle;
             await Task.Delay(100);
             Assert(DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"a borderless window covering the primary screen tucks the island");
+            Assert(DesktopIsland.ShouldTuckOnPrimaryScreen(handle,includeMaximized:false),"a fullscreen app hides the bottom Dock");
             borderless.Width=SystemParameters.PrimaryScreenWidth-12;
             await Task.Delay(80);
             Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"a nearly fullscreen borderless window leaves the island in its normal position");

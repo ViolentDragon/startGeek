@@ -133,6 +133,9 @@ namespace Qige
         private ImageSource DefaultWallpaper { get { return defaultBackdrop ?? (defaultBackdrop = DefaultBackdrop.Load()); } }
         private Window settingsWindow;
         private DesktopIsland island;
+        private DesktopDock dock;
+        private bool dockStarted;
+        private Forms.ToolStripMenuItem dockToggle;
         private AndroidPhoneUsbWatcher usbPhoneWatcher;
         private readonly AndroidPhoneTools phoneTools = new AndroidPhoneTools();
         private AndroidPhoneWindow phone;
@@ -201,6 +204,15 @@ namespace Qige
             foreach (var menu in new[] { panelMenu, tileMenu })
                 menu.Items.Add(new MenuItem { Header = "设置", InputGestureText = "F5", Command = openSettings });
             tileMenu.Opened += (s,e) => PopulateGroupMenu(tileMenu);
+            var dockPin = tileMenu.Items.OfType<MenuItem>().Single(item => item.Name == "DockPin");
+            dockPin.Click += (s,e) =>
+            {
+                var tile = tileMenu.PlacementTarget as FrameworkElement;
+                var row = tile == null ? null : tile.DataContext as Row;
+                if (row == null) return;
+                if (DockPinIndex(row.Entry.Target) >= 0) EditDockPin(row.Entry.Target,0);
+                else PinDock(row.Entry);
+            };
             results.Tag = columns;
             results.ItemsSource = visibleTiles;
             tileReorder = new TileReorder(results, tileArea, () => CanReorderTiles, MoveTile, direction =>
@@ -828,6 +840,9 @@ namespace Qige
             chooser.Items.Clear();
             var tile = menu.PlacementTarget as FrameworkElement;
             var row = tile == null ? null : tile.DataContext as Row;
+            var dockPin = menu.Items.OfType<MenuItem>().Single(item=>item.Name=="DockPin");
+            dockPin.IsEnabled=row != null;
+            dockPin.Header=row != null && DockPinIndex(row.Entry.Target)>=0 ? "从 Dock 取消固定" : "固定到 Dock";
             if (row == null) { chooser.IsEnabled = false; return; }
             foreach (CategoryItem destination in Get<ListBox>("Groups").Items)
             {
@@ -918,6 +933,16 @@ namespace Qige
         }
         private bool SaveLibrary(List<AppEntry> entries, Preferences prefs, List<string> order, string current)
         {
+            if (prefs.DockPins != null)
+            {
+                var known=new HashSet<string>(entries.Select(entry=>entry.Target),StringComparer.OrdinalIgnoreCase);
+                var pins=prefs.DockPins.Where(known.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (!pins.SequenceEqual(prefs.DockPins))
+                {
+                    prefs=prefs.Copy();
+                    prefs.DockPins=pins.Count == 0 ? null : pins;
+                }
+            }
             bool namedGroup = !String.IsNullOrEmpty(prefs.DisplayCategory) && order != null &&
                 order.Contains(prefs.DisplayCategory, StringComparer.CurrentCultureIgnoreCase);
             if(prefs.DisplayCategory != null && !namedGroup && !entries.Any(entry => String.Equals(entry.Category,prefs.DisplayCategory,StringComparison.CurrentCultureIgnoreCase)))
@@ -932,6 +957,7 @@ namespace Qige
             data = proposed;
             group = current;
             if (main != null) { IndexLibrary(); RebuildGroups(); }
+            UpdateDock();
             return true;
         }
         private void ManageGroups()
@@ -1101,6 +1127,9 @@ namespace Qige
             var menu=new Forms.ContextMenuStrip();
             menu.Items.Add("打开启格",null,(s,e)=>Show());
             menu.Items.Add("完整视图",null,(s,e)=>ShowPanel(compact: false));
+            dockToggle = new Forms.ToolStripMenuItem(data.Settings.HideDock ? "显示 Dock" : "隐藏 Dock");
+            dockToggle.Click += (s,e) => SetDockVisible(data.Settings.HideDock);
+            menu.Items.Add(dockToggle);
             menu.Items.Add("退出",null,(s,e)=>ExitLauncher());
             tray.ContextMenuStrip=menu;
             tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) Show();};
@@ -1138,6 +1167,95 @@ namespace Qige
         {
             islandStarted = true;
             UpdateIsland();
+        }
+
+        internal void StartDock()
+        {
+            dockStarted=true;
+            UpdateDock();
+        }
+
+        private void SetDockVisible(bool visible)
+        {
+            var prefs=data.Settings.Copy();
+            prefs.HideDock=!visible;
+            Save(data.Entries,prefs);
+        }
+
+        private void UpdateDock()
+        {
+            dockToggle.Text=data.Settings.HideDock ? "显示 Dock" : "隐藏 Dock";
+            if (!dockStarted) return;
+            if (data.Settings.HideDock)
+            {
+                if (dock != null) { dock.Dispose(); dock=null; }
+                return;
+            }
+            if (dock == null) dock=new DesktopDock(Show,OpenDockApp,PinDock,EditDockPin,()=>SetDockVisible(false));
+            var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
+            var destinations=(data.Settings.DockPins ?? new List<string>()).Where(path=>path != null)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
+            dock.Apply(destinations,(data.Settings.Appearance ?? AppearanceSettings.Default()).Accent);
+        }
+
+        private int DockPinIndex(string path)
+        {
+            return data.Settings.DockPins == null ? -1 :
+                data.Settings.DockPins.FindIndex(pin=>String.Equals(path,pin,StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void PinDock(AppEntry app)
+        {
+            var existing=data.Entries.FirstOrDefault(entry=>String.Equals(entry.Target,app.Target,StringComparison.OrdinalIgnoreCase))
+                ?? data.Entries.FirstOrDefault(entry=>String.Equals(entry.ComparisonTarget,app.ComparisonTarget,StringComparison.OrdinalIgnoreCase));
+            var entries=data.Entries;
+            if (existing == null)
+            {
+                existing=app.Clone();
+                existing.KeepOnPanel=true;
+                existing.Unverified=false;
+                entries=new List<AppEntry>(entries) { existing };
+            }
+            var prefs=data.Settings.Copy();
+            prefs.DockPins=new List<string>(prefs.DockPins ?? Enumerable.Empty<string>());
+            if (DockPinIndex(existing.Target) < 0) prefs.DockPins.Add(existing.Target);
+            prefs.HideDock=false;
+            if (Save(entries,prefs) && main != null) QueueSearch();
+        }
+
+        private void EditDockPin(string target,int direction)
+        {
+            int index=DockPinIndex(target);
+            if (index < 0) return;
+            var prefs=data.Settings.Copy();
+            prefs.DockPins=new List<string>(prefs.DockPins);
+            if (direction == 0) prefs.DockPins.RemoveAt(index);
+            else
+            {
+                int next=index+direction;
+                if (next < 0 || next >= prefs.DockPins.Count) return;
+                prefs.DockPins.RemoveAt(index);
+                prefs.DockPins.Insert(next,target);
+            }
+            Save(data.Entries,prefs);
+        }
+
+        private void OpenDockApp(AppEntry entry,IslandNotice window)
+        {
+            if (window != null)
+            {
+                var result=IslandNoticeActions.Open(window);
+                if (result == IslandNoticeOpen.Application) return;
+                if (result == IslandNoticeOpen.ForegroundDenied)
+                {
+                    Notify("无法切换到「"+entry.Name+"」的窗口。");
+                    return;
+                }
+            }
+            try { entry.Launch(); }
+            catch (Exception ex) { Notify("无法打开「"+entry.Name+"」。 "+ex.Message); return; }
+            var saved=data.Entries.FirstOrDefault(app=>String.Equals(app.Target,entry.Target,StringComparison.OrdinalIgnoreCase));
+            RecordLaunch(saved ?? entry,saved != null);
         }
 
         internal void RepairLoginTask()
@@ -1373,6 +1491,8 @@ namespace Qige
             showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
             var showIsland=(CheckBox)w.FindName("ShowIsland");
             showIsland.IsChecked=!data.Settings.HideIsland;
+            var showDock=(CheckBox)w.FindName("ShowDock");
+            showDock.IsChecked=!data.Settings.HideDock;
             var autoUsbMirror=(CheckBox)w.FindName("AutoUsbMirror");
             autoUsbMirror.IsChecked=!data.Settings.DisableAutoUsbMirror;
             var islandCity=(TextBox)w.FindName("IslandCity");
@@ -1552,6 +1672,7 @@ namespace Qige
                 prefs.TabMode=modes.SelectedIndex;prefs.SearchEntireIndex=scope.SelectedIndex==1;
                 prefs.HideSettingsButton=showSettingsButton.IsChecked!=true;
                 prefs.HideIsland=showIsland.IsChecked!=true;
+                prefs.HideDock=showDock.IsChecked!=true;
                 prefs.DisableAutoUsbMirror=autoUsbMirror.IsChecked!=true;
                 prefs.IslandCity=islandCity.Text.Trim();
                 prefs.IslandWidgetMode=(IslandWidget)widgetChoice.SelectedIndex;
@@ -1618,6 +1739,7 @@ namespace Qige
         {
             disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();releasePanel.Stop();
             if(island != null) island.Dispose();
+            if(dock != null) dock.Dispose();
             if(usbPhoneWatcher != null) usbPhoneWatcher.Dispose();
             if(phone != null) phone.Dispose();
             if(hotkey)UnregisterHotKey(hotkeySource.Handle,keyId);

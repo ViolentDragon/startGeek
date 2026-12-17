@@ -567,14 +567,14 @@ namespace Qige
                 ShouldTuckOnPrimaryScreen(foreground);
         }
 
-        internal static bool ShouldTuckOnPrimaryScreen(IntPtr handle)
+        internal static bool ShouldTuckOnPrimaryScreen(IntPtr handle,bool includeMaximized = true)
         {
             if (!IsWindowVisible(handle) || IsIconic(handle)) return false;
 
             // A maximized browser can place its toolbar directly under the island.
             var monitor = MonitorFromPoint(new NativePoint(),0);
             if (monitor == IntPtr.Zero) return false;
-            if (IsZoomed(handle) && MonitorFromWindow(handle,0) == monitor) return true;
+            if (includeMaximized && IsZoomed(handle) && MonitorFromWindow(handle,0) == monitor) return true;
 
             const int GwlStyle = -16, WsCaption = 0x00C00000;
             if ((GetWindowLong(handle,GwlStyle) & WsCaption) == WsCaption) return false;

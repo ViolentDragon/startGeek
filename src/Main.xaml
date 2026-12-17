@@ -20,6 +20,7 @@
     <ContextMenu x:Key="TileMenu" DataContext="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource Self}}" Style="{StaticResource LauncherMenu}">
       <MenuItem Header="打开软件" Command="{Binding Open}"/>
       <MenuItem Name="ChooseGroup" Header="加入分组"/>
+      <MenuItem Name="DockPin" Header="固定到 Dock"/>
       <MenuItem Header="{Binding ActionLabel}" Command="{Binding Action}"/>
       <Separator/>
       <MenuItem Header="查看入口文件" Command="{Binding RevealFile}" IsEnabled="{Binding HasFile}" ToolTip="在资源管理器中选中此程序或快捷方式"/>

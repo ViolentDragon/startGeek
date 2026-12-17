@@ -42,6 +42,7 @@ namespace Qige
                     using(var launcher=new Launcher(folder,early,loginTask))
                     {
                         launcher.StartIsland();
+                        launcher.StartDock();
                         app.Dispatcher.BeginInvoke(new Action(launcher.RepairLoginTask),DispatcherPriority.ApplicationIdle);
                         var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
                             if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(launcher.Show));

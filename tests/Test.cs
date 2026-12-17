@@ -149,7 +149,6 @@ class Test
     {
         try{
             await CheckPanelLifetime();
-            await CheckDesktopDock();
             var copies = Path.Combine(root,"copies");
             string latest = Path.Combine(copies,@"current\TwinApp\TwinApp.exe");
             string older = Path.Combine(copies,@"old\TwinApp\TwinApp.exe");
@@ -552,6 +551,7 @@ class Test
                 tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>().Single(item=>item.Text=="打开启格").PerformClick();
                 Assert(w.IsVisible && !Find<StackPanel>(w,"Brand").IsVisible && groups.Visibility==Visibility.Collapsed,
                     "open from the tray menu restores the compact panel and respects the hidden dock preference");
+                await CheckDesktopDock();
                 ClickSettingsAction(w,"ExitButton");
             }
         }catch(Exception e){Console.WriteLine(e.ToString());app.Shutdown(1);}
@@ -565,15 +565,17 @@ class Test
         string folder=Path.Combine(root,"dock-"+Guid.NewGuid().ToString("N"));
         var store=new LibraryStore(folder);
         var data=store.Load();
-        var first=new AppEntry { Name="工作台", Target=Path.Combine(folder,"First.exe"), Category="测试",
-            KeepOnPanel=true, IconPng=BuiltInIcon.All[0].Png };
-        var second=new AppEntry { Name="图像工具", Target=Path.Combine(folder,"Second.exe"), Category="测试",
-            KeepOnPanel=true, IconPng=BuiltInIcon.All[1].Png };
+        var first=new AppEntry { Name="工作台", Target=Path.Combine(dir,"QigeMarker.exe"), Category="测试",
+            KeepOnPanel=true, IconPng=BuiltInIcon.All[0].Png, LastOpenedUtcTicks=2 };
+        var second=new AppEntry { Name="图像工具", Target=Path.Combine(dir,"PortableStudio.exe"), Category="测试",
+            KeepOnPanel=true, IconPng=BuiltInIcon.All[1].Png, LastOpenedUtcTicks=1 };
         data.Entries.AddRange(new[]{first,second});
         store.Save(data);
         using (var launcher=new Launcher(folder))
         {
             launcher.StartDock();
+            Assert(store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
+                "the first Dock launch offers existing collected apps in usage order");
             var pin=typeof(Launcher).GetMethod("PinDock",members);
             pin.Invoke(launcher,new object[]{first});
             pin.Invoke(launcher,new object[]{second});
@@ -583,17 +585,37 @@ class Test
             Assert(window.IsVisible && !window.ShowInTaskbar && tiles.Children.Count==2 &&
                 store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "the desktop Dock displays and persists its pins independently from the launcher panel");
+            var dock=(DesktopDock)typeof(Launcher).GetField("dock",members).GetValue(launcher);
+            var layout=(Grid)window.Content;
+            var firstButton=(Button)tiles.Children[0];
+            var secondButton=(Button)tiles.Children[1];
+            typeof(DesktopDock).GetMethod("SetHover",members).Invoke(dock,new object[]{firstButton});
+            await Task.Delay(180);
+            Assert(((ScaleTransform)firstButton.Tag).ScaleX>1.35 && ((ScaleTransform)secondButton.Tag).ScaleX>1.1,
+                "the Dock enlarges the hovered icon and its neighboring icon");
+            Render(window,"desktop-dock-hover");
+            typeof(DesktopDock).GetMethod("SetHover",members).Invoke(dock,new object[]{null});
+
+            var start=firstButton.TranslatePoint(new Point(14,25),layout);
+            var destination=secondButton.TranslatePoint(new Point(49,25),layout);
+            typeof(DesktopDock).GetField("dragSource",members).SetValue(dock,0);
+            typeof(DesktopDock).GetField("dragStart",members).SetValue(dock,start);
+            window.Activate();
+            Assert((bool)typeof(DesktopDock).GetMethod("TrackPinDrag",members).Invoke(dock,new object[]{destination}) &&
+                (bool)typeof(DesktopDock).GetMethod("FinishPinDrag",members).Invoke(dock,new object[]{destination}) &&
+                store.Load().Settings.DockPins.SequenceEqual(new[]{second.Target,first.Target}),
+                "dragging across the Dock persists the drop order");
             var firstTile=(Button)tiles.Children[0];
             firstTile.ContextMenu.Items.OfType<MenuItem>().Single(item=>(string)item.Header=="向右移动")
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            Assert(store.Load().Settings.DockPins.SequenceEqual(new[]{second.Target,first.Target}),
+            Assert(store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "the Dock can reorder its pinned apps");
             await Task.Delay(150);
             Render(window,"desktop-dock");
             ((Button)tiles.Children[1]).ContextMenu.Items.OfType<MenuItem>().Single(item=>(string)item.Header=="从 Dock 取消固定")
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var unpinned=store.Load();
-            Assert(unpinned.Settings.DockPins.SequenceEqual(new[]{second.Target}) && unpinned.Entries.Count==2,
+            Assert(unpinned.Settings.DockPins.SequenceEqual(new[]{first.Target}) && unpinned.Entries.Count==2,
                 "unpinning an app from the Dock keeps it in the collection");
             using (var fixture=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--dock-window")
                 { UseShellExecute=false, CreateNoWindow=true }))
@@ -619,6 +641,13 @@ class Test
                     if (!fixture.HasExited && (!fixture.CloseMainWindow() || !fixture.WaitForExit(1000))) fixture.Kill();
                 }
             }
+            var workArea=new System.Drawing.Rectangle(0,0,1920,1030);
+            Assert(DesktopDock.AtDockEdge(new System.Drawing.Point(960,1029),workArea) &&
+                !DesktopDock.AtDockEdge(new System.Drawing.Point(960,1030),workArea) &&
+                !DesktopDock.AtDockEdge(new System.Drawing.Point(5,1029),workArea),
+                "the Dock edge trigger uses the center above the Windows taskbar");
+            typeof(Launcher).GetMethod("SetDockAutoHide",members).Invoke(launcher,new object[]{true});
+            Assert(store.Load().Settings.AutoHideDock,"the Dock remembers the edge-reveal preference");
             typeof(Launcher).GetMethod("SetDockVisible",members).Invoke(launcher,new object[]{false});
             Assert(!window.IsVisible && store.Load().Settings.HideDock,"the desktop Dock can be turned off independently");
         }

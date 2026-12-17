@@ -1,0 +1,203 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Drawing = System.Drawing;
+using Imaging = System.Drawing.Imaging;
+
+namespace Qige
+{
+    internal sealed class DockGlassEdge : Image, IDisposable
+    {
+        private struct EdgeSample
+        {
+            internal int Output, Backdrop, TangentBefore, TangentAfter, Near, Far;
+            internal byte Light, Reflection, Alpha;
+        }
+
+        private Int32Rect plate;
+        private int radius, padding, lastFrame;
+        private List<EdgeSample> samples;
+        private Drawing.Bitmap capture;
+        private Drawing.Graphics graphics;
+        private byte[] screen, pixels;
+        private WriteableBitmap material;
+
+        internal DockGlassEdge()
+        {
+            Stretch=Stretch.Fill;
+            IsHitTestVisible=false;
+        }
+
+        protected override Size MeasureOverride(Size availableSize) { return new Size(); }
+
+        internal void SetPlate(Int32Rect bounds,int cornerRadius,double scale)
+        {
+            if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0) { Dispose(); return; }
+            if (plate == bounds && radius == cornerRadius && material != null) return;
+            bool sizeChanged=material == null || plate.Width != bounds.Width || plate.Height != bounds.Height || radius != cornerRadius;
+            plate=bounds;
+            radius=cornerRadius;
+            lastFrame=unchecked(Environment.TickCount-175);
+            if (!sizeChanged) { Paint(false); return; }
+
+            ReleaseCapture();
+            padding=Math.Max(6,(int)Math.Ceiling(13*scale));
+            capture=new Drawing.Bitmap(plate.Width+padding*2,plate.Height+padding*2,Imaging.PixelFormat.Format32bppArgb);
+            graphics=Drawing.Graphics.FromImage(capture);
+            screen=new byte[capture.Width*capture.Height*4];
+            pixels=new byte[plate.Width*plate.Height*4];
+            material=new WriteableBitmap(plate.Width,plate.Height,96*scale,96*scale,PixelFormats.Pbgra32,null);
+            samples=BuildSamples(scale);
+            Paint(false);
+            Source=material;
+        }
+
+        internal void Refresh(IntPtr window)
+        {
+            if (capture == null || unchecked(Environment.TickCount-lastFrame) < 150) return;
+            lastFrame=Environment.TickCount;
+            // Skip the capture when a foreground window covers the desktop Dock.
+            if (WindowFromPoint(new ScreenPoint(plate.X+plate.Width/2,plate.Y+plate.Height/2)) != window) return;
+
+            var screenBounds=System.Windows.Forms.Screen.FromHandle(window).Bounds;
+            int x=plate.X-padding, y=plate.Y-padding;
+            try
+            {
+                graphics.Clear(Drawing.Color.Black);
+                CopyStrip(screenBounds,x,y,capture.Width,padding,x,y);
+                CopyStrip(screenBounds,x,plate.Y,padding,plate.Height,x,y);
+                CopyStrip(screenBounds,plate.X+plate.Width,plate.Y,padding,plate.Height,x,y);
+                CopyStrip(screenBounds,x,plate.Y+plate.Height,capture.Width,padding,x,y);
+                var locked=capture.LockBits(new Drawing.Rectangle(0,0,capture.Width,capture.Height),
+                    Imaging.ImageLockMode.ReadOnly,Imaging.PixelFormat.Format32bppArgb);
+                try { Marshal.Copy(locked.Scan0,screen,0,screen.Length); }
+                finally { capture.UnlockBits(locked); }
+                Paint(true);
+            }
+            catch (Win32Exception) { Paint(false); }
+        }
+
+        private void CopyStrip(Drawing.Rectangle monitor,int left,int top,int width,int height,int originX,int originY)
+        {
+            var strip=Drawing.Rectangle.Intersect(monitor,new Drawing.Rectangle(left,top,width,height));
+            if (strip.Width > 0 && strip.Height > 0)
+                graphics.CopyFromScreen(strip.Left,strip.Top,strip.Left-originX,strip.Top-originY,strip.Size);
+        }
+
+        private List<EdgeSample> BuildSamples(double scale)
+        {
+            var result=new List<EdgeSample>();
+            int width=plate.Width, height=plate.Height;
+            double corner=Math.Min(radius,Math.Min(width,height)/2.0);
+            for (int y=0;y<height;y++)
+            for (int x=0;x<width;x++)
+            {
+                double px=x+0.5, py=y+0.5;
+                double dx=px-Math.Max(corner,Math.Min(width-corner,px));
+                double dy=py-Math.Max(corner,Math.Min(height-corner,py));
+                double length=Math.Sqrt(dx*dx+dy*dy);
+                if (length <= 0) continue;
+                double depth=corner-length;
+                double coverage=Math.Min(1,depth+0.5);
+                if (coverage <= 0) continue;
+
+                double nx=dx/length, ny=dy/length, cap=Math.Abs(nx);
+                double inset=Math.Max(0,depth/scale);
+                double bevel=3.8+3.0*cap;
+                if (inset >= bevel) continue;
+
+                // Bend the adjacent wallpaper into the bevel along the local outward normal.
+                double exterior=Math.Min(RayToSide(px,nx,width),RayToSide(py,ny,height));
+                double ray=exterior+(3.5+5.5*inset/bevel)*scale;
+                int sourceX=PixelAt(padding+px+ray*nx,capture.Width);
+                int sourceY=PixelAt(padding+py+ray*ny,capture.Height);
+                double tangentRadius=4*scale, normalRadius=2*scale;
+                double ridge=Math.Exp(-Math.Pow((inset-0.65)/0.72,2));
+                double glow=Math.Exp(-Math.Pow((inset-1.5)/1.4,2));
+                double direction=0.68+0.32*Math.Abs(0.78*nx+0.63*ny);
+                double light=Math.Min(1,(0.12+0.78*cap*cap)*ridge*direction+(0.025+0.15*cap)*glow);
+                double reflection=(0.18+0.48*cap)*(1-inset/bevel)*Math.Min(1,inset/0.85);
+                double reflected=reflection*coverage*(1-light);
+                result.Add(new EdgeSample
+                {
+                    Output=(y*width+x)*4, Backdrop=(sourceY*capture.Width+sourceX)*4,
+                    TangentBefore=CaptureIndex(sourceX-tangentRadius*ny,sourceY+tangentRadius*nx),
+                    TangentAfter=CaptureIndex(sourceX+tangentRadius*ny,sourceY-tangentRadius*nx),
+                    Near=CaptureIndex(sourceX-normalRadius*nx,sourceY-normalRadius*ny),
+                    Far=CaptureIndex(sourceX+normalRadius*nx,sourceY+normalRadius*ny),
+                    Light=(byte)Math.Round(light*coverage*255), Reflection=(byte)Math.Round(reflected*255),
+                    Alpha=(byte)Math.Round((light*coverage+reflected)*255)
+                });
+            }
+            return result;
+        }
+
+        private static double RayToSide(double coordinate,double normal,int extent)
+        {
+            if (normal > 0) return (extent-coordinate)/normal;
+            return normal < 0 ? -coordinate/normal : Double.PositiveInfinity;
+        }
+
+        private static int PixelAt(double coordinate,int size)
+        {
+            return Math.Min(size-1,Math.Max(0,(int)Math.Floor(coordinate)));
+        }
+
+        private int CaptureIndex(double x,double y)
+        {
+            return (PixelAt(y,capture.Height)*capture.Width+PixelAt(x,capture.Width))*4;
+        }
+
+        private void Paint(bool refract)
+        {
+            foreach (var sample in samples)
+            {
+                byte alpha=refract ? sample.Alpha : sample.Light;
+                for (int channel=0;channel<3;channel++)
+                {
+                    int white=sample.Light*(255-7*channel)/255;
+                    int reflected=refract ? SampleColor(sample,channel)*sample.Reflection/255 : 0;
+                    pixels[sample.Output+channel]=(byte)Math.Min(alpha,white+reflected);
+                }
+                pixels[sample.Output+3]=alpha;
+            }
+            material.WritePixels(new Int32Rect(0,0,plate.Width,plate.Height),pixels,plate.Width*4,0);
+        }
+
+        private int SampleColor(EdgeSample sample,int channel)
+        {
+            return (2*screen[sample.Backdrop+channel]+screen[sample.TangentBefore+channel]+screen[sample.TangentAfter+channel]+
+                screen[sample.Near+channel]+screen[sample.Far+channel]+3)/6;
+        }
+
+        private void ReleaseCapture()
+        {
+            if (graphics != null) { graphics.Dispose(); graphics=null; }
+            if (capture != null) { capture.Dispose(); capture=null; }
+        }
+
+        public void Dispose()
+        {
+            ReleaseCapture();
+            Source=null;
+            material=null;
+            screen=null;
+            pixels=null;
+            samples=null;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ScreenPoint
+        {
+            public int X, Y;
+            internal ScreenPoint(int x,int y) { X=x; Y=y; }
+        }
+
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(ScreenPoint point);
+    }
+}

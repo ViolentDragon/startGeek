@@ -598,6 +598,10 @@ class Test
             var layout=(Grid)window.Content;
             var firstButton=(Button)tiles.Children[0];
             var secondButton=(Button)tiles.Children[1];
+            var plate=(Border)typeof(DesktopDock).GetField("surface",members).GetValue(dock);
+            var pinnedArtwork=FindVisual<Grid>(firstButton,"DockArtwork");
+            Assert(Math.Abs(pinnedArtwork.TranslatePoint(new Point(0,pinnedArtwork.ActualHeight/2),plate).Y-plate.ActualHeight/2)<1,
+                "Dock icon artwork is vertically centered on the plate");
             Assert(layout.ContextMenu==null && firstButton.ContextMenu==null && secondButton.ContextMenu==null &&
                 layout.Children.OfType<StackPanel>().Single().Children.Count==1,
                 "the Dock contains only application icons with no launcher or settings menus");
@@ -655,6 +659,13 @@ class Test
                     fixture.Refresh();
                     var handle=fixture.MainWindowHandle;
                     Assert(tile!=null && handle!=IntPtr.Zero && IsIconic(handle),"the Dock lists a running app while its window is minimized");
+                    window.UpdateLayout();
+                    var runningArtwork=FindVisual<Grid>(tile,"DockArtwork");
+                    var iconSlots=tiles.Children.OfType<Button>().ToArray();
+                    var positions=iconSlots.Select(button=>button.TranslatePoint(new Point(button.ActualWidth/2,0),tiles).X).ToArray();
+                    Assert(Math.Abs(runningArtwork.TranslatePoint(new Point(0,runningArtwork.ActualHeight/2),plate).Y-plate.ActualHeight/2)<1 &&
+                        positions.Zip(positions.Skip(1),(left,right)=>right-left).All(gap=>Math.Abs(gap-(iconSlots[0].ActualWidth+2))<1),
+                        "the running indicator and separator do not shift Dock icon alignment or spacing");
                     Click(tile);
                     for (int attempt=0;attempt<20 && IsIconic(handle);attempt++) await Task.Delay(40);
                     Assert(!IsIconic(handle),"clicking a running Dock icon restores the existing window");

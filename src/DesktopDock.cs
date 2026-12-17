@@ -20,13 +20,15 @@ namespace Qige
     internal sealed class DesktopDock : IDisposable
     {
         private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
-        private const int TileWidth = 55, TileHeight = 63, HoverSpace = 23, PlateRadius = 21;
+        private const int TileWidth = 55, TileHeight = 63, HoverSpace = 23, PlateRadius = 30;
         private readonly Window window;
         private readonly Grid layout = new Grid();
         private readonly Border surface;
         private readonly DockBackdrop backdrop = new DockBackdrop();
+        private readonly DockGlassEdge glassEdge = new DockGlassEdge();
         private readonly Brush solidPlate = GlassBrush(Color.FromRgb(69,81,102),Color.FromRgb(29,37,53));
         private readonly Brush glassPlate = GlassBrush(Color.FromArgb(130,62,70,84),Color.FromArgb(157,19,25,39));
+        private readonly Brush solidEdge = new SolidColorBrush(Color.FromArgb(130,202,219,241));
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
         private readonly ScrollViewer scroll;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1250) };
@@ -83,20 +85,15 @@ namespace Qige
             surface = new Border
             {
                 CornerRadius=new CornerRadius(PlateRadius), Margin=new Thickness(0,HoverSpace+2,0,1),
-                BorderThickness=new Thickness(1), BorderBrush=RimLight(),
+                BorderThickness=new Thickness(1), BorderBrush=solidEdge,
                 Background=solidPlate, Visibility=Visibility.Hidden,
                 Effect=new System.Windows.Media.Effects.DropShadowEffect { Color=Colors.Black, BlurRadius=16, ShadowDepth=4, Opacity=0.40 }
             };
             layout.Margin=new Thickness(9,0,9,10);
             layout.Children.Add(surface);
-            var innerRim = new Border
-            {
-                CornerRadius=new CornerRadius(PlateRadius-2), Margin=new Thickness(2,HoverSpace+4,2,3),
-                BorderThickness=new Thickness(1), BorderBrush=GlassBrush(Color.FromArgb(35,229,243,255),Color.FromArgb(10,224,241,255)),
-                IsHitTestVisible=false
-            };
-            innerRim.SetBinding(UIElement.VisibilityProperty,new Binding("Visibility") { Source=surface });
-            layout.Children.Add(innerRim);
+            glassEdge.Margin=surface.Margin;
+            glassEdge.SetBinding(UIElement.VisibilityProperty,new Binding("Visibility") { Source=surface });
+            layout.Children.Add(glassEdge);
             layout.Children.Add(body);
             var overlay = new Canvas { IsHitTestVisible=false };
             Canvas.SetTop(dropMarker,HoverSpace+14);
@@ -121,7 +118,7 @@ namespace Qige
             window.IsVisibleChanged += (sender,args) =>
             {
                 if (window.IsVisible) QueueBackdropPosition();
-                else backdrop.Hide();
+                else { backdrop.Hide(); glassEdge.Dispose(); }
             };
             window.MouseLeave += (sender,args) => SetHover(null);
             window.PreviewMouseMove += (sender,args) =>
@@ -150,6 +147,7 @@ namespace Qige
                 timer.Stop();
                 desktopTimer.Stop();
                 backdrop.Dispose();
+                glassEdge.Dispose();
                 SystemParameters.StaticPropertyChanged -= WorkAreaChanged;
             };
             window.PreviewDragOver += (sender,args) =>
@@ -170,7 +168,11 @@ namespace Qige
                 }));
             };
             timer.Tick += async (sender,args) => await Refresh();
-            desktopTimer.Tick += (sender,args) => DockWindows.KeepOnDesktop(handle,backdrop.Handle);
+            desktopTimer.Tick += (sender,args) =>
+            {
+                DockWindows.KeepOnDesktop(handle,backdrop.Handle);
+                glassEdge.Refresh(handle);
+            };
             ResizeForWorkArea();
             SystemParameters.StaticPropertyChanged += WorkAreaChanged;
             window.Show();
@@ -187,18 +189,6 @@ namespace Qige
         private static LinearGradientBrush GlassBrush(Color upper, Color lower)
         {
             return new LinearGradientBrush(upper,lower,new Point(0,0),new Point(0,1));
-        }
-
-        private static Brush RimLight()
-        {
-            return new LinearGradientBrush(new GradientStopCollection
-            {
-                new GradientStop(Color.FromArgb(237,240,249,255),0),
-                new GradientStop(Color.FromArgb(129,224,238,255),0.18),
-                new GradientStop(Color.FromArgb(64,214,231,249),0.48),
-                new GradientStop(Color.FromArgb(86,207,227,247),0.72),
-                new GradientStop(Color.FromArgb(228,231,247,255),1)
-            },new Point(0,0),new Point(1,1));
         }
 
         internal static bool IsDockFile(string path)
@@ -245,11 +235,13 @@ namespace Qige
                 items.Children.Add(AppTile(pins[index],running.Any(app=>Paths.Equals(app.Entry.Target,pins[index].ComparisonTarget)),index));
             var unpinned=running.Where(app=>!pinnedPrograms.Contains(app.Entry.Target)).ToList();
             if (pins.Count > 0 && unpinned.Count > 0)
-                items.Children.Add(new Border
-                {
-                    Width=1, Height=29, Background=new SolidColorBrush(Color.FromArgb(140,195,216,248)),
-                    Margin=new Thickness(7,0,7,0), VerticalAlignment=VerticalAlignment.Center
-                });
+            {
+                var divider=new Canvas { Width=0, Height=TileHeight, IsHitTestVisible=false };
+                var line=new Border { Width=1, Height=27, Background=new SolidColorBrush(Color.FromArgb(110,195,216,248)) };
+                Canvas.SetTop(line,(TileHeight-line.Height)/2);
+                divider.Children.Add(line);
+                items.Children.Add(divider);
+            }
             foreach (var app in unpinned) items.Children.Add(AppTile(app.Entry,true,-1));
             surface.Visibility=items.Children.Count == 0 ? Visibility.Hidden : Visibility.Visible;
             QueueBackdropPosition();
@@ -257,8 +249,9 @@ namespace Qige
 
         private Button AppTile(AppEntry entry,bool active,int index)
         {
-            var content = new Grid { Width=43, Height=51 };
-            var artwork = new Grid { Width=39, Height=39, Margin=new Thickness(0,1,0,0), VerticalAlignment=VerticalAlignment.Top };
+            var content = new Grid { Width=43, Height=59 };
+            var artwork = new Grid { Name="DockArtwork", Width=39, Height=39, Margin=new Thickness(0,1,0,0),
+                VerticalAlignment=VerticalAlignment.Center };
             var placeholder = new TextBlock { Text="\uE756", FontFamily=new FontFamily("Segoe MDL2 Assets"),
                 Foreground=Brushes.White, FontSize=27, VerticalAlignment=VerticalAlignment.Center, TextAlignment=TextAlignment.Center };
             var icon = new Image { Width=39, Height=39, VerticalAlignment=VerticalAlignment.Top };
@@ -268,7 +261,8 @@ namespace Qige
             content.Children.Add(artwork);
             if (active) content.Children.Add(new Ellipse
             {
-                Width=5, Height=5, Fill=accent, VerticalAlignment=VerticalAlignment.Bottom, HorizontalAlignment=HorizontalAlignment.Center
+                Width=4, Height=4, Fill=accent, Margin=new Thickness(0,0,0,2),
+                VerticalAlignment=VerticalAlignment.Bottom, HorizontalAlignment=HorizontalAlignment.Center
             });
             LoadIcon(entry,icon,placeholder);
             Action open = () =>
@@ -430,7 +424,7 @@ namespace Qige
             {
                 positioningBackdrop=false;
                 if (disposed || !window.IsVisible) return;
-                if (!surface.IsVisible) { backdrop.Hide(); return; }
+                if (!surface.IsVisible) { backdrop.Hide(); glassEdge.Dispose(); return; }
                 var topLeft=surface.PointToScreen(new Point());
                 var bottomRight=surface.PointToScreen(new Point(surface.ActualWidth,surface.ActualHeight));
                 int left=(int)Math.Round(topLeft.X), top=(int)Math.Round(topLeft.Y);
@@ -439,6 +433,9 @@ namespace Qige
                 int radius=(int)Math.Round(PlateRadius*dpi.DpiScaleX);
                 bool applied=backdrop.Show(new WindowInteropHelper(window).Handle,bounds,radius);
                 surface.Background=applied ? glassPlate : solidPlate;
+                surface.BorderBrush=applied ? Brushes.Transparent : solidEdge;
+                if (applied) glassEdge.SetPlate(bounds,radius,dpi.DpiScaleX);
+                else glassEdge.Dispose();
             }));
         }
 

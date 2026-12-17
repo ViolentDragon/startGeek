@@ -11,7 +11,7 @@ namespace Qige
         private const int ImmersiveDarkMode = 20;
         private const int SystemBackdropType = 38;
         private const int DesktopAcrylic = 3;
-        private static bool SupportsAcrylic
+        internal static bool SupportsAcrylic
         {
             get { return Environment.OSVersion.Version.Build >= 22621 && !SystemParameters.HighContrast; }
         }

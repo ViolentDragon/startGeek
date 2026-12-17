@@ -105,7 +105,7 @@ namespace Qige
             var bounds = new Int32Rect((int)Math.Round(origin.X),(int)Math.Round(origin.Y),
                 (int)Math.Round(end.X-origin.X),(int)Math.Round(end.Y-origin.Y));
             var radius = (int)Math.Round(surface.CornerRadius.BottomLeft * VisualTreeHelper.GetDpi(surface).DpiScaleX);
-            bool active = backdrop.Show(new WindowInteropHelper(window).Handle,bounds,radius);
+            bool active = backdrop.Show(new WindowInteropHelper(window).Handle,bounds,radius,surface.CornerRadius.TopLeft == 0);
             surface.Background = active ? glass : tint;
         }
 

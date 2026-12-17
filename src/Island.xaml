@@ -25,9 +25,9 @@
       <GradientStop Offset="1" Color="#E30A0B0E"/>
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="IslandGlass" StartPoint="0,0" EndPoint="0,1">
-      <GradientStop Offset="0" Color="#8C2A2C32"/>
-      <GradientStop Offset="0.5" Color="#9814161B"/>
-      <GradientStop Offset="1" Color="#A60B0C10"/>
+      <GradientStop Offset="0" Color="#BF26282E"/>
+      <GradientStop Offset="0.5" Color="#C114161B"/>
+      <GradientStop Offset="1" Color="#CA0B0C10"/>
     </LinearGradientBrush>
     <Style x:Key="IslandButton" TargetType="Button">
       <Setter Property="Foreground" Value="{StaticResource IslandAccent}"/>

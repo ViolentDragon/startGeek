@@ -26,7 +26,7 @@ namespace Qige
         private readonly Border surface;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly Brush solidPlate = GlassBrush(Color.FromRgb(69,81,102),Color.FromRgb(29,37,53));
-        private readonly Brush glassPlate = GlassBrush(Color.FromArgb(48,225,236,249),Color.FromArgb(19,27,36,55));
+        private readonly Brush glassPlate = GlassBrush(Color.FromArgb(130,62,70,84),Color.FromArgb(157,19,25,39));
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
         private readonly ScrollViewer scroll;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1250) };

@@ -55,6 +55,7 @@ $arguments += (Get-ChildItem -LiteralPath $source -Filter '*.cs').FullName
 $arguments += (Join-Path $PSScriptRoot 'Test.cs')
 $arguments += "/resource:$source\StarTide.jpg,StarTide.jpg"
 $arguments += '/r:'+(Join-Path $framework 'System.Runtime.WindowsRuntime.dll')
+$arguments += '/r:'+(Join-Path $framework 'System.Numerics.dll')
 $arguments += '/r:'+(Join-Path $framework 'System.Net.Http.dll')
 $arguments += "/resource:$source\Island.xaml,Island.xaml"
 $arguments += "/resource:$source\AndroidPhone.xaml,AndroidPhone.xaml"

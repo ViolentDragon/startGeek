@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Qige
 {
@@ -15,11 +16,70 @@ namespace Qige
 
     internal static class DockWindows
     {
-        internal static bool Fullscreen()
+        private const int ExtendedStyle=-20, Topmost=0x8, ToolWindow=0x80, NoActivate=0x08000000;
+        private const uint PreviousWindow=3, NoZOrder=0x4;
+
+        internal static void SetDesktopStyle(IntPtr window)
         {
+            SetWindowLong(window,ExtendedStyle,GetWindowLong(window,ExtendedStyle) | ToolWindow | NoActivate);
+        }
+
+        internal static void KeepOnDesktop(IntPtr window,IntPtr backdrop)
+        {
+            var desktop = DesktopSurface();
+            var previous = GetWindow(desktop,PreviousWindow);
+            if (backdrop == IntPtr.Zero ? previous == window :
+                previous == backdrop && GetWindow(backdrop,PreviousWindow) == window) return;
+            const uint noMove=0x2, noSize=0x1, noActivate=0x10, noOwnerZOrder=0x200;
+            const uint flags=noMove | noSize | noActivate | noOwnerZOrder;
+            if (SetWindowPos(window,InsertionPoint(desktop,window,backdrop),0,0,0,0,flags) && backdrop != IntPtr.Zero)
+                SetWindowPos(backdrop,window,0,0,0,0,flags);
+        }
+
+        internal static IntPtr DesktopWindowMessage(IntPtr window,IntPtr backdrop,int message,IntPtr lParam,ref bool handled)
+        {
+            if (message == 0x0021) // WM_MOUSEACTIVATE
+            {
+                handled=true;
+                return new IntPtr(3); // MA_NOACTIVATE, still deliver the click.
+            }
+            if (message == 0x0046) // WM_WINDOWPOSCHANGING
+            {
+                var position = (WindowPosition)Marshal.PtrToStructure(lParam,typeof(WindowPosition));
+                if ((position.Flags & NoZOrder) == 0)
+                {
+                    position.InsertAfter=InsertionPoint(DesktopSurface(),window,backdrop);
+                    Marshal.StructureToPtr(position,lParam,false);
+                }
+            }
+            return IntPtr.Zero;
+        }
+
+        private static IntPtr InsertionPoint(IntPtr desktop,IntPtr window,IntPtr backdrop)
+        {
+            // Follow Explorer when Show Desktop moves the shell up in the window order.
+            if (desktop == IntPtr.Zero) return new IntPtr(1); // HWND_BOTTOM
+            var previous=GetWindow(desktop,PreviousWindow);
+            while (previous != IntPtr.Zero && (previous == window || previous == backdrop))
+                previous=GetWindow(previous,PreviousWindow);
+            if (previous == IntPtr.Zero || (GetWindowLong(previous,ExtendedStyle) & Topmost) != 0)
+                return IntPtr.Zero; // HWND_TOP within the ordinary window group.
+            return previous;
+        }
+
+        private static IntPtr DesktopSurface()
+        {
+            var shell = GetShellWindow();
             var foreground = GetForegroundWindow();
-            return foreground != IntPtr.Zero && foreground != GetShellWindow() &&
-                DesktopIsland.ShouldTuckOnPrimaryScreen(foreground,includeMaximized:false);
+            if (shell == IntPtr.Zero || foreground == IntPtr.Zero || foreground == shell) return shell;
+            uint owner, shellOwner;
+            GetWindowThreadProcessId(foreground,out owner);
+            GetWindowThreadProcessId(shell,out shellOwner);
+            if (owner != shellOwner || FindWindowEx(foreground,IntPtr.Zero,"SHELLDLL_DefView",null) == IntPtr.Zero)
+                return shell;
+            var name = new StringBuilder(16);
+            GetClassName(foreground,name,name.Capacity);
+            return name.ToString() == "WorkerW" ? foreground : shell;
         }
 
         internal static List<DockApplication> Read()
@@ -78,6 +138,13 @@ namespace Qige
         }
 
         private delegate bool VisitWindow(IntPtr window,IntPtr state);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowPosition
+        {
+            public IntPtr Window,InsertAfter;
+            public int X,Y,Width,Height;
+            public uint Flags;
+        }
         [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit,IntPtr state);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
@@ -85,6 +152,10 @@ namespace Qige
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr window);
         [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(IntPtr window,int index);
+        [DllImport("user32.dll",EntryPoint="SetWindowLongW")] private static extern int SetWindowLong(IntPtr window,int index,int style);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent,IntPtr child,string kind,string name);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window,StringBuilder name,int size);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window,int attribute,out int value,int size);
     }

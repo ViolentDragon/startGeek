@@ -558,6 +558,15 @@ class Test
     }
 
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
+
+    static bool IsAbove(IntPtr upper,IntPtr lower)
+    {
+        for (var handle=GetWindow(upper,2);handle!=IntPtr.Zero;handle=GetWindow(handle,2))
+            if (handle==lower) return true;
+        return false;
+    }
 
     static async Task CheckDesktopDock()
     {
@@ -589,6 +598,22 @@ class Test
             var layout=(Grid)window.Content;
             var firstButton=(Button)tiles.Children[0];
             var secondButton=(Button)tiles.Children[1];
+            Assert(layout.ContextMenu==null && firstButton.ContextMenu==null && secondButton.ContextMenu==null &&
+                layout.Children.OfType<StackPanel>().Single().Children.Count==1,
+                "the Dock contains only application icons with no launcher or settings menus");
+            var cover=new Window { Width=300,Height=130,Left=window.Left,Top=window.Top,
+                WindowStartupLocation=WindowStartupLocation.Manual,ShowActivated=false };
+            try
+            {
+                cover.Show();
+                var coverHandle=new WindowInteropHelper(cover).Handle;
+                var dockHandle=new WindowInteropHelper(window).Handle;
+                SetWindowPos(coverHandle,IntPtr.Zero,0,0,0,0,0x13);
+                SetWindowPos(dockHandle,IntPtr.Zero,0,0,0,0,0x13);
+                Assert(window.IsVisible && !window.Topmost && IsAbove(coverHandle,dockHandle),
+                    "an ordinary overlapping window stays above the Dock even when the Dock receives a request to move forward");
+            }
+            finally { cover.Close(); }
             typeof(DesktopDock).GetMethod("SetHover",members).Invoke(dock,new object[]{firstButton});
             await Task.Delay(180);
             Assert(((ScaleTransform)firstButton.Tag).ScaleX>1.35 && ((ScaleTransform)secondButton.Tag).ScaleX>1.1,
@@ -605,15 +630,13 @@ class Test
                 (bool)typeof(DesktopDock).GetMethod("FinishPinDrag",members).Invoke(dock,new object[]{destination}) &&
                 store.Load().Settings.DockPins.SequenceEqual(new[]{second.Target,first.Target}),
                 "dragging across the Dock persists the drop order");
-            var firstTile=(Button)tiles.Children[0];
-            firstTile.ContextMenu.Items.OfType<MenuItem>().Single(item=>(string)item.Header=="向右移动")
-                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var editPin=typeof(Launcher).GetMethod("EditDockPin",members);
+            editPin.Invoke(launcher,new object[]{second.Target,1});
             Assert(store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "the Dock can reorder its pinned apps");
             await Task.Delay(150);
             Render(window,"desktop-dock");
-            ((Button)tiles.Children[1]).ContextMenu.Items.OfType<MenuItem>().Single(item=>(string)item.Header=="从 Dock 取消固定")
-                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            editPin.Invoke(launcher,new object[]{second.Target,0});
             var unpinned=store.Load();
             Assert(unpinned.Settings.DockPins.SequenceEqual(new[]{first.Target}) && unpinned.Entries.Count==2,
                 "unpinning an app from the Dock keeps it in the collection");
@@ -627,7 +650,7 @@ class Test
                     for (int attempt=0;attempt<70 && tile==null;attempt++)
                     {
                         await Task.Delay(60);
-                        tile=tiles.Children.OfType<Button>().FirstOrDefault(item=>Equals(item.ToolTip,label));
+                        tile=tiles.Children.OfType<Button>().FirstOrDefault(item=>AutomationProperties.GetName(item)==label);
                     }
                     fixture.Refresh();
                     var handle=fixture.MainWindowHandle;
@@ -641,13 +664,6 @@ class Test
                     if (!fixture.HasExited && (!fixture.CloseMainWindow() || !fixture.WaitForExit(1000))) fixture.Kill();
                 }
             }
-            var workArea=new System.Drawing.Rectangle(0,0,1920,1030);
-            Assert(DesktopDock.AtDockEdge(new System.Drawing.Point(960,1029),workArea) &&
-                !DesktopDock.AtDockEdge(new System.Drawing.Point(960,1030),workArea) &&
-                !DesktopDock.AtDockEdge(new System.Drawing.Point(5,1029),workArea),
-                "the Dock edge trigger uses the center above the Windows taskbar");
-            typeof(Launcher).GetMethod("SetDockAutoHide",members).Invoke(launcher,new object[]{true});
-            Assert(store.Load().Settings.AutoHideDock,"the Dock remembers the edge-reveal preference");
             typeof(Launcher).GetMethod("SetDockVisible",members).Invoke(launcher,new object[]{false});
             Assert(!window.IsVisible && store.Load().Settings.HideDock,"the desktop Dock can be turned off independently");
         }

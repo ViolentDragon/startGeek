@@ -1200,13 +1200,6 @@ namespace Qige
             Save(data.Entries,prefs);
         }
 
-        private void SetDockAutoHide(bool enabled)
-        {
-            var prefs=data.Settings.Copy();
-            prefs.AutoHideDock=enabled;
-            Save(data.Entries,prefs);
-        }
-
         private void UpdateDock()
         {
             dockToggle.Text=data.Settings.HideDock ? "显示 Dock" : "隐藏 Dock";
@@ -1216,12 +1209,11 @@ namespace Qige
                 if (dock != null) { dock.Dispose(); dock=null; }
                 return;
             }
-            if (dock == null) dock=new DesktopDock(Show,OpenDockApp,PinDock,EditDockPin,()=>SetDockVisible(false),
-                SetDockAutoHide,data.Settings.AutoHideDock);
+            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDock,EditDockPin);
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(data.Settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
-            dock.Apply(destinations,(data.Settings.Appearance ?? AppearanceSettings.Default()).Accent,data.Settings.AutoHideDock);
+            dock.Apply(destinations,(data.Settings.Appearance ?? AppearanceSettings.Default()).Accent);
         }
 
         private int DockPinIndex(string path)
@@ -1519,8 +1511,6 @@ namespace Qige
             showIsland.IsChecked=!data.Settings.HideIsland;
             var showDock=(CheckBox)w.FindName("ShowDock");
             showDock.IsChecked=!data.Settings.HideDock;
-            var autoHideDock=(CheckBox)w.FindName("AutoHideDock");
-            autoHideDock.IsChecked=data.Settings.AutoHideDock;
             var autoUsbMirror=(CheckBox)w.FindName("AutoUsbMirror");
             autoUsbMirror.IsChecked=!data.Settings.DisableAutoUsbMirror;
             var islandCity=(TextBox)w.FindName("IslandCity");
@@ -1701,7 +1691,6 @@ namespace Qige
                 prefs.HideSettingsButton=showSettingsButton.IsChecked!=true;
                 prefs.HideIsland=showIsland.IsChecked!=true;
                 prefs.HideDock=showDock.IsChecked!=true;
-                prefs.AutoHideDock=autoHideDock.IsChecked==true;
                 prefs.DisableAutoUsbMirror=autoUsbMirror.IsChecked!=true;
                 prefs.IslandCity=islandCity.Text.Trim();
                 prefs.IslandWidgetMode=(IslandWidget)widgetChoice.SelectedIndex;

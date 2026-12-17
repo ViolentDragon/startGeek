@@ -6,14 +6,13 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
-using Forms = System.Windows.Forms;
 
 namespace Qige
 {
@@ -23,34 +22,31 @@ namespace Qige
         private const int TileWidth = 55, TileHeight = 63, HoverSpace = 23;
         private readonly Window window;
         private readonly Grid layout = new Grid();
+        private readonly Border surface;
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
         private readonly ScrollViewer scroll;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1250) };
-        private readonly DispatcherTimer visibilityTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
+        private readonly DispatcherTimer desktopTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
         private readonly Action<AppEntry, IslandNotice> openApp;
         private readonly Action<AppEntry> pinApp;
         private readonly Action<string,int> editPin;
         private readonly ControlTemplate tileTemplate;
-        private readonly Button launcher;
         private readonly Border dropMarker = new Border { Width=3, Height=34, CornerRadius=new CornerRadius(2),
             IsHitTestVisible=false, Visibility=Visibility.Collapsed };
         private List<AppEntry> pins = new List<AppEntry>();
         private List<DockApplication> running = new List<DockApplication>();
-        private ContextMenu menu;
         private SolidColorBrush accent = Brushes.SkyBlue;
         private Button hovered;
         private int dragSource = -1, dropSlot = -1;
         private Point dragStart;
-        private DateTime keepVisibleUntil;
-        private bool autoHide, dragging, dirty, busy, disposed;
+        private IntPtr handle;
+        private bool dragging, dirty, busy, disposed;
 
-        internal DesktopDock(Action showPanel,Action<AppEntry,IslandNotice> openApp,Action<AppEntry> pinApp,
-            Action<string,int> editPin,Action hideDock,Action<bool> setAutoHide,bool hideWhenIdle)
+        internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry> pinApp,Action<string,int> editPin)
         {
             this.openApp = openApp;
             this.pinApp = pinApp;
             this.editPin = editPin;
-            autoHide=hideWhenIdle;
             tileTemplate = (ControlTemplate)XamlReader.Parse(
                 @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
                     <Border x:Name=""Surface"" CornerRadius=""13"" Background=""Transparent"" BorderThickness=""1"">
@@ -68,18 +64,9 @@ namespace Qige
                         </Trigger>
                     </ControlTemplate.Triggers>
                   </ControlTemplate>");
-            var launcherIcon = new Border
-            {
-                Width=38, Height=38, CornerRadius=new CornerRadius(11), Background=new SolidColorBrush(Color.FromRgb(56,79,118)),
-                BorderBrush=new SolidColorBrush(Color.FromArgb(176,177,206,249)), BorderThickness=new Thickness(1),
-                Child=new TextBlock { Text="\uE80A", FontFamily=new FontFamily("Segoe MDL2 Assets"), Foreground=Brushes.White,
-                    FontSize=21, HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center }
-            };
-            launcher = Tile("打开启格",launcherIcon,showPanel);
-            launcher.Margin = new Thickness(1,HoverSpace,1,0);
             var body = new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(8,0,8,0) };
-            body.Children.Add(launcher);
             items.Margin = new Thickness(0,HoverSpace,0,0);
+            items.MinHeight = TileHeight;
             scroll = new ScrollViewer { Content=items, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, Focusable=false };
             scroll.PreviewMouseWheel += (sender,args) =>
@@ -89,11 +76,11 @@ namespace Qige
                 args.Handled = true;
             };
             body.Children.Add(scroll);
-            var surface = new Border
+            surface = new Border
             {
                 CornerRadius=new CornerRadius(21), Margin=new Thickness(0,HoverSpace+2,0,1),
                 BorderThickness=new Thickness(1), BorderBrush=GlassBrush(Color.FromArgb(206,220,234,252),Color.FromArgb(112,125,155,195)),
-                Background=GlassBrush(Color.FromArgb(154,87,115,151),Color.FromArgb(217,20,31,52)),
+                Background=GlassBrush(Color.FromArgb(154,87,115,151),Color.FromArgb(217,20,31,52)), Visibility=Visibility.Hidden,
                 Effect=new System.Windows.Media.Effects.DropShadowEffect { Color=Colors.Black, BlurRadius=14, ShadowDepth=3, Opacity=0.43 }
             };
             layout.Margin=new Thickness(9,0,9,10);
@@ -103,20 +90,17 @@ namespace Qige
             Canvas.SetTop(dropMarker,HoverSpace+14);
             overlay.Children.Add(dropMarker);
             layout.Children.Add(overlay);
-            var context = new ContextMenu();
-            context.Items.Add(MenuItem("打开启格",showPanel));
-            var edge = new MenuItem { Header="移开鼠标时隐藏", IsCheckable=true };
-            edge.Click += (sender,args) => setAutoHide(edge.IsChecked);
-            context.Opened += (sender,args) => { menu=context; edge.IsChecked=autoHide; SetHover(null); };
-            context.Closed += (sender,args) => { menu=null; Rebuild(); };
-            context.Items.Add(edge);
-            context.Items.Add(MenuItem("关闭 Dock",hideDock));
-            layout.ContextMenu=context;
             window = new Window
             {
                 Title="启格 Dock", Content=layout, SizeToContent=SizeToContent.WidthAndHeight, ShowActivated=false,
-                ShowInTaskbar=false, Topmost=true, WindowStyle=WindowStyle.None, ResizeMode=ResizeMode.NoResize,
+                ShowInTaskbar=false, WindowStyle=WindowStyle.None, ResizeMode=ResizeMode.NoResize,
                 AllowsTransparency=true, Background=Brushes.Transparent, UseLayoutRounding=true, AllowDrop=true
+            };
+            window.SourceInitialized += (sender,args) =>
+            {
+                handle=new WindowInteropHelper(window).Handle;
+                DockWindows.SetDesktopStyle(handle);
+                HwndSource.FromHwnd(handle).AddHook(DesktopWindowMessage);
             };
             window.SizeChanged += (sender,args) => Position();
             window.MouseLeave += (sender,args) => SetHover(null);
@@ -139,17 +123,12 @@ namespace Qige
                 CancelPinDrag();
                 args.Handled=true;
             };
-            window.Closing += (sender,args) =>
-            {
-                if (disposed || window.Dispatcher.HasShutdownStarted) return;
-                args.Cancel=true;
-                window.Dispatcher.BeginInvoke(new Action(hideDock));
-            };
+            window.Closing += (sender,args) => args.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
             window.Closed += (sender,args) =>
             {
                 disposed=true;
                 timer.Stop();
-                visibilityTimer.Stop();
+                desktopTimer.Stop();
                 SystemParameters.StaticPropertyChanged -= WorkAreaChanged;
             };
             window.PreviewDragOver += (sender,args) =>
@@ -170,12 +149,18 @@ namespace Qige
                 }));
             };
             timer.Tick += async (sender,args) => await Refresh();
-            visibilityTimer.Tick += (sender,args) => UpdateVisibility();
+            desktopTimer.Tick += (sender,args) => DockWindows.KeepOnDesktop(handle,IntPtr.Zero);
             ResizeForWorkArea();
             SystemParameters.StaticPropertyChanged += WorkAreaChanged;
-            UpdateVisibility();
+            window.Show();
+            DockWindows.KeepOnDesktop(handle,IntPtr.Zero);
             timer.Start();
-            visibilityTimer.Start();
+            desktopTimer.Start();
+        }
+
+        private IntPtr DesktopWindowMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
+        {
+            return DockWindows.DesktopWindowMessage(window,IntPtr.Zero,message,lParam,ref handled);
         }
 
         private static LinearGradientBrush GlassBrush(Color upper, Color lower)
@@ -189,14 +174,8 @@ namespace Qige
             return Paths.Equals(extension,".exe") || Paths.Equals(extension,".lnk") || Paths.Equals(extension,".appref-ms");
         }
 
-        internal void Apply(IEnumerable<AppEntry> entries,Color color,bool hideWhenIdle)
+        internal void Apply(IEnumerable<AppEntry> entries,Color color)
         {
-            if (autoHide != hideWhenIdle)
-            {
-                autoHide=hideWhenIdle;
-                keepVisibleUntil=DateTime.UtcNow.AddSeconds(1);
-                UpdateVisibility();
-            }
             var next=entries.ToList();
             if (pins.SequenceEqual(next) && accent.Color == color) return;
             pins=next;
@@ -224,7 +203,7 @@ namespace Qige
 
         private void Rebuild()
         {
-            if (disposed || !dirty || dragging || (menu != null && menu.IsOpen)) return;
+            if (disposed || !dirty || dragging) return;
             SetHover(null);
             dirty=false;
             items.Children.Clear();
@@ -232,13 +211,14 @@ namespace Qige
             for (int index=0;index<pins.Count;index++)
                 items.Children.Add(AppTile(pins[index],running.Any(app=>Paths.Equals(app.Entry.Target,pins[index].ComparisonTarget)),index));
             var unpinned=running.Where(app=>!pinnedPrograms.Contains(app.Entry.Target)).ToList();
-            if (unpinned.Count == 0) return;
-            items.Children.Add(new Border
-            {
-                Width=1, Height=29, Background=new SolidColorBrush(Color.FromArgb(140,195,216,248)),
-                Margin=new Thickness(7,0,7,0), VerticalAlignment=VerticalAlignment.Center
-            });
+            if (pins.Count > 0 && unpinned.Count > 0)
+                items.Children.Add(new Border
+                {
+                    Width=1, Height=29, Background=new SolidColorBrush(Color.FromArgb(140,195,216,248)),
+                    Margin=new Thickness(7,0,7,0), VerticalAlignment=VerticalAlignment.Center
+                });
             foreach (var app in unpinned) items.Children.Add(AppTile(app.Entry,true,-1));
+            surface.Visibility=items.Children.Count == 0 ? Visibility.Hidden : Visibility.Visible;
         }
 
         private Button AppTile(AppEntry entry,bool active,int index)
@@ -263,23 +243,14 @@ namespace Qige
                 openApp(entry,app == null ? null : app.Window);
             };
             var button = Tile(entry.Name,content,open,artwork);
-            var actions = new ContextMenu();
-            actions.Items.Add(MenuItem(active ? "切换到窗口" : "打开",open));
-            if (index < 0) actions.Items.Add(MenuItem("固定到 Dock",()=>pinApp(entry)));
-            else
+            if (index >= 0)
             {
                 button.PreviewMouseLeftButtonDown += (sender,args) =>
                 {
                     dragSource=index;
                     dragStart=args.GetPosition(layout);
                 };
-                actions.Items.Add(MenuItem("向左移动",()=>editPin(entry.Target,-1),index > 0));
-                actions.Items.Add(MenuItem("向右移动",()=>editPin(entry.Target,1),index < pins.Count-1));
-                actions.Items.Add(MenuItem("从 Dock 取消固定",()=>editPin(entry.Target,0)));
             }
-            actions.Opened += (sender,args) => { menu=actions; SetHover(null); };
-            actions.Closed += (sender,args) => { menu=null; Rebuild(); };
-            button.ContextMenu=actions;
             return button;
         }
 
@@ -297,18 +268,14 @@ namespace Qige
             catch (System.ComponentModel.Win32Exception) { }
         }
 
-        private Button Tile(string name,FrameworkElement content,Action action,FrameworkElement artwork=null)
+        private Button Tile(string name,FrameworkElement content,Action action,FrameworkElement artwork)
         {
-            artwork=artwork ?? content;
             artwork.IsHitTestVisible=false;
             artwork.RenderTransformOrigin=new Point(0.5,1);
             artwork.RenderTransform=new ScaleTransform(1,1);
             var button=new Button { Content=content, Width=TileWidth, Height=TileHeight, Margin=new Thickness(1,0,1,0),
-                Cursor=Cursors.Hand, Template=tileTemplate, ToolTip=name };
+                Cursor=Cursors.Hand, Template=tileTemplate };
             button.Tag=artwork.RenderTransform;
-            ToolTipService.SetPlacement(button,PlacementMode.Top);
-            ToolTipService.SetVerticalOffset(button,-18);
-            ToolTipService.SetInitialShowDelay(button,380);
             AutomationProperties.SetName(button,name);
             button.Click += (sender,args) => action();
             button.MouseEnter += (sender,args) => SetHover(button);
@@ -318,10 +285,10 @@ namespace Qige
 
         private void SetHover(Button button)
         {
-            if (button != null && (dragging || (menu != null && menu.IsOpen))) return;
+            if (button != null && dragging) return;
             if (hovered == button) return;
             hovered=button;
-            var buttons=new[]{launcher}.Concat(items.Children.OfType<Button>()).ToArray();
+            var buttons=items.Children.OfType<Button>().ToArray();
             int center=Array.IndexOf(buttons,button);
             for (int i=0;i<buttons.Length;i++)
             {
@@ -398,13 +365,6 @@ namespace Qige
             if (layout.IsMouseCaptured) layout.ReleaseMouseCapture();
         }
 
-        private static MenuItem MenuItem(string name,Action action,bool enabled=true)
-        {
-            var item = new MenuItem { Header=name, IsEnabled=enabled };
-            item.Click += (sender,args) => action();
-            return item;
-        }
-
         private void WorkAreaChanged(object sender,System.ComponentModel.PropertyChangedEventArgs args)
         {
             if (args.PropertyName != "WorkArea") return;
@@ -416,36 +376,8 @@ namespace Qige
 
         private void ResizeForWorkArea()
         {
-            scroll.MaxWidth=Math.Max(64,SystemParameters.WorkArea.Width-TileWidth-55);
+            scroll.MaxWidth=Math.Max(64,SystemParameters.WorkArea.Width-55);
             Position();
-        }
-
-        private void UpdateVisibility()
-        {
-            bool show=!DockWindows.Fullscreen();
-            if (show && autoHide)
-            {
-                var cursor=Forms.Cursor.Position;
-                var work=Forms.Screen.PrimaryScreen.WorkingArea;
-                var now=DateTime.UtcNow;
-                if (AtDockEdge(cursor,work) || window.IsMouseOver || dragging || (menu != null && menu.IsOpen))
-                    keepVisibleUntil=now.AddMilliseconds(800);
-                show=now < keepVisibleUntil;
-            }
-            if (!show && window.IsVisible) window.Hide();
-            if (show && !window.IsVisible)
-            {
-                Position();
-                window.Show();
-                layout.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(0.55,1,TimeSpan.FromMilliseconds(145)));
-            }
-        }
-
-        internal static bool AtDockEdge(System.Drawing.Point pointer,System.Drawing.Rectangle work)
-        {
-            int halfWidth=Math.Min(130,work.Width/4);
-            return pointer.Y >= work.Bottom-6 && pointer.Y < work.Bottom &&
-                Math.Abs(pointer.X-(work.Left+work.Width/2)) < halfWidth;
         }
 
         private void Position()

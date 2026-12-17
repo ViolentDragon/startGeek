@@ -2,13 +2,33 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="启格灵动岛" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         WindowStartupLocation="Manual" ResizeMode="NoResize" SizeToContent="WidthAndHeight"
-        Topmost="True" ShowActivated="False" ShowInTaskbar="False" Foreground="#F1F4FC"
+        Topmost="True" ShowActivated="False" ShowInTaskbar="False" Foreground="#FAFAFC"
         FontFamily="Microsoft YaHei UI, Segoe UI" UseLayoutRounding="True">
   <Window.Resources>
-    <SolidColorBrush x:Key="SecondaryText" Color="#B3BFD6"/>
-    <SolidColorBrush x:Key="IslandAccent" Color="#BCCBFF"/>
-    <SolidColorBrush x:Key="IslandButtonHover" Color="#304058"/>
-    <SolidColorBrush x:Key="MusicSelected" Color="#3A4763"/>
+    <SolidColorBrush x:Key="SecondaryText" Color="#C2C4CB"/>
+    <SolidColorBrush x:Key="IslandAccent" Color="#F9FAFC"/>
+    <SolidColorBrush x:Key="IslandButtonHover" Color="#22FFFFFF"/>
+    <SolidColorBrush x:Key="MusicSelected" Color="#2FFFFFFF"/>
+    <SolidColorBrush x:Key="IslandHairline" Color="#1FFFFFFF"/>
+    <SolidColorBrush x:Key="IslandInset" Color="#13FFFFFF"/>
+    <SolidColorBrush x:Key="IslandSignal" Color="#84E9C2"/>
+    <LinearGradientBrush x:Key="IslandRim" StartPoint="0.18,0" EndPoint="0.79,1">
+      <GradientStop Offset="0" Color="#B7F4FAFF"/>
+      <GradientStop Offset="0.16" Color="#4AC5D5E4"/>
+      <GradientStop Offset="0.52" Color="#26FFFFFF"/>
+      <GradientStop Offset="0.87" Color="#40FFF6F2"/>
+      <GradientStop Offset="1" Color="#9BEBF6FF"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="IslandTint" StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Offset="0" Color="#DE25272D"/>
+      <GradientStop Offset="0.5" Color="#E1101115"/>
+      <GradientStop Offset="1" Color="#E30A0B0E"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="IslandGlass" StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Offset="0" Color="#8C2A2C32"/>
+      <GradientStop Offset="0.5" Color="#9814161B"/>
+      <GradientStop Offset="1" Color="#A60B0C10"/>
+    </LinearGradientBrush>
     <Style x:Key="IslandButton" TargetType="Button">
       <Setter Property="Foreground" Value="{StaticResource IslandAccent}"/>
       <Setter Property="Background" Value="Transparent"/>
@@ -19,8 +39,8 @@
         <Setter.Value>
           <ControlTemplate TargetType="Button">
             <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="1" CornerRadius="9" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    BorderThickness="1" CornerRadius="16" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource IslandButtonHover}"/></Trigger>
@@ -65,19 +85,19 @@
     <Style x:Key="NoticeFilter" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{StaticResource SecondaryText}"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="0,0,4,3"/>
+      <Setter Property="Margin" Value="0,0,5,4"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="FilterSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
-                    CornerRadius="6" Padding="8,3">
+            <Border x:Name="FilterSurface" Background="{StaticResource IslandInset}" BorderBrush="Transparent" BorderThickness="1"
+                    CornerRadius="14" Padding="10,4">
               <ContentPresenter/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="FilterSurface" Property="Background" Value="#304058"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="FilterSurface" Property="Background" Value="{StaticResource IslandButtonHover}"/></Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="FilterSurface" Property="Background" Value="#354663"/>
-                <Setter Property="Foreground" Value="#F1F4FC"/>
+                <Setter TargetName="FilterSurface" Property="Background" Value="#F2F3F5"/>
+                <Setter Property="Foreground" Value="#141519"/>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FilterSurface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/></Trigger>
             </ControlTemplate.Triggers>
@@ -92,7 +112,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="NoticeSurface" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="1" CornerRadius="4">
+            <Border x:Name="NoticeSurface" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="1" CornerRadius="12">
               <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -101,7 +121,7 @@
                   <Condition Property="IsEnabled" Value="True"/>
                   <Condition Property="IsMouseOver" Value="True"/>
                 </MultiTrigger.Conditions>
-                <Setter TargetName="NoticeSurface" Property="Background" Value="#29364A"/>
+                <Setter TargetName="NoticeSurface" Property="Background" Value="{StaticResource IslandButtonHover}"/>
               </MultiTrigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="NoticeSurface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/>
@@ -113,12 +133,12 @@
       <Style.Triggers><Trigger Property="IsEnabled" Value="True"><Setter Property="Cursor" Value="Hand"/></Trigger></Style.Triggers>
     </Style>
     <DataTemplate x:Key="NoticeRow">
-      <Border BorderBrush="#313C50" BorderThickness="0,0,0,1">
+      <Border Margin="0,2" Background="{StaticResource IslandInset}" CornerRadius="12">
         <Button x:Name="OpenNotice" Style="{StaticResource NoticeAction}" IsEnabled="{Binding CanOpen}" ToolTip="{Binding OpenLabel}"
                 AutomationProperties.Name="{Binding OpenLabel}">
-        <StackPanel Margin="0,8,0,7">
+        <StackPanel Margin="11,8,11,9">
           <DockPanel>
-            <TextBlock DockPanel.Dock="Right" Text="›" Foreground="{StaticResource IslandAccent}" FontSize="15"
+            <TextBlock DockPanel.Dock="Right" Text="›" Foreground="{StaticResource SecondaryText}" FontSize="15"
                        Margin="6,0,2,0" VerticalAlignment="Center" IsHitTestVisible="False">
               <TextBlock.Style><Style TargetType="TextBlock">
                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -148,58 +168,84 @@
       </Border>
     </DataTemplate>
   </Window.Resources>
-  <Border x:Name="IslandSurface" Background="#202735" BorderBrush="#46546B" BorderThickness="1" CornerRadius="17"
-          AutomationProperties.Name="启格灵动岛">
+  <Grid x:Name="IslandFrame" AutomationProperties.Name="启格灵动岛">
+    <!-- Only the bottom arc is visible at the screen boundary. The rest of the
+         capsule stays clipped inside this window, even with a monitor above it. -->
+    <Grid x:Name="IslandEdge" Width="260" Height="6" Visibility="Collapsed" ClipToBounds="True"
+          Background="Transparent" AutomationProperties.Name="移入展开灵动岛">
+      <Border Margin="0,-42,0,0" Height="48" CornerRadius="24" Background="{StaticResource IslandTint}"
+              BorderThickness="1" BorderBrush="{StaticResource IslandRim}"/>
+      <Border Width="9" Height="3" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="24,1,0,0"
+              Background="{StaticResource IslandSignal}" Visibility="{Binding Visibility,ElementName=UsbBadge}" AutomationProperties.Name="U 盘已连接"/>
+      <Ellipse x:Name="EdgeNotificationDot" Width="4" Height="4" Fill="#FF605F" Visibility="Hidden"
+               HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,0,25,0"/>
+    </Grid>
+    <Grid x:Name="IslandShoulders" Visibility="Collapsed" VerticalAlignment="Top" IsHitTestVisible="False">
+      <Path HorizontalAlignment="Left" Fill="#E6222429" Data="M0,0 H11 V11 A11,11 0 0 0 0,0 Z"/>
+      <Path HorizontalAlignment="Right" Fill="#E6222429" Data="M11,0 H0 V11 A11,11 0 0 1 11,0 Z"/>
+    </Grid>
+    <Border x:Name="IslandSurface" Background="{StaticResource IslandTint}" BorderBrush="{StaticResource IslandRim}"
+            BorderThickness="1" CornerRadius="24" MinWidth="260">
     <StackPanel>
-      <Grid x:Name="IslandEdge" Width="100" Height="5" Visibility="Collapsed" Background="Transparent"
-            AutomationProperties.Name="移入展开灵动岛">
-        <Border Width="62" Height="2" CornerRadius="1" VerticalAlignment="Center" Background="#A1AEC8"/>
-        <Border Width="7" Height="3" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="7,0,0,0"
-                Background="#A9DCFF" Visibility="{Binding Visibility,ElementName=UsbBadge}" AutomationProperties.Name="U 盘已连接"/>
-        <Ellipse x:Name="EdgeNotificationDot" Width="5" Height="5" Fill="#FF656C" Visibility="Hidden"
-                 HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
-      </Grid>
       <StackPanel x:Name="IslandHeader">
-      <DockPanel>
-      <Button x:Name="IslandMusic" DockPanel.Dock="Right" Margin="0,2,6,2" VerticalAlignment="Center"
-              Style="{StaticResource IslandIconButton}" AutomationProperties.Name="展开音乐卡片">
-        <Grid Width="17" Height="17" IsHitTestVisible="False">
-          <Border x:Name="MusicBarLeft" Width="2.5" Height="10" HorizontalAlignment="Left" Margin="1,0,0,0"
-                  Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
-            <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
-          </Border>
-          <Border x:Name="MusicBarCenter" Width="2.5" Height="16" HorizontalAlignment="Center"
-                  Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
-            <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
-          </Border>
-          <Border x:Name="MusicBarRight" Width="2.5" Height="12" HorizontalAlignment="Right" Margin="0,0,1,0"
-                  Background="{StaticResource IslandAccent}" CornerRadius="1.25" RenderTransformOrigin="0.5,0.5">
-            <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
-          </Border>
-        </Grid>
-      </Button>
-      <Button x:Name="IslandToggle" MinWidth="224" Height="37" Style="{StaticResource IslandButton}" Padding="8,0"
+      <Grid Height="46">
+        <Grid.Style><Style TargetType="Grid"><Style.Triggers>
+          <DataTrigger Binding="{Binding Visibility,ElementName=UsbBadge}" Value="Visible"><Setter Property="MinWidth" Value="346"/></DataTrigger>
+        </Style.Triggers></Style></Grid.Style>
+      <Button x:Name="IslandToggle" MinWidth="258" Style="{StaticResource IslandButton}" HorizontalContentAlignment="Stretch" Padding="0"
               AutomationProperties.Name="展开或收起灵动岛">
         <Button.Resources><SolidColorBrush x:Key="IslandButtonHover" Color="Transparent"/></Button.Resources>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <ContentControl x:Name="IslandMascot" Width="72" Height="35" VerticalAlignment="Center" IsHitTestVisible="False"
+        <Grid>
+          <ContentControl x:Name="IslandMascot" Width="59" Height="32" Margin="7,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
                           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-          <Grid x:Name="IslandClockSlot" Height="22" Margin="12,0" VerticalAlignment="Center" ClipToBounds="True">
-            <TextBlock x:Name="IslandClock" Foreground="#F1F4FC" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            <TextBlock x:Name="IslandNoticePrompt" Width="{Binding ActualWidth,ElementName=IslandClock}"
+          <Grid x:Name="IslandClockSlot" Height="42" Width="128" HorizontalAlignment="Center" VerticalAlignment="Center" ClipToBounds="True">
+            <StackPanel VerticalAlignment="Center" IsHitTestVisible="False">
+              <TextBlock x:Name="IslandClock" Foreground="{StaticResource SecondaryText}" FontSize="11" TextAlignment="Center"/>
+              <TextBlock x:Name="IslandClockTime" Foreground="White" TextAlignment="Center"
+                         FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="19" FontWeight="SemiBold"
+                         RenderTransform="{Binding RenderTransform,ElementName=IslandClock}"/>
+            </StackPanel>
+            <TextBlock x:Name="IslandNoticePrompt"
                        Foreground="{StaticResource IslandAccent}" FontSize="13" FontWeight="SemiBold" TextAlignment="Center"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="Hidden" IsHitTestVisible="False"/>
             <Button x:Name="OpenIslandPrompt" Style="{StaticResource IslandButton}" Padding="0" Visibility="Collapsed"
                     ToolTip="{Binding OpenLabel}" AutomationProperties.Name="{Binding OpenLabel}"/>
           </Grid>
-          <TextBlock x:Name="UsbBadge" Visibility="Collapsed" Foreground="{StaticResource IslandAccent}" VerticalAlignment="Center"
-                     Margin="0,0,6,0" FontSize="11" FontWeight="SemiBold" ToolTip="拖入文件可复制到 U 盘"/>
-          <Ellipse x:Name="NotificationDot" Width="7" Height="7" Fill="#FF656C" Visibility="Hidden" VerticalAlignment="Center"
-                   AutomationProperties.Name="有新通知"/>
-        </StackPanel>
+          <TextBlock x:Name="UsbBadge" Visibility="Collapsed" Foreground="{StaticResource IslandSignal}" VerticalAlignment="Center"
+                     HorizontalAlignment="Left" Margin="65,0,0,0" MaxWidth="44" TextTrimming="CharacterEllipsis" FontSize="11" FontWeight="SemiBold" ToolTip="拖入文件可复制到 U 盘"/>
+        </Grid>
       </Button>
-      </DockPanel>
-      <Border x:Name="MusicCard" Width="332" CornerRadius="12" Background="#303B50" Padding="11,9" Margin="8,1,8,7"
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,12,0">
+        <Ellipse x:Name="NotificationDot" Width="6" Height="6" Fill="#FF605F" Visibility="Hidden" VerticalAlignment="Center"
+                 Margin="0,0,5,0" AutomationProperties.Name="有新通知"/>
+        <Button x:Name="OpenPhone" Width="32" Height="32" Style="{StaticResource IslandIconButton}"
+                Visibility="{Binding Visibility,ElementName=IslandDetails}" ToolTip="手机投屏" AutomationProperties.Name="手机投屏">
+          <Viewbox Width="13" Height="18" IsHitTestVisible="False">
+            <Path Stroke="{StaticResource IslandAccent}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                  Data="M4,1 H12 Q15,1 15,4 V19 Q15,22 12,22 H4 Q1,22 1,19 V4 Q1,1 4,1 Z M6,19 H10"/>
+          </Viewbox>
+        </Button>
+        <Button x:Name="IslandMusic" Width="34" Height="34" Style="{StaticResource IslandIconButton}" AutomationProperties.Name="展开音乐卡片">
+          <Grid Width="25" IsHitTestVisible="False">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
+            </Grid.ColumnDefinitions>
+            <Grid.Resources>
+              <Style TargetType="Border"><Setter Property="Width" Value="2.6"/><Setter Property="CornerRadius" Value="1.3"/>
+                <Setter Property="VerticalAlignment" Value="Center"/>
+                <Setter Property="Background" Value="{StaticResource IslandSignal}"/><Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+              </Style>
+            </Grid.Resources>
+            <Border x:Name="MusicBarStart" Height="8"><Border.RenderTransform><ScaleTransform/></Border.RenderTransform></Border>
+            <Border Grid.Column="1" x:Name="MusicBarLeft" Height="15"><Border.RenderTransform><ScaleTransform/></Border.RenderTransform></Border>
+            <Border Grid.Column="2" x:Name="MusicBarCenter" Height="21"><Border.RenderTransform><ScaleTransform/></Border.RenderTransform></Border>
+            <Border Grid.Column="3" x:Name="MusicBarRight" Height="13"><Border.RenderTransform><ScaleTransform/></Border.RenderTransform></Border>
+            <Border Grid.Column="4" x:Name="MusicBarEnd" Height="9"><Border.RenderTransform><ScaleTransform/></Border.RenderTransform></Border>
+          </Grid>
+        </Button>
+      </StackPanel>
+      </Grid>
+      <Border x:Name="MusicCard" Width="346" CornerRadius="17" Background="{StaticResource IslandInset}" Padding="12,11" Margin="12,2,12,10"
               Visibility="Collapsed" AutomationProperties.Name="音乐播放卡">
         <StackPanel>
           <Grid>
@@ -222,7 +268,9 @@
               <Button x:Name="PreviousTrack" Content="&#xE892;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IslandIconButton}"
                       Width="26" ToolTip="上一首" AutomationProperties.Name="上一首"/>
               <Button x:Name="PlayPause" Content="&#xE768;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IslandIconButton}"
-                      Background="#475575" Width="31" Height="31" ToolTip="播放" AutomationProperties.Name="播放"/>
+                      Foreground="#101114" Background="#F3F4F6" Width="31" Height="31" ToolTip="播放" AutomationProperties.Name="播放">
+                <Button.Resources><SolidColorBrush x:Key="IslandButtonHover" Color="#D8DCE1"/></Button.Resources>
+              </Button>
               <Button x:Name="NextTrack" Content="&#xE893;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IslandIconButton}"
                       Width="26" ToolTip="下一首" AutomationProperties.Name="下一首"/>
             </StackPanel>
@@ -232,8 +280,8 @@
         </StackPanel>
       </Border>
       </StackPanel>
-      <StackPanel x:Name="IslandDetails" Width="348" Visibility="Collapsed" Margin="0,0,0,1">
-        <Border x:Name="UsbSection" Visibility="Collapsed" Background="#283449" BorderBrush="#46546B" BorderThickness="0,1,0,0" Padding="14,9">
+      <StackPanel x:Name="IslandDetails" Width="370" Visibility="Collapsed" Margin="0,0,0,2">
+        <Border x:Name="UsbSection" Visibility="Collapsed" Background="{StaticResource IslandInset}" CornerRadius="17" Margin="12,2,12,6" Padding="13,10">
           <StackPanel>
             <DockPanel>
               <Button x:Name="CancelUsb" Content="取消" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{StaticResource IslandButton}" Padding="7,2" Visibility="Collapsed"/>
@@ -255,14 +303,7 @@
             </ScrollViewer>
           </StackPanel>
         </Border>
-        <Button x:Name="OpenPhone" HorizontalAlignment="Left" Margin="5,3" Padding="9,6"
-                Style="{StaticResource IslandButton}" AutomationProperties.Name="手机投屏">
-          <StackPanel Orientation="Horizontal">
-            <TextBlock Text="&#xE8EA;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Margin="0,0,7,0"/>
-            <TextBlock Text="手机投屏"/>
-          </StackPanel>
-        </Button>
-        <Border x:Name="IslandWidgetSlot" BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,10">
+        <Border x:Name="IslandWidgetSlot" Background="{StaticResource IslandInset}" CornerRadius="17" Padding="14,11" Margin="12,2,12,5">
           <Grid>
           <StackPanel x:Name="IslandWeatherPanel">
             <TextBlock x:Name="IslandDate" Foreground="{StaticResource SecondaryText}" FontSize="12"/>
@@ -296,8 +337,10 @@
             <DockPanel Margin="0,5,0,0">
               <Button x:Name="AddTodo" DockPanel.Dock="Right" Content="添加" Style="{StaticResource IslandButton}" Margin="6,0,0,0" IsEnabled="False"/>
               <Grid>
-                <TextBox x:Name="TodoInput" MaxLength="200" VerticalContentAlignment="Center" Padding="7,3" Background="#29364A" Foreground="#F1F4FC"
-                         BorderBrush="#53647C" CaretBrush="White" AutomationProperties.Name="新待办" ToolTip="输入待办，按回车添加"/>
+                <TextBox x:Name="TodoInput" MaxLength="200" VerticalContentAlignment="Center" Padding="7,3" Background="#24000000" Foreground="#F1F4FC"
+                         BorderBrush="{StaticResource IslandHairline}" CaretBrush="White" AutomationProperties.Name="新待办" ToolTip="输入待办，按回车添加">
+                  <TextBox.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="8"/></Style></TextBox.Resources>
+                </TextBox>
                 <TextBlock Text="输入待办，回车添加" IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0" FontSize="12" Foreground="{StaticResource SecondaryText}">
                   <TextBlock.Style><Style TargetType="TextBlock">
                     <Setter Property="Visibility" Value="Collapsed"/>
@@ -324,7 +367,7 @@
           </StackPanel>
           </Grid>
         </Border>
-        <Border BorderBrush="#384459" BorderThickness="0,1,0,0" Padding="14,8,14,12">
+        <Border Padding="15,3,15,12">
           <StackPanel>
             <DockPanel>
               <Button x:Name="NotificationAccess" Content="授权" DockPanel.Dock="Right" Style="{StaticResource IslandButton}"
@@ -340,7 +383,7 @@
               </Button>
               <Button x:Name="ClearNotices" Content="一键清除" DockPanel.Dock="Right" Style="{StaticResource IslandButton}"
                       Margin="0,0,3,0" Padding="7,2" IsEnabled="False" AutomationProperties.Name="清除灵动岛通知"/>
-              <TextBlock Text="通知" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <TextBlock Text="通知" FontSize="14" Margin="4,0,0,0" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>
             <DockPanel x:Name="NoticeFilters" Visibility="Collapsed" Margin="0,5,0,0" AutomationProperties.Name="通知来源">
               <RadioButton x:Name="AllNotices" Content="全部" GroupName="IslandNoticeFilter" IsChecked="True" Style="{StaticResource NoticeFilter}"
@@ -359,5 +402,6 @@
         </Border>
       </StackPanel>
     </StackPanel>
-  </Border>
+    </Border>
+  </Grid>
 </Window>

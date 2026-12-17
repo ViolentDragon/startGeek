@@ -1277,7 +1277,9 @@ class Test
         var banner = new IslandNoticePrompt(slot,clock,prompt);
         var timer = (DispatcherTimer)typeof(IslandNoticePrompt).GetField("hold", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(banner);
         timer.Interval = TimeSpan.FromMilliseconds(1200);
-        clock.Text = "2026年1月2日 08:31";
+        clock.Text = "2026年1月2日";
+        var time=Find<TextBlock>(window,"IslandClockTime");
+        time.Text="08:31";
         try
         {
             window.Show();
@@ -1312,7 +1314,8 @@ class Test
             await Task.Delay(280);
             Render(window,"island-notice-prompt");
             for (int attempt=0; attempt<35 && prompt.IsVisible; attempt++) await Task.Delay(60);
-            Assert(!prompt.IsVisible && !action.IsVisible && action.DataContext==null && ((TranslateTransform)clock.RenderTransform).Y==0,
+            Assert(!prompt.IsVisible && !action.IsVisible && action.DataContext==null &&
+                ReferenceEquals(time.RenderTransform,clock.RenderTransform) && ((TranslateTransform)clock.RenderTransform).Y==0,
                 "the flip animation returns automatically to the clock");
             banner.Observe(new[]{another,toast});
             Assert(!prompt.IsVisible,"the next notification poll does not replay the greeting");
@@ -1602,10 +1605,15 @@ class Test
             window.UpdateLayout();
             var workArea=SystemParameters.WorkArea;
             Assert(window.IsVisible && window.Topmost && !window.ShowActivated && !window.ShowInTaskbar &&
-                Math.Abs(window.Left+window.ActualWidth/2-(workArea.Left+workArea.Width/2))<2 && Math.Abs(window.Top-workArea.Top-6)<1,
+                Math.Abs(window.Left+window.ActualWidth/2-(workArea.Left+workArea.Width/2))<2 && Math.Abs(window.Top-workArea.Top-8)<1,
                 "desktop island defaults to a non-activating window at the primary top center");
             Assert(Find<TextBlock>(window,"IslandClock").Text.StartsWith(DateTime.Now.ToString("yyyy年M月d日")),
                 "desktop island clock includes year, month and day");
+            var shell=Find<Border>(window,"IslandSurface");
+            Assert(Math.Abs(window.ActualWidth-260)<2 && Math.Abs(window.ActualHeight-48)<2 &&
+                shell.CornerRadius==new CornerRadius(24) && !Find<Button>(window,"OpenPhone").IsVisible,
+                "the idle clock uses a fully rounded capsule with the phone shortcut tucked away");
+            Render(window,"island-capsule");
             var update=typeof(DesktopIsland).GetMethod("UpdateNotifications",BindingFlags.NonPublic|BindingFlags.Instance);
             const BindingFlags privateInstance=BindingFlags.NonPublic|BindingFlags.Instance;
             var reminder=new IslandNotice { Id=141,Source="微信",TargetWindow=new IntPtr(1),Created=DateTimeOffset.UtcNow.AddMinutes(-2) };
@@ -1678,6 +1686,9 @@ class Test
             Assert(Find<FrameworkElement>(window,"IslandEdge").IsVisible && !Find<Button>(window,"IslandToggle").IsVisible &&
                 Math.Abs(window.Top)<1 && window.ActualHeight<12 && !musicBar.HasAnimatedProperties,
                 "a fullscreen app tucks the island against the top edge and stops hidden music animation");
+            Assert(Math.Abs(window.ActualHeight-6)<1 && Math.Abs(window.ActualWidth-260)<2 && !shell.IsVisible,
+                "only the six pixel lower arc remains at the edge");
+            Render(window,"island-tucked");
             var fresh=new IslandNotice { Id=10, Source="Docker Desktop", AppId="DockerDesktop", Title="新消息", Message="", Created=DateTimeOffset.Now.AddSeconds(2) };
             var edgeToast=new IslandNotice { Id=71, Source="Microsoft Edge", Created=fresh.Created.AddSeconds(1) };
             update.Invoke(island,new object[]{new List<IslandNotice>{edgeToast}});
@@ -1686,10 +1697,16 @@ class Test
             update.Invoke(island,new object[]{new List<IslandNotice>{edgeToast,fresh,renamedCalendar,codex}});
             Assert(Find<FrameworkElement>(window,"EdgeNotificationDot").IsVisible && !Find<TextBlock>(window,"IslandNoticePrompt").IsVisible,
                 "new notifications still show a dot on the tucked island without revealing the clock prompt");
+            Render(window,"island-tucked-unread");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
             Assert(Find<StackPanel>(window,"IslandDetails").IsVisible && notices.Items.Count==1 && notices.Items[0]==fresh &&
                 categories.Children.Count==1 && (string)((RadioButton)categories.Children[0]).ToolTip=="Docker Desktop",
                 "screen-edge hover reveals newly arrived notifications and their new category after a global clear");
+            window.UpdateLayout();
+            Assert(Find<FrameworkElement>(window,"IslandShoulders").IsVisible && shell.CornerRadius.TopLeft==0 &&
+                shell.CornerRadius.BottomLeft==28 && Find<Button>(window,"OpenPhone").IsVisible && Math.Abs(window.Top)<1,
+                "edge expansion attaches the panel to the top and exposes the phone shortcut");
+            Render(window,"island-attached");
             var taskbar = new IslandTaskbarNotices();
             taskbar.Record("Weixin",fresh.Created.AddSeconds(2));
             taskbar.Record("DingTalk",fresh.Created.AddSeconds(1));
@@ -1730,7 +1747,7 @@ class Test
             fullscreen=false;
             updateFullscreen.Invoke(island,null);
             Assert(Find<Button>(window,"IslandToggle").IsVisible && !Find<FrameworkElement>(window,"IslandEdge").IsVisible &&
-                Math.Abs(window.Top-workArea.Top-6)<1,"leaving fullscreen restores the clock and normal island position");
+                Math.Abs(window.Top-workArea.Top-8)<1,"leaving fullscreen restores the clock and normal island position");
             Assert(card.IsVisible && !Find<StackPanel>(window,"IslandDetails").IsVisible,
                 "music stays visible when the normal island details are folded");
             var islandButton=Find<Button>(window,"IslandToggle");

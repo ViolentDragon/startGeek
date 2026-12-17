@@ -26,9 +26,9 @@ namespace Qige
         private AndroidPhoneWindow phone;
         private readonly Action showPhone;
         private readonly StackPanel details;
-        private readonly FrameworkElement edge;
+        private readonly IslandGlass glass;
         private readonly Button toggle, access, clear, music;
-        private readonly TextBlock clock, date, weather, weatherCredit, notificationStatus;
+        private readonly TextBlock clock, clockTime, date, weather, weatherCredit, notificationStatus;
         private readonly TextBlock noticeOpenStatus;
         private readonly Ellipse dot, edgeDot;
         private readonly ItemsControl notices;
@@ -87,7 +87,7 @@ namespace Qige
             details = Find<StackPanel>("IslandDetails");
             widgets = new IslandWidgets(window,saveTodos,readNews);
             usb = new IslandUsb(window,() => SetExpanded(true),readUsb ?? UsbVolume.FindConnected,openUsbFolder);
-            edge = Find<FrameworkElement>("IslandEdge");
+            glass = new IslandGlass(window);
             toggle = Find<Button>("IslandToggle");
             access = Find<Button>("NotificationAccess");
             clear = Find<Button>("ClearNotices");
@@ -95,6 +95,7 @@ namespace Qige
             musicCard = new IslandMusicCard(window,openMusic,readTrack ?? new IslandPlayback().Read,
                 playWithoutSession ?? IslandPlayback.ToggleNetEaseWithoutSession);
             clock = Find<TextBlock>("IslandClock");
+            clockTime = Find<TextBlock>("IslandClockTime");
             noticePrompt = new IslandNoticePrompt(Find<Grid>("IslandClockSlot"),clock,Find<TextBlock>("IslandNoticePrompt"));
             Find<Button>("OpenIslandPrompt").Click += OpenNotice;
             date = Find<TextBlock>("IslandDate");
@@ -109,7 +110,7 @@ namespace Qige
             noticeFilters = Find<FrameworkElement>("NoticeFilters");
             noticeCategories = Find<WrapPanel>("NoticeCategories");
             allNotices = Find<RadioButton>("AllNotices");
-            musicBars = new[]{"MusicBarLeft","MusicBarCenter","MusicBarRight"}
+            musicBars = new[]{"MusicBarStart","MusicBarLeft","MusicBarCenter","MusicBarRight","MusicBarEnd"}
                 .Select(name => (ScaleTransform)Find<Border>(name).RenderTransform).ToArray();
             mascot = new IslandMascot(Find<ContentControl>("IslandMascot"));
             window.MouseEnter += (sender,args) => { collapse.Stop(); SetExpanded(true); };
@@ -213,9 +214,9 @@ namespace Qige
         private void Position()
         {
             var area = atEdge ? new Rect(0,0,SystemParameters.PrimaryScreenWidth,SystemParameters.PrimaryScreenHeight) : SystemParameters.WorkArea;
-            double width = window.ActualWidth > 0 ? window.ActualWidth : (atEdge ? edge.Width : toggle.MinWidth) + 2;
+            double width = window.ActualWidth > 0 ? window.ActualWidth : glass.CompactWidth;
             window.Left = Math.Max(area.Left,area.Left + (area.Width - width) / 2);
-            window.Top = area.Top + (atEdge ? 0 : 6);
+            window.Top = area.Top + (atEdge ? 0 : 8);
         }
 
         private void UpdateForeground()
@@ -230,9 +231,7 @@ namespace Qige
 
         private void UpdateHeader()
         {
-            bool parked = atEdge && details.Visibility != Visibility.Visible;
-            Find<StackPanel>("IslandHeader").Visibility = parked ? Visibility.Collapsed : Visibility.Visible;
-            edge.Visibility = parked ? Visibility.Visible : Visibility.Collapsed;
+            glass.SetState(atEdge,details.Visibility == Visibility.Visible);
         }
 
         private void WorkAreaChanged(object sender,PropertyChangedEventArgs args)
@@ -249,7 +248,7 @@ namespace Qige
             {
                 DoubleAnimation pulse = null;
                 if (music.IsVisible && SystemParameters.ClientAreaAnimation)
-                    pulse = new DoubleAnimation(0.45,1,TimeSpan.FromMilliseconds(420 + i * 110))
+                    pulse = new DoubleAnimation(0.43,1,TimeSpan.FromMilliseconds(340 + i * 53))
                     {
                         AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever,
                         EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
@@ -265,9 +264,10 @@ namespace Qige
             bool dayChanged = now.Date != displayedClock.Date;
             displayedClock = now;
             var locale = CultureInfo.GetCultureInfo("zh-CN");
-            clock.Text = now.ToString("yyyy年M月d日 HH:mm",locale);
+            clockTime.Text = now.ToString("HH:mm",locale);
             if (!dayChanged) return;
-            date.Text = now.ToString("yyyy年M月d日 dddd",locale);
+            clock.Text = now.ToString("yyyy年M月d日",locale);
+            date.Text = now.ToString("dddd",locale);
             noticeOpenStatus.Visibility = Visibility.Collapsed;
             UpdateCombinedNotifications();
         }
@@ -619,6 +619,7 @@ namespace Qige
             collapse.Stop();
             SystemParameters.StaticPropertyChanged -= WorkAreaChanged;
             mascot.Dispose();
+            glass.Dispose();
             window.Close();
         }
 

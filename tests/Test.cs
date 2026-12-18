@@ -739,8 +739,8 @@ class Test
             Func<Point,bool> drop=point=>(bool)typeof(DesktopDock).GetMethod("FinishPinDrag",members).Invoke(dock,new object[]{point});
             press(firstButton,start);
             Assert(!drag(start) && !drop(start),"a click without dragging is left to the original Dock button");
-            press(firstButton,start);
             window.Activate();
+            press(firstButton,start);
             Assert(drag(destination) && drop(destination) &&
                 store.Load().Settings.DockPins.SequenceEqual(new[]{second.Target,first.Target}),
                 "dragging across the Dock persists the drop order");
@@ -810,9 +810,8 @@ class Test
                     });
                     window.UpdateLayout();
                     var configured=store.Load().Settings;
-                    Assert(configured.Dock.AnimationDuration==420 && !configured.Dock.DisableGenie &&
-                        configured.Dock.DisableRestoreAnimation && configured.Dock.DisableOpenAnimation &&
-                        configured.Dock.DisableCloseAnimation,"the Dock stores the animation duration and individual switches");
+                    Assert(DockWindowAnimations.Options(configured.Dock)=="C 420 0 0 0",
+                        "the saved open switch controls both launch and restore/maximize for the player");
                     Assert(configured.Dock.Scale==120 && configured.Dock.BottomOffset==16 &&
                         configured.Dock.Material==DockMaterial.Solid && configured.Dock.Alignment==DockAlignment.Left &&
                         configured.Dock.DisableMagnification && configured.Dock.HideRunningApps &&
@@ -857,7 +856,8 @@ class Test
                     Find<CheckBox>(settings,"DockOpenAnimation").IsChecked==false,"reopening Dock settings restores animation choices");
                 Click(Find<Button>(settings,"DockResetStyle"));
                 Assert(Find<Slider>(settings,"DockAnimationDuration").Value==400 &&
-                    Find<CheckBox>(settings,"DockGenie").IsChecked==true && Find<CheckBox>(settings,"DockCloseAnimation").IsChecked==true,
+                    Find<CheckBox>(settings,"DockGenie").IsChecked==true && Find<CheckBox>(settings,"DockOpenAnimation").IsChecked==true &&
+                    Find<CheckBox>(settings,"DockCloseAnimation").IsChecked==true,
                     "reset restores the default Dock animation settings");
                 Assert(Find<ComboBox>(settings,"DockMaterial").SelectedIndex==(int)DockMaterial.Clear &&
                     plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==0 &&
@@ -908,11 +908,25 @@ class Test
         var master=Find<CheckBox>(settings,"DockGenie");
         var slider=Find<Slider>(settings,"DockAnimationDuration");
         var input=Find<TextBox>(settings,"DockDurationText");
-        var restore=Find<CheckBox>(settings,"DockRestoreAnimation");
         var open=Find<CheckBox>(settings,"DockOpenAnimation");
         var close=Find<CheckBox>(settings,"DockCloseAnimation");
-        Assert(master.IsChecked==true && slider.Value==400 && input.Text=="400" && restore.IsChecked==true &&
+        Assert(settings.FindName("DockRestoreAnimation")==null,"the Dock has no separate restore/maximize switch");
+        Assert(master.IsChecked==true && slider.Value==400 && input.Text=="400" &&
             open.IsChecked==true && close.IsChecked==true,"unset durations default to 400 ms and all Dock transitions");
+        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
+        using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"AnimationDuration\":260,\"DisableRestoreAnimation\":true}")))
+        using(var saved=new MemoryStream())
+        {
+            var migrated=((DockSettings)serializer.ReadObject(legacy)).Normalized();
+            Assert(DockWindowAnimations.Options(migrated)=="C 260 1 1 1",
+                "an old disabled restore flag cannot override enabled opening animations");
+            serializer.WriteObject(saved,migrated);
+            Assert(!System.Text.Encoding.UTF8.GetString(saved.ToArray()).Contains("DisableRestoreAnimation"),
+                "saving the settings discards the obsolete restore flag");
+        }
+        using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"DisableOpenAnimation\":true,\"DisableRestoreAnimation\":false}")))
+            Assert(DockWindowAnimations.Options(((DockSettings)serializer.ReadObject(legacy)).Normalized())=="C 400 0 0 1",
+                "an old disabled open switch also disables restore/maximize while preserving close");
         Assert(new DockSettings { AnimationDuration=-5 }.Normalized().AnimationDuration==50 &&
             new DockSettings { AnimationDuration=9999 }.Normalized().AnimationDuration==2000,
             "invalid animation durations are bounded");
@@ -921,19 +935,19 @@ class Test
         settings.UpdateLayout();
         Render(settings,"dock-animation");
         master.IsChecked=false;
-        Assert(!slider.IsEnabled && !input.IsEnabled && !open.IsEnabled && !restore.IsEnabled && !close.IsEnabled,
+        Assert(!slider.IsEnabled && !input.IsEnabled && !open.IsEnabled && !close.IsEnabled,
             "turning off the genie effect disables its dependent controls");
         master.IsChecked=true;
         slider.Value=360;
         Assert(input.Text=="360" && open.IsEnabled && open.IsChecked==true,"duration slider updates the value and toggles retain their state");
         input.Text="420";
-        restore.IsChecked=open.IsChecked=close.IsChecked=false;
+        open.IsChecked=close.IsChecked=false;
         var disabled=new DockSettings { DisableGenie=true }.Normalized();
-        var minimizeOnly=new DockSettings { DisableRestoreAnimation=true,DisableOpenAnimation=true,DisableCloseAnimation=true }.Normalized();
+        var minimizeOnly=new DockSettings { DisableOpenAnimation=true,DisableCloseAnimation=true }.Normalized();
         Assert(!defaults.Matches(disabled) && !defaults.Matches(minimizeOnly),"animation changes invalidate the previous Dock settings");
         Assert(DockWindowAnimations.Options(defaults)=="C 400 1 1 1" && DockWindowAnimations.Options(disabled)==null &&
             DockWindowAnimations.Options(minimizeOnly)=="C 400 0 0 0" &&
-            DockWindowAnimations.Options(new DockSettings { AnimationDuration=520, DisableOpenAnimation=true }.Normalized())=="C 520 1 0 1" &&
+            DockWindowAnimations.Options(new DockSettings { AnimationDuration=520, DisableOpenAnimation=true }.Normalized())=="C 520 0 0 1" &&
             DockWindowAnimations.Options(new DockSettings { DisableCloseAnimation=true }.Normalized())=="C 400 1 1 0",
             "the native player receives duration, restore, open and close options in order");
     }

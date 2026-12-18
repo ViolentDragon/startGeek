@@ -39,8 +39,9 @@ namespace Qige
         internal static string Options(DockSettings value)
         {
             if (value.DisableGenie) return null;
-            return String.Format(CultureInfo.InvariantCulture,"C {0} {1} {2} {3}",value.AnimationDuration,
-                value.DisableRestoreAnimation ? 0 : 1,value.DisableOpenAnimation ? 0 : 1,value.DisableCloseAnimation ? 0 : 1);
+            // The player has separate restore/maximize and launch fields. Both follow the open switch.
+            return String.Format(CultureInfo.InvariantCulture,"C {0} {1} {1} {2}",value.AnimationDuration,
+                value.DisableOpenAnimation ? 0 : 1,value.DisableCloseAnimation ? 0 : 1);
         }
 
         internal void Configure(DockSettings value)

@@ -348,9 +348,8 @@
                   <TextBlock Grid.Column="3" Text="ms" Foreground="#53657E" VerticalAlignment="Center"/>
                 </Grid>
                 <Border Height="1" Background="#E2E8F2"/>
-                <CheckBox x:Name="DockRestoreAnimation" Style="{StaticResource DockSwitch}" Content="还原与最大化动画"/>
-                <Border Height="1" Background="#E2E8F2"/>
-                <CheckBox x:Name="DockOpenAnimation" Style="{StaticResource DockSwitch}" Content="应用打开动画"/>
+                <CheckBox x:Name="DockOpenAnimation" Style="{StaticResource DockSwitch}" Content="应用打开动画"
+                          ToolTip="打开应用、从任务栏还原窗口或最大化窗口时播放神灯动画。"/>
                 <Border Height="1" Background="#E2E8F2"/>
                 <CheckBox x:Name="DockCloseAnimation" Style="{StaticResource DockSwitch}" Content="窗口关闭动画"/>
               </StackPanel>

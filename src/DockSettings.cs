@@ -25,7 +25,6 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool HideRunningApps { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableGenie { get; set; }
         [DataMember(EmitDefaultValue=false)] public int AnimationDuration { get; set; }
-        [DataMember(EmitDefaultValue=false)] public bool DisableRestoreAnimation { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableOpenAnimation { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableCloseAnimation { get; set; }
 
@@ -50,8 +49,7 @@ namespace Qige
                 BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), Monitor=Monitor ?? "",
                 DisableMagnification=DisableMagnification, HideRunningApps=HideRunningApps,
                 DisableGenie=DisableGenie, AnimationDuration=AnimationDuration==0 ? DefaultDuration : ClampDuration(AnimationDuration),
-                DisableRestoreAnimation=DisableRestoreAnimation, DisableOpenAnimation=DisableOpenAnimation,
-                DisableCloseAnimation=DisableCloseAnimation
+                DisableOpenAnimation=DisableOpenAnimation, DisableCloseAnimation=DisableCloseAnimation
             };
         }
 
@@ -61,8 +59,7 @@ namespace Qige
                 BottomOffset == other.BottomOffset && String.Equals(Monitor,other.Monitor,StringComparison.OrdinalIgnoreCase) &&
                 DisableMagnification == other.DisableMagnification && HideRunningApps == other.HideRunningApps &&
                 DisableGenie == other.DisableGenie && AnimationDuration == other.AnimationDuration &&
-                DisableRestoreAnimation == other.DisableRestoreAnimation && DisableOpenAnimation == other.DisableOpenAnimation &&
-                DisableCloseAnimation == other.DisableCloseAnimation;
+                DisableOpenAnimation == other.DisableOpenAnimation && DisableCloseAnimation == other.DisableCloseAnimation;
         }
     }
 
@@ -125,7 +122,7 @@ namespace Qige
     internal sealed class DockSettingsEditor
     {
         private readonly CheckBox show, magnify, running;
-        private readonly CheckBox genie, restoreAnimation, openAnimation, closeAnimation;
+        private readonly CheckBox genie, openAnimation, closeAnimation;
         private readonly Slider duration;
         private readonly TextBox durationText;
         private readonly ComboBox material, alignment, monitor, available;
@@ -156,8 +153,8 @@ namespace Qige
                     Alignment=(DockAlignment)alignment.SelectedIndex, BottomOffset=(int)offset.Value,
                     Monitor=monitor.SelectedValue as string, DisableMagnification=magnify.IsChecked!=true,
                     HideRunningApps=running.IsChecked!=true, DisableGenie=genie.IsChecked!=true,
-                    AnimationDuration=ReadDuration(), DisableRestoreAnimation=restoreAnimation.IsChecked!=true,
-                    DisableOpenAnimation=openAnimation.IsChecked!=true, DisableCloseAnimation=closeAnimation.IsChecked!=true
+                    AnimationDuration=ReadDuration(), DisableOpenAnimation=openAnimation.IsChecked!=true,
+                    DisableCloseAnimation=closeAnimation.IsChecked!=true
                 }.Normalized();
             }
         }
@@ -168,7 +165,6 @@ namespace Qige
             magnify=(CheckBox)window.FindName("DockMagnify");
             running=(CheckBox)window.FindName("DockRunning");
             genie=(CheckBox)window.FindName("DockGenie");
-            restoreAnimation=(CheckBox)window.FindName("DockRestoreAnimation");
             openAnimation=(CheckBox)window.FindName("DockOpenAnimation");
             closeAnimation=(CheckBox)window.FindName("DockCloseAnimation");
             duration=(Slider)window.FindName("DockAnimationDuration");
@@ -213,7 +209,7 @@ namespace Qige
             monitor.ItemsSource=choices;
             show.IsChecked=!preferences.HideDock;
             Load(settings);
-            foreach(var check in new[]{ show,magnify,running,genie,restoreAnimation,openAnimation,closeAnimation })
+            foreach(var check in new[]{ show,magnify,running,genie,openAnimation,closeAnimation })
             {
                 check.Checked+=(s,e)=>UpdatePreview();
                 check.Unchecked+=(s,e)=>UpdatePreview();
@@ -266,7 +262,6 @@ namespace Qige
                 running.IsChecked=!settings.HideRunningApps;
                 genie.IsChecked=!settings.DisableGenie;
                 SetDuration(settings.AnimationDuration);
-                restoreAnimation.IsChecked=!settings.DisableRestoreAnimation;
                 openAnimation.IsChecked=!settings.DisableOpenAnimation;
                 closeAnimation.IsChecked=!settings.DisableCloseAnimation;
             }

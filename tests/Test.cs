@@ -584,6 +584,10 @@ class Test
         using (var launcher=new Launcher(folder))
         {
             launcher.StartDock();
+            var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",members).GetValue(launcher);
+            Func<bool> hasExpectedTrayMenu=()=>tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
+                .Select(item=>item.Text).SequenceEqual(new[]{"打开启格","完整视图","退出"});
+            Assert(hasExpectedTrayMenu(),"the tray menu has no Dock shortcut while the Dock is visible");
             Assert(store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "the first Dock launch offers existing collected apps in usage order");
             var pin=typeof(Launcher).GetMethod("PinDock",members);
@@ -670,7 +674,19 @@ class Test
                     Click(tile);
                     for (int attempt=0;attempt<20 && IsIconic(handle);attempt++) await Task.Delay(40);
                     Assert(!IsIconic(handle),"clicking a running Dock icon restores the existing window");
-                    await CheckDockSettingsPage(launcher,second.Target);
+                    await EditDockSettings(launcher,settings=>{
+                        Find<Slider>(settings,"DockScale").Value=120;
+                        Find<Slider>(settings,"DockOffset").Value=16;
+                        Find<ComboBox>(settings,"DockMaterial").SelectedIndex=(int)DockMaterial.Solid;
+                        Find<ComboBox>(settings,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
+                        Find<CheckBox>(settings,"DockMagnify").IsChecked=false;
+                        Find<CheckBox>(settings,"DockRunning").IsChecked=false;
+                        var choices=Find<ComboBox>(settings,"DockAvailableApps");
+                        choices.SelectedItem=choices.Items.Cast<AppEntry>().Single(entry=>entry.Target==second.Target);
+                        Click(Find<Button>(settings,"DockAddPin"));
+                        Click(Find<Button>(settings,"DockPinUp"));
+                        Render(settings,"settings-dock");
+                    });
                     window.UpdateLayout();
                     var configured=store.Load().Settings;
                     Assert(configured.Dock.Scale==120 && configured.Dock.BottomOffset==16 &&
@@ -695,12 +711,16 @@ class Test
                     if (!fixture.HasExited && (!fixture.CloseMainWindow() || !fixture.WaitForExit(1000))) fixture.Kill();
                 }
             }
-            typeof(Launcher).GetMethod("SetDockVisible",members).Invoke(launcher,new object[]{false});
+            await EditDockSettings(launcher,settings=>Find<CheckBox>(settings,"ShowDock").IsChecked=false);
             Assert(!window.IsVisible && store.Load().Settings.HideDock,"the desktop Dock can be turned off independently");
+            Assert(hasExpectedTrayMenu(),"the tray menu has no Dock shortcut while the Dock is hidden");
+            await EditDockSettings(launcher,settings=>Find<CheckBox>(settings,"ShowDock").IsChecked=true);
+            Assert(!store.Load().Settings.HideDock && Application.Current.Windows.Cast<Window>().Any(w=>w.Title=="启格 Dock" && w.IsVisible)
+                && hasExpectedTrayMenu(),"Dock settings restore the Dock without changing the tray menu");
         }
     }
 
-    static async Task CheckDockSettingsPage(Launcher launcher,string target)
+    static async Task EditDockSettings(Launcher launcher,Action<Window> edit)
     {
         var owner=launcher.Main;
         owner.WindowStartupLocation=WindowStartupLocation.Manual;
@@ -718,17 +738,7 @@ class Test
                     Find<RadioButton>(settings,"DockTab").IsChecked=true;
                     Assert(Find<ScrollViewer>(settings,"DockPane").IsVisible && !Find<ScrollViewer>(settings,"OptionsPane").IsVisible &&
                         Find<TextBlock>(settings,"PageTitle").Text=="Dock","Dock opens its own settings page");
-                    Find<Slider>(settings,"DockScale").Value=120;
-                    Find<Slider>(settings,"DockOffset").Value=16;
-                    Find<ComboBox>(settings,"DockMaterial").SelectedIndex=(int)DockMaterial.Solid;
-                    Find<ComboBox>(settings,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
-                    Find<CheckBox>(settings,"DockMagnify").IsChecked=false;
-                    Find<CheckBox>(settings,"DockRunning").IsChecked=false;
-                    var choices=Find<ComboBox>(settings,"DockAvailableApps");
-                    choices.SelectedItem=choices.Items.Cast<AppEntry>().Single(entry=>entry.Target==target);
-                    Click(Find<Button>(settings,"DockAddPin"));
-                    Click(Find<Button>(settings,"DockPinUp"));
-                    Render(settings,"settings-dock");
+                    edit(settings);
                     Click(Find<Button>(settings,"Apply"));
                 }
                 finally { if(settings.IsVisible)settings.Close(); }

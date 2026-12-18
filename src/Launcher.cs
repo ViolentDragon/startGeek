@@ -135,7 +135,6 @@ namespace Qige
         private DesktopIsland island;
         private DesktopDock dock;
         private bool dockStarted;
-        private Forms.ToolStripMenuItem dockToggle;
         private AndroidPhoneUsbWatcher usbPhoneWatcher;
         private readonly AndroidPhoneTools phoneTools = new AndroidPhoneTools();
         private AndroidPhoneWindow phone;
@@ -1127,9 +1126,6 @@ namespace Qige
             var menu=new Forms.ContextMenuStrip();
             menu.Items.Add("打开启格",null,(s,e)=>Show());
             menu.Items.Add("完整视图",null,(s,e)=>ShowPanel(compact: false));
-            dockToggle = new Forms.ToolStripMenuItem(data.Settings.HideDock ? "显示 Dock" : "隐藏 Dock");
-            dockToggle.Click += (s,e) => SetDockVisible(data.Settings.HideDock);
-            menu.Items.Add(dockToggle);
             menu.Items.Add("退出",null,(s,e)=>ExitLauncher());
             tray.ContextMenuStrip=menu;
             tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) Show();};
@@ -1192,17 +1188,8 @@ namespace Qige
                 .OrderByDescending(entry=>entry.LastOpenedUtcTicks).Select(entry=>entry.Target).Take(5).ToList();
         }
 
-        private void SetDockVisible(bool visible)
-        {
-            var prefs=data.Settings.Copy();
-            prefs.HideDock=!visible;
-            if (visible && prefs.DockPins == null) prefs.DockPins=SuggestedDockPins();
-            Save(data.Entries,prefs);
-        }
-
         private void UpdateDock()
         {
-            dockToggle.Text=data.Settings.HideDock ? "显示 Dock" : "隐藏 Dock";
             if (!dockStarted) return;
             if (data.Settings.HideDock)
             {

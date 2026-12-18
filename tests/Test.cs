@@ -633,8 +633,25 @@ class Test
             var backdrop=(DockBackdrop)typeof(DesktopDock).GetField("backdrop",members).GetValue(dock);
             var edge=(DockGlassEdge)typeof(DesktopDock).GetField("glassEdge",members).GetValue(dock);
             Assert(window.AllowsTransparency && ((SolidColorBrush)window.Background).Color.A==0 &&
-                plate.Visibility==Visibility.Hidden && backdrop.Handle==IntPtr.Zero && edge.Source==null,
-                "the default desktop Dock has no rendered background, border, blur or reflection");
+                plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==0 &&
+                plate.BorderBrush==DesktopDock.ClearOutline && plate.Effect==null && backdrop.Handle==IntPtr.Zero && edge.Source==null,
+                "the default Dock has a visible glass outline with a fully transparent interior and no blur or shadow");
+            var outlineRender=new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth),(int)Math.Ceiling(window.ActualHeight),96,96,PixelFormats.Pbgra32);
+            outlineRender.Render(window);
+            var outlineOrigin=plate.TranslatePoint(new Point(0,0),window);
+            int outlineLeft=(int)Math.Floor(outlineOrigin.X), outlineTop=(int)Math.Floor(outlineOrigin.Y);
+            int outlineMiddleX=(int)Math.Floor(outlineOrigin.X+plate.ActualWidth/2);
+            int outlineMiddleY=(int)Math.Floor(outlineOrigin.Y+plate.ActualHeight/2);
+            var centerPixel=new byte[4];
+            var endPixels=new byte[12];
+            var straightPixels=new byte[12];
+            outlineRender.CopyPixels(new Int32Rect(outlineMiddleX,outlineMiddleY,1,1),centerPixel,4,0);
+            outlineRender.CopyPixels(new Int32Rect(outlineLeft,outlineMiddleY,3,1),endPixels,12,0);
+            outlineRender.CopyPixels(new Int32Rect(outlineMiddleX,outlineTop,1,3),straightPixels,4,0);
+            byte endAlpha=Math.Max(endPixels[3],Math.Max(endPixels[7],endPixels[11]));
+            byte straightAlpha=Math.Max(straightPixels[3],Math.Max(straightPixels[7],straightPixels[11]));
+            Assert(centerPixel[3]==0 && endAlpha>80 && straightAlpha>0 && endAlpha>straightAlpha,
+                "the rendered glass outline has bright rounded ends, subtle straight sides and a clear interior");
             var pinnedArtwork=FindVisual<Grid>(firstButton,"DockArtwork");
             double restPlateWidth=plate.ActualWidth, restingWindowWidth=window.ActualWidth;
             Assert(Math.Abs(pinnedArtwork.TranslatePoint(new Point(0,pinnedArtwork.ActualHeight/2),plate).Y-plate.ActualHeight/2)<1,
@@ -661,8 +678,9 @@ class Test
             Assert(((ScaleTransform)firstButton.Tag).ScaleX>1.35 && ((ScaleTransform)secondButton.Tag).ScaleX>1.1,
                 "the Dock enlarges the hovered icon and its neighboring icon");
             Assert(plate.ActualWidth>restPlateWidth+10 && Math.Abs(window.ActualWidth-restingWindowWidth)<1 &&
-                plate.Visibility==Visibility.Hidden && edge.Source==null && backdrop.Handle==IntPtr.Zero,
-                "the transparent Dock preserves magnification without showing the background");
+                plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==0 &&
+                plate.BorderBrush==DesktopDock.ClearOutline && edge.Source==null && backdrop.Handle==IntPtr.Zero,
+                "the outline follows magnification without filling the transparent Dock or blurring the desktop");
             var nameTip=(ToolTip)firstButton.ToolTip;
             try
             {
@@ -788,8 +806,9 @@ class Test
                     Find<CheckBox>(settings,"DockGenie").IsChecked==true && Find<CheckBox>(settings,"DockCloseAnimation").IsChecked==true,
                     "reset restores the default Dock animation settings");
                 Assert(Find<ComboBox>(settings,"DockMaterial").SelectedIndex==(int)DockMaterial.Clear &&
-                    plate.Visibility==Visibility.Hidden && backdrop.Handle==IntPtr.Zero && edge.Source==null,
-                    "reset previews the icon-only Dock immediately");
+                    plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==0 &&
+                    plate.BorderBrush==DesktopDock.ClearOutline && backdrop.Handle==IntPtr.Zero && edge.Source==null,
+                    "reset immediately previews the outline-only transparent Dock");
                 Find<CheckBox>(settings,"ShowDock").IsChecked=false;
             });
             Assert(!window.IsVisible && store.Load().Settings.HideDock,"the desktop Dock can be turned off independently");
@@ -929,9 +948,11 @@ class Test
                 var preview=Find<Border>(dialog,"DockPreviewPlate");
                 var liveDock=typeof(Launcher).GetField("dock",members).GetValue(launcher);
                 var livePlate=(Border)typeof(DesktopDock).GetField("surface",members).GetValue(liveDock);
-                Assert(livePlate.Visibility==Visibility.Hidden && ((SolidColorBrush)preview.Background).Color.A==0 &&
-                    preview.BorderThickness==new Thickness(0) && store.Load().Settings.Dock.Material==DockMaterial.Solid,
-                    "transparent mode immediately removes the desktop and preview backgrounds before saving");
+                Assert(livePlate.Visibility==Visibility.Visible && ((SolidColorBrush)livePlate.Background).Color.A==0 &&
+                    ((SolidColorBrush)preview.Background).Color.A==0 && livePlate.BorderBrush==DesktopDock.ClearOutline &&
+                    preview.BorderBrush==DesktopDock.ClearOutline && preview.BorderThickness.Left>0 &&
+                    store.Load().Settings.Dock.Material==DockMaterial.Solid,
+                    "transparent mode immediately shows the glass outline and clear background in both live and settings previews");
                 Assert(dockScale()==1.3 && Math.Abs(dockWindow().Left-SystemParameters.WorkArea.Left)<1 &&
                     store.Load().Settings.Dock.Scale==100,
                     "editing Dock geometry updates the desktop before Save without writing preferences");
@@ -973,7 +994,7 @@ class Test
                 !Find<StackPanel>(islandWindow,"IslandDetails").IsVisible,
                 "closing settings restores every unsaved desktop preview");
             Assert(((Border)typeof(DesktopDock).GetField("surface",members).GetValue(
-                typeof(Launcher).GetField("dock",members).GetValue(launcher))).Visibility==Visibility.Visible,
+                typeof(Launcher).GetField("dock",members).GetValue(launcher))).Background is LinearGradientBrush,
                 "canceling the transparent preview restores the previously selected solid background");
             WithDialog(owner,"启格设置",()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
                 Find<RadioButton>(dialog,"DockTab").IsChecked=true;

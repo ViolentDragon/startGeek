@@ -77,6 +77,7 @@ namespace Qige
         private readonly ListBox pinned;
         private readonly Button add, remove, up, down;
         private readonly Border previewPlate;
+        private readonly Brush previewBorder;
         private readonly StackPanel previewItems;
         private readonly List<string> paths;
         private readonly List<string> original;
@@ -137,10 +138,11 @@ namespace Qige
             up=(Button)window.FindName("DockPinUp");
             down=(Button)window.FindName("DockPinDown");
             previewPlate=(Border)window.FindName("DockPreviewPlate");
+            previewBorder=previewPlate.BorderBrush;
             previewItems=(StackPanel)window.FindName("DockPreviewItems");
             paths=ValidPinPaths(initialPins).ToList();
             original=new List<string>(paths);
-            material.ItemsSource=new[]{"毛玻璃","实色","透明（仅图标）"};
+            material.ItemsSource=new[]{"毛玻璃","实色","透明（玻璃轮廓）"};
             alignment.ItemsSource=new[]{"底部居中","底部靠左","底部靠右"};
             var displays=Forms.Screen.AllScreens;
             var choices=new List<DisplayChoice> { new DisplayChoice("", "主显示器") };
@@ -297,7 +299,10 @@ namespace Qige
                 settings.Alignment==DockAlignment.Right ? HorizontalAlignment.Right : HorizontalAlignment.Center;
             previewPlate.Margin=new Thickness(10,0,10,8+settings.BottomOffset*0.3);
             previewPlate.Background=DesktopDock.PreviewBrush(settings.Material);
-            previewPlate.BorderThickness=settings.Material==DockMaterial.Clear ? new Thickness(0) : new Thickness(1);
+            bool clear=settings.Material==DockMaterial.Clear;
+            previewPlate.BorderBrush=clear ? DesktopDock.ClearOutline : previewBorder;
+            previewPlate.BorderThickness=new Thickness(clear ? DesktopDock.ClearOutlineWidth : 1);
+            previewPlate.CornerRadius=new CornerRadius(clear ? 24 : 12);
             if(previewItems.Children.Count==1 && previewItems.Children[0] is TextBlock)
                 ((TextBlock)previewItems.Children[0]).Foreground=settings.Material==DockMaterial.Solid ? Brushes.White : Brushes.DarkSlateGray;
             double factor=settings.Scale/100.0;

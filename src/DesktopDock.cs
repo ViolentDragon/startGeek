@@ -28,10 +28,14 @@ namespace Qige
         private readonly Border surface;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly DockGlassEdge glassEdge = new DockGlassEdge();
+        internal const double ClearOutlineWidth=1.35;
+        internal static readonly Brush ClearOutline=CreateClearOutline();
         private static readonly Brush solidPlate = GlassBrush(Color.FromRgb(69,81,102),Color.FromRgb(29,37,53));
         private static readonly Brush previewGlass = GlassBrush(Color.FromArgb(190,229,242,255),Color.FromArgb(203,110,135,172));
         private readonly Brush glassPlate = GlassBrush(Color.FromArgb(130,62,70,84),Color.FromArgb(157,19,25,39));
         private readonly Brush solidEdge = new SolidColorBrush(Color.FromArgb(130,202,219,241));
+        private readonly System.Windows.Media.Effects.DropShadowEffect plateShadow = new System.Windows.Media.Effects.DropShadowEffect
+            { Color=Colors.Black, BlurRadius=16, ShadowDepth=4, Opacity=0.40 };
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
         private readonly ScrollViewer scroll;
         private readonly DockWindowAnimations windowAnimations;
@@ -100,7 +104,7 @@ namespace Qige
                 CornerRadius=new CornerRadius(PlateRadius),
                 BorderThickness=new Thickness(1), BorderBrush=solidEdge,
                 Background=solidPlate, Visibility=Visibility.Hidden,
-                Effect=new System.Windows.Media.Effects.DropShadowEffect { Color=Colors.Black, BlurRadius=16, ShadowDepth=4, Opacity=0.40 }
+                Effect=plateShadow
             };
             layout.Margin=new Thickness(9,0,9,10);
             plateLayer.Children.Add(surface);
@@ -208,6 +212,21 @@ namespace Qige
         private static LinearGradientBrush GlassBrush(Color upper, Color lower)
         {
             var brush=new LinearGradientBrush(upper,lower,new Point(0,0),new Point(0,1));
+            brush.Freeze();
+            return brush;
+        }
+
+        private static Brush CreateClearOutline()
+        {
+            // Keep the rounded ends bright and the long straight edges subtle, without a filled or blurred plate.
+            var brush=new LinearGradientBrush { StartPoint=new Point(0,0.5), EndPoint=new Point(1,0.5) };
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(235,255,255,255),0));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(145,235,247,255),0.055));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(54,199,221,247),0.16));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(40,207,229,252),0.5));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(54,199,221,247),0.84));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(145,235,247,255),0.945));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(235,255,255,255),1));
             brush.Freeze();
             return brush;
         }
@@ -707,12 +726,15 @@ namespace Qige
 
         private void UpdatePlateVisibility()
         {
-            surface.Visibility=items.Children.Count>0 && settings.Material!=DockMaterial.Clear ? Visibility.Visible : Visibility.Hidden;
+            bool clear=settings.Material==DockMaterial.Clear;
+            surface.Visibility=items.Children.Count>0 ? Visibility.Visible : Visibility.Hidden;
+            surface.BorderThickness=new Thickness(clear ? ClearOutlineWidth : 1);
+            surface.Effect=clear ? null : plateShadow;
             if (surface.Visibility==Visibility.Visible && settings.Material==DockMaterial.Glass) return;
             backdrop.Hide();
             glassEdge.Dispose();
-            surface.Background=solidPlate;
-            surface.BorderBrush=solidEdge;
+            surface.Background=clear ? Brushes.Transparent : solidPlate;
+            surface.BorderBrush=clear ? ClearOutline : solidEdge;
         }
 
         private void QueueBackdropPosition()

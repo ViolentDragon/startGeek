@@ -552,6 +552,7 @@ class Test
                 Assert(w.IsVisible && !Find<StackPanel>(w,"Brand").IsVisible && groups.Visibility==Visibility.Collapsed,
                     "open from the tray menu restores the compact panel and respects the hidden dock preference");
                 await CheckDesktopDock();
+                CheckLiveSettingsPreview();
                 ClickSettingsAction(w,"ExitButton");
             }
         }catch(Exception e){Console.WriteLine(e.ToString());app.Shutdown(1);}
@@ -757,6 +758,105 @@ class Test
             Assert(!store.Load().Settings.HideDock && Application.Current.Windows.Cast<Window>().Any(w=>w.Title=="启格 Dock" && w.IsVisible)
                 && hasExpectedTrayMenu(),"Dock settings restore the Dock without changing the tray menu");
         }
+    }
+
+    static void CheckLiveSettingsPreview()
+    {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var folder=Path.Combine(root,"live-settings-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        var entry=AppEntry.FromFile(Path.Combine(dir,"QigeMarker.exe"),"测试");
+        entry.KeepOnPanel=true;
+        data.Entries.Add(entry);
+        data.Settings.DockPins=new List<string>{entry.Target};
+        data.Settings.Dock=new DockSettings { Scale=100 };
+        data.Settings.Appearance=AppearanceSettings.Default();
+        data.Settings.IslandWidgetMode=IslandWidget.Off;
+        data.Settings.DisableAutoUsbMirror=true;
+        store.Save(data);
+        Window owner=null;
+        using(var launcher=new Launcher(folder))
+        {
+            launcher.StartDock();
+            launcher.StartIsland();
+            owner=launcher.Main;
+            owner.WindowStartupLocation=WindowStartupLocation.Manual;
+            owner.Left=-4800;owner.Top=0;owner.ShowInTaskbar=false;
+            owner.Show();
+            Func<Window> dockWindow=()=> {
+                var dock=typeof(Launcher).GetField("dock",members).GetValue(launcher);
+                return dock==null ? null : (Window)typeof(DesktopDock).GetField("window",members).GetValue(dock);
+            };
+            var island=(DesktopIsland)typeof(Launcher).GetField("island",members).GetValue(launcher);
+            var islandWindow=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            var mascot=Find<ContentControl>(islandWindow,"IslandMascot").Content;
+            var widgets=(IslandWidgets)typeof(DesktopIsland).GetField("widgets",members).GetValue(island);
+            Func<double> dockScale=()=> {
+                var transform=((Grid)dockWindow().Content).LayoutTransform as ScaleTransform;
+                return transform==null ? 1 : transform.ScaleX;
+            };
+            WithDialog(owner,"启格设置",()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
+                Find<RadioButton>(dialog,"DockTab").IsChecked=true;
+                Find<Slider>(dialog,"DockScale").Value=130;
+                Find<ComboBox>(dialog,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
+                Find<ComboBox>(dialog,"DockMaterial").SelectedIndex=(int)DockMaterial.Clear;
+                dockWindow().UpdateLayout();
+                Assert(dockScale()==1.3 && Math.Abs(dockWindow().Left-SystemParameters.WorkArea.Left)<1 &&
+                    store.Load().Settings.Dock.Scale==100,
+                    "editing Dock geometry updates the desktop before Save without writing preferences");
+                Find<CheckBox>(dialog,"ShowDock").IsChecked=false;
+                Assert(dockWindow()==null && !store.Load().Settings.HideDock,"Dock visibility previews immediately without saving");
+                Find<CheckBox>(dialog,"ShowDock").IsChecked=true;
+                Assert(dockWindow().IsVisible && dockScale()==1.3,"restoring the preview Dock uses its unsaved scale");
+                Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                Find<ComboBox>(dialog,"TabStyle").SelectedIndex=2;
+                Find<CheckBox>(dialog,"ShowSettingsButton").IsChecked=false;
+                var groups=Find<ComboBox>(dialog,"DefaultGroup");
+                groups.SelectedItem=groups.Items.Cast<CategoryItem>().Single(item=>item.Key=="测试");
+                Assert(DockPanel.GetDock(Find<ListBox>(owner,"Groups"))==Dock.Left &&
+                    !Find<Button>(owner,"SettingsButton").IsVisible &&
+                    ((CategoryItem)Find<ListBox>(owner,"Groups").SelectedItem).Key=="测试" &&
+                    store.Load().Settings.DisplayCategory==null,
+                    "panel display settings immediately change real grouping and gear while leaving preferences untouched");
+                Find<CheckBox>(dialog,"ShowIsland").IsChecked=false;
+                Assert(!islandWindow.IsVisible && !store.Load().Settings.HideIsland,"Island visibility previews immediately");
+                Find<CheckBox>(dialog,"ShowIsland").IsChecked=true;
+                Find<ComboBox>(dialog,"IslandMascotChoice").SelectedIndex=2;
+                Find<ComboBox>(dialog,"IslandWidgetChoice").SelectedIndex=(int)IslandWidget.Todos;
+                Assert(islandWindow.IsVisible && !Object.ReferenceEquals(mascot,Find<ContentControl>(islandWindow,"IslandMascot").Content) &&
+                    widgets.Mode==IslandWidget.Todos && Find<StackPanel>(islandWindow,"IslandDetails").IsVisible &&
+                    store.Load().Settings.IslandWidgetMode==IslandWidget.Off,
+                    "mascot and expanded widget settings preview on the real Island before saving");
+                Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
+                Find<Slider>(dialog,"BackgroundOpacity").Value=70;
+                Find<Slider>(dialog,"DesktopTransparency").Value=30;
+                Assert(Math.Abs(((ImageBrush)Find<Border>(owner,"WallpaperLayer").Background).Opacity-0.7)<0.001 &&
+                    Math.Abs(Find<Grid>(owner,"PanelBackdrop").Opacity-0.7)<0.001 && dockScale()==1.3 &&
+                    store.Load().Settings.Appearance.Opacity==32,
+                    "real panel wallpaper, transparency and Dock previews survive switching settings pages");
+                Click(Find<Button>(dialog,"Done"));
+            });
+            Assert(dockScale()==1 && Find<Button>(owner,"SettingsButton").IsVisible &&
+                DockPanel.GetDock(Find<ListBox>(owner,"Groups"))==Dock.Bottom && widgets.Mode==IslandWidget.Off &&
+                Math.Abs(((ImageBrush)Find<Border>(owner,"WallpaperLayer").Background).Opacity-0.32)<0.001 &&
+                !Find<StackPanel>(islandWindow,"IslandDetails").IsVisible,
+                "closing settings restores every unsaved desktop preview");
+            WithDialog(owner,"启格设置",()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
+                Find<RadioButton>(dialog,"DockTab").IsChecked=true;
+                Find<Slider>(dialog,"DockScale").Value=115;
+                Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                Find<ComboBox>(dialog,"IslandMascotChoice").SelectedIndex=3;
+                Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
+                Find<Slider>(dialog,"BackgroundOpacity").Value=55;
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            var saved=store.Load().Settings;
+            Assert(saved.Dock.Scale==115 && saved.IslandMascot==3 && saved.Appearance.Opacity==55 && dockScale()==1.15,
+                "one Save persists visual changes from multiple settings tabs");
+            owner.Hide();
+        }
+        if(owner!=null) owner.Close();
     }
 
     static async Task EditDockSettings(Launcher launcher,Action<Window> edit)
@@ -2053,7 +2153,6 @@ class Test
             var island=typeof(Launcher).GetField("island",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(launcher);
             var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(island);
             var desktop=Find<ContentControl>(window,"IslandMascot");
-            var original=desktop.Content;
             Action open=()=>Click(Find<Button>(owner,"SettingsButton"));
             WithDialog(owner,"启格设置",open,dialog=>{
                 Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
@@ -2069,14 +2168,15 @@ class Test
                 }
                 choice.SelectedIndex=IslandMascot.GifChoice;
                 Assert(preview.Content is Image && ((Image)preview.Content).Source!=null &&
-                    ReferenceEquals(desktop.Content,original) && store.Load().Settings.IslandMascot==0,
-                    "switching to a stored GIF immediately previews it without changing the desktop or saved preferences");
+                    desktop.Content is Image && ((Image)desktop.Content).Source!=null && store.Load().Settings.IslandMascot==0,
+                    "switching to a stored GIF immediately updates the real desktop and preserves saved preferences");
                 Click(Find<Button>(dialog,"Done"));
             });
             WithDialog(owner,"启格设置",open,dialog=>{
                 Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
                 var choice=Find<ComboBox>(dialog,"IslandMascotChoice");
-                Assert(choice.SelectedIndex==0 && desktop.Content==original,"closing the preview discards the draft");
+                Assert(choice.SelectedIndex==0 && desktop.Content is Viewbox &&
+                    ((IslandPet)((Viewbox)desktop.Content).Child).Choice==0,"closing the preview restores the saved desktop mascot");
                 choice.SelectedIndex=IslandMascot.LuoXiaoheiChoice;
                 Click(Find<Button>(dialog,"Apply"));
             });

@@ -55,6 +55,9 @@ namespace Qige
         private readonly List<string> paths;
         private readonly List<string> original;
         private List<AppEntry> collection;
+        private bool loading;
+
+        internal event Action Changed;
 
         internal bool Visible { get { return show.IsChecked == true; } }
         internal List<string> Pins { get { return new List<string>(paths); } }
@@ -121,14 +124,12 @@ namespace Qige
             add.Click+=(s,e)=>{
                 var entry=available.SelectedItem as AppEntry;
                 if(entry==null) return;
-                paths.Add(entry.Target);
-                UpdateLists(entry.Target);
+                Pin(entry.Target);
             };
             remove.Click+=(s,e)=>{
                 var entry=pinned.SelectedItem as AppEntry;
                 if(entry==null) return;
-                paths.RemoveAll(path=>String.Equals(path,entry.Target,StringComparison.OrdinalIgnoreCase));
-                UpdateLists(null);
+                EditPin(entry.Target,0);
             };
             up.Click+=(s,e)=>MovePin(-1);
             down.Click+=(s,e)=>MovePin(1);
@@ -136,13 +137,18 @@ namespace Qige
 
         private void Load(DockSettings settings)
         {
-            scale.Value=settings.Scale;
-            offset.Value=settings.BottomOffset;
-            material.SelectedIndex=(int)settings.Material;
-            alignment.SelectedIndex=(int)settings.Alignment;
-            monitor.SelectedValue=settings.Monitor;
-            magnify.IsChecked=!settings.DisableMagnification;
-            running.IsChecked=!settings.HideRunningApps;
+            loading=true;
+            try
+            {
+                scale.Value=settings.Scale;
+                offset.Value=settings.BottomOffset;
+                material.SelectedIndex=(int)settings.Material;
+                alignment.SelectedIndex=(int)settings.Alignment;
+                monitor.SelectedValue=settings.Monitor;
+                magnify.IsChecked=!settings.DisableMagnification;
+                running.IsChecked=!settings.HideRunningApps;
+            }
+            finally { loading=false; }
             UpdatePreview();
         }
 
@@ -158,7 +164,7 @@ namespace Qige
             collection=entries.Where(entry=>entry.IsShellApp || DesktopDock.IsDockFile(entry.Target))
                 .OrderBy(entry=>entry.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
             var selected=pinned.SelectedItem as AppEntry;
-            UpdateLists(selected==null ? null : selected.Target);
+            UpdateLists(selected==null ? null : selected.Target,false);
         }
 
         private static IEnumerable<string> ValidPinPaths(IEnumerable<string> pins)
@@ -169,17 +175,37 @@ namespace Qige
         private void MovePin(int direction)
         {
             var entry=pinned.SelectedItem as AppEntry;
-            var displayed=pinned.Items.Cast<AppEntry>().ToList();
-            int index=displayed.IndexOf(entry), next=index+direction;
-            if(index<0 || next<0 || next>=displayed.Count) return;
-            int from=paths.FindIndex(path=>String.Equals(path,entry.Target,StringComparison.OrdinalIgnoreCase));
-            int to=paths.FindIndex(path=>String.Equals(path,displayed[next].Target,StringComparison.OrdinalIgnoreCase));
-            paths.RemoveAt(from);
-            paths.Insert(to,entry.Target);
-            UpdateLists(entry.Target);
+            if(entry!=null) EditPin(entry.Target,direction);
         }
 
-        private void UpdateLists(string target)
+        internal void Pin(string target)
+        {
+            if(paths.Contains(target,StringComparer.OrdinalIgnoreCase)) return;
+            paths.Add(target);
+            UpdateLists(target);
+        }
+
+        internal void EditPin(string target,int direction)
+        {
+            var displayed=pinned.Items.Cast<AppEntry>().ToList();
+            int index=displayed.FindIndex(entry=>String.Equals(entry.Target,target,StringComparison.OrdinalIgnoreCase));
+            if(index<0) return;
+            int from=paths.FindIndex(path=>String.Equals(path,target,StringComparison.OrdinalIgnoreCase));
+            if(direction==0)
+            {
+                paths.RemoveAt(from);
+                UpdateLists(null);
+                return;
+            }
+            int next=index+direction;
+            if(next<0 || next>=displayed.Count) return;
+            int to=paths.FindIndex(path=>String.Equals(path,displayed[next].Target,StringComparison.OrdinalIgnoreCase));
+            paths.RemoveAt(from);
+            paths.Insert(to,target);
+            UpdateLists(target);
+        }
+
+        private void UpdateLists(string target,bool notify=true)
         {
             var lookup=collection.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             pinned.ItemsSource=paths.Where(lookup.ContainsKey).Select(path=>lookup[path]).ToList();
@@ -189,7 +215,7 @@ namespace Qige
             available.SelectedIndex=available.Items.Count>0?0:-1;
             UpdateButtons();
             UpdatePreviewItems();
-            UpdatePreview();
+            UpdatePreview(notify);
         }
 
         private void UpdateButtons()
@@ -200,8 +226,9 @@ namespace Qige
             down.IsEnabled=pinned.SelectedIndex>=0 && pinned.SelectedIndex<pinned.Items.Count-1;
         }
 
-        private void UpdatePreview()
+        private void UpdatePreview(bool notify=true)
         {
+            if(loading) return;
             var settings=Settings;
             previewPlate.Visibility=Visible ? Visibility.Visible : Visibility.Hidden;
             previewPlate.HorizontalAlignment=settings.Alignment==DockAlignment.Left ? HorizontalAlignment.Left :
@@ -213,6 +240,7 @@ namespace Qige
                 ((TextBlock)previewItems.Children[0]).Foreground=settings.Material==DockMaterial.Solid ? Brushes.White : Brushes.DarkSlateGray;
             double factor=settings.Scale/100.0;
             previewItems.LayoutTransform=new ScaleTransform(factor,factor);
+            if(notify && Changed!=null) Changed();
         }
 
         private void UpdatePreviewItems()

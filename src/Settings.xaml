@@ -200,7 +200,7 @@
             <Button x:Name="ImportIslandGif" Content="导入 GIF" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
             <ComboBox x:Name="IslandMascotChoice" AutomationProperties.Name="灵动岛桌宠"/>
           </DockPanel>
-          <TextBlock Text="切换即可预览，点击「保存设置」后应用到灵动岛。" FontSize="12" Foreground="#53657E" Margin="0,5,0,0" TextWrapping="Wrap"/>
+          <TextBlock Text="切换将实时更新桌面的灵动岛。" FontSize="12" Foreground="#53657E" Margin="0,5,0,0" TextWrapping="Wrap"/>
         </StackPanel>
       </Grid>
       <Label Content="音乐播放器" Target="{Binding ElementName=IslandMusicChoice}"/>
@@ -355,7 +355,7 @@
         <Button x:Name="HideButton" Content="隐藏面板" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
         <Button x:Name="ExitButton" Content="退出启格" Style="{DynamicResource ButtonBase}"/>
       </StackPanel>
-      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="Done" Content="关闭" Style="{DynamicResource Outline}" IsCancel="True"/><Button x:Name="Apply" Content="保存设置" Style="{DynamicResource Primary}" Visibility="Collapsed" Margin="6,0,0,0"/></StackPanel>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="Done" Content="关闭" Style="{DynamicResource Outline}" IsCancel="True" ToolTip="关闭并撤销未保存的设置预览"/><Button x:Name="Apply" Content="保存设置" Style="{DynamicResource Primary}" Visibility="Collapsed" Margin="6,0,0,0" ToolTip="保存本次调整的设置"/></StackPanel>
       <TextBlock x:Name="Feedback" Foreground="{DynamicResource Accent}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
     </DockPanel>
     </Border>

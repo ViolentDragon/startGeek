@@ -58,6 +58,7 @@ namespace Qige
         private List<IslandNotice> visible = new List<IslandNotice>();
         private IslandNotifications feed;
         private bool reading, requesting, disposed, atEdge;
+        private bool widgetPreviewOpened;
         private CancellationTokenSource chatRead, noticeOpen;
         private IslandNotice pendingChatAlert;
         private ulong? inspectedAlert;
@@ -155,6 +156,21 @@ namespace Qige
         internal bool CanTrimWorkingSet(Window candidate)
         {
             return window == candidate && !window.IsMouseOver && details.Visibility != Visibility.Visible;
+        }
+
+        internal void ShowWidgetPreview()
+        {
+            if(!window.IsVisible) return;
+            if(details.Visibility!=Visibility.Visible) widgetPreviewOpened=true;
+            collapse.Stop();
+            SetExpanded(true);
+        }
+
+        internal void EndWidgetPreview()
+        {
+            if(!widgetPreviewOpened) return;
+            widgetPreviewOpened=false;
+            if(!window.IsMouseOver && !usb.KeepExpanded) SetExpanded(false);
         }
 
         private void OpenPhone()

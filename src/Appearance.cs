@@ -58,17 +58,18 @@ namespace Qige
         private readonly ComboBox fit;
         private readonly Slider opacity;
         private readonly Slider transparency;
-        private readonly Action<double> previewTransparency;
         private readonly Button clear;
         private readonly TextBlock feedback;
         private ImageSource image;
+        private bool loading;
         public AppearanceSettings Settings { get; private set; }
+        internal ImageSource Wallpaper { get { return image ?? defaultWallpaper; } }
+        internal event Action Changed;
 
-        public AppearanceEditor(Window window, AppearanceSettings loaded, ImageSource defaultWallpaper, Action<double> previewTransparency)
+        public AppearanceEditor(Window window, AppearanceSettings loaded, ImageSource defaultWallpaper)
         {
             this.window = window;
             this.defaultWallpaper = defaultWallpaper;
-            this.previewTransparency = previewTransparency;
             backdrop = Find<Border>("BackdropPreview");
             imagePreview = Find<Border>("ImagePreview");
             accentPreview = Find<Border>("AccentPreview");
@@ -82,7 +83,7 @@ namespace Qige
 
             fit.SelectionChanged += (sender, args) => { Settings.Fit = fit.SelectedIndex; Update(); };
             opacity.ValueChanged += (sender, args) => { Settings.Opacity = (int)opacity.Value; Update(); };
-            transparency.ValueChanged += (sender, args) => { Settings.DesktopTransparency = (int)transparency.Value; UpdateTransparency(); };
+            transparency.ValueChanged += (sender, args) => { Settings.DesktopTransparency = (int)transparency.Value; Update(); };
             Find<Button>("PickBackground").Click += (sender, args) => PickImage();
             clear.Click += (sender, args) =>
             {
@@ -103,17 +104,15 @@ namespace Qige
             image = CustomIcons.Read(Settings.BackgroundPng);
             int fitIndex = Math.Max(0, Math.Min(2, Settings.Fit));
             int imageOpacity = Math.Max(0, Math.Min(100, Settings.Opacity));
-            fit.SelectedIndex = fitIndex;
-            opacity.Value = imageOpacity;
-            transparency.Value = Math.Max(0, Math.Min(100, Settings.DesktopTransparency));
-            UpdateTransparency();
+            loading=true;
+            try
+            {
+                fit.SelectedIndex = fitIndex;
+                opacity.Value = imageOpacity;
+                transparency.Value = Math.Max(0, Math.Min(100, Settings.DesktopTransparency));
+            }
+            finally { loading=false; }
             Update();
-        }
-
-        private void UpdateTransparency()
-        {
-            Find<Grid>("PreviewLayers").Opacity = Settings.BackdropOpacity;
-            previewTransparency(Settings.BackdropOpacity);
         }
 
         private void PickImage()
@@ -145,10 +144,13 @@ namespace Qige
 
         private void Update()
         {
+            if (loading) return;
             backdrop.Background = Settings.GlassTint();
-            imagePreview.Background = Settings.ImageBrush(image ?? defaultWallpaper);
+            imagePreview.Background = Settings.ImageBrush(Wallpaper);
+            Find<Grid>("PreviewLayers").Opacity = Settings.BackdropOpacity;
             accentPreview.BorderBrush = new SolidColorBrush(Settings.Accent);
             clear.IsEnabled = image != null;
+            if(Changed!=null) Changed();
         }
     }
 }

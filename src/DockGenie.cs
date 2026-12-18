@@ -103,6 +103,7 @@ namespace Qige
             using (var old=player)
             {
                 player=null;
+                installed=null;
                 sentLayout=sentOptions=null;
                 try { old.StandardInput.Close(); }
                 catch (IOException) {}
@@ -127,6 +128,33 @@ namespace Qige
             using (var digest=SHA256.Create()) return BitConverter.ToString(digest.ComputeHash(input)).Replace("-","");
         }
 
+        // Windows tracks desktop animation modules by full path. Reuse the first
+        // installation across upgrades instead of registering a new path per ZIP.
+        private static string InstallationDirectory(string root)
+        {
+            Directory.CreateDirectory(root);
+            var current=Path.Combine(root,"current");
+            if (Directory.Exists(current)) return current;
+            var record=Path.Combine(root,"installation.txt");
+            var name=File.Exists(record) ? File.ReadAllText(record).Trim() : "";
+            if (IsLegacyName(name)) return Path.Combine(root,name);
+
+            // v3.2.39 and v3.2.40 used the first 24 hex digits of the archive hash.
+            var first=new DirectoryInfo(root).GetDirectories()
+                .Where(d=>IsLegacyName(d.Name) && (d.Attributes&FileAttributes.ReparsePoint)==0 &&
+                    File.Exists(Path.Combine(d.FullName,"GeniePlayer.exe")) &&
+                    File.Exists(Path.Combine(d.FullName,"LumeMinimizeHost64.exe")))
+                .OrderBy(d=>d.CreationTimeUtc).FirstOrDefault();
+            if (first==null) return current;
+            File.WriteAllText(record,first.Name);
+            return first.FullName;
+        }
+
+        private static bool IsLegacyName(string name)
+        {
+            return name.Length==24 && name.All(c=>(c>='0' && c<='9') || (c>='A' && c<='F'));
+        }
+
         // Only the embedded archive is trusted. Verify the entire unpacked distribution
         // against that archive before reuse, including the corresponding source bundle.
         internal static string Install(string root)
@@ -135,15 +163,19 @@ namespace Qige
             using (var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Genie.zip"))
             {
                 if (stream==null) return null;
-                string directory=Path.Combine(root,Hash(stream).Substring(0,24));
-                stream.Position=0;
+                string directory=InstallationDirectory(root);
                 using (var zip=new ZipArchive(stream,ZipArchiveMode.Read))
                 {
                     if (Directory.Exists(directory))
                     {
                         if (Matches(zip,directory)) return directory;
-                        // Never overwrite loaded files or remove a user-modified directory.
-                        directory+="-"+Guid.NewGuid().ToString("N");
+                        if ((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)
+                            throw new IOException("Unexpected animation directory link.");
+                        // Leave a running installation alone, including on a rapid restart.
+                        foreach (string file in Directory.GetFiles(directory))
+                            if (file.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) ||
+                                file.EndsWith(".dll",StringComparison.OrdinalIgnoreCase))
+                                using (File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None)) {}
                     }
                     var stage=directory+".tmp-"+Guid.NewGuid().ToString("N");
                     foreach (var entry in zip.Entries)
@@ -154,7 +186,15 @@ namespace Qige
                         using (var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write))
                             input.CopyTo(output);
                     }
-                    Directory.Move(stage,directory);
+                    if (!Matches(zip,stage)) throw new InvalidDataException("Incomplete animation package.");
+                    string backup=directory+".previous-"+Guid.NewGuid().ToString("N");
+                    if (Directory.Exists(directory)) Directory.Move(directory,backup);
+                    try { Directory.Move(stage,directory); }
+                    catch
+                    {
+                        if (!Directory.Exists(directory) && Directory.Exists(backup)) Directory.Move(backup,directory);
+                        throw;
+                    }
                     return directory;
                 }
             }

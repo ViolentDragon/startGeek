@@ -75,7 +75,7 @@ struct Layout {
 int wmain() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Layout layout;
-    MinimizeAnimationRuntime animation;
+    auto animation=std::make_unique<MinimizeAnimationRuntime>();
     for (std::string input; std::getline(std::cin,input); ) {
         std::istringstream line(input);
         char op;
@@ -87,10 +87,21 @@ int wmain() {
             p.enabled=p.dockOnly=true;
             p.unhideTaskbar=false;
             if (!(line>>p.durationMs>>p.restore>>p.launch>>p.close) || !Valid(p)) return 2;
-            if (!animation.Configure(p)) return 3;
+            if (!animation->Configure(p)) {
+                // The default runtime rolls both hosts back if either module
+                // cannot be loaded. Allow the native host to continue on its
+                // own in that case. The next startup tries both again.
+                const auto status=animation->Snapshot();
+                if (status.error!=MinimizeAnimationError::HookInstall ||
+                    status.systemError!=ERROR_MOD_NOT_FOUND || status.pendingCleanup) return 3;
+                MinimizeAnimationScope native;
+                native.requireBothArchitectures=false;
+                animation=std::make_unique<MinimizeAnimationRuntime>(native);
+                if (!animation->Configure(p)) return 3;
+            }
         }
     }
-    return animation.Stop() ? 0 : 4;
+    return animation->Stop() ? 0 : 4;
 }
 '@
 }

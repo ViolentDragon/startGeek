@@ -1,6 +1,6 @@
 # Build only dedicated, fixture-scoped tests from the exact embedded distribution.
 # Must run on an interactive, unlocked desktop. Never starts a desktop-wide player.
-param([string]$Package,[string]$Work,[switch]$BuildOnly,[switch]$DesktopClicks)
+param([string]$Package,[string]$Work,[switch]$BuildOnly,[switch]$DesktopClicks,[string]$RuntimeDirectory)
 $ErrorActionPreference='Stop'
 if (!$Package) {
     $resource=& "$PSScriptRoot\..\src\genie-resources.ps1"
@@ -149,8 +149,24 @@ $test=$driver.Substring(0,$driver.IndexOf('int wmain()'))+[char]10+$test
 [IO.File]::WriteAllText($fixture,$test,[Text.UTF8Encoding]::new($false))
 & "$source\genie-build.ps1" -ToolsRoot $cache -OutDir $Work -TestFixture
 if (!$BuildOnly) {
+    # Build folders are disposable. Keep a stable runtime path even across fixture
+    # rebuilds. An explicit installed payload must match and is never overwritten.
+    $installed=!!$RuntimeDirectory
+    if (!$installed) {
+        $RuntimeDirectory=Join-Path $cache 'fixture-runtime'
+        [void][IO.Directory]::CreateDirectory($RuntimeDirectory)
+    }
+    foreach ($name in 'LumeMinimizeHost32.exe','LumeMinimizeHost64.exe','LumeMinimizeHook32.dll','LumeMinimizeHook64.dll') {
+        $file=Join-Path $RuntimeDirectory $name
+        $built=Join-Path $Work $name
+        $hash=(Get-FileHash -LiteralPath $built).Hash
+        if (!$installed -and (!(Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file).Hash -ne $hash)) {
+            Copy-Item -LiteralPath $built -Destination $file -Force
+        }
+        if ((Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw "Unexpected runtime file $name" }
+    }
     foreach ($bits in 64,32) {
-        & "$Work\fixture$bits.exe" --dock --payload-directory $Work
+        & "$Work\fixture$bits.exe" --dock --payload-directory $RuntimeDirectory
         if ($LASTEXITCODE) { throw "Genie fixture $bits failed" }
     }
 }

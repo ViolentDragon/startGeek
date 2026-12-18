@@ -573,6 +573,13 @@ class Test
     {
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         string folder=Path.Combine(root,"dock-"+Guid.NewGuid().ToString("N"));
+        var spring60=new DockSpring(1);
+        var spring120=new DockSpring(1);
+        for(int frame=0;frame<12;frame++)spring60.Advance(1.5,1.0/60,24,0.68,0.001);
+        for(int frame=0;frame<24;frame++)spring120.Advance(1.5,1.0/120,24,0.68,0.001);
+        Assert(Math.Abs(spring60.Value-spring120.Value)<0.001 && DockIconMotion.Magnification(0)==1.5 &&
+            DockIconMotion.Magnification(0.5)>DockIconMotion.Magnification(1) && DockIconMotion.Magnification(3)==1,
+            "Dock magnification follows pointer distance and its spring is independent of display frame rate");
         var store=new LibraryStore(folder);
         var data=store.Load();
         var first=new AppEntry { Name="工作台", Target=Path.Combine(dir,"QigeMarker.exe"), Category="测试",
@@ -605,6 +612,7 @@ class Test
             var secondButton=(Button)tiles.Children[1];
             var plate=(Border)typeof(DesktopDock).GetField("surface",members).GetValue(dock);
             var pinnedArtwork=FindVisual<Grid>(firstButton,"DockArtwork");
+            double restPlateWidth=plate.ActualWidth, restingWindowWidth=window.ActualWidth;
             Assert(Math.Abs(pinnedArtwork.TranslatePoint(new Point(0,pinnedArtwork.ActualHeight/2),plate).Y-plate.ActualHeight/2)<1,
                 "Dock icon artwork is vertically centered on the plate");
             Assert(layout.ContextMenu==null && firstButton.ContextMenu==null && secondButton.ContextMenu==null &&
@@ -627,6 +635,37 @@ class Test
             await Task.Delay(180);
             Assert(((ScaleTransform)firstButton.Tag).ScaleX>1.35 && ((ScaleTransform)secondButton.Tag).ScaleX>1.1,
                 "the Dock enlarges the hovered icon and its neighboring icon");
+            Assert(plate.ActualWidth>restPlateWidth+10 && Math.Abs(window.ActualWidth-restingWindowWidth)<1,
+                "the Dock glass plate grows with the icons inside a stationary window");
+            var nameTip=(ToolTip)firstButton.ToolTip;
+            try
+            {
+                nameTip.IsOpen=true;
+                await Task.Delay(100);
+                nameTip.UpdateLayout();
+                var label=(TextBlock)nameTip.Content;
+                var tipSurface=FindVisual<Border>(nameTip,"DockNameTipSurface");
+                var tipCenter=nameTip.PointToScreen(new Point(nameTip.ActualWidth/2,nameTip.ActualHeight));
+                var artworkCenter=pinnedArtwork.PointToScreen(new Point(pinnedArtwork.ActualWidth/2,0));
+                Assert(label.Text==first.Name && ((TextBlock)((ToolTip)secondButton.ToolTip).Content).Text==second.Name &&
+                    ((SolidColorBrush)tipSurface.Background).Color.R>235 && label.FontWeight==FontWeights.Normal,
+                    "Dock hover labels display the respective app names on a light background");
+                Assert(Math.Abs(tipCenter.X-artworkCenter.X)<3 && tipCenter.Y<artworkCenter.Y-3,
+                    "the Dock hover label is horizontally centered above the enlarged artwork");
+                var oldNeighbor=((ScaleTransform)secondButton.Tag).ScaleX;
+                var pointer=firstButton.TranslatePoint(new Point(firstButton.ActualWidth*0.95,0),tiles).X;
+                typeof(DesktopDock).GetMethod("MoveHover",members).Invoke(dock,new object[]{pointer});
+                await Task.Delay(170);
+                Assert(((ScaleTransform)secondButton.Tag).ScaleX>oldNeighbor+0.035,
+                    "moving within one Dock tile continuously changes neighboring icon scale");
+                tipCenter=nameTip.PointToScreen(new Point(nameTip.ActualWidth/2,nameTip.ActualHeight));
+                artworkCenter=pinnedArtwork.PointToScreen(new Point(pinnedArtwork.ActualWidth/2,0));
+                Assert(Math.Abs(tipCenter.X-artworkCenter.X)<3 && tipCenter.Y<artworkCenter.Y-3,
+                    "the name label follows its sliding and enlarging Dock icon");
+                Assert(Math.Abs(firstButton.PointToScreen(new Point(firstButton.ActualWidth/2,0)).X-artworkCenter.X)<2,
+                    "the Dock hit target moves horizontally with its visible icon");
+            }
+            finally { nameTip.IsOpen=false; }
             Render(window,"desktop-dock-hover");
             typeof(DesktopDock).GetMethod("SetHover",members).Invoke(dock,new object[]{null});
 

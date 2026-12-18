@@ -6,12 +6,12 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -24,6 +24,7 @@ namespace Qige
         private const int TileWidth = 55, TileHeight = 63, HoverSpace = 23, PlateRadius = 30;
         private readonly Window window;
         private readonly Grid layout = new Grid();
+        private readonly Canvas plateLayer = new Canvas();
         private readonly Border surface;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly DockGlassEdge glassEdge = new DockGlassEdge();
@@ -39,12 +40,18 @@ namespace Qige
         private readonly Action<AppEntry> pinApp;
         private readonly Action<string,int> editPin;
         private readonly ControlTemplate tileTemplate;
+        private readonly ControlTemplate nameTipTemplate;
         private readonly Border dropMarker = new Border { Width=3, Height=34, CornerRadius=new CornerRadius(2),
             IsHitTestVisible=false, Visibility=Visibility.Collapsed };
         private List<AppEntry> pins = new List<AppEntry>();
         private List<DockApplication> running = new List<DockApplication>();
         private SolidColorBrush accent = Brushes.SkyBlue;
-        private Button hovered;
+        private readonly List<DockIconMotion> iconMotion = new List<DockIconMotion>();
+        private double pointerX=Double.NaN, hoverX=Double.NaN;
+        private double hoverPadding;
+        private bool animating;
+        private TimeSpan? lastFrame;
+        private Dictionary<string,Point> releasedPositions;
         private int dragSource = -1, dropSlot = -1;
         private Point dragStart;
         private IntPtr handle;
@@ -74,6 +81,13 @@ namespace Qige
                         </Trigger>
                     </ControlTemplate.Triggers>
                   </ControlTemplate>");
+            nameTipTemplate=(ControlTemplate)XamlReader.Parse(
+                @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" TargetType=""ToolTip"">
+                    <Border Name=""DockNameTipSurface"" Background=""#F4F7FB"" BorderBrush=""#D9E1EB"" BorderThickness=""1""
+                        CornerRadius=""9"" Padding=""11,6"" SnapsToDevicePixels=""True"">
+                        <ContentPresenter/>
+                    </Border>
+                  </ControlTemplate>");
             var body = new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(8,0,8,0) };
             items.Margin = new Thickness(0,HoverSpace,0,0);
             items.MinHeight = TileHeight;
@@ -88,16 +102,16 @@ namespace Qige
             body.Children.Add(scroll);
             surface = new Border
             {
-                CornerRadius=new CornerRadius(PlateRadius), Margin=new Thickness(0,HoverSpace+2,0,1),
+                CornerRadius=new CornerRadius(PlateRadius),
                 BorderThickness=new Thickness(1), BorderBrush=solidEdge,
                 Background=solidPlate, Visibility=Visibility.Hidden,
                 Effect=new System.Windows.Media.Effects.DropShadowEffect { Color=Colors.Black, BlurRadius=16, ShadowDepth=4, Opacity=0.40 }
             };
             layout.Margin=new Thickness(9,0,9,10);
-            layout.Children.Add(surface);
-            glassEdge.Margin=surface.Margin;
+            plateLayer.Children.Add(surface);
             glassEdge.SetBinding(UIElement.VisibilityProperty,new Binding("Visibility") { Source=surface });
-            layout.Children.Add(glassEdge);
+            plateLayer.Children.Add(glassEdge);
+            layout.Children.Add(plateLayer);
             layout.Children.Add(body);
             var overlay = new Canvas { IsHitTestVisible=false };
             Canvas.SetTop(dropMarker,HoverSpace+14);
@@ -119,16 +133,19 @@ namespace Qige
             window.LocationChanged += (sender,args) => QueueBackdropPosition();
             window.DpiChanged += (sender,args) => QueueBackdropPosition();
             surface.SizeChanged += (sender,args) => QueueBackdropPosition();
+            plateLayer.SizeChanged += (sender,args) => UpdateMagnifiedLayout();
             window.IsVisibleChanged += (sender,args) =>
             {
                 if (window.IsVisible) QueueBackdropPosition();
-                else { backdrop.Hide(); glassEdge.Dispose(); }
+                else { ResetHover(); backdrop.Hide(); glassEdge.Dispose(); }
             };
             window.MouseLeave += (sender,args) => SetHover(null);
             window.PreviewMouseMove += (sender,args) =>
             {
-                if (args.LeftButton == MouseButtonState.Pressed && TrackPinDrag(args.GetPosition(layout))) args.Handled=true;
+                if (args.LeftButton == MouseButtonState.Pressed && TrackPinDrag(args.GetPosition(layout)))
+                { args.Handled=true; return; }
                 if (args.LeftButton == MouseButtonState.Released && !dragging) dragSource=-1;
+                TrackHover(args.GetPosition(scroll),args.GetPosition(items).X);
             };
             window.PreviewMouseLeftButtonUp += (sender,args) =>
             {
@@ -150,6 +167,7 @@ namespace Qige
                 disposed=true;
                 timer.Stop();
                 desktopTimer.Stop();
+                StopAnimation();
                 backdrop.Dispose();
                 glassEdge.Dispose();
                 SystemParameters.StaticPropertyChanged -= WorkAreaChanged;
@@ -175,7 +193,7 @@ namespace Qige
             desktopTimer.Tick += (sender,args) =>
             {
                 DockWindows.KeepOnDesktop(handle,backdrop.Handle);
-                glassEdge.Refresh(handle);
+                if (!animating) glassEdge.Refresh(handle);
             };
             ResizeForWorkArea();
             SystemParameters.StaticPropertyChanged += WorkAreaChanged;
@@ -214,7 +232,9 @@ namespace Qige
             var next=entries.ToList();
             var updated=(preferences ?? new DockSettings()).Normalized();
             bool changed=!settings.Matches(updated);
-            if (!changed && pins.SequenceEqual(next) && accent.Color == color) return;
+            bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color || settings.HideRunningApps!=updated.HideRunningApps;
+            if (!changed && !rebuild) return;
+            bool stopHover=!settings.DisableMagnification && updated.DisableMagnification;
             settings=updated;
             if (changed)
             {
@@ -225,6 +245,8 @@ namespace Qige
                 glassEdge.Opacity=showPlate?1:0;
                 ResizeForWorkArea();
             }
+            if(stopHover) SetHover(null);
+            if(!rebuild) return;
             pins=next;
             accent=new SolidColorBrush(color);
             dropMarker.Background=accent;
@@ -251,8 +273,9 @@ namespace Qige
         private void Rebuild()
         {
             if (disposed || !dirty || dragging) return;
-            SetHover(null);
+            ResetHover();
             dirty=false;
+            iconMotion.Clear();
             items.Children.Clear();
             var pinnedPrograms = new HashSet<string>(pins.Select(entry=>entry.ComparisonTarget),Paths);
             for (int index=0;index<pins.Count;index++)
@@ -268,7 +291,21 @@ namespace Qige
                 items.Children.Add(divider);
             }
             foreach (var app in unpinned) items.Children.Add(AppTile(app.Entry,true,-1));
+            UpdateHoverPadding();
             surface.Visibility=items.Children.Count == 0 ? Visibility.Hidden : Visibility.Visible;
+            if (releasedPositions != null)
+            {
+                layout.UpdateLayout();
+                foreach (var motion in iconMotion)
+                {
+                    Point previous;
+                    if (releasedPositions.TryGetValue(motion.Path,out previous))
+                        motion.ResumeFrom(previous.X-motion.RestCenter(layout),previous.Y);
+                }
+                releasedPositions=null;
+                UpdateMagnifiedLayout();
+                StartAnimation();
+            }
             QueueBackdropPosition();
         }
 
@@ -295,7 +332,7 @@ namespace Qige
                 var app=running.FirstOrDefault(value=>Paths.Equals(value.Entry.Target,entry.ComparisonTarget));
                 openApp(entry,app == null ? null : app.Window);
             };
-            var button = Tile(entry.Name,content,open,artwork);
+            var button = Tile(entry.Name,entry.Target,content,open,artwork);
             if (index >= 0)
             {
                 button.PreviewMouseLeftButtonDown += (sender,args) =>
@@ -321,47 +358,194 @@ namespace Qige
             catch (System.ComponentModel.Win32Exception) { }
         }
 
-        private Button Tile(string name,FrameworkElement content,Action action,FrameworkElement artwork)
+        private Button Tile(string name,string path,FrameworkElement content,Action action,FrameworkElement artwork)
         {
             artwork.IsHitTestVisible=false;
-            artwork.RenderTransformOrigin=new Point(0.5,1);
-            artwork.RenderTransform=new ScaleTransform(1,1);
             var button=new Button { Content=content, Width=TileWidth, Height=TileHeight, Margin=new Thickness(1,0,1,0),
                 Cursor=Cursors.Hand, Template=tileTemplate };
-            button.Tag=artwork.RenderTransform;
+            var motion=new DockIconMotion(button,artwork,path);
+            iconMotion.Add(motion);
+            button.Tag=motion.Scale;
             AutomationProperties.SetName(button,name);
+            var nameTip=new ToolTip
+            {
+                OverridesDefaultStyle=true, Template=nameTipTemplate, Focusable=false, IsHitTestVisible=false,
+                PlacementTarget=items, Placement=PlacementMode.Custom,
+                CustomPopupPlacementCallback=(popup,target,offset)=>new[]
+                {
+                    new CustomPopupPlacement(new Point((target.Width-popup.Width)/2,-popup.Height-7),PopupPrimaryAxis.Horizontal)
+                },
+                Content=new TextBlock { Text=name, FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI"),
+                    FontSize=14, FontWeight=FontWeights.Normal, Foreground=new SolidColorBrush(Color.FromRgb(35,47,63)),
+                    MaxWidth=260, TextWrapping=TextWrapping.Wrap, TextAlignment=TextAlignment.Center }
+            };
+            button.ToolTip=nameTip;
+            ToolTipService.SetInitialShowDelay(button,240);
+            ToolTipService.SetBetweenShowDelay(button,0);
+            ToolTipService.SetShowDuration(button,Int32.MaxValue);
+            button.ToolTipOpening += (sender,args) =>
+            {
+                if (dragging) { args.Handled=true; return; }
+                motion.UpdateNamePosition(nameTip);
+            };
+            nameTip.Opened += (sender,args) => motion.UpdateNamePosition(nameTip);
             button.Click += (sender,args) => action();
-            button.MouseEnter += (sender,args) => SetHover(button);
-            button.MouseLeave += (sender,args) => { if (hovered == button) SetHover(null); };
+            button.MouseEnter += (sender,args) => TrackHover(args.GetPosition(scroll),args.GetPosition(items).X);
             return button;
         }
 
         private void SetHover(Button button)
         {
-            if (button != null && (dragging || settings.DisableMagnification)) return;
-            if (hovered == button) return;
-            hovered=button;
-            var buttons=items.Children.OfType<Button>().ToArray();
-            int center=Array.IndexOf(buttons,button);
-            for (int i=0;i<buttons.Length;i++)
+            MoveHover(button == null ? Double.NaN : button.TranslatePoint(new Point(button.ActualWidth/2,0),items).X);
+        }
+
+        private void TrackHover(Point viewport,double x)
+        {
+            bool inside=viewport.X >= 0 && viewport.X <= scroll.ActualWidth && viewport.Y >= 0 &&
+                viewport.Y <= HoverSpace+TileHeight;
+            MoveHover(inside ? x : Double.NaN);
+        }
+
+        private void MoveHover(double pointer)
+        {
+            if (dragging || settings.DisableMagnification) pointer=Double.NaN;
+            if (Double.IsNaN(pointer) ? Double.IsNaN(pointerX) : Math.Abs(pointer-pointerX)<0.05) return;
+            pointerX=pointer;
+            UpdateHoverTargets();
+            StartAnimation();
+        }
+
+        private void UpdateHoverTargets()
+        {
+            double pointer=RestPointer();
+            if (Double.IsNaN(pointer) ? Double.IsNaN(hoverX) : Math.Abs(pointer-hoverX)<0.05) return;
+            hoverX=pointer;
+            foreach (var motion in iconMotion)
             {
-                var scale=(ScaleTransform)buttons[i].Tag;
-                int distance=center < 0 ? 3 : Math.Abs(center-i);
-                double size=distance == 0 ? 1.43 : distance == 1 ? 1.19 : distance == 2 ? 1.06 : 1;
-                if (!SystemParameters.ClientAreaAnimation)
+                double center=motion.RestCenter(items);
+                double distance=Double.IsNaN(pointer) ? 3 : (center-pointer)/(TileWidth+2);
+                double size=DockIconMotion.Magnification(distance);
+                double influence=(size-1)*2;
+                double slide=hoverPadding > 0 ? 0 : 7.5*distance*influence;
+                if (hoverPadding <= 0 && influence > 0 && scroll.ViewportWidth > 0)
                 {
-                    scale.BeginAnimation(ScaleTransform.ScaleXProperty,null);
-                    scale.BeginAnimation(ScaleTransform.ScaleYProperty,null);
-                    scale.ScaleX=scale.ScaleY=size;
-                    continue;
+                    double half=motion.Artwork.Width*size/2;
+                    double left=scroll.HorizontalOffset+half-center;
+                    double right=scroll.HorizontalOffset+scroll.ViewportWidth-half-center;
+                    if (left <= right) slide=Math.Max(left,Math.Min(right,slide));
                 }
-                var animation=new DoubleAnimation(size,TimeSpan.FromMilliseconds(145))
-                {
-                    EasingFunction=new CubicEase { EasingMode=EasingMode.EaseOut }
-                };
-                scale.BeginAnimation(ScaleTransform.ScaleXProperty,animation);
-                scale.BeginAnimation(ScaleTransform.ScaleYProperty,animation);
+                motion.Target(size,slide,-2*influence);
             }
+        }
+
+        private double RestPointer()
+        {
+            if (Double.IsNaN(pointerX) || iconMotion.Count == 0) return pointerX;
+            var previous=iconMotion[0];
+            double first=previous.VisualCenter(items);
+            if (pointerX <= first) return previous.RestCenter(items)+pointerX-first;
+            for (int i=1;i<iconMotion.Count;i++)
+            {
+                var next=iconMotion[i];
+                double second=next.VisualCenter(items);
+                if (pointerX <= second && second > first)
+                {
+                    double fraction=(pointerX-first)/(second-first);
+                    double rest=previous.RestCenter(items);
+                    return rest+(next.RestCenter(items)-rest)*fraction;
+                }
+                previous=next;
+                first=second;
+            }
+            return previous.RestCenter(items)+pointerX-first;
+        }
+
+        private void StartAnimation()
+        {
+            if (!SystemParameters.ClientAreaAnimation)
+            {
+                foreach (var motion in iconMotion) motion.Step(0,true);
+                UpdateMagnifiedLayout();
+                StopAnimation();
+                return;
+            }
+            if (animating) return;
+            lastFrame=null;
+            animating=true;
+            CompositionTarget.Rendering+=AnimationFrame;
+        }
+
+        private void AnimationFrame(object sender,EventArgs args)
+        {
+            var now=((RenderingEventArgs)args).RenderingTime;
+            double seconds=lastFrame.HasValue ? (now-lastFrame.Value).TotalSeconds : 1.0/60;
+            lastFrame=now;
+            if (seconds <= 0) return;
+            UpdateHoverTargets();
+            bool moving=false;
+            bool reducedMotion=!SystemParameters.ClientAreaAnimation;
+            foreach (var motion in iconMotion) moving|=motion.Step(Math.Min(seconds,0.05),reducedMotion);
+            UpdateMagnifiedLayout();
+            if (!moving) StopAnimation();
+        }
+
+        private void StopAnimation()
+        {
+            if (!animating) return;
+            CompositionTarget.Rendering-=AnimationFrame;
+            animating=false;
+            lastFrame=null;
+            QueueBackdropPosition();
+        }
+
+        private void ResetHover()
+        {
+            pointerX=hoverX=Double.NaN;
+            StopAnimation();
+            foreach (var motion in iconMotion)
+            {
+                motion.Target(1);
+                motion.Step(0,true);
+                motion.Place(0);
+            }
+            UpdateMagnifiedLayout();
+        }
+
+        private void UpdateHoverPadding()
+        {
+            // Reserve transparent space in the viewport so the dock can widen
+            // without resizing its WPF icon window on every animation frame.
+            double spare=scroll.MaxWidth-iconMotion.Count*(TileWidth+2)-2;
+            hoverPadding=settings.Alignment==DockAlignment.Center ? Math.Max(0,Math.Min(70,spare/2)) : 0;
+            items.Margin=new Thickness(hoverPadding,HoverSpace,hoverPadding,0);
+            UpdateMagnifiedLayout();
+        }
+
+        private void UpdateMagnifiedLayout()
+        {
+            double restWidth=plateLayer.ActualWidth-2*hoverPadding;
+            double height=plateLayer.ActualHeight-HoverSpace-3;
+            if (restWidth <= 0 || height <= 0) return;
+            double total=iconMotion.Sum(item=>Math.Max(0,item.Scale.ScaleX-1)*item.Artwork.Width);
+            double growth=Math.Min(total,2*hoverPadding);
+            double ratio=total > 0 ? growth/total : 0;
+            double x=-growth/2;
+            foreach (var motion in iconMotion)
+            {
+                double extra=Math.Max(0,motion.Scale.ScaleX-1)*motion.Artwork.Width*ratio;
+                motion.Place(x+extra/2);
+                x+=extra;
+            }
+            double left=hoverPadding-growth/2, width=restWidth+growth;
+            foreach (FrameworkElement layer in plateLayer.Children)
+            {
+                Canvas.SetLeft(layer,left);
+                Canvas.SetTop(layer,HoverSpace+2);
+                layer.Width=width;
+                layer.Height=height;
+            }
+            if (animating) plateLayer.UpdateLayout();
+            QueueBackdropPosition();
         }
 
         private bool TrackPinDrag(Point point)
@@ -376,7 +560,28 @@ namespace Qige
                 SetHover(null);
             }
             MarkPinDrop(point);
+            PreviewPinDrag(point);
             return true;
+        }
+
+        private void PreviewPinDrag(Point point)
+        {
+            int destination=dropSlot < 0 ? dragSource : dropSlot > dragSource ? dropSlot-1 : dropSlot;
+            for (int index=0;index<iconMotion.Count;index++)
+            {
+                var motion=iconMotion[index];
+                bool source=index==dragSource;
+                Panel.SetZIndex(motion.Button,source?10:0);
+                if (source) motion.Target(1.12,point.X-dragStart.X,-6);
+                else
+                {
+                    double shift=0;
+                    if (index>dragSource && index<=destination) shift=-(TileWidth+2);
+                    else if (index<dragSource && index>=destination) shift=TileWidth+2;
+                    motion.Target(1,shift);
+                }
+            }
+            StartAnimation();
         }
 
         private void MarkPinDrop(Point point)
@@ -390,7 +595,7 @@ namespace Qige
             for (int i=0;i<pins.Count;i++)
             {
                 var button=(Button)items.Children[i];
-                double start=button.TranslatePoint(new Point(),layout).X;
+                double start=iconMotion[i].RestCenter(layout)-button.ActualWidth/2;
                 dropSlot=i;
                 if (point.X < start+button.ActualWidth/2) { edge=start; break; }
                 dropSlot=i+1;
@@ -406,23 +611,38 @@ namespace Qige
             if (!dragging) { dragSource=-1; return false; }
             MarkPinDrop(point);
             int from=dragSource, slot=dropSlot;
-            CancelPinDrag();
+            int to=from;
             if (slot >= 0 && from >= 0 && from < pins.Count)
             {
-                int to=slot > from ? slot-1 : slot;
-                if (from != to) editPin(pins[from].Target,to-from);
+                to=slot > from ? slot-1 : slot;
+                if (from != to)
+                    releasedPositions=iconMotion.ToDictionary(motion=>motion.Path,
+                        motion=>new Point(motion.VisualCenter(layout),motion.Scale.ScaleX),Paths);
             }
+            CancelPinDrag();
+            if (from != to) editPin(pins[from].Target,to-from);
             Rebuild();
+            releasedPositions=null;
             return true;
         }
 
         private void CancelPinDrag()
         {
+            bool wasDragging=dragging;
             dragging=false;
             dragSource=-1;
             dropSlot=-1;
             dropMarker.Visibility=Visibility.Collapsed;
             if (layout.IsMouseCaptured) layout.ReleaseMouseCapture();
+            if (wasDragging)
+            {
+                foreach (var motion in iconMotion)
+                {
+                    Panel.SetZIndex(motion.Button,0);
+                    motion.Target(1);
+                }
+                StartAnimation();
+            }
         }
 
         private void WorkAreaChanged(object sender,System.ComponentModel.PropertyChangedEventArgs args)
@@ -451,6 +671,7 @@ namespace Qige
                 }
             }
             scroll.MaxWidth=Math.Max(64,workArea.Width/(settings.Scale/100.0)-55);
+            UpdateHoverPadding();
             Position();
         }
 
@@ -490,7 +711,10 @@ namespace Qige
                 bool applied=backdrop.Show(new WindowInteropHelper(window).Handle,bounds,radius);
                 surface.Background=applied ? glassPlate : solidPlate;
                 surface.BorderBrush=applied ? Brushes.Transparent : solidEdge;
-                if (applied) glassEdge.SetPlate(bounds,radius,scale);
+                if (applied)
+                {
+                    if (!animating || glassEdge.Source==null) glassEdge.SetPlate(bounds,radius,scale);
+                }
                 else glassEdge.Dispose();
             }));
         }

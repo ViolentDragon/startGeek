@@ -35,6 +35,31 @@ namespace Qige
 
         protected override Size MeasureOverride(Size availableSize) { return new Size(); }
 
+        protected override void OnRender(DrawingContext drawing)
+        {
+            var bitmap=Source as BitmapSource;
+            if (bitmap == null) return;
+            double naturalWidth=bitmap.Width, width=RenderSize.Width, height=RenderSize.Height;
+            double cap=Math.Min(radius*96/bitmap.DpiX,(Math.Min(width,naturalWidth)-1)/2);
+            if (cap <= 0 || Math.Abs(width-naturalWidth)<0.5)
+            {
+                drawing.DrawImage(bitmap,new Rect(0,0,width,height));
+                return;
+            }
+            // Widen the straight portions between the two lens-shaped ends during
+            // magnification, keeping the rounded reflections at their source width.
+            double stretch=(width-2*cap)/(naturalWidth-2*cap);
+            drawing.PushClip(new RectangleGeometry(new Rect(cap,0,width-2*cap,height)));
+            drawing.DrawImage(bitmap,new Rect(cap*(1-stretch),0,naturalWidth*stretch,height));
+            drawing.Pop();
+            drawing.PushClip(new RectangleGeometry(new Rect(0,0,cap,height)));
+            drawing.DrawImage(bitmap,new Rect(0,0,naturalWidth,height));
+            drawing.Pop();
+            drawing.PushClip(new RectangleGeometry(new Rect(width-cap,0,cap,height)));
+            drawing.DrawImage(bitmap,new Rect(width-naturalWidth,0,naturalWidth,height));
+            drawing.Pop();
+        }
+
         internal void SetPlate(Int32Rect bounds,int cornerRadius,double scale)
         {
             if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0) { Dispose(); return; }

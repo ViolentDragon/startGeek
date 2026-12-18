@@ -166,3 +166,28 @@ function Add-GenieFirstPaintCheck([string]$Source) {
     if (!$text.Contains($marker)) { throw 'Unexpected first-frame interface' }
     [IO.File]::WriteAllText($Source,$text.Replace($marker,$marker+[char]10+$check),[Text.UTF8Encoding]::new($false))
 }
+
+# Upstream only accepts a new captioned window or a matching physical Dock click.
+# Qige's panel, Explorer and tray launches do not come from a visible Dock button.
+function Add-GenieLaunchRules([string]$Source) {
+    $marker='const bool caption=(GetWindowLongPtrW(target,GWL_STYLE)&WS_CAPTION)==WS_CAPTION;'
+    $rule='clickOnly=!caption || seen.count(target)!=0 || seen.size()>=4096;'
+    $eligibility=@'
+        // Qige, 2026-12-18. A genuine hidden-to-visible transition can come
+        // from outside the Dock. Do not treat focus changes as launches.
+        const LONG_PTR style=GetWindowLongPtrW(target,GWL_STYLE);
+        const LONG_PTR extended=GetWindowLongPtrW(target,GWL_EXSTYLE);
+        const bool caption=(style&WS_CAPTION)==WS_CAPTION;
+        RECT bounds{};
+        const bool mainSurface=(extended&WS_EX_APPWINDOW) || (style&WS_THICKFRAME) ||
+            (GetWindowRect(target,&bounds) && bounds.right-bounds.left>=240 &&
+             bounds.bottom-bounds.top>=140 && GetWindowTextLengthW(target)>0);
+        const bool openingApp=preferences.dockOnly && origin==Origin::BeforeShow &&
+            !(extended&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE)) && (caption || mainSurface);
+'@
+    $text=[IO.File]::ReadAllText($Source)
+    if (!$text.Contains($marker) -or !$text.Contains($rule)) { throw 'Unexpected Lume opening rules' }
+    $text=$text.Replace('        '+$marker,$eligibility)
+    $text=$text.Replace($rule,'clickOnly=!openingApp && (!caption || seen.count(target)!=0 || seen.size()>=4096);')
+    [IO.File]::WriteAllText($Source,$text,[Text.UTF8Encoding]::new($false))
+}

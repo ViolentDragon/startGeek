@@ -52,7 +52,9 @@ if (!(Test-Path -LiteralPath $zip) -or !(Test-Path -LiteralPath $receipt) -or
     }
     . (Join-Path $PSScriptRoot 'genie-player.ps1')
     Add-GenieLayout "$source\native-rebuild\platform\windows\dock\dock_animation_targets.h"
-    Add-GenieFirstPaintCheck "$source\native-rebuild\platform\windows\minimize_animation\minimize_animation_hook.cpp"
+    $animation=Join-Path $source 'native-rebuild/platform/windows/minimize_animation/minimize_animation_hook.cpp'
+    Add-GenieFirstPaintCheck $animation
+    Add-GenieLaunchRules $animation
     [IO.File]::WriteAllText("$source\GeniePlayer.cpp",(Get-GeniePlayerSource),$utf8)
     Copy-Item "$PSScriptRoot\genie-build.ps1" "$source\genie-build.ps1"
     Copy-Item "$source\LICENSE" "$dist\LICENSE"
@@ -64,7 +66,8 @@ Independent distribution. No affiliation or Lume branding implied.
 Complete corresponding source is in source/. Run source\genie-build.ps1 on x64 Windows to rebuild.
 Added GeniePlayer.cpp, the build script and an external Dock destination adapter in
 dock_animation_targets.h for Qige icons and the bottom center of each monitor.
-The first-paint check in minimize_animation_hook.cpp also detects blank client areas.
+minimize_animation_hook.cpp checks for blank client areas and accepts opening a main
+window without a Dock click, including frameless applications and tray reopens.
 The upstream D3D11 renderer, animation runtime, event handling and timing are unmodified.
 "@
     [IO.File]::WriteAllText("$dist\README.txt",$notice,$utf8)

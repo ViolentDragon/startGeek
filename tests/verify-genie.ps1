@@ -17,6 +17,76 @@ $test=[IO.File]::ReadAllText($fixture)
 # A terminal or fullscreen runner may cover the simulated desktop tile. Keep only
 # our own fixture on top for this assertion. Preserve the actual hit test.
 $test=$test.Replace('SetForegroundWindow(target);'+[char]10+'        table.slots[0]', 'SetWindowPos(target,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE); SetForegroundWindow(target); DwmFlush();'+[char]10+'        table.slots[0]')
+$actions=@'
+        case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27: {
+            wchar_t base[256]{};GetWindowTextW(hwnd,base,256);
+            const auto name=std::wstring(base)+L" test "+std::to_wstring(w);
+            const DWORD style=(w==21 || w==24 || w==27 ? WS_POPUP : WS_OVERLAPPEDWINDOW) |
+                (w==22 ? WS_VISIBLE : 0);
+            HWND next=CreateWindowExW(w==24 ? WS_EX_TOOLWINDOW : 0,L"LumeMinimizeFixture",name.c_str(),
+                style,180,160,w==27 ? 100 : 640,w==27 ? 60 : 400,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            if(w!=22) ShowWindow(next,w==23 ? SW_SHOWMAXIMIZED : w==25 ? SW_SHOW : SW_SHOWNORMAL);
+            UpdateWindow(next);
+            break;
+        }
+'@
+$openings=@'
+        // Opening and restoring are separate preferences. Exercise real startup
+        // while restoring is off, including a hidden window seen previously.
+        settings.restore=false; settings.durationMs=260;
+        Check(runtime.Configure(settings),"independent launch setting");
+        auto showCase=[&](int id, const char* label, bool expect, bool reopen=false) {
+            const auto name=title+L" test "+std::to_wstring(id);
+            auto sample=FindWindowW(L"LumeMinimizeFixture",name.c_str());
+            if (reopen) {
+                Check(sample && SendMessageTimeoutW(sample,Action,6,0,SMTO_ABORTIFHUNG,500,nullptr),
+                    "hide fixture like a tray app");
+                RemovePropW(sample,FirstShowCloaked);
+            }
+            const auto launches=Read(shared->launched),done=Read(shared->dockCompleted);
+            const auto baseline=Read(shared->dockFrames),fail=Read(shared->failed);
+            if (reopen) PostMessageW(sample,Action,7,0);
+            else PostMessageW(target,Action,id,0);
+            Check(Until([&]{
+                sample=FindWindowW(L"LumeMinimizeFixture",name.c_str());
+                return sample && IsWindowVisible(sample);
+            }),"fixture is visible");
+            bool covered=false;
+            const auto began=GetTickCount64();
+            Until([&]{
+                DWORD cloak=0;
+                if (Read(shared->dockFrames)>baseline+2 && Read(shared->dockCompleted)==done &&
+                    SUCCEEDED(DwmGetWindowAttribute(sample,DWMWA_CLOAKED,&cloak,sizeof(cloak))) && cloak)
+                    covered=true;
+                return !ActiveWorkers(*shared) && (Read(shared->dockCompleted)>done || GetTickCount64()-began>360);
+            },2400);
+            DWORD cloak=99;
+            DwmGetWindowAttribute(sample,DWMWA_CLOAKED,&cloak,sizeof(cloak));
+            std::cout<<"show "<<label<<" launched="<<Read(shared->launched)-launches<<" frames="<<Read(shared->dockFrames)-baseline
+                     <<" completed="<<Read(shared->dockCompleted)-done<<" failed="<<Read(shared->failed)-fail
+                     <<" firstCovered="<<(GetPropW(sample,FirstShowCloaked)==LongToHandle(1))<<" covered="<<covered
+                     <<" finalCloak="<<cloak<<std::endl;
+            const LONG count=expect ? 1 : 0;
+            const bool ok=Read(shared->launched)==launches+count && Read(shared->dockCompleted)==done+count &&
+                Read(shared->failed)==fail && !cloak && covered==expect && IsWindowVisible(sample) &&
+                (GetPropW(sample,FirstShowCloaked)==LongToHandle(1))==expect;
+            Check(ok,label);
+        };
+        showCase(20,"show-normal",true);
+        showCase(20,"tray-reopen",true,true);
+        showCase(21,"frameless",true);
+        showCase(22,"created-visible",true);
+        showCase(23,"maximized",true);
+        showCase(24,"tool-window",false);
+        showCase(25,"show",true);
+        showCase(27,"small transient popup",false);
+        settings.launch=false;
+        Check(runtime.Configure(settings),"opening disabled");
+        showCase(26,"launch disabled",false);
+        showCase(20,"tray reopen disabled",false,true);
+        settings.launch=settings.restore=true; settings.durationMs=400;
+        Check(runtime.Configure(settings),"restore fixture settings");
+'@
 $verify=@'
         // Check Qige's real published coordinates before running the upstream cases.
         Layout layout;
@@ -63,7 +133,13 @@ $verify=@'
         publisher.Publish(monitor,table);
 '@
 $test=$test.Replace('const auto beforeFocus = Read(shared->dockCompleted);',$verify+[char]10+'        const auto beforeFocus = Read(shared->dockCompleted);')
-if (!$DesktopClicks) {
+if ($DesktopClicks) {
+    # Sample the incoming shape on the actual desktop too. Counters alone cannot
+    # detect a ghost that was rendered underneath the real window.
+    $test=$test.Replace('const bool sample=action==1;', 'const bool sample=action==1 || action==7;')
+} else {
+    $test=$test.Replace('case 16: {',$actions+[char]10+'            case 16: {')
+    $test=$test.Replace('play(0,"Qige minimize without icon");',$openings+[char]10+'            play(0,"Qige minimize without icon");')
     # A captioned window with a delayed first paint models a launch outside the Dock.
     $test=$test.Replace('l ? WS_POPUP : WS_OVERLAPPEDWINDOW','WS_OVERLAPPEDWINDOW')
 }

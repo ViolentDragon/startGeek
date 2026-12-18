@@ -1210,11 +1210,24 @@ namespace Qige
                 dockAnimations.Configure((settings.Dock ?? new DockSettings()).Normalized());
                 return;
             }
-            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDock,EditDockPin,dockAnimations);
+            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDock,ReorderDock,dockAnimations);
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
-            dock.Apply(destinations,(settings.Appearance ?? AppearanceSettings.Default()).Accent,settings.Dock);
+            dock.Apply(destinations,(settings.Appearance ?? AppearanceSettings.Default()).Accent,settings.Dock,settings.DockOrder);
+        }
+
+        private void ReorderDock(List<string> visible)
+        {
+            if (activeDockEditor!=null)
+            {
+                activeDockEditor.Reorder(visible);
+                return;
+            }
+            var prefs=data.Settings.Copy();
+            prefs.DockPins=DockItemOrder.ReorderPins(prefs.DockPins,visible);
+            prefs.DockOrder=DockItemOrder.Merge(prefs.DockOrder,visible);
+            Save(data.Entries,prefs);
         }
 
         private int DockPinIndex(string path)
@@ -1262,7 +1275,11 @@ namespace Qige
             if (index < 0) return;
             var prefs=data.Settings.Copy();
             prefs.DockPins=new List<string>(prefs.DockPins);
-            if (direction == 0) prefs.DockPins.RemoveAt(index);
+            if (direction == 0)
+            {
+                prefs.DockPins.RemoveAt(index);
+                prefs.DockOrder=DockItemOrder.Forget(prefs.DockOrder,target);
+            }
             else
             {
                 int next=index+direction;
@@ -1725,6 +1742,7 @@ namespace Qige
                 {
                     draft.HideDock=!dockEditor.Visible;
                     draft.Dock=dockEditor.Settings;
+                    draft.DockOrder=dockEditor.Order;
                     if(dockEditor.PinsChanged) draft.DockPins=dockEditor.Pins;
                     else if(dockEditor.Visible && draft.DockPins==null) draft.DockPins=dockEditor.Pins;
                 }

@@ -599,6 +599,19 @@ class Test
             KeepOnPanel=true, IconPng=BuiltInIcon.All[0].Png, LastOpenedUtcTicks=2 };
         var second=new AppEntry { Name="图像工具", Target=Path.Combine(dir,"PortableStudio.exe"), Category="测试",
             KeepOnPanel=true, IconPng=BuiltInIcon.All[1].Png, LastOpenedUtcTicks=1 };
+        var liveA=new AppEntry { Target="A.exe" };
+        var liveB=new AppEntry { Target="B.exe" };
+        var savedOrder=DockItemOrder.Merge(new[]{"a.exe",first.Target,"closed.exe","B.exe","A.exe"},
+            new[]{"B.exe",first.Target,"A.exe"});
+        Assert(savedOrder.SequenceEqual(new[]{"B.exe",first.Target,"closed.exe","A.exe"}) &&
+            DockItemOrder.Arrange(new List<AppEntry>{first},new List<AppEntry>{liveA,liveB},savedOrder)
+                .SequenceEqual(new[]{liveB,first,liveA}),
+            "running Dock applications keep their custom order across refresh and a closed app keeps its slot");
+        Assert(DockItemOrder.Arrange(new List<AppEntry>(),new List<AppEntry>{liveA,liveB},savedOrder)
+                .SequenceEqual(new[]{liveB,liveA}) &&
+            DockItemOrder.Arrange(new List<AppEntry>{second,first},new List<AppEntry>(),savedOrder)
+                .SequenceEqual(new[]{second,first}),
+            "the Dock supports running-only layouts and the settings pin order when running icons are hidden");
         data.Entries.AddRange(new[]{first,second});
         store.Save(data);
         using (var launcher=new Launcher(folder))
@@ -715,11 +728,20 @@ class Test
 
             var start=firstButton.TranslatePoint(new Point(14,25),layout);
             var destination=secondButton.TranslatePoint(new Point(49,25),layout);
-            typeof(DesktopDock).GetField("dragSource",members).SetValue(dock,0);
-            typeof(DesktopDock).GetField("dragStart",members).SetValue(dock,start);
+            Action<Button,Point> press=(button,point)=>{
+                button.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+                    { RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent });
+                typeof(DesktopDock).GetField("dragStart",members).SetValue(dock,point);
+                typeof(DesktopDock).GetField("grabOffset",members).SetValue(dock,
+                    point.X-button.TranslatePoint(new Point(button.ActualWidth/2,0),layout).X);
+            };
+            Func<Point,bool> drag=point=>(bool)typeof(DesktopDock).GetMethod("TrackPinDrag",members).Invoke(dock,new object[]{point});
+            Func<Point,bool> drop=point=>(bool)typeof(DesktopDock).GetMethod("FinishPinDrag",members).Invoke(dock,new object[]{point});
+            press(firstButton,start);
+            Assert(!drag(start) && !drop(start),"a click without dragging is left to the original Dock button");
+            press(firstButton,start);
             window.Activate();
-            Assert((bool)typeof(DesktopDock).GetMethod("TrackPinDrag",members).Invoke(dock,new object[]{destination}) &&
-                (bool)typeof(DesktopDock).GetMethod("FinishPinDrag",members).Invoke(dock,new object[]{destination}) &&
+            Assert(drag(destination) && drop(destination) &&
                 store.Load().Settings.DockPins.SequenceEqual(new[]{second.Target,first.Target}),
                 "dragging across the Dock persists the drop order");
             var editPin=typeof(Launcher).GetMethod("EditDockPin",members);
@@ -754,6 +776,21 @@ class Test
                     Assert(Math.Abs(runningArtwork.TranslatePoint(new Point(0,runningArtwork.ActualHeight/2),plate).Y-plate.ActualHeight/2)<1 &&
                         positions.Zip(positions.Skip(1),(left,right)=>right-left).All(gap=>Math.Abs(gap-(iconSlots[0].ActualWidth+2))<1),
                         "the running indicator and separator do not shift Dock icon alignment or spacing");
+                    start=tile.TranslatePoint(new Point(tile.ActualWidth/2,28),layout);
+                    destination=iconSlots[0].TranslatePoint(new Point(iconSlots[0].ActualWidth/2,28),layout);
+                    var beforeDrag=store.Load().Settings.DockOrder;
+                    press(tile,start);
+                    Assert(drag(destination) && Math.Abs(tile.TranslatePoint(new Point(tile.ActualWidth/2,28),layout).X-destination.X)<1 &&
+                        drop(new Point(destination.X,-20)) && store.Load().Settings.DockOrder.SequenceEqual(beforeDrag) && IsIconic(handle),
+                        "dragging a running icon tracks the cursor and releasing outside cancels without activating the app");
+                    press(tile,start);
+                    Assert(drag(destination) && drop(destination),"a running icon can be dragged across the pin separator");
+                    window.UpdateLayout();
+                    var moved=store.Load().Settings;
+                    tile=tiles.Children.OfType<Button>().First();
+                    Assert(AutomationProperties.GetName(tile)==label && moved.DockOrder.First()==Assembly.GetExecutingAssembly().Location &&
+                        moved.DockPins.SequenceEqual(new[]{first.Target}) && IsIconic(handle),
+                        "a mixed Dock order persists without pinning or opening the moved running app");
                     Click(tile);
                     for (int attempt=0;attempt<20 && IsIconic(handle);attempt++) await Task.Delay(40);
                     Assert(!IsIconic(handle),"clicking a running Dock icon restores the existing window");
@@ -792,6 +829,23 @@ class Test
                     Click(pinnedFixture);
                     for (int attempt=0;attempt<25 && IsIconic(handle);attempt++) await Task.Delay(40);
                     Assert(!IsIconic(handle),"a pinned program can resume its existing window with the unpinned running section hidden");
+                    // Constrain the viewport instead of depending on the test machine's display width.
+                    var viewport=(ScrollViewer)typeof(DesktopDock).GetField("scroll",members).GetValue(dock);
+                    double normalWidth=viewport.MaxWidth;
+                    viewport.MaxWidth=105;
+                    window.UpdateLayout();
+                    var leading=tiles.Children.OfType<Button>().First();
+                    start=leading.TranslatePoint(new Point(leading.ActualWidth/2,28),layout);
+                    destination=viewport.TranslatePoint(new Point(viewport.ViewportWidth-8,50),layout);
+                    press(leading,start);
+                    Assert(leading.CaptureMouse() && drag(destination) && layout.IsMouseCaptured,
+                        "a Dock drag takes over mouse capture from the pressed button");
+                    for (int attempt=0;attempt<30 && viewport.HorizontalOffset<viewport.ScrollableWidth-1;attempt++)
+                        await Task.Delay(25);
+                    Assert(viewport.HorizontalOffset>0 && drop(destination) && !layout.IsMouseCaptured &&
+                        store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,Assembly.GetExecutingAssembly().Location,second.Target}),
+                        "dragging at the edge scrolls to the last slot on a scaled Dock without magnification");
+                    viewport.MaxWidth=normalWidth;
                 }
                 finally
                 {

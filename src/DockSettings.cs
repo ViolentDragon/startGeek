@@ -66,6 +66,62 @@ namespace Qige
         }
     }
 
+    internal static class DockItemOrder
+    {
+        private static readonly StringComparer Paths=StringComparer.OrdinalIgnoreCase;
+
+        // Replace only visible slots. A closed application keeps its place for the next launch.
+        internal static List<string> Merge(IEnumerable<string> saved,IEnumerable<string> visible)
+        {
+            var pending=new Queue<string>(visible.Distinct(Paths));
+            var moving=new HashSet<string>(pending,Paths);
+            var result=new List<string>();
+            foreach (string path in (saved ?? Enumerable.Empty<string>()).Where(p=>!String.IsNullOrWhiteSpace(p)).Distinct(Paths))
+                result.Add(moving.Contains(path) ? pending.Dequeue() : path);
+            result.AddRange(pending);
+            return result;
+        }
+
+        internal static List<string> ReorderPins(List<string> pins,List<string> visible)
+        {
+            if (pins==null) return null;
+            var fixedPaths=new HashSet<string>(pins,Paths);
+            return Merge(pins,visible.Where(fixedPaths.Contains));
+        }
+
+        internal static List<string> Forget(List<string> order,string target)
+        {
+            return order==null ? null : order.Where(path=>!Paths.Equals(path,target)).ToList();
+        }
+
+        internal static List<AppEntry> Arrange(List<AppEntry> pins,List<AppEntry> running,List<string> saved)
+        {
+            if (saved.Count==0) return pins.Concat(running).ToList();
+            // Settings can change the pin order independently of the running applications.
+            var fixedPaths=new HashSet<string>(pins.Select(entry=>entry.Target),Paths);
+            var available=running.ToDictionary(entry=>entry.Target,Paths);
+            var result=new List<AppEntry>();
+            int nextPin=0, afterPins=0;
+            foreach (string path in saved)
+            {
+                AppEntry app;
+                if (fixedPaths.Contains(path))
+                {
+                    result.Add(pins[nextPin++]);
+                    afterPins=result.Count;
+                }
+                else if (available.TryGetValue(path,out app))
+                {
+                    result.Add(app);
+                    available.Remove(path);
+                }
+            }
+            result.InsertRange(afterPins,pins.Skip(nextPin));
+            result.AddRange(running.Where(entry=>available.ContainsKey(entry.Target)));
+            return result;
+        }
+    }
+
     internal sealed class DockSettingsEditor
     {
         private readonly CheckBox show, magnify, running;
@@ -88,6 +144,7 @@ namespace Qige
 
         internal bool Visible { get { return show.IsChecked == true; } }
         internal List<string> Pins { get { return new List<string>(paths); } }
+        internal List<string> Order { get; private set; }
         internal bool PinsChanged { get { return !paths.SequenceEqual(original,StringComparer.OrdinalIgnoreCase); } }
 
         internal DockSettings Settings
@@ -141,6 +198,7 @@ namespace Qige
             previewBorder=previewPlate.BorderBrush;
             previewItems=(StackPanel)window.FindName("DockPreviewItems");
             paths=ValidPinPaths(initialPins).ToList();
+            Order=preferences.DockOrder;
             original=new List<string>(paths);
             material.ItemsSource=new[]{"毛玻璃","实色","透明（玻璃轮廓）"};
             alignment.ItemsSource=new[]{"底部居中","底部靠左","底部靠右"};
@@ -249,6 +307,16 @@ namespace Qige
             UpdateLists(target);
         }
 
+        internal void Reorder(List<string> visible)
+        {
+            var selected=pinned.SelectedItem as AppEntry;
+            var sorted=DockItemOrder.ReorderPins(paths,visible);
+            paths.Clear();
+            paths.AddRange(sorted);
+            Order=DockItemOrder.Merge(Order,visible);
+            UpdateLists(selected==null ? null : selected.Target);
+        }
+
         internal void EditPin(string target,int direction)
         {
             var displayed=pinned.Items.Cast<AppEntry>().ToList();
@@ -258,6 +326,7 @@ namespace Qige
             if(direction==0)
             {
                 paths.RemoveAt(from);
+                Order=DockItemOrder.Forget(Order,target);
                 UpdateLists(null);
                 return;
             }

@@ -43,12 +43,13 @@ namespace Qige
         private readonly DispatcherTimer desktopTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
         private readonly Action<AppEntry, IslandNotice> openApp;
         private readonly Action<AppEntry> pinApp;
-        private readonly Action<string,int> editPin;
+        private readonly Action<List<string>> reorder;
         private readonly ControlTemplate tileTemplate;
         private readonly ControlTemplate nameTipTemplate;
         private readonly Border dropMarker = new Border { Width=3, Height=34, CornerRadius=new CornerRadius(2),
             IsHitTestVisible=false, Visibility=Visibility.Collapsed };
         private List<AppEntry> pins = new List<AppEntry>();
+        private List<string> order = new List<string>();
         private List<DockApplication> running = new List<DockApplication>();
         private SolidColorBrush accent = Brushes.SkyBlue;
         private readonly List<DockIconMotion> iconMotion = new List<DockIconMotion>();
@@ -58,19 +59,21 @@ namespace Qige
         private TimeSpan? lastFrame;
         private Dictionary<string,Point> releasedPositions;
         private int dragSource = -1, dropSlot = -1;
-        private Point dragStart;
+        private Point dragStart, dragPoint;
+        private double grabOffset;
+        private readonly DispatcherTimer dragTimer=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(25) };
         private IntPtr handle;
         private DockSettings settings = new DockSettings().Normalized();
         private Rect workArea;
         private bool dragging, dirty, busy, disposed, positioningBackdrop;
 
-        internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry> pinApp,Action<string,int> editPin,
+        internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry> pinApp,Action<List<string>> reorder,
             DockWindowAnimations animations)
         {
             windowAnimations=animations;
             this.openApp = openApp;
             this.pinApp = pinApp;
-            this.editPin = editPin;
+            this.reorder = reorder;
             tileTemplate = (ControlTemplate)XamlReader.Parse(
                 @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
                     <Border x:Name=""Surface"" CornerRadius=""13"" Background=""Transparent"" BorderThickness=""1"">
@@ -94,6 +97,13 @@ namespace Qige
             items.MinHeight = TileHeight;
             scroll = new ScrollViewer { Content=items, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, Focusable=false };
+            dragTimer.Tick += (sender,args) => ScrollDuringDrag();
+            scroll.ScrollChanged += (sender,args) =>
+            {
+                if (args.HorizontalChange==0) return;
+                if (dragging) TrackPinDrag(dragPoint);
+                windowAnimations.QueueLayout();
+            };
             scroll.PreviewMouseWheel += (sender,args) =>
             {
                 if (scroll.ScrollableWidth <= 0) return;
@@ -138,14 +148,17 @@ namespace Qige
             window.IsVisibleChanged += (sender,args) =>
             {
                 if (window.IsVisible) QueueBackdropPosition();
-                else { ResetHover(); backdrop.Hide(); glassEdge.Dispose(); }
+                else { CancelPinDrag(); ResetHover(); backdrop.Hide(); glassEdge.Dispose(); }
             };
             window.MouseLeave += (sender,args) => SetHover(null);
             window.PreviewMouseMove += (sender,args) =>
             {
                 if (args.LeftButton == MouseButtonState.Pressed && TrackPinDrag(args.GetPosition(layout)))
                 { args.Handled=true; return; }
-                if (args.LeftButton == MouseButtonState.Released && !dragging) dragSource=-1;
+                // CaptureMouse also raises a synchronized move. The captured button owns the
+                // press until button-up, capture loss, or the handoff to the drag surface.
+                if (args.LeftButton==MouseButtonState.Released && !dragging && dragSource>=0 &&
+                    !iconMotion[dragSource].Button.IsMouseCaptured) dragSource=-1;
                 TrackHover(args.GetPosition(scroll),args.GetPosition(items).X);
             };
             window.PreviewMouseLeftButtonUp += (sender,args) =>
@@ -169,6 +182,7 @@ namespace Qige
                 disposed=true;
                 timer.Stop();
                 desktopTimer.Stop();
+                dragTimer.Stop();
                 windowAnimations.Attach(null);
                 StopAnimation();
                 backdrop.Dispose();
@@ -245,13 +259,15 @@ namespace Qige
             return Paths.Equals(extension,".exe") || Paths.Equals(extension,".lnk") || Paths.Equals(extension,".appref-ms");
         }
 
-        internal void Apply(IEnumerable<AppEntry> entries,Color color,DockSettings preferences=null)
+        internal void Apply(IEnumerable<AppEntry> entries,Color color,DockSettings preferences=null,IEnumerable<string> savedOrder=null)
         {
             var next=entries.ToList();
+            var nextOrder=(savedOrder ?? Enumerable.Empty<string>()).Where(path=>!String.IsNullOrWhiteSpace(path)).Distinct(Paths).ToList();
             var updated=(preferences ?? new DockSettings()).Normalized();
             windowAnimations.Configure(updated);
             bool changed=!settings.Matches(updated);
-            bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color || settings.HideRunningApps!=updated.HideRunningApps;
+            bool rebuild=!pins.SequenceEqual(next) || !order.SequenceEqual(nextOrder,Paths) ||
+                accent.Color!=color || settings.HideRunningApps!=updated.HideRunningApps;
             if (!changed && !rebuild) return;
             bool stopHover=!settings.DisableMagnification && updated.DisableMagnification;
             settings=updated;
@@ -265,6 +281,7 @@ namespace Qige
             if(stopHover) SetHover(null);
             if(!rebuild) return;
             pins=next;
+            order=nextOrder;
             accent=new SolidColorBrush(color);
             dropMarker.Background=accent;
             CancelPinDrag();
@@ -295,7 +312,7 @@ namespace Qige
 
         private void Rebuild()
         {
-            if (disposed || !dirty || dragging) return;
+            if (disposed || !dirty || dragSource>=0) return;
             ResetHover();
             dirty=false;
             iconMotion.Clear();
@@ -303,19 +320,24 @@ namespace Qige
             var previousIcons=new Dictionary<string,Image>(windowAnimations.Icons,Paths);
             windowAnimations.Icons.Clear();
             var pinnedPrograms = new HashSet<string>(pins.Select(entry=>entry.ComparisonTarget),Paths);
-            for (int index=0;index<pins.Count;index++)
-                items.Children.Add(AppTile(pins[index],running.Any(app=>Paths.Equals(app.Entry.Target,pins[index].ComparisonTarget)),index,previousIcons));
-            var unpinned=settings.HideRunningApps ? new List<DockApplication>() :
-                running.Where(app=>!pinnedPrograms.Contains(app.Entry.Target)).ToList();
-            if (pins.Count > 0 && unpinned.Count > 0)
+            var active=new HashSet<string>(running.Select(app=>app.Entry.Target),Paths);
+            var unpinned=settings.HideRunningApps ? new List<AppEntry>() :
+                running.Select(app=>app.Entry).Where(entry=>!pinnedPrograms.Contains(entry.Target)).ToList();
+            var visible=DockItemOrder.Arrange(pins,unpinned,order);
+            bool separate=pins.Count>0 && unpinned.Count>0 && visible.Take(pins.Count).SequenceEqual(pins);
+            for (int index=0;index<visible.Count;index++)
             {
-                var divider=new Canvas { Width=0, Height=TileHeight, IsHitTestVisible=false };
-                var line=new Border { Width=1, Height=27, Background=new SolidColorBrush(Color.FromArgb(110,195,216,248)) };
-                Canvas.SetTop(line,(TileHeight-line.Height)/2);
-                divider.Children.Add(line);
-                items.Children.Add(divider);
+                if (separate && index==pins.Count)
+                {
+                    var divider=new Canvas { Width=0, Height=TileHeight, IsHitTestVisible=false };
+                    var line=new Border { Width=1, Height=27, Background=new SolidColorBrush(Color.FromArgb(110,195,216,248)) };
+                    Canvas.SetTop(line,(TileHeight-line.Height)/2);
+                    divider.Children.Add(line);
+                    items.Children.Add(divider);
+                }
+                var entry=visible[index];
+                items.Children.Add(AppTile(entry,active.Contains(entry.ComparisonTarget),index,previousIcons));
             }
-            foreach (var app in unpinned) items.Children.Add(AppTile(app.Entry,true,-1,previousIcons));
             UpdateHoverPadding();
             UpdatePlateVisibility();
             if (releasedPositions != null)
@@ -371,14 +393,16 @@ namespace Qige
                 openApp(entry,app == null ? null : app.Window);
             };
             var button = Tile(entry.Name,entry.Target,content,open,artwork);
-            if (index >= 0)
+            button.PreviewMouseLeftButtonDown += (sender,args) =>
             {
-                button.PreviewMouseLeftButtonDown += (sender,args) =>
-                {
-                    dragSource=index;
-                    dragStart=args.GetPosition(layout);
-                };
-            }
+                dragSource=index;
+                dragStart=args.GetPosition(layout);
+                grabOffset=dragStart.X-iconMotion[index].VisualCenter(layout);
+            };
+            button.LostMouseCapture += (sender,args) =>
+            {
+                if (!dragging && dragSource==index) dragSource=-1;
+            };
             return button;
         }
 
@@ -427,7 +451,7 @@ namespace Qige
                 motion.UpdateNamePosition(nameTip);
             };
             nameTip.Opened += (sender,args) => motion.UpdateNamePosition(nameTip);
-            button.Click += (sender,args) => action();
+            button.Click += (sender,args) => { if (!dragging) action(); };
             button.MouseEnter += (sender,args) => TrackHover(args.GetPosition(scroll),args.GetPosition(items).X);
             return button;
         }
@@ -571,7 +595,7 @@ namespace Qige
             foreach (var motion in iconMotion)
             {
                 double extra=Math.Max(0,motion.Scale.ScaleX-1)*motion.Artwork.Width*ratio;
-                motion.Place(x+extra/2);
+                motion.Place(dragging && motion==iconMotion[dragSource] ? 0 : x+extra/2);
                 x+=extra;
             }
             double left=hoverPadding-growth/2, width=restWidth+growth;
@@ -588,29 +612,40 @@ namespace Qige
 
         private bool TrackPinDrag(Point point)
         {
-            if (dragSource < 0) return false;
+            if (dragSource < 0 || dragSource>=iconMotion.Count) return false;
             if (!dragging)
             {
                 if (Math.Abs(point.X-dragStart.X) < SystemParameters.MinimumHorizontalDragDistance &&
                     Math.Abs(point.Y-dragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return false;
                 dragging=true;
                 if (!layout.CaptureMouse()) { CancelPinDrag(); return false; }
+                ((ToolTip)iconMotion[dragSource].Button.ToolTip).IsOpen=false;
                 SetHover(null);
+                if (scroll.ScrollableWidth>0) dragTimer.Start();
             }
+            dragPoint=point;
             MarkPinDrop(point);
             PreviewPinDrag(point);
             return true;
         }
 
+        private void ScrollDuringDrag()
+        {
+            if (!dragging || dropSlot<0) return;
+            double x=layout.TranslatePoint(dragPoint,scroll).X;
+            double step=x<24 ? -12 : x>scroll.ViewportWidth-24 ? 12 : 0;
+            if (step!=0) scroll.ScrollToHorizontalOffset(scroll.HorizontalOffset+step);
+        }
+
         private void PreviewPinDrag(Point point)
         {
-            int destination=dropSlot < 0 ? dragSource : dropSlot > dragSource ? dropSlot-1 : dropSlot;
+            int destination=dropSlot < 0 ? dragSource : dropSlot;
             for (int index=0;index<iconMotion.Count;index++)
             {
                 var motion=iconMotion[index];
                 bool source=index==dragSource;
                 Panel.SetZIndex(motion.Button,source?10:0);
-                if (source) motion.Target(1.12,point.X-dragStart.X,-6);
+                if (source) motion.FollowPointer(point.X-grabOffset-motion.RestCenter(layout));
                 else
                 {
                     double shift=0;
@@ -628,18 +663,19 @@ namespace Qige
             dropMarker.Visibility=Visibility.Collapsed;
             double left=scroll.TranslatePoint(new Point(),layout).X;
             double right=left+scroll.ActualWidth;
-            if (point.Y < HoverSpace-6 || point.Y > layout.ActualHeight || point.X < left-6 || point.X > right+6) return;
-            double edge=left;
-            for (int i=0;i<pins.Count;i++)
+            if (point.Y < 0 || point.Y > layout.ActualHeight || point.X < left-6 || point.X > right+6) return;
+            // Use resting positions, so the moving neighbors cannot change the hit test mid-drag.
+            double center=iconMotion[0].RestCenter(layout);
+            dropSlot=0;
+            for (int i=1;i<iconMotion.Count;i++)
             {
-                var button=(Button)items.Children[i];
-                double start=iconMotion[i].RestCenter(layout)-button.ActualWidth/2;
+                double next=iconMotion[i].RestCenter(layout);
+                if (point.X<(center+next)/2) break;
                 dropSlot=i;
-                if (point.X < start+button.ActualWidth/2) { edge=start; break; }
-                dropSlot=i+1;
-                edge=start+button.ActualWidth;
+                center=next;
             }
-            if (dropSlot == dragSource || dropSlot == dragSource+1) return;
+            if (dropSlot == dragSource) return;
+            double edge=center+Math.Sign(dropSlot-dragSource)*(TileWidth+2)/2.0;
             Canvas.SetLeft(dropMarker,Math.Max(left,Math.Min(right-3,edge-2)));
             dropMarker.Visibility=Visibility.Visible;
         }
@@ -648,17 +684,23 @@ namespace Qige
         {
             if (!dragging) { dragSource=-1; return false; }
             MarkPinDrop(point);
-            int from=dragSource, slot=dropSlot;
-            int to=from;
-            if (slot >= 0 && from >= 0 && from < pins.Count)
+            List<string> visible=null;
+            if (dropSlot>=0 && dropSlot!=dragSource)
             {
-                to=slot > from ? slot-1 : slot;
-                if (from != to)
-                    releasedPositions=iconMotion.ToDictionary(motion=>motion.Path,
-                        motion=>new Point(motion.VisualCenter(layout),motion.Scale.ScaleX),Paths);
+                // The running-app poll may have changed while the displayed tiles were held still.
+                visible=iconMotion.Select(motion=>motion.Path).ToList();
+                string path=visible[dragSource];
+                visible.RemoveAt(dragSource);
+                visible.Insert(dropSlot,path);
+                // Reordering the pinned group alone needn't record the other open applications.
+                if (dragSource<pins.Count && dropSlot<pins.Count &&
+                    iconMotion.Take(pins.Count).Select(m=>m.Path).SequenceEqual(pins.Select(entry=>entry.Target),Paths))
+                    visible=visible.Take(pins.Count).ToList();
+                releasedPositions=iconMotion.ToDictionary(motion=>motion.Path,
+                    motion=>new Point(motion.VisualCenter(layout),motion.Scale.ScaleX),Paths);
             }
             CancelPinDrag();
-            if (from != to) editPin(pins[from].Target,to-from);
+            if (visible!=null) reorder(visible);
             Rebuild();
             releasedPositions=null;
             return true;
@@ -667,6 +709,7 @@ namespace Qige
         private void CancelPinDrag()
         {
             bool wasDragging=dragging;
+            dragTimer.Stop();
             dragging=false;
             dragSource=-1;
             dropSlot=-1;

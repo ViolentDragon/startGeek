@@ -98,6 +98,14 @@ namespace Qige
             if (tip != null && tip.IsOpen) UpdateNamePosition(tip);
         }
 
+        internal void FollowPointer(double displacement)
+        {
+            // Keep the grabbed icon under the cursor even when a frame or a scroll step is skipped.
+            horizontal.Reset(displacement);
+            Target(1.12,displacement,-6);
+            Place(0);
+        }
+
         internal void ResumeFrom(double x,double scale)
         {
             horizontal.Reset(x);

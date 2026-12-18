@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Forms=System.Windows.Forms;
 
 namespace Qige
 {
@@ -16,6 +17,7 @@ namespace Qige
     internal sealed class DockWindowAnimations : IDisposable
     {
         private const uint CaptureStart=0x0008, CaptureEnd=0x0009, MinimizeStart=0x0016, MinimizeEnd=0x0017;
+        private const uint Uncloaked=0x8018;
         private const uint Create=0x8000, Destroy=0x8001, Show=0x8002, Hide=0x8003, StateChange=0x800A, Location=0x800B;
         private sealed class TrackedWindow
         {
@@ -29,9 +31,10 @@ namespace Qige
         private readonly Dictionary<IntPtr,TrackedWindow> windows=new Dictionary<IntPtr,TrackedWindow>();
         private readonly List<IntPtr> hooks=new List<IntPtr>();
         private readonly Window dock;
+        private readonly Dispatcher dispatcher=Dispatcher.CurrentDispatcher;
         private readonly WinEvent callback;
         private readonly Func<Task> refresh;
-        private readonly DockGenie genie=new DockGenie();
+        private readonly DockGenie[] effects={new DockGenie(),new DockGenie(),new DockGenie()};
         private DockSettings settings;
         private bool scheduled;
         private string launching;
@@ -42,6 +45,13 @@ namespace Qige
             this.dock=dock;
             this.refresh=refresh;
             callback=OnEvent;
+            if (dock==null) SystemParameters.StaticPropertyChanged+=SystemChanged;
+        }
+
+        private void SystemChanged(object sender,System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if ((args.PropertyName=="ClientAreaAnimation" || args.PropertyName=="HighContrast") && settings!=null)
+                Configure(settings);
         }
 
         internal static bool Enabled(DockSettings options,DockTransition transition)
@@ -71,6 +81,14 @@ namespace Qige
             Listen(Create,Hide);
             Listen(CaptureStart,CaptureEnd);
             Listen(StateChange,Location);
+            Listen(Uncloaked,Uncloaked);
+            if (dock==null) SeedWindows();
+        }
+
+        private async void SeedWindows()
+        {
+            var apps=await Task.Run(()=>DockWindows.Read());
+            if (hooks.Count!=0) Sync(apps);
         }
 
         private void Listen(uint first,uint last)
@@ -82,7 +100,7 @@ namespace Qige
 
         internal void BeginLaunch(string path)
         {
-            if (hooks.Count==0 || !Enabled(settings,DockTransition.Open) || !dock.IsVisible) return;
+            if (hooks.Count==0 || !Enabled(settings,DockTransition.Open)) return;
             launching=path;
             launchTime=unchecked((uint)Environment.TickCount);
             MoveIcon(path,-9);
@@ -90,12 +108,18 @@ namespace Qige
 
         internal void Activate(string path,IntPtr handle)
         {
-            if (hooks.Count==0 || !dock.IsVisible) return;
+            if (hooks.Count==0) return;
             bool minimized=IsIconic(handle);
             if (!Enabled(settings,minimized ? DockTransition.Restore : DockTransition.Open)) return;
             MoveIcon(path,-6);
             TrackedWindow state;
-            if (!minimized || !windows.TryGetValue(handle,out state) || state.Bounds.IsEmpty) return;
+            if (!windows.TryGetValue(handle,out state) || state.Bounds.IsEmpty) return;
+            if (!minimized)
+            {
+                if (GetForegroundWindow()!=handle && IsWindowVisible(handle))
+                    Play(handle,state,DockTransition.Open,Rect.Empty,unchecked((uint)Environment.TickCount));
+                return;
+            }
             // Use the last normal bounds while Windows is restoring. The native
             // event will correct the destination, never restart this animation.
             state.Minimized=false;
@@ -118,9 +142,9 @@ namespace Qige
 
         private void ScheduleRefresh()
         {
-            if (scheduled) return;
+            if (scheduled || refresh==null) return;
             scheduled=true;
-            dock.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(async ()=>{
+            dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(async ()=>{
                 scheduled=false;
                 if (hooks.Count!=0) await refresh();
             }));
@@ -135,7 +159,7 @@ namespace Qige
 
         private void OnEvent(IntPtr hook,uint kind,IntPtr hwnd,int objectId,int child,uint thread,uint time)
         {
-            if (hwnd==IntPtr.Zero || hooks.Count==0 || dock.Dispatcher.HasShutdownStarted) return;
+            if (hwnd==IntPtr.Zero || hooks.Count==0 || dispatcher.HasShutdownStarted) return;
             TrackedWindow state;
             // A standard title-bar close press reports both the button state
             // (OBJID_TITLEBAR, child 5) and mouse capture on the same HWND.
@@ -151,15 +175,19 @@ namespace Qige
             uint now=unchecked((uint)Environment.TickCount);
             bool fresh=Timely(time,now);
             windows.TryGetValue(hwnd,out state);
-            if (kind==Create || kind==Show)
+            // A foreground change alone also fires when an unrelated window
+            // closes. Never mistake the newly exposed window for a new launch.
+            if (kind==Create || kind==Show || kind==Uncloaked)
             {
                 if (state!=null)
                 {
-                    if (kind==Show && state.AwaitingShow)
+                    if (kind!=Create && state.AwaitingShow && IsWindowVisible(hwnd))
                     {
                         state.AwaitingShow=false;
                         state.Bounds=WindowBounds(hwnd);
-                        if (!state.Bounds.IsEmpty) genie.Follow(hwnd,state.Bounds);
+                        var current=Current(hwnd);
+                        if (current!=null && !state.Bounds.IsEmpty) current.Follow(hwnd,state.Bounds);
+                        else if (fresh) Play(hwnd,state,DockTransition.Open,Rect.Empty,time);
                         ScheduleRefresh();
                     }
                     return;
@@ -167,17 +195,16 @@ namespace Qige
                 if (!fresh && kind==Create) return;
                 bool pending=launching!=null && unchecked(now-launchTime)<5000;
                 if (kind==Create && !pending) return;
-                if (GetAncestor(hwnd,2)!=hwnd || !DockWindows.IsApplicationFrame(hwnd)) return;
+                if (GetAncestor(hwnd,2)!=hwnd || !DockWindows.IsAnimationWindow(hwnd,kind==Create || pending)) return;
                 Rect bounds=WindowBounds(hwnd);
                 if (bounds.IsEmpty || bounds.Width<80 || bounds.Height<50 || IsIconic(hwnd)) return;
                 string path=DockWindows.ApplicationPath(hwnd);
-                if (path==null) return;
+                if (path==null) path=String.Empty;
+                if (DockWindows.IsShellSurface(path)) return;
                 bool expected=pending && String.Equals(path,launching,StringComparison.OrdinalIgnoreCase);
                 if (kind==Create && !expected) return;
-                if (kind==Show && !IsWindowVisible(hwnd)) return;
-                if (!expected && !DockWindows.IsIsolatedAppWindow(hwnd)) return;
+                if (kind!=Create && !IsWindowVisible(hwnd)) return;
                 if (expected) launching=null;
-                if (!Icons.ContainsKey(path) && settings.HideRunningApps) return;
                 state=new TrackedWindow { Path=path, Bounds=bounds, Maximized=IsZoomed(hwnd), AwaitingShow=kind==Create };
                 windows[hwnd]=state;
                 if (fresh) Play(hwnd,state,DockTransition.Open,Rect.Empty,time);
@@ -188,7 +215,8 @@ namespace Qige
             if (kind==Hide || kind==Destroy)
             {
                 windows.Remove(hwnd);
-                genie.Stop(hwnd);
+                var current=Current(hwnd);
+                if (current!=null) current.WindowGone();
                 // Custom chrome, keyboard closes and exits may give no advance
                 // notice. Only acknowledge a live HIDE on the Dock itself.
                 bool pressHandled=state.ClosePressed.HasValue && unchecked(time-state.ClosePressed.Value)<2000;
@@ -201,7 +229,8 @@ namespace Qige
             {
                 if (kind==CaptureEnd)
                 {
-                    if (state.ClosePressed.HasValue) genie.Stop(hwnd);
+                    var current=Current(hwnd);
+                    if (state.ClosePressed.HasValue && current!=null) current.EndPress();
                 }
                 else
                 {
@@ -230,13 +259,17 @@ namespace Qige
             state.Bounds=box;
             if (state.Minimized && kind==MinimizeEnd)
             {
-                genie.Stop(hwnd);
+                Stop(hwnd);
                 if (fresh) Play(hwnd,state,DockTransition.Restore,Rect.Empty,time);
                 state.Minimized=false;
             }
             else if (!state.Minimized && !state.AwaitingShow && fresh && maximized!=state.Maximized && !previous.IsEmpty)
                 Play(hwnd,state,DockTransition.Resize,previous,time);
-            else genie.Follow(hwnd,box);
+            else
+            {
+                var current=Current(hwnd);
+                if (current!=null) current.Follow(hwnd,box);
+            }
             state.Maximized=maximized;
         }
 
@@ -248,7 +281,7 @@ namespace Qige
             var seen=new HashSet<IntPtr>();
             foreach (var app in apps)
             {
-                if (!Icons.ContainsKey(app.Entry.Target)) continue;
+                if (DockWindows.IsShellSurface(app.Entry.Target)) continue;
                 foreach (var handle in app.Handles)
                 {
                     if (!IsWindowVisible(handle)) continue;
@@ -266,7 +299,7 @@ namespace Qige
                 }
             }
             foreach (var handle in windows.Keys.Where(h=>!seen.Contains(h)).ToArray())
-                if (!windows[handle].AwaitingShow && (!IsWindowVisible(handle) || !Icons.ContainsKey(windows[handle].Path))) windows.Remove(handle);
+                if (!windows[handle].AwaitingShow && !IsWindowVisible(handle)) windows.Remove(handle);
         }
 
         private static Rect WindowBounds(IntPtr handle)
@@ -279,35 +312,61 @@ namespace Qige
 
         private void Play(IntPtr handle,TrackedWindow state,DockTransition kind,Rect previous,uint time)
         {
-            if (!Enabled(settings,kind) || !dock.IsVisible || state.Bounds.IsEmpty) return;
-            var area=new Rect(dock.PointToScreen(new Point()),dock.PointToScreen(new Point(dock.ActualWidth,dock.ActualHeight)));
-            var slot=previous;
-            if (kind!=DockTransition.Resize)
+            if (!Enabled(settings,kind) || state.Bounds.IsEmpty) return;
+            // Each active window owns its transition. Do not interrupt a second
+            // application's animation or build a backlog during a launch burst.
+            var effect=Current(handle) ?? Array.Find(effects,item=>!item.Active);
+            if (effect==null) return;
+            Rect slot=kind==DockTransition.Resize ? previous : Destination(state.Path,state.Bounds);
+            if (!slot.IsEmpty) effect.Start(handle,kind,state.Bounds,slot,settings.AnimationDuration,time);
+        }
+
+        private DockGenie Current(IntPtr handle)
+        {
+            foreach (var effect in effects) if (effect.For(handle)) return effect;
+            return null;
+        }
+
+        private void Stop(IntPtr handle)
+        {
+            var effect=Current(handle);
+            if (effect!=null) effect.Stop();
+        }
+
+        private Rect Destination(string path,Rect window)
+        {
+            var monitor=Forms.Screen.FromRectangle(new System.Drawing.Rectangle((int)window.X,(int)window.Y,
+                (int)window.Width,(int)window.Height)).WorkingArea;
+            var work=new Rect(monitor.Left,monitor.Top,monitor.Width,monitor.Height);
+            if (dock!=null && dock.IsVisible)
             {
+                var area=new Rect(dock.PointToScreen(new Point()),dock.PointToScreen(new Point(dock.ActualWidth,dock.ActualHeight)));
                 Image icon;
-                if (Icons.TryGetValue(state.Path,out icon) && icon.IsVisible)
+                if (Icons.TryGetValue(path,out icon) && icon.IsVisible)
                 {
                     // An Image with a pending asynchronous source has zero render
                     // width. The artwork grid already occupies the correct slot.
                     FrameworkElement artwork=icon.Parent as Grid ?? (FrameworkElement)icon;
-                    if (artwork.ActualWidth<=0 || artwork.ActualHeight<=0) return;
-                    slot=new Rect(artwork.PointToScreen(new Point()),artwork.PointToScreen(new Point(artwork.ActualWidth,artwork.ActualHeight)));
-                    if (!area.IntersectsWith(slot)) return;
+                    if (artwork.ActualWidth>0 && artwork.ActualHeight>0)
+                    {
+                        var slot=new Rect(artwork.PointToScreen(new Point()),artwork.PointToScreen(new Point(artwork.ActualWidth,artwork.ActualHeight)));
+                        if (area.IntersectsWith(slot) && work.IntersectsWith(slot)) return slot;
+                    }
                 }
-                else if (kind==DockTransition.Open && !settings.HideRunningApps)
-                {
-                    // The first unpinned app arrives before its tile is populated.
-                    double size=Math.Min(48,area.Height);
-                    slot=new Rect(area.Right-size,area.Bottom-size,size,size);
-                }
-                else return;
+                if (area.IntersectsWith(work) && area.Width>0 && area.Height>0) return FallbackAnchor(area);
             }
-            genie.Start(handle,kind,state.Bounds,slot,settings.AnimationDuration,time);
+            return FallbackAnchor(work);
+        }
+
+        internal static Rect FallbackAnchor(Rect area)
+        {
+            double side=Math.Min(44,Math.Min(area.Height,area.Width));
+            return new Rect(area.Left+(area.Width-side)/2,area.Bottom-side,side,side);
         }
 
         private void CancelMotion()
         {
-            genie.Stop();
+            foreach (var effect in effects) effect.Stop();
             launching=null;
             foreach (var icon in Icons.Values)
             {
@@ -324,7 +383,12 @@ namespace Qige
             CancelMotion();
         }
 
-        public void Dispose() { StopListening(); Icons.Clear(); }
+        public void Dispose()
+        {
+            if (dock==null) SystemParameters.StaticPropertyChanged-=SystemChanged;
+            StopListening();
+            Icons.Clear();
+        }
 
         [StructLayout(LayoutKind.Sequential)] private struct Bounds { internal int Left,Top,Right,Bottom; }
         private delegate void WinEvent(IntPtr hook,uint kind,IntPtr window,int objectId,int child,uint thread,uint time);
@@ -335,5 +399,6 @@ namespace Qige
         [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window,out Bounds bounds);
         [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window,uint flags);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     }
 }

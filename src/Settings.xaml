@@ -331,7 +331,7 @@
           <Border Background="#FAFFFFFF" BorderBrush="#D6DEEC" BorderThickness="1" CornerRadius="12" Padding="15,2">
             <StackPanel>
               <CheckBox x:Name="DockGenie" Style="{StaticResource DockSwitch}" Content="启用神灯动画"
-                        ToolTip="最小化窗口时，让窗口收进对应的 Dock 图标"/>
+                        ToolTip="适用于从桌面、开始菜单、任务栏或启格打开的窗口。动画临时使用窗口画面，仅在内存中处理。无对应图标时从所在屏幕底部展开。"/>
               <StackPanel x:Name="DockAnimationOptions" IsEnabled="{Binding IsChecked,ElementName=DockGenie}">
                 <Grid MinHeight="44">
                   <Grid.ColumnDefinitions>

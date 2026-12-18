@@ -659,7 +659,7 @@ class Test
             Assert(layout.ContextMenu==null && firstButton.ContextMenu==null && secondButton.ContextMenu==null &&
                 layout.Children.OfType<StackPanel>().Single().Children.Count==1,
                 "the Dock contains only application icons with no launcher or settings menus");
-            var cover=new Window { Width=300,Height=130,Left=window.Left,Top=window.Top,
+            var cover=new Window { Title="Dock transition fixture",Width=300,Height=130,Left=window.Left,Top=window.Top,
                 WindowStartupLocation=WindowStartupLocation.Manual,ShowActivated=false };
             try
             {
@@ -802,7 +802,7 @@ class Test
                 Assert(Find<TextBox>(settings,"DockDurationText").Text=="420" &&
                     Find<CheckBox>(settings,"DockOpenAnimation").IsChecked==false,"reopening Dock settings restores animation choices");
                 Click(Find<Button>(settings,"DockResetStyle"));
-                Assert(Find<Slider>(settings,"DockAnimationDuration").Value==200 &&
+                Assert(Find<Slider>(settings,"DockAnimationDuration").Value==400 &&
                     Find<CheckBox>(settings,"DockGenie").IsChecked==true && Find<CheckBox>(settings,"DockCloseAnimation").IsChecked==true,
                     "reset restores the default Dock animation settings");
                 Assert(Find<ComboBox>(settings,"DockMaterial").SelectedIndex==(int)DockMaterial.Clear &&
@@ -830,8 +830,9 @@ class Test
         {
             animations.Configure(new DockSettings().Normalized());
             animations.Icons[path]=icon;
-            var genie=typeof(DockWindowAnimations).GetField("genie",members).GetValue(animations);
-            Func<object> host=()=>typeof(DockGenie).GetField("host",members).GetValue(genie);
+            var effects=(DockGenie[])typeof(DockWindowAnimations).GetField("effects",members).GetValue(animations);
+            Func<object> host=()=>effects.Where(effect=>effect.For(handle))
+                .Select(effect=>typeof(DockGenie).GetField("host",members).GetValue(effect)).SingleOrDefault();
             var receive=typeof(DockWindowAnimations).GetMethod("OnEvent",members);
             Action<uint,int,int> send=(eventId,obj,child)=>receive.Invoke(animations,new object[]{
                 IntPtr.Zero,eventId,handle,obj,child,0U,unchecked((uint)Environment.TickCount) });
@@ -861,6 +862,18 @@ class Test
             Assert(host()==null,"a real close cannot leave an outgoing window visible after destruction");
             animations.Configure(new DockSettings { DisableGenie=true }.Normalized());
             Assert(!icon.RenderTransform.HasAnimatedProperties,"turning off animations also stops pending launch feedback");
+            animations.Icons.Clear();
+            animations.Configure(new DockSettings { HideRunningApps=true }.Normalized());
+            send(0x8002,0,0);
+            Assert(host()!=null,"unpinning apps and hiding the running section still animates launches from outside the Dock");
+            send(0x8003,0,0);
+            animations.Sync(new[]{tracked});
+            send(0x800A,-2,5); send(8,0,0);
+            Assert(host()!=null,"an already running app with no Dock tile can close toward a fallback location");
+            send(9,0,0);
+            animations.Configure(new DockSettings { DisableOpenAnimation=true }.Normalized());
+            send(0x8003,0,0); send(0x8002,0,0);
+            Assert(host()==null,"the opening switch applies to external launches too");
         }
     }
 
@@ -873,8 +886,8 @@ class Test
         var restore=Find<CheckBox>(settings,"DockRestoreAnimation");
         var open=Find<CheckBox>(settings,"DockOpenAnimation");
         var close=Find<CheckBox>(settings,"DockCloseAnimation");
-        Assert(master.IsChecked==true && slider.Value==200 && input.Text=="200" && restore.IsChecked==true &&
-            open.IsChecked==true && close.IsChecked==true,"older libraries default to 200 ms and all Dock transitions");
+        Assert(master.IsChecked==true && slider.Value==400 && input.Text=="400" && restore.IsChecked==true &&
+            open.IsChecked==true && close.IsChecked==true,"unset durations default to 400 ms and all Dock transitions");
         Assert(new DockSettings { AnimationDuration=-5 }.Normalized().AnimationDuration==50 &&
             new DockSettings { AnimationDuration=9999 }.Normalized().AnimationDuration==2000,
             "invalid animation durations are bounded");
@@ -898,6 +911,15 @@ class Test
                 DockWindowAnimations.Enabled(minimizeOnly,kind)==(kind==DockTransition.Minimize),"Dock switch controls "+kind);
         var bounds=new Rect(100,50,600,400);
         var anchor=new Rect(700,740,42,42);
+        Assert(DockWindowAnimations.FallbackAnchor(new Rect(-1920,-120,1920,1080))==new Rect(-982,916,44,44),
+            "the fallback stays at the bottom center of the app monitor, including negative coordinates");
+        Assert(!DockWindows.IsShellSurface(@"C:\Windows\explorer.exe") &&
+            DockWindows.IsShellSurface(@"C:\Windows\SystemApps\StartMenuExperienceHost.exe"),
+            "Explorer windows animate while the Start menu itself stays native");
+        Assert(DockGenie.Frame(bounds,anchor,0.55,1,false).Width==anchor.Width &&
+            DockGenie.Frame(bounds,anchor,0.55,0,false).Width>anchor.Width &&
+            DockGenie.Frame(bounds,new Rect(400,-180,42,42),0.55,0,false).Width==anchor.Width,
+            "the neck reaches app-icon width before the rest of the mesh on either vertical edge");
         Assert(DockGenie.Frame(bounds,anchor,0,0,false)==bounds && DockGenie.Frame(bounds,anchor,1,1,false)==anchor &&
             DockGenie.Frame(bounds,anchor,0.5,1,false).Width<DockGenie.Frame(bounds,anchor,0.5,0,false).Width,
             "the edge closest to the icon folds first and finishes at the exact Dock target");

@@ -145,6 +145,35 @@ namespace Qige
             return IsApplicationFrame(window);
         }
 
+        internal static bool IsAnimationWindow(IntPtr window,bool launching)
+        {
+            if (window==GetShellWindow() || !IsApplicationFrame(window)) return false;
+            int style=GetWindowLong(window,ExtendedStyle);
+            if ((style & NoActivate)!=0 && (style & 0x40000)==0) return false;
+            if (!launching && GetWindowTextLength(window)==0 && (style & 0x40000)==0 &&
+                (GetWindowLong(window,-16) & 0x00C00000)==0 && GetForegroundWindow()!=window)
+                return false;
+            var name=new StringBuilder(64);
+            GetClassName(window,name,name.Capacity);
+            switch (name.ToString())
+            {
+                case "Shell_TrayWnd": case "Shell_SecondaryTrayWnd": case "WorkerW": case "Progman":
+                case "Windows.UI.Core.CoreWindow.Tooltip": case "#32768": case "tooltips_class32":
+                case "XamlExplorerHostIslandWindow": case "TaskListThumbnailWnd": return false;
+                default: return true;
+            }
+        }
+
+        internal static bool IsShellSurface(string path)
+        {
+            switch (System.IO.Path.GetFileName(path).ToUpperInvariant())
+            {
+                case "STARTMENUEXPERIENCEHOST.EXE": case "SHELLEXPERIENCEHOST.EXE":
+                case "SEARCHHOST.EXE": case "TEXTINPUTHOST.EXE": return true;
+                default: return false;
+            }
+        }
+
         // The first frame of a launched app can precede its caption and WS_VISIBLE.
         internal static bool IsApplicationFrame(IntPtr window)
         {

@@ -29,7 +29,7 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool DisableOpenAnimation { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableCloseAnimation { get; set; }
 
-        internal const int DefaultDuration=200, MinDuration=50, MaxDuration=2000;
+        internal const int DefaultDuration=400, MinDuration=50, MaxDuration=2000;
         internal static int ClampDuration(int value) { return Math.Max(MinDuration,Math.Min(MaxDuration,value)); }
 
         public DockSettings() { Material=DockMaterial.Clear; }

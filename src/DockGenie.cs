@@ -3,48 +3,40 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 
 namespace Qige
 {
-    // One transient, non-activating overlay. DWM supplies live horizontal slices;
-    // no window contents are copied into the application or saved to disk.
+    // A click-through surface. Minimized apps retain their last live DWM image.
     internal sealed class DockGenie
     {
         private readonly List<IntPtr> slices=new List<IntPtr>();
         private readonly Stopwatch clock=new Stopwatch();
         private HwndSource host;
-        private DrawingVisual outline;
+        private DockWindowMesh mesh;
+        private CancellationTokenSource request;
+        private long requestedAt;
         private IntPtr target;
         private Rect surface;
         private TimeSpan? lastFrame;
         private int elapsedAtStart;
-        private static readonly Brush glass=Band(82);
-        private readonly Pen rim=new Pen(Band(215),2);
         private Rect full,slot;
         private SizePixels sourceSize;
         private DockTransition kind;
         private int duration;
+        private bool presented,detached;
+        private long? released;
 
-        // Soft ends blend into the real window and the icon. No hard horizontal
-        // stroke should flash across the application's text during launch.
-        private static Brush Band(byte alpha)
-        {
-            var brush=new LinearGradientBrush { StartPoint=new Point(0,0),EndPoint=new Point(0,1) };
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(0,150,205,255),0));
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(alpha,131,180,255),0.45));
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(alpha,199,240,255),0.78));
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(0,199,240,255),1));
-            brush.Freeze();
-            return brush;
-        }
+        internal bool Active { get { return host!=null; } }
+        internal bool For(IntPtr handle) { return target==handle && Active; }
 
         internal void Start(IntPtr window,DockTransition transition,Rect bounds,Rect destination,int milliseconds,uint eventTime)
         {
             uint now=unchecked((uint)Environment.TickCount);
-            if (!DockWindowAnimations.Timely(eventTime,now)) return;
+            if (!DockWindowAnimations.Timely(eventTime,now) || !DockWindowMesh.CanAnimate(window)) return;
             Stop();
             elapsedAtStart=(int)unchecked(now-eventTime);
             clock.Restart();
@@ -54,29 +46,99 @@ namespace Qige
             try
             {
                 if (!SetBounds(bounds,destination)) { Stop(); return; }
-                // Only a minimized window leaves a usable live surface behind.
-                // Showing another copy over a newly visible window causes a flash.
                 bool live=kind==DockTransition.Minimize;
                 CreateHost((int)surface.X,(int)surface.Y,(int)surface.Width,(int)surface.Height,!live);
                 if (live)
                 {
                     if (!Register(window)) { Stop(); return; }
+                    Tick();
+                    if (!ShowFrame()) return;
                 }
-                else
-                {
-                    outline=new DrawingVisual();
-                    host.RootVisual=outline;
-                }
-                Tick();
-                if (host==null) return;
-                const uint showWithoutActivating=0x250;
-                if (!SetWindowPos(host.Handle,new IntPtr(-1),0,0,0,0,showWithoutActivating|3))
-                { Stop(); return; }
+                else if (IsWindowVisible(window) && !IsIconic(window)) PreparePicture();
                 CompositionTarget.Rendering+=Render;
             }
             catch (Win32Exception) { Stop(); }
             catch (InvalidOperationException) { Stop(); }
             catch (COMException) { Stop(); }
+        }
+
+        private bool ShowFrame()
+        {
+            const uint showWithoutActivating=0x253;
+            if (host==null) return false;
+            if (SetWindowPos(host.Handle,new IntPtr(-1),0,0,0,0,showWithoutActivating)) return true;
+            Stop();
+            return false;
+        }
+
+        private async void PreparePicture()
+        {
+            var dispatcher=host.Dispatcher;
+            requestedAt=clock.ElapsedMilliseconds;
+            request=new CancellationTokenSource();
+            var token=request.Token;
+            var image=await DockWindowMesh.ReadFrame(target,full.Size,token).ConfigureAwait(false);
+            if (token.IsCancellationRequested || dispatcher.HasShutdownStarted) return;
+            try
+            {
+                await dispatcher.InvokeAsync(new Action(()=>{
+                    if (token.IsCancellationRequested) return;
+                    if (image==null) UseLiveFrame();
+                    else ShowPicture(image);
+                }));
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        private void ShowPicture(System.Windows.Media.Imaging.BitmapSource image)
+        {
+            if (!IsWindowVisible(target) || !DockWindowMesh.CanAnimate(target) ||
+                clock.Elapsed.TotalMilliseconds+elapsedAtStart>duration*0.7) { Stop(); return; }
+            try
+            {
+                mesh=new DockWindowMesh(image);
+                mesh.Resize(surface,host.CompositionTarget.TransformFromDevice,full,slot,kind==DockTransition.Resize);
+                host.RootVisual=mesh.View;
+                Tick();
+                ShowFrame();
+            }
+            catch (InvalidOperationException) { Stop(); }
+            catch (COMException) { Stop(); }
+        }
+
+        // Some GPU-backed windows supply only a blank bitmap. Use the compositor
+        // while the source is still live, without waiting for a stalled renderer.
+        private void UseLiveFrame()
+        {
+            if (!IsWindowVisible(target) || !DockWindowMesh.CanAnimate(target) ||
+                clock.Elapsed.TotalMilliseconds+elapsedAtStart>duration*0.65) { Stop(); return; }
+            CancelRequest();
+            StopHost();
+            try
+            {
+                CreateHost((int)surface.X,(int)surface.Y,(int)surface.Width,(int)surface.Height,false);
+                if (!Register(target)) { Stop(); return; }
+                Tick();
+                ShowFrame();
+            }
+            catch (Win32Exception) { Stop(); }
+            catch (InvalidOperationException) { Stop(); }
+            catch (COMException) { Stop(); }
+        }
+
+        internal void EndPress()
+        {
+            if (kind!=DockTransition.Close) return;
+            if (!presented || mesh==null) { Stop(); return; }
+            released=clock.ElapsedMilliseconds;
+        }
+
+        internal void WindowGone()
+        {
+            // Finish only a fold that was already on screen before the close.
+            // Never create a replacement animation from HIDE or DESTROY.
+            if (kind==DockTransition.Close && presented && mesh!=null) detached=true;
+            else Stop();
         }
 
         private bool SetBounds(Rect bounds,Rect destination)
@@ -94,16 +156,16 @@ namespace Qige
 
         internal void Follow(IntPtr window,Rect bounds)
         {
-            if (window!=target || outline==null) return;
+            if (!For(window) || kind==DockTransition.Minimize) return;
             var anchor=slot;
             anchor.Offset(surface.X,surface.Y);
             var previous=surface;
             if (!SetBounds(bounds,anchor) || (surface!=previous &&
                 !SetWindowPos(host.Handle,IntPtr.Zero,(int)surface.X,(int)surface.Y,(int)surface.Width,(int)surface.Height,0x214)))
-                Stop();
+            { Stop(); return; }
+            if (mesh!=null) mesh.Resize(surface,host.CompositionTarget.TransformFromDevice,full,slot,kind==DockTransition.Resize);
+            else if (request==null && slices.Count==0 && IsWindowVisible(window) && !IsIconic(window)) PreparePicture();
         }
-
-        internal void Stop(IntPtr window) { if (window==target) Stop(); }
 
         private void CreateHost(int x,int y,int width,int height,bool layered)
         {
@@ -145,12 +207,24 @@ namespace Qige
             if (frame==lastFrame) return;
             lastFrame=frame;
             Tick();
+            if (mesh!=null) presented=true;
         }
 
         private void Tick()
         {
             double progress=(elapsedAtStart+clock.Elapsed.TotalMilliseconds)/duration;
             if (progress>=1 || !SystemParameters.ClientAreaAnimation) { Stop(); return; }
+            if (released.HasValue && !detached && clock.ElapsedMilliseconds-released.Value>=32)
+            {
+                if (IsWindowVisible(target)) { Stop(); return; }
+                WindowGone();
+                if (!Active) return;
+            }
+            if (slices.Count==0 && mesh==null)
+            {
+                if (request!=null && clock.ElapsedMilliseconds-requestedAt>Math.Min(80,duration*0.4)) UseLiveFrame();
+                return;
+            }
             Draw(progress);
         }
 
@@ -160,35 +234,51 @@ namespace Qige
             return t*t*(3-2*t);
         }
 
-        // Rows nearest the Dock bend first. Interpolating the vertical limits
-        // separately keeps the rows ordered, even on a monitor above the Dock.
+        // The near edge narrows first. The far edge then slides into that
+        // opening. Evaluate one continuous profile in either monitor direction.
         internal static Rect Frame(Rect window,Rect icon,double phase,double row,bool resize)
         {
-            double near=icon.Top>=window.Top ? row : 1-row;
-            double bend=resize ? Ease(phase) : Ease((phase-0.39*(1-Ease(near)))/0.61);
-            double top=Ease(phase),bottom=top;
+            if (phase<=0) return window;
+            if (phase>=1) return icon;
+            bool below=icon.Top+icon.Height/2>=window.Top+window.Height/2;
+            double start=Ease(phase),end=start,bend=start;
             if (!resize)
             {
-                double lead=Ease(phase/0.80), follow=Ease((phase-0.20)/0.80);
-                top=icon.Top>=window.Top ? follow : lead;
-                bottom=icon.Top>=window.Top ? lead : follow;
+                double coast=Ease((phase-0.18)/0.82);
+                double reach=Ease(phase/0.66);
+                double v=below ? row : 1-row;
+                double distance=v+(1-v)*coast;
+                double neck=Ease((distance-0.09)/0.87);
+                bend=Ease(phase*1.9)*Ease(neck);
+                double gap=below ? icon.Bottom-window.Bottom : window.Top-icon.Top;
+                double travel=coast+(reach-coast)*Math.Max(0,Math.Min(1,1+gap/window.Height));
+                start=below ? coast : travel;
+                end=below ? travel : coast;
             }
-            double y=window.Top+(icon.Top-window.Top)*top;
-            double end=window.Bottom+(icon.Bottom-window.Bottom)*bottom;
+            double y=window.Top+(icon.Top-window.Top)*start;
+            double bottom=window.Bottom+(icon.Bottom-window.Bottom)*end;
             return new Rect(window.Left+(icon.Left-window.Left)*bend,y,
-                window.Width+(icon.Width-window.Width)*bend,Math.Max(1,end-y));
+                window.Width+(icon.Width-window.Width)*bend,Math.Max(1,bottom-y));
         }
 
         private void Draw(double progress)
         {
             bool resize=kind==DockTransition.Resize;
             bool inward=kind==DockTransition.Minimize || kind==DockTransition.Close;
-            double phase=inward?progress:1-progress;
-            double opacity=Ease((1-progress)/0.38);
-            if (outline!=null)
+            double phase=inward ? progress : 1-progress;
+            double opacity=Ease((1-phase)/0.15);
+            if (kind!=DockTransition.Minimize)
             {
-                DrawOutline(phase,resize,opacity*Ease(progress/0.14));
-                return;
+                // The live HWND remains fully interactive. Crossfade while the
+                // moving texture overlaps it rather than flashing a second copy.
+                double blend=resize ? 0.58*Math.Sin(Math.PI*progress) : Ease(phase/0.48);
+                opacity*=blend*Ease(progress/0.13);
+                if (mesh!=null)
+                {
+                    mesh.Draw(full,slot,phase,resize,opacity);
+                    return;
+                }
+                opacity*=0.67;
             }
             var p=new Thumbnail { Flags=15, Visible=1, Opacity=(byte)(245*opacity) };
             int n=slices.Count;
@@ -203,45 +293,24 @@ namespace Qige
             }
         }
 
-        private void DrawOutline(double phase,bool resize,double opacity)
-        {
-            using(var dc=outline.RenderOpen())
-            {
-                dc.PushTransform(new MatrixTransform(host.CompositionTarget.TransformFromDevice));
-                dc.PushOpacity(opacity);
-                if (resize)
-                {
-                    dc.DrawRoundedRectangle(glass,rim,Frame(full,slot,phase,0,true),10,10);
-                }
-                else
-                {
-                    Rect top=Frame(full,slot,phase,0,false), bottom=Frame(full,slot,phase,1,false);
-                    double mid=top.Top+top.Height*0.52;
-                    var shape=new StreamGeometry();
-                    using(var path=shape.Open())
-                    {
-                        path.BeginFigure(top.TopLeft,true,true);
-                        path.BezierTo(new Point(top.Left,mid),new Point(bottom.Left,mid),bottom.BottomLeft,true,true);
-                        path.LineTo(bottom.BottomRight,false,false);
-                        path.BezierTo(new Point(bottom.Right,mid),new Point(top.Right,mid),top.TopRight,true,true);
-                    }
-                    dc.DrawGeometry(glass,rim,shape);
-                }
-                dc.Pop();
-                dc.Pop();
-            }
-        }
-
         private void StopHost()
         {
             foreach (var thumb in slices) DwmUnregisterThumbnail(thumb);
             slices.Clear();
             if (host!=null) { host.Dispose(); host=null; }
-            outline=null;
+            mesh=null;
+        }
+
+        private void CancelRequest()
+        {
+            if (request!=null) { request.Cancel(); request.Dispose(); request=null; }
         }
 
         internal void Stop()
         {
+            CancelRequest();
+            released=null;
+            presented=detached=false;
             CompositionTarget.Rendering-=Render;
             lastFrame=null;
             clock.Stop();
@@ -266,6 +335,8 @@ namespace Qige
         [DllImport("dwmapi.dll")] private static extern int DwmQueryThumbnailSourceSize(IntPtr thumbnail,out SizePixels size);
         [DllImport("dwmapi.dll")] private static extern int DwmUpdateThumbnailProperties(IntPtr thumbnail,ref Thumbnail properties);
         [DllImport("dwmapi.dll")] private static extern int DwmUnregisterThumbnail(IntPtr thumbnail);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr handle);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
     }
 }

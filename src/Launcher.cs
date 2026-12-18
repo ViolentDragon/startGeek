@@ -1004,6 +1004,7 @@ namespace Qige
         private void Launch(Row row)
         {
             if(row==null) return;
+            if (dock!=null) dock.BeginLaunch(row.Entry);
             try { row.Entry.Launch(); }
             catch(Exception ex){Notify("无法打开「"+row.Name+"」。 "+ex.Message);return;}
             RecordLaunch(row.Entry, row.Saved);
@@ -1282,6 +1283,7 @@ namespace Qige
                     return;
                 }
             }
+            if (dock!=null) dock.BeginLaunch(entry);
             try { entry.Launch(); }
             catch (Exception ex) { Notify("无法打开「"+entry.Name+"」。 "+ex.Message); return; }
             var saved=data.Entries.FirstOrDefault(app=>String.Equals(app.Target,entry.Target,StringComparison.OrdinalIgnoreCase));

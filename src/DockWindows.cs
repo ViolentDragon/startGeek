@@ -142,12 +142,35 @@ namespace Qige
         internal static bool IsIsolatedAppWindow(IntPtr window)
         {
             if (!IsWindowVisible(window) || window == GetShellWindow() || GetWindowTextLength(window) == 0) return false;
+            return IsApplicationFrame(window);
+        }
+
+        // The first frame of a launched app can precede its caption and WS_VISIBLE.
+        internal static bool IsApplicationFrame(IntPtr window)
+        {
             const int extendedStyle = -20, toolWindow = 0x80, appWindow = 0x40000;
             int style = GetWindowLong(window,extendedStyle);
             if ((style & appWindow) == 0 && ((style & toolWindow) != 0 || GetWindow(window,4) != IntPtr.Zero))
                 return false;
             int cloaked;
             return DwmGetWindowAttribute(window,14,out cloaked,sizeof(int)) != 0 || cloaked == 0;
+        }
+
+        // Resolve just the HWND that raised the event. Enumerating all processes
+        // and extracting their icons belongs to the asynchronous Dock refresh.
+        internal static string ApplicationPath(IntPtr window)
+        {
+            uint pid;
+            if (GetWindowThreadProcessId(window,out pid)==0 || pid==0) return null;
+            var process=OpenProcess(0x1000,false,pid); // PROCESS_QUERY_LIMITED_INFORMATION
+            if (process==IntPtr.Zero) return null;
+            try
+            {
+                int length=1024;
+                var path=new StringBuilder(length);
+                return QueryFullProcessImageName(process,0,path,ref length) ? path.ToString() : null;
+            }
+            finally { CloseHandle(process); }
         }
 
         private delegate bool VisitWindow(IntPtr window,IntPtr state);
@@ -170,6 +193,9 @@ namespace Qige
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window,StringBuilder name,int size);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
+        [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr process,uint flags,StringBuilder path,ref int length);
+        [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window,int attribute,out int value,int size);
     }
 }

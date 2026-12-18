@@ -251,6 +251,11 @@ namespace Qige
             Rebuild();
         }
 
+        internal void BeginLaunch(AppEntry entry)
+        {
+            windowAnimations.BeginLaunch(entry.ComparisonTarget);
+        }
+
         private async Task Refresh()
         {
             if (busy || !window.IsVisible) return;
@@ -274,10 +279,11 @@ namespace Qige
             dirty=false;
             iconMotion.Clear();
             items.Children.Clear();
+            var previousIcons=new Dictionary<string,Image>(windowAnimations.Icons,Paths);
             windowAnimations.Icons.Clear();
             var pinnedPrograms = new HashSet<string>(pins.Select(entry=>entry.ComparisonTarget),Paths);
             for (int index=0;index<pins.Count;index++)
-                items.Children.Add(AppTile(pins[index],running.Any(app=>Paths.Equals(app.Entry.Target,pins[index].ComparisonTarget)),index));
+                items.Children.Add(AppTile(pins[index],running.Any(app=>Paths.Equals(app.Entry.Target,pins[index].ComparisonTarget)),index,previousIcons));
             var unpinned=settings.HideRunningApps ? new List<DockApplication>() :
                 running.Where(app=>!pinnedPrograms.Contains(app.Entry.Target)).ToList();
             if (pins.Count > 0 && unpinned.Count > 0)
@@ -288,7 +294,7 @@ namespace Qige
                 divider.Children.Add(line);
                 items.Children.Add(divider);
             }
-            foreach (var app in unpinned) items.Children.Add(AppTile(app.Entry,true,-1));
+            foreach (var app in unpinned) items.Children.Add(AppTile(app.Entry,true,-1,previousIcons));
             UpdateHoverPadding();
             UpdatePlateVisibility();
             if (releasedPositions != null)
@@ -307,14 +313,25 @@ namespace Qige
             QueueBackdropPosition();
         }
 
-        private Button AppTile(AppEntry entry,bool active,int index)
+        private Button AppTile(AppEntry entry,bool active,int index,Dictionary<string,Image> previous)
         {
             var content = new Grid { Width=43, Height=59 };
             var artwork = new Grid { Name="DockArtwork", Width=39, Height=39, Margin=new Thickness(0,1,0,0),
                 VerticalAlignment=VerticalAlignment.Center };
             var placeholder = new TextBlock { Text="\uE756", FontFamily=new FontFamily("Segoe MDL2 Assets"),
                 Foreground=Brushes.White, FontSize=27, VerticalAlignment=VerticalAlignment.Center, TextAlignment=TextAlignment.Center };
-            var icon = new Image { Width=39, Height=39, VerticalAlignment=VerticalAlignment.Top };
+            var icon = new Image { Width=39, Height=39, VerticalAlignment=VerticalAlignment.Top, Tag=entry };
+            // Keep the loaded bitmap and any launch motion across running-dot changes.
+            Image old;
+            if (previous.TryGetValue(entry.ComparisonTarget,out old))
+            {
+                var prior=old.Tag as AppEntry;
+                if (prior!=null && Paths.Equals(prior.Target,entry.Target) && prior.IconPng==entry.IconPng)
+                {
+                    icon.Source=old.Source;
+                    icon.RenderTransform=old.RenderTransform;
+                }
+            }
             windowAnimations.Icons[entry.ComparisonTarget]=icon;
             RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
             artwork.Children.Add(placeholder);
@@ -325,10 +342,12 @@ namespace Qige
                 Width=4, Height=4, Fill=accent, Margin=new Thickness(0,0,0,2),
                 VerticalAlignment=VerticalAlignment.Bottom, HorizontalAlignment=HorizontalAlignment.Center
             });
-            LoadIcon(entry,icon,placeholder);
+            if (icon.Source==null) LoadIcon(entry,icon,placeholder);
+            else placeholder.Visibility=Visibility.Collapsed;
             Action open = () =>
             {
                 var app=running.FirstOrDefault(value=>Paths.Equals(value.Entry.Target,entry.ComparisonTarget));
+                if (app!=null) windowAnimations.Activate(entry.ComparisonTarget,app.Window.TargetWindow);
                 openApp(entry,app == null ? null : app.Window);
             };
             var button = Tile(entry.Name,entry.Target,content,open,artwork);

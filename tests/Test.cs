@@ -653,6 +653,7 @@ class Test
                 SetWindowPos(dockHandle,IntPtr.Zero,0,0,0,0,0x13);
                 Assert(window.IsVisible && !window.Topmost && IsAbove(coverHandle,dockHandle),
                     "an ordinary overlapping window stays above the Dock even when the Dock receives a request to move forward");
+                CheckDockWindowTiming(window,coverHandle,pinnedArtwork.Children.OfType<Image>().Single());
             }
             finally { cover.Close(); }
             typeof(DesktopDock).GetMethod("SetHover",members).Invoke(dock,new object[]{firstButton});
@@ -796,6 +797,51 @@ class Test
             await EditDockSettings(launcher,settings=>Find<CheckBox>(settings,"ShowDock").IsChecked=true);
             Assert(!store.Load().Settings.HideDock && Application.Current.Windows.Cast<Window>().Any(w=>w.Title=="启格 Dock" && w.IsVisible)
                 && hasExpectedTrayMenu(),"Dock settings restore the Dock without changing the tray menu");
+        }
+    }
+
+    static void CheckDockWindowTiming(Window dock,IntPtr handle,Image icon)
+    {
+        Assert(DockWindowAnimations.Timely(100,115) && !DockWindowAnimations.Timely(100,185) &&
+            DockWindowAnimations.Timely(UInt32.MaxValue-6,8),"ignore delayed window animations, including across the tick counter wrap");
+        if (!SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast) return;
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var path=DockWindows.ApplicationPath(handle);
+        using (var animations=new DockWindowAnimations(dock,()=>Task.FromResult(0)))
+        {
+            animations.Configure(new DockSettings().Normalized());
+            animations.Icons[path]=icon;
+            var genie=typeof(DockWindowAnimations).GetField("genie",members).GetValue(animations);
+            Func<object> host=()=>typeof(DockGenie).GetField("host",members).GetValue(genie);
+            var receive=typeof(DockWindowAnimations).GetMethod("OnEvent",members);
+            Action<uint,int,int> send=(eventId,obj,child)=>receive.Invoke(animations,new object[]{
+                IntPtr.Zero,eventId,handle,obj,child,0U,unchecked((uint)Environment.TickCount) });
+            animations.BeginLaunch(path);
+            Assert(icon.RenderTransform is TranslateTransform && icon.RenderTransform.HasAnimatedProperties,
+                "launch feedback starts immediately without waiting for process discovery");
+            send(0x8000,0,0); // CREATE
+            var opening=host();
+            animations.Sync(new DockApplication[0]);
+            send(0x8002,0,0); // SHOW
+            Assert(opening!=null && host()==opening,"creation, a concurrent refresh and show share one opening effect");
+            send(0x8003,0,0); // HIDE
+            send(0x8001,0,0); // DESTROY
+            Assert(host()==null,"hide and destroy retire the opening effect without replaying a closed window");
+            var tracked=new DockApplication { Entry=new AppEntry { Target=path } };
+            tracked.Handles.Add(handle);
+            animations.Sync(new[]{tracked});
+            send(8,0,0); send(9,0,0);
+            send(0x800A,-2,5);
+            Assert(host()==null,"neither a running list refresh nor an ordinary capture or title-bar hover plays a transition");
+            send(8,0,0);
+            Assert(host()!=null,"close starts on close-button capture while the window still exists");
+            send(9,0,0);
+            Assert(host()==null,"releasing a cancelled close immediately removes the transition");
+            send(0x800A,-2,5); send(8,0,0);
+            send(0x8003,0,0); send(0x8001,0,0);
+            Assert(host()==null,"a real close cannot leave an outgoing window visible after destruction");
+            animations.Configure(new DockSettings { DisableGenie=true }.Normalized());
+            Assert(!icon.RenderTransform.HasAnimatedProperties,"turning off animations also stops pending launch feedback");
         }
     }
 

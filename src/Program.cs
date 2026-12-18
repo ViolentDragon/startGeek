@@ -7,7 +7,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("启格 · 软件收纳")]
 [assembly: AssemblyProduct("启格")]
-[assembly: AssemblyVersion("3.2.33.0")]
+[assembly: AssemblyVersion("3.2.34.0")]
 
 namespace Qige
 {

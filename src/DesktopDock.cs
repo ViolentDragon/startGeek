@@ -244,9 +244,7 @@ namespace Qige
             {
                 double factor=settings.Scale/100.0;
                 layout.LayoutTransform=new ScaleTransform(factor,factor);
-                bool showPlate=settings.Material!=DockMaterial.Clear;
-                surface.Opacity=showPlate?1:0;
-                glassEdge.Opacity=showPlate?1:0;
+                UpdatePlateVisibility();
                 ResizeForWorkArea();
             }
             if(stopHover) SetHover(null);
@@ -298,7 +296,7 @@ namespace Qige
             }
             foreach (var app in unpinned) items.Children.Add(AppTile(app.Entry,true,-1));
             UpdateHoverPadding();
-            surface.Visibility=items.Children.Count == 0 ? Visibility.Hidden : Visibility.Visible;
+            UpdatePlateVisibility();
             if (releasedPositions != null)
             {
                 layout.UpdateLayout();
@@ -694,22 +692,26 @@ namespace Qige
             QueueBackdropPosition();
         }
 
+        private void UpdatePlateVisibility()
+        {
+            surface.Visibility=items.Children.Count>0 && settings.Material!=DockMaterial.Clear ? Visibility.Visible : Visibility.Hidden;
+            if (surface.Visibility==Visibility.Visible && settings.Material==DockMaterial.Glass) return;
+            backdrop.Hide();
+            glassEdge.Dispose();
+            surface.Background=solidPlate;
+            surface.BorderBrush=solidEdge;
+        }
+
         private void QueueBackdropPosition()
         {
-            if (disposed || positioningBackdrop || !window.IsVisible) return;
+            if (disposed || positioningBackdrop || !window.IsVisible ||
+                surface.Visibility!=Visibility.Visible || settings.Material!=DockMaterial.Glass) return;
             positioningBackdrop=true;
             window.Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(() =>
             {
                 positioningBackdrop=false;
                 if (disposed || !window.IsVisible) return;
-                if (!surface.IsVisible || settings.Material!=DockMaterial.Glass)
-                {
-                    backdrop.Hide();
-                    glassEdge.Dispose();
-                    surface.Background=solidPlate;
-                    surface.BorderBrush=solidEdge;
-                    return;
-                }
+                if (!surface.IsVisible || settings.Material!=DockMaterial.Glass) return;
                 var topLeft=surface.PointToScreen(new Point());
                 var bottomRight=surface.PointToScreen(new Point(surface.ActualWidth,surface.ActualHeight));
                 int left=(int)Math.Round(topLeft.X), top=(int)Math.Round(topLeft.Y);

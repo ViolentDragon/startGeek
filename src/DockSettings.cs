@@ -17,7 +17,7 @@ namespace Qige
     public sealed class DockSettings
     {
         [DataMember(EmitDefaultValue=false)] public int Scale { get; set; }
-        [DataMember(EmitDefaultValue=false)] public DockMaterial Material { get; set; }
+        [DataMember] public DockMaterial Material { get; set; }
         [DataMember(EmitDefaultValue=false)] public DockAlignment Alignment { get; set; }
         [DataMember(EmitDefaultValue=false)] public int BottomOffset { get; set; }
         [DataMember(EmitDefaultValue=false)] public string Monitor { get; set; }
@@ -32,11 +32,20 @@ namespace Qige
         internal const int DefaultDuration=200, MinDuration=50, MaxDuration=2000;
         internal static int ClampDuration(int value) { return Math.Max(MinDuration,Math.Min(MaxDuration,value)); }
 
+        public DockSettings() { Material=DockMaterial.Clear; }
+
+        [OnDeserializing]
+        private void SetDefaultMaterial(StreamingContext context)
+        {
+            // Older libraries omitted the former default (glass). A missing material now means transparent.
+            Material=DockMaterial.Clear;
+        }
+
         internal DockSettings Normalized()
         {
             return new DockSettings {
                 Scale=Scale == 0 ? 100 : Math.Max(65,Math.Min(135,Scale)),
-                Material=Enum.IsDefined(typeof(DockMaterial),Material) ? Material : DockMaterial.Glass,
+                Material=Enum.IsDefined(typeof(DockMaterial),Material) ? Material : DockMaterial.Clear,
                 Alignment=Enum.IsDefined(typeof(DockAlignment),Alignment) ? Alignment : DockAlignment.Center,
                 BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), Monitor=Monitor ?? "",
                 DisableMagnification=DisableMagnification, HideRunningApps=HideRunningApps,
@@ -131,7 +140,7 @@ namespace Qige
             previewItems=(StackPanel)window.FindName("DockPreviewItems");
             paths=ValidPinPaths(initialPins).ToList();
             original=new List<string>(paths);
-            material.ItemsSource=new[]{"毛玻璃","实色","透明"};
+            material.ItemsSource=new[]{"毛玻璃","实色","透明（仅图标）"};
             alignment.ItemsSource=new[]{"底部居中","底部靠左","底部靠右"};
             var displays=Forms.Screen.AllScreens;
             var choices=new List<DisplayChoice> { new DisplayChoice("", "主显示器") };

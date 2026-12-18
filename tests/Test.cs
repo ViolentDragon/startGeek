@@ -573,6 +573,18 @@ class Test
     static async Task CheckDesktopDock()
     {
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var materialSerializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
+        using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"Scale\":125}")))
+            Assert(((DockSettings)materialSerializer.ReadObject(legacy)).Normalized().Material==DockMaterial.Clear &&
+                new DockSettings().Normalized().Material==DockMaterial.Clear,
+                "new and legacy default Dock settings use a transparent background");
+        using(var explicitGlass=new MemoryStream())
+        {
+            materialSerializer.WriteObject(explicitGlass,new DockSettings { Material=DockMaterial.Glass });
+            explicitGlass.Position=0;
+            Assert(((DockSettings)materialSerializer.ReadObject(explicitGlass)).Material==DockMaterial.Glass,
+                "explicitly selected glass remains available after saving and reopening");
+        }
         string folder=Path.Combine(root,"dock-"+Guid.NewGuid().ToString("N"));
         var spring60=new DockSpring(1);
         var spring120=new DockSpring(1);
@@ -612,6 +624,11 @@ class Test
             var firstButton=(Button)tiles.Children[0];
             var secondButton=(Button)tiles.Children[1];
             var plate=(Border)typeof(DesktopDock).GetField("surface",members).GetValue(dock);
+            var backdrop=(DockBackdrop)typeof(DesktopDock).GetField("backdrop",members).GetValue(dock);
+            var edge=(DockGlassEdge)typeof(DesktopDock).GetField("glassEdge",members).GetValue(dock);
+            Assert(window.AllowsTransparency && ((SolidColorBrush)window.Background).Color.A==0 &&
+                plate.Visibility==Visibility.Hidden && backdrop.Handle==IntPtr.Zero && edge.Source==null,
+                "the default desktop Dock has no rendered background, border, blur or reflection");
             var pinnedArtwork=FindVisual<Grid>(firstButton,"DockArtwork");
             double restPlateWidth=plate.ActualWidth, restingWindowWidth=window.ActualWidth;
             Assert(Math.Abs(pinnedArtwork.TranslatePoint(new Point(0,pinnedArtwork.ActualHeight/2),plate).Y-plate.ActualHeight/2)<1,
@@ -636,8 +653,9 @@ class Test
             await Task.Delay(180);
             Assert(((ScaleTransform)firstButton.Tag).ScaleX>1.35 && ((ScaleTransform)secondButton.Tag).ScaleX>1.1,
                 "the Dock enlarges the hovered icon and its neighboring icon");
-            Assert(plate.ActualWidth>restPlateWidth+10 && Math.Abs(window.ActualWidth-restingWindowWidth)<1,
-                "the Dock glass plate grows with the icons inside a stationary window");
+            Assert(plate.ActualWidth>restPlateWidth+10 && Math.Abs(window.ActualWidth-restingWindowWidth)<1 &&
+                plate.Visibility==Visibility.Hidden && edge.Source==null && backdrop.Handle==IntPtr.Zero,
+                "the transparent Dock preserves magnification without showing the background");
             var nameTip=(ToolTip)firstButton.ToolTip;
             try
             {
@@ -739,7 +757,7 @@ class Test
                         configured.DockPins.SequenceEqual(new[]{second.Target,first.Target}),
                         "Dock settings save appearance, running apps preference and pin order together");
                     Assert(tiles.Children.OfType<Button>().Count()==2 && ((ScaleTransform)layout.LayoutTransform).ScaleX==1.2 &&
-                        Math.Abs(window.Left-SystemParameters.WorkArea.Left)<1,
+                        Math.Abs(window.Left-SystemParameters.WorkArea.Left)<1 && plate.Visibility==Visibility.Visible,
                         "saving Dock settings updates the live Dock without adding settings controls or unpinned running software");
                     pin.Invoke(launcher,new object[]{AppEntry.FromFile(Assembly.GetExecutingAssembly().Location,"")});
                     var pinnedFixture=tiles.Children.OfType<Button>().Single(item=>AutomationProperties.GetName(item)==label);
@@ -762,6 +780,9 @@ class Test
                 Assert(Find<Slider>(settings,"DockAnimationDuration").Value==200 &&
                     Find<CheckBox>(settings,"DockGenie").IsChecked==true && Find<CheckBox>(settings,"DockCloseAnimation").IsChecked==true,
                     "reset restores the default Dock animation settings");
+                Assert(Find<ComboBox>(settings,"DockMaterial").SelectedIndex==(int)DockMaterial.Clear &&
+                    plate.Visibility==Visibility.Hidden && backdrop.Handle==IntPtr.Zero && edge.Source==null,
+                    "reset previews the icon-only Dock immediately");
                 Find<CheckBox>(settings,"ShowDock").IsChecked=false;
             });
             Assert(!window.IsVisible && store.Load().Settings.HideDock,"the desktop Dock can be turned off independently");
@@ -821,7 +842,7 @@ class Test
         entry.KeepOnPanel=true;
         data.Entries.Add(entry);
         data.Settings.DockPins=new List<string>{entry.Target};
-        data.Settings.Dock=new DockSettings { Scale=100 };
+        data.Settings.Dock=new DockSettings { Scale=100, Material=DockMaterial.Solid };
         data.Settings.Appearance=AppearanceSettings.Default();
         data.Settings.IslandWidgetMode=IslandWidget.Off;
         data.Settings.DisableAutoUsbMirror=true;
@@ -853,6 +874,12 @@ class Test
                 Find<ComboBox>(dialog,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
                 Find<ComboBox>(dialog,"DockMaterial").SelectedIndex=(int)DockMaterial.Clear;
                 dockWindow().UpdateLayout();
+                var preview=Find<Border>(dialog,"DockPreviewPlate");
+                var liveDock=typeof(Launcher).GetField("dock",members).GetValue(launcher);
+                var livePlate=(Border)typeof(DesktopDock).GetField("surface",members).GetValue(liveDock);
+                Assert(livePlate.Visibility==Visibility.Hidden && ((SolidColorBrush)preview.Background).Color.A==0 &&
+                    preview.BorderThickness==new Thickness(0) && store.Load().Settings.Dock.Material==DockMaterial.Solid,
+                    "transparent mode immediately removes the desktop and preview backgrounds before saving");
                 Assert(dockScale()==1.3 && Math.Abs(dockWindow().Left-SystemParameters.WorkArea.Left)<1 &&
                     store.Load().Settings.Dock.Scale==100,
                     "editing Dock geometry updates the desktop before Save without writing preferences");
@@ -893,6 +920,9 @@ class Test
                 Math.Abs(((ImageBrush)Find<Border>(owner,"WallpaperLayer").Background).Opacity-0.32)<0.001 &&
                 !Find<StackPanel>(islandWindow,"IslandDetails").IsVisible,
                 "closing settings restores every unsaved desktop preview");
+            Assert(((Border)typeof(DesktopDock).GetField("surface",members).GetValue(
+                typeof(Launcher).GetField("dock",members).GetValue(launcher))).Visibility==Visibility.Visible,
+                "canceling the transparent preview restores the previously selected solid background");
             WithDialog(owner,"启格设置",()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
                 Find<RadioButton>(dialog,"DockTab").IsChecked=true;
                 Find<Slider>(dialog,"DockScale").Value=115;

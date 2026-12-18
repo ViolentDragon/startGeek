@@ -71,14 +71,8 @@ namespace Qige
                         <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property=""IsMouseOver"" Value=""True"">
-                            <Setter TargetName=""Surface"" Property=""Background"" Value=""#20D4E8FF""/>
-                        </Trigger>
                         <Trigger Property=""IsKeyboardFocused"" Value=""True"">
                             <Setter TargetName=""Surface"" Property=""BorderBrush"" Value=""#AFC6F0""/>
-                        </Trigger>
-                        <Trigger Property=""IsPressed"" Value=""True"">
-                            <Setter TargetName=""Surface"" Property=""Background"" Value=""#45D4E8FF""/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                   </ControlTemplate>");

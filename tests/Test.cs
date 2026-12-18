@@ -623,6 +623,12 @@ class Test
             var layout=(Grid)window.Content;
             var firstButton=(Button)tiles.Children[0];
             var secondButton=(Button)tiles.Children[1];
+            var tileSurface=FindVisual<Border>(firstButton,"Surface");
+            Assert(((SolidColorBrush)tileSurface.Background).Color.A==0 &&
+                !firstButton.Template.Triggers.OfType<Trigger>().Any(trigger=>
+                    (trigger.Property==UIElement.IsMouseOverProperty || trigger.Property==ButtonBase.IsPressedProperty) &&
+                    trigger.Setters.OfType<Setter>().Any(setter=>setter.Property==Border.BackgroundProperty)),
+                "Dock icons keep a transparent hit area without a hover or pressed background");
             var plate=(Border)typeof(DesktopDock).GetField("surface",members).GetValue(dock);
             var backdrop=(DockBackdrop)typeof(DesktopDock).GetField("backdrop",members).GetValue(dock);
             var edge=(DockGlassEdge)typeof(DesktopDock).GetField("glassEdge",members).GetValue(dock);

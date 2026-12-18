@@ -1,4 +1,4 @@
-param([string]$Testing = (Join-Path $PSScriptRoot 'verify'))
+﻿param([string]$Testing = (Join-Path $PSScriptRoot 'verify'))
 $ErrorActionPreference='Stop'
 
 $fixture = Join-Path $testing 'fixture'

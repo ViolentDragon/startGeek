@@ -24,7 +24,9 @@ Windows 软件收纳与快捷启动器。默认按 **Ctrl + Alt + 空格** 呼�
 
 ## 发布与自动上传
 
-在项目根目录执行下面的命令。需要 Windows、Git，以及有权写入此仓库的 GitHub 登录账号。脚本使用 Git Credential Manager，也可从环境变量 `GH_TOKEN` 获取有仓库内容写权限的 API 令牌。Git 推送使用 Git 自己的凭证配置。
+在 Windows 中双击项目根目录的 **`publish.cmd`** 即可发布。它会设置程序版本、构建 `Qige.exe`、提交代码，将 `main` 和版本标签推送到 GitHub，再上传 Release 附件并下载核对 SHA-256。首次使用需要安装 Git，并登录有权写入此仓库的 GitHub 账号。脚本使用 Git Credential Manager，也可从 `GH_TOKEN` 或 `GITHUB_TOKEN` 读取 API 令牌。Git 推送使用 Git 自己的凭证配置。
+
+发布沿用三段式版本号，每次在最新正式标签上将末位加一，例如 **v3.2.3 → v3.2.4 → v3.2.5**。每次手动发布都会创建一版，即使源码没有变化。若发布中断，重新运行会先补完上次发布。如果此时还有新的改动，会再发布下一版。
 
 ```powershell
 # 修改完成后，提交、推送并发布一次
@@ -34,7 +36,5 @@ Windows 软件收纳与快捷启动器。默认按 **Ctrl + Alt + 空格** 呼�
 .\publish.ps1 -Watch
 ```
 
-脚本从 Git 暂存快照构建程序，把 `main` 和版本标签一起推送到 `ViolentDragon/startGeek`，然后将 `Qige.exe` 上传到 GitHub Release。Release 中记录提交号及 SHA-256。程序版本相同的后续修改使用带短提交号的新标签。重复运行同一提交会核对已有 Release，失败后可重新运行。
-
-监听范围由 `.gitignore` 和发布脚本中的项目路径确定。本机的收纳数据、构建缓存、生成的测试文件均不参与发布。
+监听模式在项目内容变化后发布。监听范围由 `.gitignore` 和发布脚本中的项目路径确定。本机的收纳数据、构建缓存、生成的测试文件均不参与发布。
 

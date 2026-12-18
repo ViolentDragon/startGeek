@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Reflection;
 using System.Threading;
@@ -7,7 +7,6 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("启格 · 软件收纳")]
 [assembly: AssemblyProduct("启格")]
-[assembly: AssemblyVersion("3.2.43.0")]
 
 namespace Qige
 {

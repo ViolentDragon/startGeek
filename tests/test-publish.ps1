@@ -1,0 +1,125 @@
+# Exercise the publisher with real builds and Git pushes to a temporary local bare repository.
+$ErrorActionPreference = 'Stop'
+$project = Split-Path $PSScriptRoot -Parent
+. (Join-Path $project 'publish.ps1')
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$fixture = Join-Path $tempRoot ('qige-release-' + [guid]::NewGuid().ToString('N'))
+$root = Join-Path $fixture 'main'
+$remoteUrl = Join-Path $fixture 'remote.git'
+$cache = Join-Path $root '.publish'
+[void][IO.Directory]::CreateDirectory($cache)
+$state = @{ Releases = @{}; Files = @{}; FailDownload = $false; Latest = '' }
+
+function Assert-That($condition, [string]$label) {
+    if (!$condition) { throw $label }
+    Write-Host "PASS $label"
+}
+function Get-ApiHeaders { return @{} }
+$gitNetwork = ${function:Invoke-GitNetwork}
+function Invoke-GitNetwork {
+    if ($state.FailPush -and $args[0] -eq 'push') { throw 'Simulated interrupted push' }
+    & $gitNetwork @args
+}
+function Find-Release($tag, $headers) { return $state.Releases[$tag] }
+function Send-ReleaseJson($method, $uri, $values, $headers) {
+    if ($method -eq 'Post') {
+        $tag = $values.tag_name
+        $release = [pscustomobject]@{ id=$tag; draft=$true; assets=@(); body=$values.body; html_url="fixture:$tag" }
+        $state.Releases.Add($tag, $release)
+    } else {
+        $tag = $uri.Split('/')[-1]
+        $release = $state.Releases[$tag]
+        $release.draft = $values.draft
+        $release.body = $values.body
+        if ($values.make_latest -eq 'true') { $state.Latest = $tag }
+    }
+    return $release
+}
+function Invoke-RestMethod($method, $uri, $headers, $inFile, $contentType, $timeoutSec) {
+    if ($uri -eq $api) { return @{ permissions=@{push=$true}; private=$false } }
+    if ($method -ne 'Post' -or $uri -notmatch '/releases/(v[0-9]+\.[0-9]+\.[0-9]+)/assets\?name=Qige.exe$') { throw "Unexpected HTTP call: $uri" }
+    $tag = $Matches[1]
+    $asset = [pscustomobject]@{ id=$tag; name='Qige.exe'; state='uploaded'; digest="sha256:$(Get-Sha256 $inFile)"; browser_download_url="fixture/$tag" }
+    $state.Files[$tag] = $inFile
+    $state.Releases[$tag].assets = @($asset)
+    return $asset
+}
+function Invoke-WebRequest([switch]$UseBasicParsing, $uri, $headers, $outFile, $timeoutSec) {
+    if ($state.FailDownload) { throw 'Simulated interrupted download' }
+    [IO.File]::Copy($state.Files[$uri.Split('/')[-1]], $outFile, $true)
+}
+
+Push-Location -LiteralPath $root
+try {
+    $wrapperDir = Join-Path $fixture 'one click'
+    [void][IO.Directory]::CreateDirectory($wrapperDir)
+    Copy-Item -LiteralPath (Join-Path $project 'publish.cmd') -Destination $wrapperDir
+    [IO.File]::WriteAllText((Join-Path $wrapperDir 'publish.ps1'), 'param([string]$Message); if ($Message -ceq "two words") { exit 0 } else { exit 7 }')
+    & (Join-Path $wrapperDir 'publish.cmd') -Message 'two words'
+    Assert-That ($LASTEXITCODE -eq 0) 'one-click wrapper finds the publisher and forwards quoted arguments'
+    & (Join-Path $wrapperDir 'publish.cmd') -Message 'error'
+    Assert-That ($LASTEXITCODE -eq 7) 'wrapper preserves failure status'
+    Assert-That ((Get-NextReleaseTag 'v3.2.9') -eq 'v3.2.10') 'patch numbers advance across digit boundaries'
+    Assert-That ((Get-NextReleaseTag '') -eq 'v3.2.4') 'an empty tag list continues from the v3.2.3 baseline'
+    Invoke-Git init --bare --initial-branch=main $remoteUrl
+    Invoke-Git init --initial-branch=main
+    Invoke-Git config user.name 'Release test'
+    Invoke-Git config user.email 'release@example.invalid'
+    Invoke-Git config commit.gpgSign false
+    Invoke-Git remote add origin $remoteUrl
+    foreach ($path in $paths) {
+        if ($path -eq 'tests') {
+            [void][IO.Directory]::CreateDirectory((Join-Path $root 'tests'))
+            Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $root 'tests/test-publish.ps1')
+        } else {
+            Copy-Item -LiteralPath (Join-Path $project $path) -Destination $root -Recurse
+        }
+    }
+    Invoke-Git add -A
+    Invoke-Git commit -m 'Fixture with historical tags'
+    Invoke-Git tag v3.2.3
+    Invoke-Git tag v1.5.0
+    $state.Releases['v3.2.3'] = @{draft=$false; assets=@(@{name='Qige.exe'; state='uploaded'})}
+    Invoke-Git push --set-upstream --tags origin main
+
+    Publish-Changes
+    Assert-That ($state.Latest -eq 'v3.2.4') 'continues the published v3.2.3 release as v3.2.4'
+    $stamp = Get-SourceStamp
+    Publish-Changes -OnlyIfChanged
+    Assert-That ($state.Releases.Count -eq 2 -and (Get-SourceStamp) -ceq $stamp) 'idle watch does not allocate a version'
+    Publish-Changes
+    Assert-That ($state.Latest -eq 'v3.2.5') 'the next manual publish is v3.2.5'
+    Add-Content -LiteralPath README.md -Value 'Fixture edit'
+    $state.FailDownload = $true
+    try { Publish-Changes; throw 'Expected a failed verification' }
+    catch { if ($_.Exception.Message -ne 'Simulated interrupted download') { throw } }
+    $failedCommit = Invoke-Git rev-parse HEAD
+    $state.FailDownload = $false
+    Publish-Changes
+    Assert-That ($state.Latest -eq 'v3.2.6' -and (Invoke-Git rev-parse HEAD) -ceq $failedCommit) 'retry finishes the same release and verifies its download'
+    $state.FailPush = $true
+    try { Publish-Changes; throw 'Expected a failed push' }
+    catch { if ($_.Exception.Message -ne 'Simulated interrupted push') { throw } }
+    $unpublished = Invoke-Git rev-parse HEAD
+    Add-Content -LiteralPath README.md -Value 'Later change'
+    Invoke-Git add -- README.md
+    Invoke-Git commit -m 'An edit made between release attempts'
+    $state.FailPush = $false
+    Publish-Changes
+    Assert-That ((Invoke-Git rev-list -n 1 v3.2.7) -ceq $unpublished -and $state.Latest -ceq 'v3.2.8') 'failed push resumes its snapshot and publishes later edits as the following version'
+    foreach ($tag in 'v3.2.9','v3.2.10') {
+        Publish-Changes
+        Assert-That ($state.Latest -ceq $tag) "next published release is $tag"
+    }
+    $localHead = Invoke-Git rev-parse HEAD
+    $remoteTag = Invoke-Git --git-dir $remoteUrl rev-parse refs/tags/v3.2.10
+    Assert-That ($remoteTag -ceq $localHead -and (Invoke-Git --git-dir $remoteUrl rev-parse main) -ceq $localHead) 'remote tag and branch match the published source'
+    Assert-PackageVersion (Join-Path $cache 'download-v3.2.10.exe') 'v3.2.10'
+    Assert-That ((Invoke-Git tag --list v3.2.3) -and (Invoke-Git tag --list v1.5.0)) 'historical tags remain in place'
+} finally {
+    Pop-Location
+    $resolved = (Resolve-Path -LiteralPath $fixture).Path
+    if ([IO.Path]::GetDirectoryName($resolved) -ceq $tempRoot.TrimEnd('\') -and [IO.Path]::GetFileName($resolved) -cmatch '^qige-release-[a-f0-9]{32}$') {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

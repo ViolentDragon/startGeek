@@ -4,6 +4,7 @@
 !/.gitattributes
 !/README.md
 !/publish.ps1
+!/publish.cmd
 !/界面预览.png
 !/src/
 /src/*

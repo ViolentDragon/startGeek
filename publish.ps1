@@ -12,7 +12,9 @@ $repo = 'ViolentDragon/startGeek'
 $remoteUrl = 'https://github.com/ViolentDragon/startGeek.git'
 $api = "https://api.github.com/repos/$repo"
 $cache = Join-Path $root '.publish'
-$paths = @('.gitignore','.gitattributes','README.md','publish.ps1','界面预览.png','src','tests')
+$paths = @('.gitignore','.gitattributes','README.md','publish.ps1','publish.cmd','界面预览.png','src','tests')
+$versionPath = 'src/ReleaseVersion.cs'
+$tagPattern = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
 function Invoke-Git {
     $output = & git -c core.quotepath=false @args
@@ -100,7 +102,29 @@ function Build-Snapshot([string]$tree) {
     return $exe
 }
 
-function Publish-Changes {
+function Get-NextReleaseTag([string]$previous) {
+    if (!$previous) { $previous = 'v3.2.3' }
+    if ($previous -cnotmatch $tagPattern) { throw "Invalid release tag: $previous" }
+    $major = [int]$Matches[1]
+    $minor = [int]$Matches[2]
+    $patch = [int]$Matches[3] + 1
+    if ([Math]::Max($major, [Math]::Max($minor, $patch)) -gt 65534) { throw 'Version exceeds the Windows assembly version range.' }
+    return "v$major.$minor.$patch"
+}
+
+function Set-ReleaseVersion([string]$tag) {
+    $number = $tag.Substring(1)
+    $lines = @('using System.Reflection;', '', "[assembly: AssemblyVersion(`"$number.0`")]", "[assembly: AssemblyInformationalVersion(`"$number`")]")
+    [IO.File]::WriteAllLines((Join-Path $root $versionPath), $lines, [Text.UTF8Encoding]::new($false))
+}
+
+function Test-GitAncestor([string]$older, [string]$newer) {
+    & git merge-base --is-ancestor $older $newer
+    if ($LASTEXITCODE -gt 1) { throw "Could not compare commits $older and $newer." }
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Publish-Changes([switch]$OnlyIfChanged) {
     if ((Invoke-Git symbolic-ref --short HEAD) -cne 'main') { throw 'Publish from the main branch.' }
     if ((Invoke-Git remote get-url --push origin) -cne $remoteUrl -or (Invoke-Git remote get-url origin) -cne $remoteUrl) {
         throw "Expected origin to be $remoteUrl."
@@ -117,24 +141,70 @@ function Publish-Changes {
             throw "Unexpected staged path: $file"
         }
     }
+    $head = Invoke-Git rev-parse HEAD
+    $latest = Invoke-Git tag --sort=-version:refname --list 'v*.*' | Where-Object { $_ -cmatch $tagPattern } | Select-Object -First 1
+    $next = Get-NextReleaseTag $latest
+    $headRelease = Invoke-Git log -1 '--format=%(trailers:key=Qige-Release,valueonly)'
+    $latestCommit = $null
+    $resumed = $false
+    if ($latest) {
+        $latestCommit = Invoke-Git rev-list -n 1 $latest
+        $release = Find-Release $latest $headers
+        $ready = $release -and !$release.draft -and ($release.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' })
+        if (!$ready -or (Test-Path -LiteralPath (Join-Path $cache "verify-$latest.pending"))) {
+            Complete-Release $latest $latestCommit $headers $metadata
+            $resumed = $true
+        }
+    }
+    # Keep the original snapshot if more work was committed after a failed push.
+    $pendingCommit = $null
+    $pendingFile = Join-Path $cache "verify-$next.pending"
+    if (Test-Path -LiteralPath $pendingFile) {
+        $pendingCommit = [IO.File]::ReadAllText($pendingFile)
+        if ($pendingCommit -cnotmatch '^[a-f0-9]{40}$' -or !(Test-GitAncestor $pendingCommit $head)) {
+            throw "Pending release $next belongs to a different history. Check $pendingFile before publishing."
+        }
+    } elseif ($headRelease -ceq $next) { $pendingCommit = $head }
+    if ($pendingCommit) {
+        Complete-Release $next $pendingCommit $headers $metadata
+        $latestCommit = $pendingCommit
+        $next = Get-NextReleaseTag $next
+        $resumed = $true
+    }
+    if (($OnlyIfChanged -or $resumed) -and !$staged.Count -and $head -ceq $latestCommit) { return }
+    if (!(Test-GitAncestor 'origin/main' $head)) { throw 'Update your local main branch from origin/main before publishing.' }
+
+    Set-ReleaseVersion $next
+    Invoke-Git add -- $versionPath
     $tree = Invoke-Git write-tree
     $exe = Build-Snapshot $tree
-    if ($staged.Count -gt 0) { Invoke-Git commit -m $Message | Out-Host }
+    Assert-PackageVersion $exe $next
+    Invoke-Git commit --allow-empty -m $Message -m "Qige-Release: $next" | Out-Host
     $commit = Invoke-Git rev-parse HEAD
-    if ((Invoke-Git rev-parse 'HEAD^{tree}') -ne $tree) { throw 'Index changed during build. Rerun to publish the current snapshot.' }
+    if ((Invoke-Git rev-parse 'HEAD^{tree}') -ne $tree) { throw 'Index changed during build. Check the release commit before retrying.' }
+    Complete-Release $next $commit $headers $metadata
+}
 
-    $version = (Get-Item -LiteralPath $exe).VersionInfo
-    $base = "v$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart)"
-    $tag = $base
-    $currentTags = @(Invoke-Git tag --points-at $commit)
-    if ($currentTags -contains "$base-r$($commit.Substring(0,12))") {
-        $tag = "$base-r$($commit.Substring(0,12))"
-    } elseif ((Invoke-Git tag --list $base) -and ($currentTags -notcontains $base)) {
-        $tag = "$base-r$($commit.Substring(0,12))"
+function Assert-PackageVersion([string]$exe, [string]$tag) {
+    $info = (Get-Item -LiteralPath $exe).VersionInfo
+    $number = $tag.Substring(1)
+    $fileVersion = "$number.0"
+    if ($info.FileVersion -cne $fileVersion -or $info.ProductVersion -cnotin @($number, $fileVersion)) {
+        throw "Package version does not match $tag."
     }
+}
+
+function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
+    $tree = Invoke-Git rev-parse "${commit}^{tree}"
+    $exe = Build-Snapshot $tree
+    Assert-PackageVersion $exe $tag
+    $pending = Join-Path $cache "verify-$tag.pending"
+    [IO.File]::WriteAllText($pending, $commit)
+    $refs = @("${commit}:refs/tags/$tag")
+    if (!(Test-GitAncestor $commit 'origin/main')) { $refs += "${commit}:refs/heads/main" }
+    Invoke-GitNetwork push --atomic origin @refs | Out-Host
     if (!(Invoke-Git tag --list $tag)) { Invoke-Git tag $tag $commit }
-    if ((Invoke-Git rev-list -n 1 $tag) -ne $commit) { throw "Tag $tag already belongs to another commit." }
-    Invoke-GitNetwork push --atomic --set-upstream origin 'HEAD:refs/heads/main' "refs/tags/$tag" | Out-Host
+    if ((Invoke-Git rev-list -n 1 $tag) -cne $commit) { throw "Tag $tag already belongs to another commit." }
 
     $localHash = Get-Sha256 $exe
     $release = Find-Release $tag $headers
@@ -144,7 +214,7 @@ function Publish-Changes {
     }
 
     $asset = $release.assets | Where-Object { $_.name -ceq 'Qige.exe' } | Select-Object -First 1
-    if ($release.draft) {
+    if ($release.draft -or !$asset -or $asset.state -ne 'uploaded') {
         if ($asset -and $asset.state -eq 'starter' -and $asset.size -eq 0) {
             Invoke-RestMethod -Method Delete -Uri "$api/releases/assets/$($asset.id)" -Headers $headers | Out-Null
             $asset = $null
@@ -159,7 +229,7 @@ function Publish-Changes {
         $assetHash = [string]$asset.digest
         if ($assetHash -notmatch '^sha256:([a-f0-9]{64})$') { throw 'GitHub did not report an uploaded asset digest. Retry the release.' }
         $notes = $notes.Replace($localHash,$Matches[1])
-        $release = Send-ReleaseJson Patch "$api/releases/$($release.id)" @{draft=$false;body=$notes} $headers
+        $release = Send-ReleaseJson Patch "$api/releases/$($release.id)" @{draft=$false;body=$notes;make_latest='true'} $headers
     }
 
     $asset = $release.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' } | Select-Object -First 1
@@ -179,8 +249,11 @@ function Publish-Changes {
     }
     $verified = Get-Sha256 $download
     if ("sha256:$verified" -ne $asset.digest -or $release.body -notmatch $verified) { throw 'Downloaded release checksum mismatch.' }
+    Assert-PackageVersion $download $tag
+    [IO.File]::Delete($pending)
     Write-Host "Published: $($release.html_url)"
     Write-Host "Download: $($asset.browser_download_url)"
+    Write-Host "Verified file: $download"
     Write-Host "Commit: $commit   SHA-256: $verified"
 }
 
@@ -188,6 +261,7 @@ function Get-SourceStamp {
     $head = & git rev-parse --verify --quiet HEAD
     $files = Invoke-Git ls-files --cached --others --exclude-standard -- @paths
     $stamp = foreach ($file in $files) {
+        if ($file -ceq $versionPath) { continue }
         if (Test-Path -LiteralPath $file -PathType Leaf) {
             $item = Get-Item -LiteralPath $file
             "$file|$($item.Length)|$($item.LastWriteTimeUtc.Ticks)"
@@ -196,6 +270,7 @@ function Get-SourceStamp {
     return "$head|$($stamp -join ';')"
 }
 
+if ($MyInvocation.InvocationName -eq '.') { return }
 $oldConsoleEncoding = [Console]::OutputEncoding
 $OutputEncoding = New-Object Text.UTF8Encoding($false)
 Push-Location -LiteralPath $root
@@ -221,7 +296,7 @@ try {
             if ($pending -and [datetime]::UtcNow -ge $due) {
                 try {
                     $before = $last.Substring($last.IndexOf('|')+1)
-                    Publish-Changes
+                    Publish-Changes -OnlyIfChanged
                     $last = Get-SourceStamp
                     $pending = $before -cne $last.Substring($last.IndexOf('|')+1)
                     $due = [datetime]::UtcNow.AddSeconds($QuietSeconds)

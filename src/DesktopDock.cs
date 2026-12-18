@@ -64,8 +64,10 @@ namespace Qige
         private Rect workArea;
         private bool dragging, dirty, busy, disposed, positioningBackdrop;
 
-        internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry> pinApp,Action<string,int> editPin)
+        internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry> pinApp,Action<string,int> editPin,
+            DockWindowAnimations animations)
         {
+            windowAnimations=animations;
             this.openApp = openApp;
             this.pinApp = pinApp;
             this.editPin = editPin;
@@ -160,14 +162,14 @@ namespace Qige
                 CancelPinDrag();
                 args.Handled=true;
             };
-            windowAnimations=new DockWindowAnimations(window,Refresh);
+            windowAnimations.Attach(window);
             window.Closing += (sender,args) => args.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
             window.Closed += (sender,args) =>
             {
                 disposed=true;
                 timer.Stop();
                 desktopTimer.Stop();
-                windowAnimations.Dispose();
+                windowAnimations.Attach(null);
                 StopAnimation();
                 backdrop.Dispose();
                 glassEdge.Dispose();
@@ -272,7 +274,7 @@ namespace Qige
 
         internal void BeginLaunch(AppEntry entry)
         {
-            windowAnimations.BeginLaunch(entry.ComparisonTarget);
+            windowAnimations.Activate(entry.ComparisonTarget,IntPtr.Zero);
         }
 
         private async Task Refresh()
@@ -340,7 +342,7 @@ namespace Qige
             var placeholder = new TextBlock { Text="\uE756", FontFamily=new FontFamily("Segoe MDL2 Assets"),
                 Foreground=Brushes.White, FontSize=27, VerticalAlignment=VerticalAlignment.Center, TextAlignment=TextAlignment.Center };
             var icon = new Image { Width=39, Height=39, VerticalAlignment=VerticalAlignment.Top, Tag=entry };
-            // Keep the loaded bitmap and any launch motion across running-dot changes.
+            // Keep the loaded bitmap across running-dot changes.
             Image old;
             if (previous.TryGetValue(entry.ComparisonTarget,out old))
             {
@@ -348,7 +350,6 @@ namespace Qige
                 if (prior!=null && Paths.Equals(prior.Target,entry.Target) && prior.IconPng==entry.IconPng)
                 {
                     icon.Source=old.Source;
-                    icon.RenderTransform=old.RenderTransform;
                 }
             }
             windowAnimations.Icons[entry.ComparisonTarget]=icon;
@@ -684,8 +685,6 @@ namespace Qige
 
         private void WorkAreaChanged(object sender,System.ComponentModel.PropertyChangedEventArgs args)
         {
-            if (args.PropertyName=="ClientAreaAnimation" || args.PropertyName=="HighContrast")
-                window.Dispatcher.BeginInvoke(new Action(()=>{ if(!disposed) windowAnimations.Configure(settings); }));
             if (args.PropertyName != "WorkArea" && args.PropertyName != "HighContrast" &&
                 args.PropertyName != "VirtualScreenWidth" && args.PropertyName != "VirtualScreenHeight" &&
                 args.PropertyName != "VirtualScreenLeft" && args.PropertyName != "VirtualScreenTop") return;
@@ -739,6 +738,7 @@ namespace Qige
 
         private void QueueBackdropPosition()
         {
+            windowAnimations.QueueLayout();
             if (disposed || positioningBackdrop || !window.IsVisible ||
                 surface.Visibility!=Visibility.Visible || settings.Material!=DockMaterial.Glass) return;
             positioningBackdrop=true;

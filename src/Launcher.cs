@@ -138,7 +138,7 @@ namespace Qige
         private Preferences CurrentVisualSettings { get { return visualSettings==null ? data.Settings : visualSettings(); } }
         private DesktopIsland island;
         private DesktopDock dock;
-        private DockWindowAnimations hiddenDockAnimations;
+        private readonly DockWindowAnimations dockAnimations=new DockWindowAnimations();
         private bool dockStarted;
         private AndroidPhoneUsbWatcher usbPhoneWatcher;
         private readonly AndroidPhoneTools phoneTools = new AndroidPhoneTools();
@@ -1006,7 +1006,6 @@ namespace Qige
         {
             if(row==null) return;
             if (dock!=null) dock.BeginLaunch(row.Entry);
-            else if (hiddenDockAnimations!=null) hiddenDockAnimations.BeginLaunch(row.Entry.ComparisonTarget);
             try { row.Entry.Launch(); }
             catch(Exception ex){Notify("无法打开「"+row.Name+"」。 "+ex.Message);return;}
             RecordLaunch(row.Entry, row.Saved);
@@ -1208,12 +1207,10 @@ namespace Qige
             if (settings.HideDock)
             {
                 if (dock != null) { dock.Dispose(); dock=null; }
-                if (hiddenDockAnimations==null) hiddenDockAnimations=new DockWindowAnimations(null,null);
-                hiddenDockAnimations.Configure((settings.Dock ?? new DockSettings()).Normalized());
+                dockAnimations.Configure((settings.Dock ?? new DockSettings()).Normalized());
                 return;
             }
-            if (hiddenDockAnimations!=null) { hiddenDockAnimations.Dispose(); hiddenDockAnimations=null; }
-            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDock,EditDockPin);
+            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDock,EditDockPin,dockAnimations);
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
@@ -1904,7 +1901,7 @@ namespace Qige
             disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();releasePanel.Stop();
             if(island != null) island.Dispose();
             if(dock != null) dock.Dispose();
-            if(hiddenDockAnimations != null) hiddenDockAnimations.Dispose();
+            dockAnimations.Dispose();
             if(usbPhoneWatcher != null) usbPhoneWatcher.Dispose();
             if(phone != null) phone.Dispose();
             if(hotkey)UnregisterHotKey(hotkeySource.Handle,keyId);

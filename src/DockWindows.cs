@@ -145,36 +145,6 @@ namespace Qige
             return IsApplicationFrame(window);
         }
 
-        internal static bool IsAnimationWindow(IntPtr window,bool launching)
-        {
-            if (window==GetShellWindow() || !IsApplicationFrame(window)) return false;
-            int style=GetWindowLong(window,ExtendedStyle);
-            if ((style & NoActivate)!=0 && (style & 0x40000)==0) return false;
-            if (!launching && GetWindowTextLength(window)==0 && (style & 0x40000)==0 &&
-                (GetWindowLong(window,-16) & 0x00C00000)==0 && GetForegroundWindow()!=window)
-                return false;
-            var name=new StringBuilder(64);
-            GetClassName(window,name,name.Capacity);
-            switch (name.ToString())
-            {
-                case "Shell_TrayWnd": case "Shell_SecondaryTrayWnd": case "WorkerW": case "Progman":
-                case "Windows.UI.Core.CoreWindow.Tooltip": case "#32768": case "tooltips_class32":
-                case "XamlExplorerHostIslandWindow": case "TaskListThumbnailWnd": return false;
-                default: return true;
-            }
-        }
-
-        internal static bool IsShellSurface(string path)
-        {
-            switch (System.IO.Path.GetFileName(path).ToUpperInvariant())
-            {
-                case "STARTMENUEXPERIENCEHOST.EXE": case "SHELLEXPERIENCEHOST.EXE":
-                case "SEARCHHOST.EXE": case "TEXTINPUTHOST.EXE": return true;
-                default: return false;
-            }
-        }
-
-        // The first frame of a launched app can precede its caption and WS_VISIBLE.
         internal static bool IsApplicationFrame(IntPtr window)
         {
             const int extendedStyle = -20, toolWindow = 0x80, appWindow = 0x40000;
@@ -183,23 +153,6 @@ namespace Qige
                 return false;
             int cloaked;
             return DwmGetWindowAttribute(window,14,out cloaked,sizeof(int)) != 0 || cloaked == 0;
-        }
-
-        // Resolve just the HWND that raised the event. Enumerating all processes
-        // and extracting their icons belongs to the asynchronous Dock refresh.
-        internal static string ApplicationPath(IntPtr window)
-        {
-            uint pid;
-            if (GetWindowThreadProcessId(window,out pid)==0 || pid==0) return null;
-            var process=OpenProcess(0x1000,false,pid); // PROCESS_QUERY_LIMITED_INFORMATION
-            if (process==IntPtr.Zero) return null;
-            try
-            {
-                int length=1024;
-                var path=new StringBuilder(length);
-                return QueryFullProcessImageName(process,0,path,ref length) ? path.ToString() : null;
-            }
-            finally { CloseHandle(process); }
         }
 
         private delegate bool VisitWindow(IntPtr window,IntPtr state);
@@ -222,9 +175,6 @@ namespace Qige
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window,StringBuilder name,int size);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
-        [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
-        [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr process,uint flags,StringBuilder path,ref int length);
-        [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window,int attribute,out int value,int size);
     }
 }

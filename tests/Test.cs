@@ -670,7 +670,7 @@ class Test
                 SetWindowPos(dockHandle,IntPtr.Zero,0,0,0,0,0x13);
                 Assert(window.IsVisible && !window.Topmost && IsAbove(coverHandle,dockHandle),
                     "an ordinary overlapping window stays above the Dock even when the Dock receives a request to move forward");
-                CheckDockWindowTiming(window,coverHandle,pinnedArtwork.Children.OfType<Image>().Single());
+                CheckDockDestinations(window,coverHandle,pinnedArtwork.Children.OfType<Image>().Single());
             }
             finally { cover.Close(); }
             typeof(DesktopDock).GetMethod("SetHover",members).Invoke(dock,new object[]{firstButton});
@@ -819,63 +819,34 @@ class Test
         }
     }
 
-    static void CheckDockWindowTiming(Window dock,IntPtr handle,Image icon)
+    static void CheckDockDestinations(Window dock,IntPtr handle,Image icon)
     {
-        Assert(DockWindowAnimations.Timely(100,115) && !DockWindowAnimations.Timely(100,185) &&
-            DockWindowAnimations.Timely(UInt32.MaxValue-6,8),"ignore delayed window animations, including across the tick counter wrap");
-        if (!SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast) return;
-        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
-        var path=DockWindows.ApplicationPath(handle);
-        using (var animations=new DockWindowAnimations(dock,()=>Task.FromResult(0)))
+        const string path=@"C:\Apps\Demo.exe";
+        Assert(DockWindowAnimations.ProgramKey(path)==16176437797229909259UL &&
+            DockWindowAnimations.ProgramKey("c:/APPS/DEMO.EXE")==DockWindowAnimations.ProgramKey(path),
+            "program destinations match the upstream UTF-16 path key");
+        using (var animations=new DockWindowAnimations())
         {
-            animations.Configure(new DockSettings().Normalized());
+            animations.Attach(dock);
             animations.Icons[path]=icon;
-            var effects=(DockGenie[])typeof(DockWindowAnimations).GetField("effects",members).GetValue(animations);
-            Func<object> host=()=>effects.Where(effect=>effect.For(handle))
-                .Select(effect=>typeof(DockGenie).GetField("host",members).GetValue(effect)).SingleOrDefault();
-            var receive=typeof(DockWindowAnimations).GetMethod("OnEvent",members);
-            Action<uint,int,int> send=(eventId,obj,child)=>receive.Invoke(animations,new object[]{
-                IntPtr.Zero,eventId,handle,obj,child,0U,unchecked((uint)Environment.TickCount) });
-            animations.BeginLaunch(path);
-            Assert(icon.RenderTransform is TranslateTransform && icon.RenderTransform.HasAnimatedProperties,
-                "launch feedback starts immediately without waiting for process discovery");
-            send(0x8000,0,0); // CREATE
-            var opening=host();
-            animations.Sync(new DockApplication[0]);
-            send(0x8002,0,0); // SHOW
-            Assert(opening!=null && host()==opening,"creation, a concurrent refresh and show share one opening effect");
-            send(0x8003,0,0); // HIDE
-            send(0x8001,0,0); // DESTROY
-            Assert(host()==null,"hide and destroy retire the opening effect without replaying a closed window");
-            var tracked=new DockApplication { Entry=new AppEntry { Target=path } };
-            tracked.Handles.Add(handle);
-            animations.Sync(new[]{tracked});
-            send(8,0,0); send(9,0,0);
-            send(0x800A,-2,5);
-            Assert(host()==null,"neither a running list refresh nor an ordinary capture or title-bar hover plays a transition");
-            send(8,0,0);
-            Assert(host()!=null,"close starts on close-button capture while the window still exists");
-            send(9,0,0);
-            Assert(host()==null,"releasing a cancelled close immediately removes the transition");
-            send(0x800A,-2,5); send(8,0,0);
-            send(0x8003,0,0); send(0x8001,0,0);
-            Assert(host()==null,"a real close cannot leave an outgoing window visible after destruction");
-            animations.Configure(new DockSettings { DisableGenie=true }.Normalized());
-            Assert(!icon.RenderTransform.HasAnimatedProperties,"turning off animations also stops pending launch feedback");
-            animations.Icons.Clear();
-            animations.Configure(new DockSettings { HideRunningApps=true }.Normalized());
-            send(0x8002,0,0);
-            Assert(host()!=null,"unpinning apps and hiding the running section still animates launches from outside the Dock");
-            send(0x8003,0,0);
-            animations.Sync(new[]{tracked});
-            send(0x800A,-2,5); send(8,0,0);
-            Assert(host()!=null,"an already running app with no Dock tile can close toward a fallback location");
-            send(9,0,0);
-            animations.Configure(new DockSettings { DisableOpenAnimation=true }.Normalized());
-            send(0x8003,0,0); send(0x8002,0,0);
-            Assert(host()==null,"the opening switch applies to external launches too");
+            var app=new DockApplication { Entry=new AppEntry { Target=path } };
+            app.Handles.Add(handle);
+            animations.Sync(new[]{app});
+            var values=animations.Layout().Split(' ');
+            var artwork=(Grid)icon.Parent;
+            var start=artwork.PointToScreen(new Point());
+            var end=artwork.PointToScreen(new Point(artwork.ActualWidth,artwork.ActualHeight));
+            Assert(values.Length==14 && values[0]=="D" && values[2]=="2" && values[8]=="1" &&
+                values[3]==DockWindowAnimations.ProgramKey(path).ToString() && values[9]==handle.ToInt64().ToString() &&
+                values.Skip(4).Take(4).SequenceEqual(values.Skip(10)) &&
+                Int32.Parse(values[4])==Math.Round(start.X) && Int32.Parse(values[5])==Math.Round(start.Y) &&
+                Int32.Parse(values[6])==Math.Round(end.X) && Int32.Parse(values[7])==Math.Round(end.Y),
+                "the running window and its program share the actual physical Dock icon, even behind another window");
+            animations.Attach(null);
+            Assert(animations.Layout()=="D 0" && animations.Icons.Count==0,"hiding the Dock clears old destinations");
         }
     }
+
 
     static void CheckDockAnimationOptions(Window settings)
     {
@@ -906,23 +877,11 @@ class Test
         var disabled=new DockSettings { DisableGenie=true }.Normalized();
         var minimizeOnly=new DockSettings { DisableRestoreAnimation=true,DisableOpenAnimation=true,DisableCloseAnimation=true }.Normalized();
         Assert(!defaults.Matches(disabled) && !defaults.Matches(minimizeOnly),"animation changes invalidate the previous Dock settings");
-        foreach (DockTransition kind in Enum.GetValues(typeof(DockTransition)))
-            Assert(DockWindowAnimations.Enabled(defaults,kind) && !DockWindowAnimations.Enabled(disabled,kind) &&
-                DockWindowAnimations.Enabled(minimizeOnly,kind)==(kind==DockTransition.Minimize),"Dock switch controls "+kind);
-        var bounds=new Rect(100,50,600,400);
-        var anchor=new Rect(700,740,42,42);
-        Assert(DockWindowAnimations.FallbackAnchor(new Rect(-1920,-120,1920,1080))==new Rect(-982,916,44,44),
-            "the fallback stays at the bottom center of the app monitor, including negative coordinates");
-        Assert(!DockWindows.IsShellSurface(@"C:\Windows\explorer.exe") &&
-            DockWindows.IsShellSurface(@"C:\Windows\SystemApps\StartMenuExperienceHost.exe"),
-            "Explorer windows animate while the Start menu itself stays native");
-        Assert(DockGenie.Frame(bounds,anchor,0.55,1,false).Width==anchor.Width &&
-            DockGenie.Frame(bounds,anchor,0.55,0,false).Width>anchor.Width &&
-            DockGenie.Frame(bounds,new Rect(400,-180,42,42),0.55,0,false).Width==anchor.Width,
-            "the neck reaches app-icon width before the rest of the mesh on either vertical edge");
-        Assert(DockGenie.Frame(bounds,anchor,0,0,false)==bounds && DockGenie.Frame(bounds,anchor,1,1,false)==anchor &&
-            DockGenie.Frame(bounds,anchor,0.5,1,false).Width<DockGenie.Frame(bounds,anchor,0.5,0,false).Width,
-            "the edge closest to the icon folds first and finishes at the exact Dock target");
+        Assert(DockWindowAnimations.Options(defaults)=="C 400 1 1 1" && DockWindowAnimations.Options(disabled)==null &&
+            DockWindowAnimations.Options(minimizeOnly)=="C 400 0 0 0" &&
+            DockWindowAnimations.Options(new DockSettings { AnimationDuration=520, DisableOpenAnimation=true }.Normalized())=="C 520 1 0 1" &&
+            DockWindowAnimations.Options(new DockSettings { DisableCloseAnimation=true }.Normalized())=="C 400 1 1 0",
+            "the native player receives duration, restore, open and close options in order");
     }
 
     static void CheckLiveSettingsPreview()

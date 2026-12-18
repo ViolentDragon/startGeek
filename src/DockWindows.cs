@@ -12,6 +12,7 @@ namespace Qige
     {
         internal AppEntry Entry;
         internal IslandNotice Window;
+        internal readonly List<IntPtr> Handles=new List<IntPtr>();
     }
 
     internal static class DockWindows
@@ -87,13 +88,20 @@ namespace Qige
             var apps = new Dictionary<string,DockApplication>(StringComparer.OrdinalIgnoreCase);
             using (var me = Process.GetCurrentProcess())
             {
-                var visited = new HashSet<uint>();
+                var visited = new Dictionary<uint,DockApplication>();
                 EnumWindows((window,state) =>
                 {
                     if (!IsIsolatedAppWindow(window)) return true;
                     uint pid;
                     GetWindowThreadProcessId(window,out pid);
-                    if (pid == 0 || pid == me.Id || !visited.Add(pid)) return true;
+                    if (pid == 0 || pid == me.Id) return true;
+                    DockApplication app;
+                    if (visited.TryGetValue(pid,out app))
+                    {
+                        if (app != null) app.Handles.Add(window);
+                        return true;
+                    }
+                    visited.Add(pid,null);
                     try
                     {
                         using (var process = Process.GetProcessById((int)pid))
@@ -101,17 +109,22 @@ namespace Qige
                             if (process.SessionId != me.SessionId) return true;
                             string path = process.MainModule.FileName;
                             if (String.Equals(process.ProcessName,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase) ||
-                                String.Equals(process.ProcessName,"ShellExperienceHost",StringComparison.OrdinalIgnoreCase) ||
-                                apps.ContainsKey(path)) return true;
-                            apps.Add(path,new DockApplication
+                                String.Equals(process.ProcessName,"ShellExperienceHost",StringComparison.OrdinalIgnoreCase)) return true;
+                            if (!apps.TryGetValue(path,out app))
                             {
-                                Entry = AppEntry.FromFile(path,""),
-                                Window = new IslandNotice
+                                app=new DockApplication
                                 {
-                                    TargetWindow = window, TargetProcess = pid,
-                                    TargetProcessName = process.ProcessName, TargetProcessStarted = process.StartTime
-                                }
-                            });
+                                    Entry = AppEntry.FromFile(path,""),
+                                    Window = new IslandNotice
+                                    {
+                                        TargetWindow = window, TargetProcess = pid,
+                                        TargetProcessName = process.ProcessName, TargetProcessStarted = process.StartTime
+                                    }
+                                };
+                                apps.Add(path,app);
+                            }
+                            visited[pid]=app;
+                            app.Handles.Add(window);
                         }
                     }
                     catch (Win32Exception) { }
@@ -126,7 +139,7 @@ namespace Qige
                 .ThenBy(app => app.Entry.Target,StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        private static bool IsIsolatedAppWindow(IntPtr window)
+        internal static bool IsIsolatedAppWindow(IntPtr window)
         {
             if (!IsWindowVisible(window) || window == GetShellWindow() || GetWindowTextLength(window) == 0) return false;
             const int extendedStyle = -20, toolWindow = 0x80, appWindow = 0x40000;

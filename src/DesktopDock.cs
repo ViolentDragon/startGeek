@@ -34,6 +34,7 @@ namespace Qige
         private readonly Brush solidEdge = new SolidColorBrush(Color.FromArgb(130,202,219,241));
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
         private readonly ScrollViewer scroll;
+        private readonly DockWindowAnimations windowAnimations;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1250) };
         private readonly DispatcherTimer desktopTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
         private readonly Action<AppEntry, IslandNotice> openApp;
@@ -161,12 +162,14 @@ namespace Qige
                 CancelPinDrag();
                 args.Handled=true;
             };
+            windowAnimations=new DockWindowAnimations(window,Refresh);
             window.Closing += (sender,args) => args.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
             window.Closed += (sender,args) =>
             {
                 disposed=true;
                 timer.Stop();
                 desktopTimer.Stop();
+                windowAnimations.Dispose();
                 StopAnimation();
                 backdrop.Dispose();
                 glassEdge.Dispose();
@@ -231,6 +234,7 @@ namespace Qige
         {
             var next=entries.ToList();
             var updated=(preferences ?? new DockSettings()).Normalized();
+            windowAnimations.Configure(updated);
             bool changed=!settings.Matches(updated);
             bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color || settings.HideRunningApps!=updated.HideRunningApps;
             if (!changed && !rebuild) return;
@@ -266,6 +270,7 @@ namespace Qige
                 dirty |= !running.Select(app => app.Entry.Target).SequenceEqual(next.Select(app => app.Entry.Target),Paths);
                 running=next;
                 Rebuild();
+                windowAnimations.Sync(running);
             }
             finally { busy=false; }
         }
@@ -277,6 +282,7 @@ namespace Qige
             dirty=false;
             iconMotion.Clear();
             items.Children.Clear();
+            windowAnimations.Icons.Clear();
             var pinnedPrograms = new HashSet<string>(pins.Select(entry=>entry.ComparisonTarget),Paths);
             for (int index=0;index<pins.Count;index++)
                 items.Children.Add(AppTile(pins[index],running.Any(app=>Paths.Equals(app.Entry.Target,pins[index].ComparisonTarget)),index));
@@ -317,6 +323,7 @@ namespace Qige
             var placeholder = new TextBlock { Text="\uE756", FontFamily=new FontFamily("Segoe MDL2 Assets"),
                 Foreground=Brushes.White, FontSize=27, VerticalAlignment=VerticalAlignment.Center, TextAlignment=TextAlignment.Center };
             var icon = new Image { Width=39, Height=39, VerticalAlignment=VerticalAlignment.Top };
+            windowAnimations.Icons[entry.ComparisonTarget]=icon;
             RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
             artwork.Children.Add(placeholder);
             artwork.Children.Add(icon);
@@ -647,6 +654,8 @@ namespace Qige
 
         private void WorkAreaChanged(object sender,System.ComponentModel.PropertyChangedEventArgs args)
         {
+            if (args.PropertyName=="ClientAreaAnimation" || args.PropertyName=="HighContrast")
+                window.Dispatcher.BeginInvoke(new Action(()=>{ if(!disposed) windowAnimations.Configure(settings); }));
             if (args.PropertyName != "WorkArea" && args.PropertyName != "HighContrast" &&
                 args.PropertyName != "VirtualScreenWidth" && args.PropertyName != "VirtualScreenHeight" &&
                 args.PropertyName != "VirtualScreenLeft" && args.PropertyName != "VirtualScreenTop") return;

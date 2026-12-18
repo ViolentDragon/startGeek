@@ -73,6 +73,34 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="DockSwitch" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Grid Background="Transparent" MinHeight="42">
+              <ContentPresenter VerticalAlignment="Center" Margin="0,0,52,0"/>
+              <Border x:Name="Track" HorizontalAlignment="Right" VerticalAlignment="Center" Width="36" Height="21"
+                      CornerRadius="11" Background="#8592A8" Padding="3">
+                <Ellipse x:Name="Knob" Width="15" Height="15" Fill="White" HorizontalAlignment="Left"/>
+              </Border>
+              <Border x:Name="FocusRing" Width="42" Height="27" CornerRadius="14" BorderThickness="1"
+                      HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-3,0"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Track" Property="Background" Value="{DynamicResource Accent}"/>
+                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value="0.8"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="SettingsNavigation" TargetType="RadioButton">
       <Setter Property="Foreground" Value="#53657E"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -299,6 +327,35 @@
               </WrapPanel>
             </StackPanel>
           </Grid>
+          <TextBlock Text="动画" Style="{StaticResource SectionTitle}" Margin="0,16,0,8"/>
+          <Border Background="#FAFFFFFF" BorderBrush="#D6DEEC" BorderThickness="1" CornerRadius="12" Padding="15,2">
+            <StackPanel>
+              <CheckBox x:Name="DockGenie" Style="{StaticResource DockSwitch}" Content="启用神灯动画"
+                        ToolTip="最小化窗口时，让窗口收进对应的 Dock 图标"/>
+              <StackPanel x:Name="DockAnimationOptions" IsEnabled="{Binding IsChecked,ElementName=DockGenie}">
+                <Grid MinHeight="44">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/><ColumnDefinition Width="1.4*" MaxWidth="250"/>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Label Content="动画时长" Target="{Binding ElementName=DockDurationText}" VerticalAlignment="Center" Padding="0"/>
+                  <Slider x:Name="DockAnimationDuration" Grid.Column="1" VerticalAlignment="Center"
+                          TickFrequency="10" IsSnapToTickEnabled="True" SmallChange="10" LargeChange="50"
+                          IsMoveToPointEnabled="True" AutomationProperties.Name="动画时长（毫秒）"/>
+                  <TextBox x:Name="DockDurationText" Grid.Column="2" Margin="12,0,6,0" Width="60" Height="29"
+                           VerticalContentAlignment="Center" TextAlignment="Center" Padding="2,0" MaxLength="4"
+                           ToolTip="50 到 2000 毫秒" AutomationProperties.Name="输入动画时长（毫秒）"/>
+                  <TextBlock Grid.Column="3" Text="ms" Foreground="#53657E" VerticalAlignment="Center"/>
+                </Grid>
+                <Border Height="1" Background="#E2E8F2"/>
+                <CheckBox x:Name="DockRestoreAnimation" Style="{StaticResource DockSwitch}" Content="还原与最大化动画"/>
+                <Border Height="1" Background="#E2E8F2"/>
+                <CheckBox x:Name="DockOpenAnimation" Style="{StaticResource DockSwitch}" Content="应用打开动画"/>
+                <Border Height="1" Background="#E2E8F2"/>
+                <CheckBox x:Name="DockCloseAnimation" Style="{StaticResource DockSwitch}" Content="窗口关闭动画"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
         </StackPanel>
       </StackPanel>
     </ScrollViewer>

@@ -715,6 +715,7 @@ class Test
                     for (int attempt=0;attempt<20 && IsIconic(handle);attempt++) await Task.Delay(40);
                     Assert(!IsIconic(handle),"clicking a running Dock icon restores the existing window");
                     await EditDockSettings(launcher,settings=>{
+                        CheckDockAnimationOptions(settings);
                         Find<Slider>(settings,"DockScale").Value=120;
                         Find<Slider>(settings,"DockOffset").Value=16;
                         Find<ComboBox>(settings,"DockMaterial").SelectedIndex=(int)DockMaterial.Solid;
@@ -729,6 +730,9 @@ class Test
                     });
                     window.UpdateLayout();
                     var configured=store.Load().Settings;
+                    Assert(configured.Dock.AnimationDuration==420 && !configured.Dock.DisableGenie &&
+                        configured.Dock.DisableRestoreAnimation && configured.Dock.DisableOpenAnimation &&
+                        configured.Dock.DisableCloseAnimation,"the Dock stores the animation duration and individual switches");
                     Assert(configured.Dock.Scale==120 && configured.Dock.BottomOffset==16 &&
                         configured.Dock.Material==DockMaterial.Solid && configured.Dock.Alignment==DockAlignment.Left &&
                         configured.Dock.DisableMagnification && configured.Dock.HideRunningApps &&
@@ -751,13 +755,60 @@ class Test
                     if (!fixture.HasExited && (!fixture.CloseMainWindow() || !fixture.WaitForExit(1000))) fixture.Kill();
                 }
             }
-            await EditDockSettings(launcher,settings=>Find<CheckBox>(settings,"ShowDock").IsChecked=false);
+            await EditDockSettings(launcher,settings=>{
+                Assert(Find<TextBox>(settings,"DockDurationText").Text=="420" &&
+                    Find<CheckBox>(settings,"DockOpenAnimation").IsChecked==false,"reopening Dock settings restores animation choices");
+                Click(Find<Button>(settings,"DockResetStyle"));
+                Assert(Find<Slider>(settings,"DockAnimationDuration").Value==200 &&
+                    Find<CheckBox>(settings,"DockGenie").IsChecked==true && Find<CheckBox>(settings,"DockCloseAnimation").IsChecked==true,
+                    "reset restores the default Dock animation settings");
+                Find<CheckBox>(settings,"ShowDock").IsChecked=false;
+            });
             Assert(!window.IsVisible && store.Load().Settings.HideDock,"the desktop Dock can be turned off independently");
             Assert(hasExpectedTrayMenu(),"the tray menu has no Dock shortcut while the Dock is hidden");
             await EditDockSettings(launcher,settings=>Find<CheckBox>(settings,"ShowDock").IsChecked=true);
             Assert(!store.Load().Settings.HideDock && Application.Current.Windows.Cast<Window>().Any(w=>w.Title=="启格 Dock" && w.IsVisible)
                 && hasExpectedTrayMenu(),"Dock settings restore the Dock without changing the tray menu");
         }
+    }
+
+    static void CheckDockAnimationOptions(Window settings)
+    {
+        var defaults=new DockSettings().Normalized();
+        var master=Find<CheckBox>(settings,"DockGenie");
+        var slider=Find<Slider>(settings,"DockAnimationDuration");
+        var input=Find<TextBox>(settings,"DockDurationText");
+        var restore=Find<CheckBox>(settings,"DockRestoreAnimation");
+        var open=Find<CheckBox>(settings,"DockOpenAnimation");
+        var close=Find<CheckBox>(settings,"DockCloseAnimation");
+        Assert(master.IsChecked==true && slider.Value==200 && input.Text=="200" && restore.IsChecked==true &&
+            open.IsChecked==true && close.IsChecked==true,"older libraries default to 200 ms and all Dock transitions");
+        Assert(new DockSettings { AnimationDuration=-5 }.Normalized().AnimationDuration==50 &&
+            new DockSettings { AnimationDuration=9999 }.Normalized().AnimationDuration==2000,
+            "invalid animation durations are bounded");
+        var pane=Find<ScrollViewer>(settings,"DockPane");
+        pane.ScrollToEnd();
+        settings.UpdateLayout();
+        Render(settings,"dock-animation");
+        master.IsChecked=false;
+        Assert(!slider.IsEnabled && !input.IsEnabled && !open.IsEnabled && !restore.IsEnabled && !close.IsEnabled,
+            "turning off the genie effect disables its dependent controls");
+        master.IsChecked=true;
+        slider.Value=360;
+        Assert(input.Text=="360" && open.IsEnabled && open.IsChecked==true,"duration slider updates the value and toggles retain their state");
+        input.Text="420";
+        restore.IsChecked=open.IsChecked=close.IsChecked=false;
+        var disabled=new DockSettings { DisableGenie=true }.Normalized();
+        var minimizeOnly=new DockSettings { DisableRestoreAnimation=true,DisableOpenAnimation=true,DisableCloseAnimation=true }.Normalized();
+        Assert(!defaults.Matches(disabled) && !defaults.Matches(minimizeOnly),"animation changes invalidate the previous Dock settings");
+        foreach (DockTransition kind in Enum.GetValues(typeof(DockTransition)))
+            Assert(DockWindowAnimations.Enabled(defaults,kind) && !DockWindowAnimations.Enabled(disabled,kind) &&
+                DockWindowAnimations.Enabled(minimizeOnly,kind)==(kind==DockTransition.Minimize),"Dock switch controls "+kind);
+        var bounds=new Rect(100,50,600,400);
+        var anchor=new Rect(700,740,42,42);
+        Assert(DockGenie.Frame(bounds,anchor,0,0,false)==bounds && DockGenie.Frame(bounds,anchor,1,1,false)==anchor &&
+            DockGenie.Frame(bounds,anchor,0.5,1,false).Width<DockGenie.Frame(bounds,anchor,0.5,0,false).Width,
+            "the edge closest to the icon folds first and finishes at the exact Dock target");
     }
 
     static void CheckLiveSettingsPreview()

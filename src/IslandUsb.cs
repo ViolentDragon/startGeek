@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -86,8 +85,7 @@ namespace Qige
 
         private static void OpenInExplorer(string mount)
         {
-            string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe");
-            using (Process.Start(new ProcessStartInfo(explorer,mount) { UseShellExecute = false })) { }
+            DesktopShell.Open(mount);
         }
 
         private async void OpenDrive(UsbVolume selected)

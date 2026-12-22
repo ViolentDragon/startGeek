@@ -1023,7 +1023,7 @@ namespace Qige
         private void RevealFile(AppEntry entry)
         {
             if (!File.Exists(entry.Target)) { Notify("找不到这个入口文件。它可能已经被移动。"); return; }
-            try { Process.Start("explorer.exe", "/select,\"" + Path.GetFullPath(entry.Target) + "\""); }
+            try { DesktopShell.OpenExplorer("/select,\"" + Path.GetFullPath(entry.Target) + "\""); }
             catch (Exception ex) { Notify("无法打开文件位置。 " + ex.Message); }
         }
         private bool LeaveQueryEditor()
@@ -1371,8 +1371,8 @@ namespace Qige
             {
                 if (target == WindowsMusicTarget)
                 {
-                    if (action!=MusicWindowAction.Hide) Process.Start(new ProcessStartInfo(WindowsMusicTarget)
-                        { UseShellExecute=true,WindowStyle=action==MusicWindowAction.Show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized });
+                    if (action!=MusicWindowAction.Hide) DesktopShell.Open(WindowsMusicTarget,
+                        style: action==MusicWindowAction.Show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized);
                     return null;
                 }
 
@@ -1426,8 +1426,7 @@ namespace Qige
                 var shortcut=entry.Target.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) ? LauncherFiles.ReadShortcut(entry.Target,false) : null;
                 string arguments=shortcut==null ? "--min" : (shortcut.Arguments+" --min").Trim();
                 string folder=shortcut!=null && Directory.Exists(shortcut.WorkingDirectory) ? shortcut.WorkingDirectory : Path.GetDirectoryName(executable);
-                Process.Start(new ProcessStartInfo(executable,arguments)
-                    { UseShellExecute=true,WorkingDirectory=folder,WindowStyle=ProcessWindowStyle.Hidden });
+                DesktopShell.Open(executable,arguments,folder,ProcessWindowStyle.Hidden);
             }
             else entry.Launch(show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized);
             return true;
@@ -1904,7 +1903,7 @@ namespace Qige
                 }
                 string instance=requestedInstance ?? data.Settings.EverythingInstance;
                 if(instance.Contains("\"") || instance.Contains("\\")){Notify("实例名不能包含引号或反斜杠。");return;}
-                Process.Start(new ProcessStartInfo(exe,"-startup"+(instance==""?"":" -instance \""+instance+"\"")){UseShellExecute=true});
+                DesktopShell.Open(exe,"-startup"+(instance==""?"":" -instance \""+instance+"\""),Path.GetDirectoryName(exe));
                 Get<TextBlock>("EmptyDescription").Text="已请求启动 Everything，连接就绪后将自动刷新。";
             }catch(Exception ex){Notify("无法启动 Everything。 "+ex.Message);}
         }

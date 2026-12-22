@@ -145,6 +145,22 @@ class Test
         }
     }
 
+    [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
+
+    static async Task CheckExternalLaunch(string folder,string source,params string[] arguments)
+    {
+        string marker=Path.Combine(folder,"opened.ok");
+        for(int i=0;i<60 && (!File.Exists(marker) || new FileInfo(marker).Length==0);i++) await Task.Delay(40);
+        Assert(File.Exists(marker) && File.ReadAllText(marker)=="ok",source+" starts the test application");
+        var details=File.ReadAllLines(Path.Combine(folder,"opened.info"));
+        uint explorer;
+        GetWindowThreadProcessId(GetShellWindow(),out explorer);
+        Assert(explorer!=0 && UInt32.Parse(details[0])==explorer,source+" launches under desktop Explorer, outside Qige");
+        Assert(String.Equals(details[1].TrimEnd('\\'),folder.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase) &&
+            details.Skip(2).SequenceEqual(arguments),source+" preserves the working directory and arguments");
+    }
+
     static async void Run()
     {
         try{
@@ -288,8 +304,8 @@ class Test
                 var button=FindLaunch(row);
                 var peer=new ButtonAutomationPeer(button);
                 ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
-                await Task.Delay(650);
-                Assert(!w.IsVisible && File.ReadAllText(Path.Combine(dir,"opened.ok"))=="ok","click result launches marker application");
+                await CheckExternalLaunch(dir,"launcher result");
+                Assert(!w.IsVisible,"clicking a launch result hides the panel");
                 var opened=lib.Load().Entries.Single(entry=>entry.LastOpenedUtcTicks>0);
                 Assert(opened.Target==((Row)list.SelectedItem).Entry.Target,"record the launched library entry only after successful activation");
                 launcher.Show();
@@ -870,6 +886,9 @@ class Test
             await EditDockSettings(launcher,settings=>Find<CheckBox>(settings,"ShowDock").IsChecked=true);
             Assert(!store.Load().Settings.HideDock && Application.Current.Windows.Cast<Window>().Any(w=>w.Title=="启格 Dock" && w.IsVisible)
                 && hasExpectedTrayMenu(),"Dock settings restore the Dock without changing the tray menu");
+            var profile=AppEntry.FromFile(Path.Combine(dir,"工具","独立工作区.lnk"),"");
+            typeof(Launcher).GetMethod("OpenDockApp",members).Invoke(launcher,new object[]{profile,null});
+            await CheckExternalLaunch(Path.Combine(dir,"工具"),"Dock shortcut","--workspace","test");
         }
     }
 
@@ -2274,9 +2293,7 @@ class Test
                 var window=(Window)typeof(DesktopIsland).GetField("window",PrivateInstance).GetValue(island);
                 var music=Find<Button>(window,"IslandMusic");
                 Click(music);
-                string marker=Path.Combine(Path.GetDirectoryName(netEase),"opened.ok");
-                for(int i=0;i<15 && !File.Exists(marker);i++) await Task.Delay(70);
-                Assert(File.Exists(marker),"the music icon starts NetEase Cloud Music in the background even when its collected name was changed");
+                await CheckExternalLaunch(Path.GetDirectoryName(netEase),"Island background NetEase player","--min");
                 launcher.Show();
                 WithDialog(panel,"启格设置",()=>Click(Find<Button>(panel,"SettingsButton")),dialog=>{
                     Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
@@ -2290,9 +2307,8 @@ class Test
                 });
                 Assert(store.Load().Settings.IslandMusicTarget==alternate,"the chosen player persists in settings");
                 Click(music);
-                marker=Path.Combine(Path.GetDirectoryName(alternate),"opened.ok");
-                for(int i=0;i<15 && !File.Exists(marker);i++) await Task.Delay(70);
-                Assert(File.Exists(marker) && (string)music.ToolTip=="收起音乐卡片","the music icon starts the saved replacement player in the background");
+                await CheckExternalLaunch(Path.GetDirectoryName(alternate),"Island replacement player");
+                Assert((string)music.ToolTip=="收起音乐卡片","the music card remains open after starting the replacement player");
             }
             finally {panel.Close();}
         }

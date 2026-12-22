@@ -187,19 +187,8 @@ namespace Qige
         private static bool OpenRegisteredApp(string id)
         {
             if (!IsRegisteredAppId(id)) return false;
-            try
-            {
-                var shellType = Type.GetTypeFromProgID("Shell.Application");
-                if (shellType == null) return false;
-                dynamic shell = Activator.CreateInstance(shellType);
-                dynamic folder = shell.NameSpace("shell:AppsFolder");
-                dynamic app = folder == null ? null : folder.ParseName(id);
-                if (app == null) return false;
-                app.InvokeVerb("open");
-                return true;
-            }
-            catch (COMException) { return false; }
-            catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return false; }
+            try { return DesktopShell.OpenRegisteredApp(id); }
+            catch (InvalidOperationException) { return false; }
         }
 
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);

@@ -14,6 +14,8 @@ foreach ($ref in @('WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFra
     $arguments += '/r:' + (Join-Path $framework ($ref + '.dll'))
 }
 $arguments += (Get-ChildItem -LiteralPath $source -Filter 'AndroidPhone*.cs').FullName
+$arguments += Join-Path $source 'DesktopShell.cs'
+$arguments += '/r:' + (Join-Path $framework 'Microsoft.CSharp.dll')
 $arguments += Join-Path $PSScriptRoot 'AndroidPhoneTest.cs'
 & (Join-Path $framework 'csc.exe') /nologo /target:exe /codepage:65001 "/out:$Testing\AndroidPhoneFixture.exe" (Join-Path $PSScriptRoot 'AndroidPhoneFixture.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Phone fixture compilation failed' }

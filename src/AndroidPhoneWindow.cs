@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -52,8 +51,8 @@ namespace Qige
             Find<RadioButton>("BluetoothMode").Checked += (s,e) => ChangeMode(Link.Bluetooth);
             Find<Button>("BluetoothSettings").Click += (s,e) =>
             {
-                try { Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); }
-                catch (System.ComponentModel.Win32Exception) { Message("请在 Windows 设置中打开「蓝牙和设备」。", true); }
+                try { DesktopShell.Open("ms-settings:bluetooth"); }
+                catch (InvalidOperationException) { Message("请在 Windows 设置中打开「蓝牙和设备」。", true); }
             };
             Find<Button>("Pair").Click += async (s,e) =>
             {

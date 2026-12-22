@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -104,7 +103,7 @@ namespace Qige
             args.Handled = true;
             if (args.Uri == null || !args.Uri.IsAbsoluteUri ||
                 (args.Uri.Scheme != Uri.UriSchemeHttps && args.Uri.Scheme != Uri.UriSchemeHttp)) return;
-            try { Process.Start(new ProcessStartInfo(args.Uri.AbsoluteUri) { UseShellExecute = true }); }
+            try { DesktopShell.Open(args.Uri.AbsoluteUri); }
             catch (Exception) { SetNewsStatus("无法打开默认浏览器"); }
         }
 

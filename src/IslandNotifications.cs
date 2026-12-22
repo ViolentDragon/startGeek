@@ -22,6 +22,7 @@ namespace Qige
         internal IntPtr TargetWindow { get; set; }
         internal uint TargetProcess { get; set; }
         internal string TargetProcessName { get; set; }
+        internal string TargetExecutable { get; set; }
         internal DateTime TargetProcessStarted { get; set; }
         internal IslandConversation Conversation { get; set; }
         internal List<IslandNotice> ConversationNotices { get; set; }
@@ -39,10 +40,35 @@ namespace Qige
         }
         public string TimeLabel { get { return Created.LocalDateTime.ToString("HH:mm"); } }
         internal DateTime LocalDay { get { return Created.LocalDateTime.Date; } }
-        public string Heading { get { return TaskbarSourceKey == null ? Source : Source + "提醒"; } }
-        public string PreviewTitle { get { return Conversation == null ? Title :
-            "收到「" + Conversation.Name + "」的 " + Conversation.Count + " 条消息"; } }
-        public bool HasTitle { get { return !String.IsNullOrWhiteSpace(PreviewTitle); } }
+        public Row IconRow { get; internal set; }
+        internal string IconTarget
+        {
+            get
+            {
+                if (UpdateVersion != null) return Assembly.GetExecutingAssembly().Location;
+                if (!String.IsNullOrEmpty(TargetExecutable)) return TargetExecutable;
+                return IslandNoticeActions.IsRegisteredAppId(AppId) ? AppEntry.ShellPrefix + AppId : null;
+            }
+        }
+        public string Initial { get { return String.IsNullOrWhiteSpace(Source) ? "?" : StringInfo.GetNextTextElement(Source); } }
+        private bool HasTitle { get { return !String.IsNullOrWhiteSpace(Title) && !String.Equals(Title,Source,StringComparison.OrdinalIgnoreCase); } }
+        public string Heading
+        {
+            get
+            {
+                if (Conversation != null) return Conversation.Name;
+                return HasTitle && !String.IsNullOrWhiteSpace(Message) ? Title : Source;
+            }
+        }
+        public string Summary
+        {
+            get
+            {
+                if (Conversation != null) return Source + " · " + Conversation.Count + " 条新消息";
+                if (String.IsNullOrWhiteSpace(Message)) return HasTitle ? Title : "";
+                return HasTitle ? Source + " · " + Message : Message;
+            }
+        }
         public bool CanOpen { get { return UpdateVersion!=null || TargetWindow != IntPtr.Zero || IslandNoticeActions.IsRegisteredAppId(AppId); } }
         public string OpenLabel { get { return UpdateVersion!=null ? "查看启格更新" : Conversation == null ? "打开 " + Source : "打开 " + Source + " 中「" + Conversation.Name + "」的会话"; } }
 

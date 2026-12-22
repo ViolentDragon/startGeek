@@ -81,26 +81,25 @@ namespace Qige
                 using(var process = Process.GetProcessById((int)pid))
                 {
                     string name = process.ProcessName;
-                    string display = DisplayName(name);
-                    if (display == name)
+                    var notice = new IslandNotice { Source = DisplayName(name), TargetProcessName = name };
+                    try
                     {
-                        try
+                        var module = process.MainModule;
+                        if (module != null) notice.TargetExecutable = module.FileName;
+                        if (module != null && notice.Source == name)
                         {
-                            string product = process.MainModule.FileVersionInfo.ProductName;
-                            if (!String.IsNullOrWhiteSpace(product)) display = DisplayName(product.Trim());
+                            string product = module.FileVersionInfo.ProductName;
+                            if (!String.IsNullOrWhiteSpace(product)) notice.Source = DisplayName(product.Trim());
                         }
-                        catch (Win32Exception) { }
-                        catch (System.IO.IOException) { }
-                        catch (UnauthorizedAccessException) { }
                     }
-                    DateTime started;
-                    try { started = process.StartTime; }
-                    catch (Win32Exception) { return new IslandNotice { Source = display, TargetProcessName = name }; }
-                    return new IslandNotice
-                    {
-                        Source = display, TargetWindow = window, TargetProcess = pid,
-                        TargetProcessName = name, TargetProcessStarted = started
-                    };
+                    catch (Win32Exception) { }
+                    catch (System.IO.IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    try { notice.TargetProcessStarted = process.StartTime; }
+                    catch (Win32Exception) { return notice; }
+                    notice.TargetWindow = window;
+                    notice.TargetProcess = pid;
+                    return notice;
                 }
             }
             catch (ArgumentException) { return null; }
@@ -149,7 +148,7 @@ namespace Qige
                 latest.Remove(latest.OrderBy(pair => pair.Value.Created).First().Key);
             alert.Id = ++sequence;
             alert.Created = received;
-            alert.Message = "请打开应用查看。";
+            alert.Message = alert.CanOpen ? "有新消息，点击查看" : "有新消息，请在应用中查看";
             alert.TaskbarSourceKey = SourceKey(name);
             if (sameDay && previous.ConversationNotices != null &&
                 previous.TargetProcessStarted == alert.TargetProcessStarted && previous.TargetWindow == alert.TargetWindow)

@@ -484,8 +484,8 @@ namespace Qige
         {
             var sources = current.GroupBy(notice => notice.SourceKey).Select(group => group.First())
                 .OrderBy(notice => notice.Source,StringComparer.CurrentCultureIgnoreCase).ThenBy(notice => notice.SourceKey).ToList();
-            noticeFilters.Visibility = sources.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            if (filter != null && !sources.Any(source => source.SourceKey == filter)) filter = null;
+            noticeFilters.Visibility = sources.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            if (filter != null && (sources.Count < 2 || !sources.Any(source => source.SourceKey == filter))) filter = null;
             allNotices.IsChecked = filter == null;
             if (sources.Count == noticeCategories.Children.Count && sources.Zip(noticeCategories.Children.Cast<RadioButton>(),
                 (source,button) => source.SourceKey == (string)button.Tag && source.Source == (string)button.ToolTip).All(same => same)) return;
@@ -521,10 +521,27 @@ namespace Qige
         {
             var snapshot = FilteredNotices().Take(16).ToList();
             if (visible.Count != snapshot.Count || visible.Zip(snapshot,(old,next) => old.NoticeKey == next.NoticeKey &&
-                old.PreviewTitle == next.PreviewTitle && old.Message == next.Message && old.SourceKey == next.SourceKey && old.Source == next.Source &&
-                old.Created == next.Created).Any(equal => !equal))
+                old.Title == next.Title && old.Message == next.Message && old.Conversation == next.Conversation &&
+                old.SourceKey == next.SourceKey && old.Source == next.Source && old.Created == next.Created &&
+                old.TargetWindow == next.TargetWindow && old.TargetExecutable == next.TargetExecutable).Any(equal => !equal))
+            {
+                // Share the launcher's lazy icon loader across rows from the same app.
+                // Keep only the displayed page, with no permanent notification icon cache.
+                var icons = new Dictionary<string,Row>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in visible)
+                    if (item.IconRow != null) icons[item.IconRow.Entry.Target] = item.IconRow;
+                foreach (var item in snapshot)
+                {
+                    string target = item.IconTarget;
+                    if (target == null) continue;
+                    Row icon;
+                    if (!icons.TryGetValue(target,out icon))
+                        icons[target] = icon = new Row { Entry = new AppEntry { Target = target } };
+                    item.IconRow = icon;
+                }
+                visible = snapshot;
                 notices.ItemsSource = snapshot;
-            visible = snapshot;
+            }
             string title = filter == null || snapshot.Count == 0 ? null : snapshot[0].Source;
             clear.Content = title == null ? "一键清除" : "清除此类";
             string clearLabel = title == null ? "清除所有灵动岛通知" : "清除 " + title + " 通知";

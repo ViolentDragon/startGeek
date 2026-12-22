@@ -1945,6 +1945,10 @@ class Test
             typeof(DesktopIsland).GetMethod("FilterNotifications",members).Invoke(island,new object[]{notice.SourceKey});
             window.UpdateLayout();
             var row=FindVisual<Button>(list,"OpenNotice");
+            Assert(notice.IconRow.Entry.Target==Assembly.GetExecutingAssembly().Location &&
+                FindVisual<TextBlock>(row,"NoticeHeading").Text=="发现新版本 v"+next.Version &&
+                FindVisual<TextBlock>(row,"NoticeSummary").Text=="启格 · 点击进入更新页面",
+                "update cards lead with the available version and use the local Qige icon");
             WithDialog(launcher.Main,"启格设置",()=>Click(row),dialog=>{
                 dialog.UpdateLayout();
                 Assert(Find<RadioButton>(dialog,"AboutTab").IsChecked==true && Find<ScrollViewer>(dialog,"AboutPane").IsVisible &&
@@ -2038,13 +2042,17 @@ class Test
             Assert(list.Items.Count==1 && list.Items[0]==next && prompt.DataContext==next && !history.IsRead(next),
                 "a delayed row activation leaves a newer toast with a reused ID intact");
 
-            var source=new IslandNotice{Id=9,Source="微信",TaskbarSourceKey="taskbar:微信",Created=now,TargetWindow=new IntPtr(1)};
+            var source=new IslandNotice{Id=9,Source="微信",TaskbarSourceKey="taskbar:微信",Created=now,TargetWindow=new IntPtr(1),
+                TargetExecutable=Assembly.GetExecutingAssembly().Location};
             var first=source.WithConversation(10,new IslandConversation("甲","1","row1"),now);
             var second=source.WithConversation(11,new IslandConversation("乙","2","row2"),now);
             refresh(new[]{first,second});
             result=Task.FromResult(IslandNoticeOpen.Conversation);
             Click(Find<Button>(window,"IslandToggle"));
             window.UpdateLayout();
+            Assert(first.IconRow!=null && first.IconRow==second.IconRow && !Find<FrameworkElement>(window,"NoticeFilters").IsVisible &&
+                FindVisual<FrameworkElement>(list,"NoticeChevron").IsVisible,
+                "two conversations share one local application icon and a single source needs no filter bar");
             Click(FindVisual<Button>(list,"OpenNotice"));
             refresh(new[]{first.WithToastSource(older),second});
             Assert(opened.Last()==first && list.Items.Count==1 && list.Items[0]==second,
@@ -2134,8 +2142,8 @@ class Test
         var chatArrival=alerts.Merge(new List<IslandNotice>()).Single(item=>item.Source=="微信");
         alerts.SetConversations(chatArrival,new List<IslandConversation>{chat,group});
         var summarized=alerts.Merge(new List<IslandNotice>()).Where(item=>item.Source=="微信").ToArray();
-        Assert(summarized.Length==2 && summarized[0].PreviewTitle=="收到「测试联系人」的 3 条消息" &&
-            String.IsNullOrEmpty(summarized[0].Message) && summarized[1].PreviewTitle.Contains("99+ 条消息"),
+        Assert(summarized.Length==2 && summarized[0].Heading=="测试联系人" && summarized[0].Summary=="微信 · 3 条新消息" &&
+            String.IsNullOrEmpty(summarized[0].Message) && summarized[1].Summary=="微信 · 99+ 条新消息",
             "the notice feed lists exact conversation unread counts by sender without adding a generic duplicate");
         alerts.Record("Weixin",now.AddSeconds(20));
         Assert(alerts.Merge(new List<IslandNotice>()).Any(item=>item.NoticeKey==summarized[0].NoticeKey),
@@ -2326,6 +2334,12 @@ class Test
                 "island actions use labeled icons and the music animation respects system preferences");
             Render(window,"desktop-island");
             var notices=Find<ItemsControl>(window,"IslandNotices");
+            Assert(FindVisual<TextBlock>(notices,"NoticeHeading").Text=="新邮件" &&
+                FindVisual<TextBlock>(notices,"NoticeSummary").Text=="Outlook · 用于验证动态分类" &&
+                FindVisual<Border>(notices,"NoticeFallback").IsVisible && outlook.Initial=="O" &&
+                !FindVisual<FrameworkElement>(notices,"NoticeChevron").IsVisible &&
+                calendar.IconRow.Entry.Target==AppEntry.ShellPrefix+calendar.AppId,
+                "toast cards show title, source and body, fall back to an initial and omit an unavailable action");
             var clear=Find<Button>(window,"ClearNotices");
             var calendarFilter=categories.Children.Cast<RadioButton>().Single(button=>(string)button.ToolTip=="Calendar");
             calendarFilter.IsChecked=true;
@@ -2377,18 +2391,32 @@ class Test
             taskbar.SetConversations(weChat,new List<IslandConversation>{IslandConversation.FromRow("测试联系人 [3条]","preview-row")});
             update.Invoke(island,new object[]{taskbar.Merge(new List<IslandNotice>{fresh})});
             window.UpdateLayout();
-            var headings = new[]{"微信提醒","钉钉提醒","Docker Desktop"};
-            var titles=new[]{"收到「测试联系人」的 3 条消息",null,fresh.Title};
+            var headings = new[]{"测试联系人","钉钉","Docker Desktop"};
+            var summaries=new[]{"微信 · 3 条新消息","有新消息，请在应用中查看",fresh.Title};
             for(int index=0;index<headings.Length;index++)
             {
                 var row = notices.ItemContainerGenerator.ContainerFromIndex(index);
                 var heading = FindVisual<TextBlock>(row,"NoticeHeading");
-                var title = FindVisual<TextBlock>(row,"NoticeTitle");
-                Assert(heading.Text==headings[index] && (titles[index]==null ? title.Visibility==Visibility.Collapsed :
-                    title.IsVisible && title.Text==titles[index]),"notification shows the source and available details for "+headings[index]);
+                var summary = FindVisual<TextBlock>(row,"NoticeSummary");
+                Assert(heading.Text==headings[index] && summary.IsVisible && summary.Text==summaries[index] &&
+                    FindVisual<TextBlock>(row,"NoticeTime").Text==((IslandNotice)notices.Items[index]).TimeLabel,
+                    "notification shows the source, details and timestamp for "+headings[index]);
             }
             Render(window,"island-notification-sources");
+            var longToast=new IslandNotice { Id=15,Source="邮件",Title=new String('长',48),Message=new String('文',100),Created=fresh.Created };
+            update.Invoke(island,new object[]{new List<IslandNotice>{longToast,fresh}});
+            window.UpdateLayout();
+            var preview=FindVisual<TextBlock>(notices,"NoticeSummary");
+            var firstTime=FindVisual<TextBlock>(notices,"NoticeTime");
+            var secondTime=FindVisual<TextBlock>(notices.ItemContainerGenerator.ContainerFromIndex(1),"NoticeTime");
+            Assert(preview.ActualHeight>=preview.LineHeight*2 && preview.ActualHeight<preview.LineHeight*3 &&
+                Math.Abs(firstTime.TranslatePoint(new Point(firstTime.ActualWidth,0),notices).X-
+                    secondTime.TranslatePoint(new Point(secondTime.ActualWidth,0),notices).X)<1,
+                "long summaries fit two lines and time stays aligned with or without a launch arrow");
+            categories.Children.Cast<RadioButton>().Single(button=>(string)button.ToolTip==fresh.Source).IsChecked=true;
             update.Invoke(island,new object[]{new List<IslandNotice>{fresh,renamedCalendar,codex}});
+            Assert(!filters.IsVisible && Find<RadioButton>(window,"AllNotices").IsChecked==true && notices.Items.Count==1,
+                "when only the selected source remains the hidden filter reverts to all notifications");
             Click(musicIcon);
             var card=Find<Border>(window,"MusicCard");
             Assert(musicActions.SequenceEqual(new[]{MusicWindowAction.Background}) && card.IsVisible &&

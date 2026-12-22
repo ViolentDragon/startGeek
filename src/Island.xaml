@@ -96,8 +96,9 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="FilterSurface" Property="Background" Value="{StaticResource IslandButtonHover}"/></Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="FilterSurface" Property="Background" Value="#F2F3F5"/>
-                <Setter Property="Foreground" Value="#141519"/>
+                <Setter TargetName="FilterSurface" Property="Background" Value="#2384E9C2"/>
+                <Setter TargetName="FilterSurface" Property="BorderBrush" Value="#5084E9C2"/>
+                <Setter Property="Foreground" Value="{StaticResource IslandSignal}"/>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FilterSurface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/></Trigger>
             </ControlTemplate.Triggers>
@@ -106,13 +107,13 @@
       </Setter>
     </Style>
     <Style x:Key="NoticeAction" TargetType="Button">
-      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Background" Value="{StaticResource IslandInset}"/>
       <Setter Property="Foreground" Value="#F1F4FC"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="NoticeSurface" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="1" CornerRadius="12">
+            <Border x:Name="NoticeSurface" Background="{TemplateBinding Background}" BorderBrush="#10FFFFFF" BorderThickness="1" CornerRadius="16">
               <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -122,6 +123,7 @@
                   <Condition Property="IsMouseOver" Value="True"/>
                 </MultiTrigger.Conditions>
                 <Setter TargetName="NoticeSurface" Property="Background" Value="{StaticResource IslandButtonHover}"/>
+                <Setter TargetName="NoticeSurface" Property="BorderBrush" Value="#4184E9C2"/>
               </MultiTrigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="NoticeSurface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/>
@@ -133,39 +135,50 @@
       <Style.Triggers><Trigger Property="IsEnabled" Value="True"><Setter Property="Cursor" Value="Hand"/></Trigger></Style.Triggers>
     </Style>
     <DataTemplate x:Key="NoticeRow">
-      <Border Margin="0,2" Background="{StaticResource IslandInset}" CornerRadius="12">
-        <Button x:Name="OpenNotice" Style="{StaticResource NoticeAction}" IsEnabled="{Binding CanOpen}" ToolTip="{Binding OpenLabel}"
-                AutomationProperties.Name="{Binding OpenLabel}">
-        <StackPanel Margin="11,8,11,9">
-          <DockPanel>
-            <TextBlock DockPanel.Dock="Right" Text="›" Foreground="{StaticResource SecondaryText}" FontSize="15"
-                       Margin="6,0,2,0" VerticalAlignment="Center" IsHitTestVisible="False">
-              <TextBlock.Style><Style TargetType="TextBlock">
-                <Setter Property="Visibility" Value="Collapsed"/>
-                <Style.Triggers><DataTrigger Binding="{Binding CanOpen}" Value="True">
-                  <Setter Property="Visibility" Value="Visible"/>
-                </DataTrigger></Style.Triggers>
-              </Style></TextBlock.Style>
-            </TextBlock>
-            <TextBlock DockPanel.Dock="Right" Text="{Binding TimeLabel}" Foreground="{StaticResource SecondaryText}"
-                       FontSize="11" Margin="8,0,2,0" VerticalAlignment="Center"/>
-            <TextBlock x:Name="NoticeHeading" Text="{Binding Heading}" Foreground="{StaticResource IslandAccent}" FontSize="13"
-                       FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Heading}"/>
-          </DockPanel>
-          <TextBlock x:Name="NoticeTitle" Text="{Binding PreviewTitle}" FontSize="13" TextTrimming="CharacterEllipsis" Margin="0,3,0,0">
-            <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
-              <DataTrigger Binding="{Binding HasTitle}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-            </Style.Triggers></Style></TextBlock.Style>
-          </TextBlock>
-          <TextBlock FontSize="12" Text="{Binding Message}" Foreground="{StaticResource SecondaryText}"
-                     MaxHeight="34" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
-            <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
-              <DataTrigger Binding="{Binding Message}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-            </Style.Triggers></Style></TextBlock.Style>
-          </TextBlock>
-        </StackPanel>
-        </Button>
-      </Border>
+      <Button x:Name="OpenNotice" Style="{StaticResource NoticeAction}" IsEnabled="{Binding CanOpen}" ToolTip="{Binding OpenLabel}"
+              Margin="0,3" AutomationProperties.Name="{Binding OpenLabel}" AutomationProperties.HelpText="{Binding Summary}">
+        <Grid Margin="11,9,12,9">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <Grid Width="32" Height="32" Margin="0,0,10,0" VerticalAlignment="Center">
+            <Border x:Name="NoticeFallback" CornerRadius="9" Background="#2484E9C2" Visibility="Collapsed">
+              <TextBlock Text="{Binding Initial}" FontWeight="SemiBold" FontSize="15" Foreground="{StaticResource IslandSignal}"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <Image x:Name="NoticeIcon" DataContext="{Binding IconRow}" Source="{Binding Icon}" Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="HighQuality"/>
+          </Grid>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <DockPanel>
+              <TextBlock x:Name="NoticeTime" DockPanel.Dock="Right" Text="{Binding TimeLabel}" Foreground="{StaticResource SecondaryText}"
+                         FontFamily="Segoe UI" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="NoticeHeading" Text="{Binding Heading}" Foreground="{StaticResource IslandAccent}" FontSize="13"
+                         FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxHeight="20" ToolTip="{Binding Heading}"/>
+            </DockPanel>
+            <!-- At 125% rounding two 17 DIP lines down to 33.6 hides the second line. -->
+            <TextBlock x:Name="NoticeSummary" Text="{Binding Summary}" FontSize="12" Foreground="#D5D7DE" Margin="0,2,0,0" UseLayoutRounding="False"
+                       TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineHeight="17" LineStackingStrategy="BlockLineHeight" MaxHeight="36"/>
+          </StackPanel>
+          <Path x:Name="NoticeChevron" Grid.Column="2" Data="M1,1 L5,5 1,9" Stroke="{StaticResource SecondaryText}"
+                StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                Margin="11,0,0,0" VerticalAlignment="Center"/>
+        </Grid>
+      </Button>
+      <DataTemplate.Triggers>
+        <Trigger SourceName="NoticeIcon" Property="Source" Value="{x:Null}">
+          <Setter TargetName="NoticeFallback" Property="Visibility" Value="Visible"/>
+        </Trigger>
+        <DataTrigger Binding="{Binding Summary}" Value="">
+          <Setter TargetName="NoticeSummary" Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding CanOpen}" Value="False">
+          <Setter TargetName="NoticeChevron" Property="Visibility" Value="Hidden"/>
+        </DataTrigger>
+        <Trigger SourceName="OpenNotice" Property="IsMouseOver" Value="True">
+          <Setter TargetName="NoticeChevron" Property="Stroke" Value="{StaticResource IslandSignal}"/>
+        </Trigger>
+      </DataTemplate.Triggers>
     </DataTemplate>
   </Window.Resources>
   <Grid x:Name="IslandFrame" AutomationProperties.Name="启格灵动岛">

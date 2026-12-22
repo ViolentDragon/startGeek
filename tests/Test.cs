@@ -248,8 +248,8 @@ class Test
                 Window w=launcher.Main;
                 var panelMenu=(ContextMenu)w.Resources["PanelMenu"];
                 var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
-                Action openFullView = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
-                    .Single(item => item.Text == "完整视图").PerformClick();
+                Action openFromTray = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
+                    .Single(item => item.Text == "打开启格").PerformClick();
                 Action openTraySettings = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
                     .Single(item => item.Text == "设置").PerformClick();
                 WithDialog(w,"启格设置",openTraySettings,dialog=>{
@@ -289,8 +289,8 @@ class Test
                 later.Start();dup.Window.ShowDialog();later.Stop();
                 Assert(dup.Status.Text.Contains("重复项 3") && !dup.Accept.IsEnabled,"rescan skips existing entries");
                 var search=Find<TextBox>(w,"Search");var list=Find<ListBox>(w,"Results");
-                Assert(Find<Grid>(w,"SearchBar").Opacity==0 && !Find<DockPanel>(w,"SearchStatus").IsVisible &&
-                    !Find<Button>(w,"SearchTrigger").IsVisible,"default launcher opens the icon grid with search ready for typing");
+                Assert(Find<Grid>(w,"SearchBar").Opacity==0 && !Find<DockPanel>(w,"SearchStatus").IsVisible,
+                    "default launcher opens the icon grid with search ready for typing");
                 search.Focus();var hwnd=new WindowInteropHelper(w).Handle;
                 PostMessage(hwnd,0x0102,new IntPtr('M'),IntPtr.Zero);await Task.Delay(120);
                 Assert(search.Text=="M" && Find<Grid>(w,"SearchBar").Opacity==1,"first native keyboard character reveals search exactly once");
@@ -321,36 +321,32 @@ class Test
                 PressKey(w,Key.Enter);
                 Assert(!w.IsVisible && lib.Load().Entries.Single(entry=>entry.Target==opened.Target).LastOpenedUtcTicks>opened.LastOpenedUtcTicks,
                     "Enter launches the selected filtered result after leaving the query editor");
-                openFullView();
-                var recentView=Find<RadioButton>(w,"Recent");
-                recentView.IsChecked=true;recentView.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Assert(list.Items.Count==1 && ((Row)list.Items[0]).Entry.Target==opened.Target,"recent view shows launched software");
+                openFromTray();
+                Assert(w.IsVisible && search.Text=="" && list.Items.Count==3,"tray opens the collection after a filtered launch");
                 list.UpdateLayout();
-                var recentTile=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
-                Assert(w.FindName("Favorites")==null && FindVisual<Button>(recentTile,"FavoriteStar")==null,
-                    "the full desktop and its app tiles have no favorites controls");
-                var menu=recentTile.ContextMenu;
-                OpenContextMenuAt(w,recentTile.TranslatePoint(new Point(recentTile.ActualWidth/2,20),w));
+                var appTile=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
+                Assert(w.FindName("Favorites")==null && FindVisual<Button>(appTile,"FavoriteStar")==null,
+                    "the launcher and its app tiles have no favorites controls");
+                var menu=appTile.ContextMenu;
+                OpenContextMenuAt(w,appTile.TranslatePoint(new Point(appTile.ActualWidth/2,20),w));
                 await Task.Delay(80);
                 Assert(menu.IsOpen && !panelMenu.IsOpen,"right-clicking an app selects its own menu");
                 var menuRow=(Row)list.Items[0];
                 Assert(menu.Items.OfType<MenuItem>().Any(item=>item.Command==menuRow.RevealFile && item.IsEnabled),
                     "right-click actions use the tile's file entry");
                 await CheckMenuSettings(w,menu,"the software icon menu opens settings alongside the app actions");
-                Find<RadioButton>(w,"AllApps").IsChecked=true;
-                Assert(list.Items.Count==3,"return from recent launches to the full collection");
                 w.Hide();
                 var bound=(bool)typeof(Launcher).GetField("hotkey",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
                 Assert(bound,"Windows global hotkey registration");
                 PostMessage(new WindowInteropHelper(w).Handle,0x0312,new IntPtr(7270),IntPtr.Zero);
                 await Task.Delay(160);Assert(w.IsVisible,"hotkey message restores hidden launcher");
-                Assert(Find<Button>(w,"SearchTrigger").Visibility==Visibility.Collapsed && Find<Grid>(w,"SearchBar").Opacity==0,
+                Assert(Find<Grid>(w,"SearchBar").Opacity==0,
                     "hotkey opens the collection without a search prompt");
                 var settingsButton=Find<Button>(w,"SettingsButton");
                 var closeButton=Find<Button>(w,"CloseButton");
                 Assert(!Find<DockPanel>(w,"SearchStatus").IsVisible && Find<ListBox>(w,"Groups").IsVisible &&
                     !Find<Border>(w,"AlphabetFrame").IsVisible && !Find<ScrollBar>(w,"TileScroll").IsVisible &&
-                    !Find<StackPanel>(w,"Brand").IsVisible && settingsButton.IsVisible && closeButton.IsVisible,
+                    settingsButton.IsVisible && closeButton.IsVisible,
                     "hotkey shows the compact icon grid with its group dock, settings and close button");
                 var settingsPosition=settingsButton.TranslatePoint(new Point(),w);
                 var closePosition=closeButton.TranslatePoint(new Point(),w);
@@ -365,7 +361,7 @@ class Test
                 Assert(!w.IsVisible && !w.Dispatcher.HasShutdownStarted,"close hides the quick launcher without ending the session");
                 PostMessage(hwnd,0x0312,new IntPtr(7270),IntPtr.Zero);
                 await Task.Delay(160);
-                Assert(w.IsVisible && !Find<StackPanel>(w,"Brand").IsVisible,"hotkey reopens the quick launcher after close");
+                Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0,"hotkey reopens the quick launcher after close");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Down){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(Find<Grid>(w,"SearchBar").Opacity==0,"arrow navigation keeps the grid in quick mode");
                 var markerTile = list.Items.Cast<Row>().Single(item => item.Entry.Matches("Marker"));
@@ -434,7 +430,7 @@ class Test
                 var firstTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
                 var secondTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1);
                 Assert(secondTile.TranslatePoint(new Point(),list).X > firstTile.TranslatePoint(new Point(),list).X+60,"application icons laid out in columns");
-                Assert(!Find<Grid>(w,"LibraryHeading").IsVisible,"quick launcher keeps the catalogue heading out of the icon grid");
+                Assert(w.FindName("LibraryHeading")==null && w.FindName("Recent")==null,"the launcher has no secondary desktop view");
                 Render(w,"quick-launch");
                 var hotkeyDock = groups.TranslatePoint(new Point(),w);
                 var hotkeyGrid = list.RenderSize;
@@ -442,8 +438,8 @@ class Test
                 typeof(System.Windows.Forms.NotifyIcon).GetMethod("OnMouseClick",BindingFlags.NonPublic|BindingFlags.Instance)
                     .Invoke(tray, new object[] {new System.Windows.Forms.MouseEventArgs(System.Windows.Forms.MouseButtons.Left,1,0,0,0)});
                 w.UpdateLayout();
-                Assert(w.IsVisible && !Find<Grid>(w,"LibraryHeading").IsVisible && !Find<StackPanel>(w,"Brand").IsVisible &&
-                    Find<Grid>(w,"SearchBar").Opacity==0 && groups.TranslatePoint(new Point(),w)==hotkeyDock && list.RenderSize==hotkeyGrid,
+                Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0 &&
+                    groups.TranslatePoint(new Point(),w)==hotkeyDock && list.RenderSize==hotkeyGrid,
                     "left-clicking the tray opens the same compact layout as the hotkey");
                 Assert(groups.IsVisible && DockPanel.GetDock(groups)==Dock.Bottom && groups.ActualHeight < list.ActualHeight &&
                     groups.TranslatePoint(new Point(),w).Y > list.TranslatePoint(new Point(),w).Y + list.ActualHeight - 2,
@@ -459,14 +455,11 @@ class Test
                 selectedTab.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left) {RoutedEvent=Mouse.PreviewMouseDownEvent});
                 Assert(groups.SelectedItem==null && list.Items.Count==showcase.Count && search.IsKeyboardFocusWithin,
                     "clicking the active group restores all apps and type-to-search focus");
-                openFullView();
                 w.UpdateLayout();
                 Assert(!Find<Border>(w,"AlphabetFrame").IsVisible && list.Items.Count==showcase.Count,
-                    "the full desktop fits this collection and hides the alphabet when every app is visible");
+                    "the icon grid fits this collection and hides the alphabet when every app is visible");
                 for(int i=0;i<30 && list.Items.Cast<Row>().Any(r=>r.Icon==null);i++)await Task.Delay(100);
                 w.UpdateLayout();
-                Assert(Find<Grid>(w,"LibraryHeading").IsVisible && Find<TextBlock>(w,"GridCount").Text==showcase.Count+" 项",
-                    "normal launcher reports the full collection count");
                 Render(w,"showcase");
                 w.Width=720;w.Height=510;await Task.Delay(350);
                 var pager=Find<StackPanel>(w,"Pager");
@@ -477,6 +470,9 @@ class Test
                 Assert(((Row)list.Items[0]).Name!=initial,"next page updates icon grid");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.PageUp){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(((Row)list.Items[0]).Name==initial,"previous page restores icons");
+                search.Text=" ";
+                w.UpdateLayout();
+                Assert(Find<TextBlock>(w,"ResultSummary").Text==showcase.Count+" 项","search reports the full collection count");
                 var scrollbar=Find<ScrollBar>(w,"TileScroll");
                 scrollbar.Value=scrollbar.Maximum;
                 Assert(scrollbar.IsEnabled && Find<Border>(w,"AlphabetFrame").IsVisible && ((Row)list.Items[0]).Name!=initial,
@@ -487,7 +483,7 @@ class Test
                 Click(jump);
                 Assert(alphabet.Children.Count==26 && ((Row)list.SelectedItem).SortInitial==((string)jump.Content)[0]-'A'+1,
                     "alphabet rail jumps to matching launcher and selects it");
-                scrollbar.Value=0;
+                search.Clear();
                 Render(w,"compact-grid");
                 var appEntry=lib.Load().Entries.First();
                 string png=CustomIcons.Import(Path.Combine(root,"library.png"));
@@ -573,8 +569,8 @@ class Test
                 Assert(!w.IsVisible && !exitClosedWindow && tray.Visible,"close hides the panel and keeps its tray icon");
                 WithDialog(w,"启格设置",openTraySettings,dialog=>
                     Assert(dialog.IsVisible && !w.IsVisible,"tray settings keeps the hidden launcher out of the way"));
-                tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>().Single(item=>item.Text=="打开启格").PerformClick();
-                Assert(w.IsVisible && !Find<StackPanel>(w,"Brand").IsVisible && groups.Visibility==Visibility.Collapsed,
+                openFromTray();
+                Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0 && groups.Visibility==Visibility.Collapsed,
                     "open from the tray menu restores the compact panel and respects the hidden dock preference");
                 await CheckDesktopDock();
                 CheckLiveSettingsPreview();
@@ -644,8 +640,8 @@ class Test
             launcher.StartDock();
             var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",members).GetValue(launcher);
             Func<bool> hasExpectedTrayMenu=()=>tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
-                .Select(item=>item.Text).SequenceEqual(new[]{"打开启格","完整视图","设置","退出"});
-            Assert(hasExpectedTrayMenu(),"the tray menu has no Dock shortcut while the Dock is visible");
+                .Select(item=>item.Text).SequenceEqual(new[]{"打开启格","设置","退出"});
+            Assert(hasExpectedTrayMenu(),"the tray menu offers only open, settings and exit");
             Assert(store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "the first Dock launch offers existing collected apps in usage order");
             var pin=typeof(Launcher).GetMethod("PinDock",members);
@@ -1318,7 +1314,9 @@ class Test
             Assert(String.Concat(saved.Entries.Select(e=>e.Name))=="CBEDA" &&
                 saved.Settings.CustomTileOrder && saved.CategoryOrder.SequenceEqual(new[]{"First","Second"}),
                 "group reordering preserves other groups' slots and the dock order on disk");
-            Find<RadioButton>(w,"AllApps").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); w.UpdateLayout();
+            var selectedGroup=(ListBoxItem)groups.ItemContainerGenerator.ContainerFromItem(groups.SelectedItem);
+            selectedGroup.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left) {RoutedEvent=Mouse.PreviewMouseDownEvent});
+            w.UpdateLayout();
             Assert(names()=="CBEDA","opening the full collection uses the saved tile positions");
             begin(4); target=point(1,0.25); gesture.Track(target); gesture.Finish(target);
             Assert(names()=="CABED","drop on the left inserts before the target in the full collection");

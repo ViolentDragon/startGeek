@@ -316,22 +316,7 @@
     <Border CornerRadius="22" BorderThickness="1">
     <Grid Margin="1" ClipToBounds="True">
       <Grid.RowDefinitions><RowDefinition x:Name="ToolbarRow" Height="48"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="27,0,0,0" HorizontalAlignment="Left">
-        <Border Background="#514B9E" Width="32" Height="32" CornerRadius="10" Margin="0,0,10,0">
-          <Path Data="{StaticResource QigeMark}" Stretch="Uniform" Width="16" Height="16" Fill="White" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-        </Border>
-        <TextBlock Text="启格" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
-      </StackPanel>
-      <Button x:Name="SearchTrigger" Style="{StaticResource ButtonBase}" HorizontalAlignment="Center" VerticalAlignment="Center"
-              Background="#B5FFFFFF" BorderBrush="#D4FFFFFF" Padding="13,5" ToolTip="搜索软件（Ctrl+F）" AutomationProperties.Name="搜索软件"
-              shell:WindowChrome.IsHitTestVisibleInChrome="True">
-        <StackPanel Orientation="Horizontal">
-          <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
-          <TextBlock Text="搜索软件" Margin="9,0,28,0" VerticalAlignment="Center"/>
-          <Border Background="#DFE5F1" CornerRadius="4" Padding="5,1"><TextBlock Text="Ctrl F" Foreground="{StaticResource Muted}" FontSize="11"/></Border>
-        </StackPanel>
-      </Button>
-      <Grid x:Name="SearchBar" Opacity="0" IsHitTestVisible="False" Margin="104,0,102,0" MaxWidth="685" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+      <Grid x:Name="SearchBar" Opacity="0" IsHitTestVisible="False" Margin="24,0,102,0" MaxWidth="685" shell:WindowChrome.IsHitTestVisibleInChrome="True">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Border x:Name="SearchFrame" Grid.Column="1" Background="#E8F9FBFF" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="16"
                 Height="38" HorizontalAlignment="Stretch" Margin="0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
@@ -355,22 +340,8 @@
         <ListBox x:Name="Groups" Style="{StaticResource GroupTabs}" AutomationProperties.Name="软件分组标签"
                  ItemContainerStyle="{StaticResource CategoryContainer}" ItemTemplate="{StaticResource GroupLabel}"/>
         <Grid Margin="24,4,24,6">
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <Grid x:Name="LibraryHeading" Grid.ColumnSpan="3" Margin="4,2,4,15">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,12,0">
-              <TextBlock x:Name="GridTitle" Text="软件桌面" FontSize="27" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-              <TextBlock x:Name="GridCount" FontSize="12" Foreground="{StaticResource Muted}" Margin="1,1,0,0"/>
-            </StackPanel>
-            <Border Grid.Column="1" Background="#AFFFFFFF" CornerRadius="20" BorderBrush="#C8FFFFFF" BorderThickness="1" Padding="3" VerticalAlignment="Center">
-              <StackPanel Orientation="Horizontal">
-                <RadioButton x:Name="AllApps" GroupName="DesktopView" Content="全部软件" Style="{StaticResource ScopeStyle}" IsChecked="True" ToolTip="显示所有分组的软件"/>
-                <RadioButton x:Name="Recent" GroupName="DesktopView" Content="最近使用" Style="{StaticResource ScopeStyle}"/>
-              </StackPanel>
-            </Border>
-          </Grid>
-          <Grid Grid.Row="1" x:Name="TileArea" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">
+          <Grid x:Name="TileArea" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">
             <ListBox x:Name="Results" Tag="6" BorderThickness="0" Background="Transparent" Padding="0"
                      ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="软件启动网格" VerticalContentAlignment="Top">
               <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" VerticalAlignment="Top"/></ItemsPanelTemplate></ListBox.ItemsPanel>
@@ -451,8 +422,8 @@
               </StackPanel>
             </Border>
           </Grid>
-          <ScrollBar x:Name="TileScroll" Grid.Row="1" Grid.Column="1" Style="{StaticResource RailScroll}" Orientation="Vertical" SmallChange="1" Margin="5,0,0,0" AutomationProperties.Name="滚动软件网格"/>
-          <Border x:Name="AlphabetFrame" Grid.Row="1" Grid.Column="2" Background="#91F9FCFF" BorderBrush="#82FFFFFF" BorderThickness="1" CornerRadius="20" Padding="1">
+          <ScrollBar x:Name="TileScroll" Grid.Column="1" Style="{StaticResource RailScroll}" Orientation="Vertical" SmallChange="1" Margin="5,0,0,0" AutomationProperties.Name="滚动软件网格"/>
+          <Border x:Name="AlphabetFrame" Grid.Column="2" Background="#91F9FCFF" BorderBrush="#82FFFFFF" BorderThickness="1" CornerRadius="20" Padding="1">
             <ContentControl x:Name="TileAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
           </Border>
         </Grid>

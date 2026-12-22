@@ -153,11 +153,10 @@ namespace Qige
         private readonly LoginTask loginTask;
         private int keyId = 7270, revision;
         private bool hotkey, searching, composing, exiting, available, disposed;
-        private bool compactPanel = true;
         private bool resettingSearch, hasIndexQuery;
         private bool warnedAboutLibrary;
         private string group;
-        private bool buildingTabs, releasingPanel, recentView;
+        private bool buildingTabs, releasingPanel;
         private Rect panelBounds = Rect.Empty;
         private bool autoShowTabs;
         private Action emptyAction;
@@ -266,7 +265,6 @@ namespace Qige
             });
             On("SettingsButton",Settings);
             On("CloseButton",Main.Hide);
-            On("SearchTrigger", () => { RevealSearch(); QueueSearch(); search.Focus(); });
             tileArea.SizeChanged += (sender, args) => LayoutTiles();
             Main.MouseLeftButtonDown += (sender, args) =>
             {
@@ -307,28 +305,21 @@ namespace Qige
             };
             search.GotKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];
             search.LostKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Stroke"];
-            foreach (var view in new[] { "AllApps", "Recent" })
-                Get<RadioButton>(view).Checked += (s,e) => { if (!buildingTabs) ShowDesktopView(); };
-            Get<RadioButton>("AllApps").Click += (s,e) => { if (group != null) ShowDesktopView(); };
             var tabs = Get<ListBox>("Groups");
             tabs.PreviewMouseLeftButtonDown += (s,e) =>
             {
                 var tab = ItemsControl.ContainerFromElement(tabs, e.OriginalSource as DependencyObject) as ListBoxItem;
                 if (tab == null || !tab.IsSelected) return;
                 e.Handled = true;
-                ShowDesktopView();
+                ClearGroupFilter();
             };
             tabs.SelectionChanged += (s,e) =>
             {
                 var item = Get<ListBox>("Groups").SelectedItem as CategoryItem;
                 if(buildingTabs || item == null) return;
-                buildingTabs = true;
-                try { Get<RadioButton>("AllApps").IsChecked = true; }
-                finally { buildingTabs = false; }
                 group = item.Key; QueueSearch(); search.Focus();
             };
             IndexLibrary(); RebuildGroups();
-            if (recentView && group == null) Get<RadioButton>("Recent").IsChecked = true;
             ResetSearch();
             return main;
         }
@@ -350,7 +341,6 @@ namespace Qige
             if (settingsWindow != null || main.OwnedWindows.Cast<Window>().Any(child => child.IsVisible))
             { releasePanel.Start(); return; }
             panelBounds = main.RestoreBounds;
-            recentView = Get<RadioButton>("Recent").IsChecked == true;
             revision++;
             debounce.Stop();
             if (everything != null) { everything.Dispose(); everything = null; }
@@ -381,8 +371,7 @@ namespace Qige
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
         private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
         private bool Global { get { return searching && Get<RadioButton>("EverythingScope").IsChecked == true; } }
-        private bool QuickIdle { get { return compactPanel && !searching; } }
-        private void ShowDesktopView()
+        private void ClearGroupFilter()
         {
             group = null;
             Get<ListBox>("Groups").SelectedItem = null;
@@ -408,13 +397,8 @@ namespace Qige
             bar.Opacity = visible ? 1 : 0;
             bar.IsHitTestVisible = visible;
             search.IsTabStop = visible;
-            Get<StackPanel>("Brand").Visibility = compactPanel ? Visibility.Collapsed : Visibility.Visible;
-            Main.Tag = QuickIdle ? "Quick" : null;
-            Get<Grid>("LibraryHeading").Visibility = compactPanel || visible ? Visibility.Collapsed : Visibility.Visible;
-            Get<RowDefinition>("ToolbarRow").Height = new GridLength(QuickIdle ? 40 : 54);
+            Get<RowDefinition>("ToolbarRow").Height = new GridLength(visible ? 54 : 40);
             Get<DockPanel>("SearchStatus").Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            bar.Margin = new Thickness(compactPanel ? 24 : 104,0,102,0);
-            Get<Button>("SearchTrigger").Visibility = visible || compactPanel ? Visibility.Collapsed : Visibility.Visible;
             Get<RadioButton>("LibraryScope").IsTabStop = visible;
             Get<RadioButton>("EverythingScope").IsTabStop = visible;
             UpdateTabs();
@@ -539,18 +523,11 @@ namespace Qige
             string query=search.Text.Trim();
             if(!Global)
             {
-                bool recent = !searching && !compactPanel && Get<RadioButton>("Recent").IsChecked == true;
                 var filtered = FilterLibrary(query);
                 if (group != null) filtered = filtered.Where(row => String.Equals(row.Entry.Category, group, StringComparison.CurrentCultureIgnoreCase));
-                if (recent) filtered = filtered.Where(row => row.Entry.LastOpenedUtcTicks > 0).OrderByDescending(row => row.Entry.LastOpenedUtcTicks);
                 var rows = filtered.ToList();
                 ShowRows(rows,rows.Count+" 项");
-                if (!searching && !compactPanel)
-                    Get<TextBlock>("GridTitle").Text = recent ? "最近使用" : group == null ? "软件桌面" : group.Length == 0 ? "未分类" : group;
-                if (rows.Count == 0 && recent)
-                    Empty("还没有启动记录", "从启格打开已收纳的软件，下次就能在这里找到。", "浏览全部软件",
-                        () => Get<RadioButton>("AllApps").IsChecked = true);
-                else if(searching && rows.Count==0)
+                if (searching && rows.Count == 0)
                     Empty("没有找到匹配的软件","换个关键词，或按 F5 管理软件。",null,null);
                 else if (rows.Count == 0 && group != null)
                     Empty("这个分组还是空的","从桌面或资源管理器拖入软件或快捷方式，即可收纳到此组。",null,null);
@@ -621,7 +598,7 @@ namespace Qige
         }
         private bool CanReorderTiles
         {
-            get { return !searching && (compactPanel || Get<RadioButton>("Recent").IsChecked != true); }
+            get { return !searching; }
         }
         private void MoveTile(Row sourceRow, Row destination, bool after)
         {
@@ -657,7 +634,6 @@ namespace Qige
         private void ShowRows(List<Row> rows,string summary)
         {
             matches = rows; topRow = 0; DisplayTiles(0);
-            Get<TextBlock>("GridCount").Text = rows.Count + " 项";
             tileAlphabet.SetAvailable(rows.Select(row => row.SortInitial));
             Get<TextBlock>("ResultSummary").Text=summary; Get<Border>("EmptyView").Visibility=Visibility.Collapsed;
         }
@@ -713,7 +689,7 @@ namespace Qige
                 tileScroll.IsEnabled = last > 0;
             }
             finally { updatingScroll = false; }
-            var navigation = QuickIdle ? Visibility.Collapsed : last > 0 ? Visibility.Visible : Visibility.Hidden;
+            var navigation = !searching ? Visibility.Collapsed : last > 0 ? Visibility.Visible : Visibility.Hidden;
             tileScroll.Visibility = navigation;
             Get<Border>("AlphabetFrame").Visibility = navigation;
             int pages = Math.Max(1, (matches.Count + columns * visibleRows - 1) / (columns * visibleRows));
@@ -1107,18 +1083,12 @@ namespace Qige
         }
         public void Show()
         {
-            ShowPanel(compact: true);
-        }
-        private void ShowPanel(bool compact)
-        {
-            bool modeChanged = compactPanel != compact;
             if (main != null && !main.IsEnabled)
             { foreach (Window child in main.OwnedWindows) if (child.IsVisible) child.Activate(); return; }
             pointerAtLastKey = null;
-            compactPanel = compact;
             bool panelExists = main != null;
             var panel = Main;
-            if (panelExists && (!panel.IsVisible || !panel.IsActive || compact || modeChanged)) ResetSearch();
+            if (panelExists) ResetSearch();
             if (!panel.IsVisible) panel.Show();
             if (panel.WindowState == WindowState.Minimized) panel.WindowState = WindowState.Normal;
             panel.Activate(); SetForegroundWindow(new WindowInteropHelper(panel).Handle); search.Focus();search.SelectAll();
@@ -1137,7 +1107,6 @@ namespace Qige
             tray.Text="启格 · 软件收纳"; tray.Visible=true;
             var menu=new Forms.ContextMenuStrip();
             menu.Items.Add("打开启格",null,(s,e)=>Show());
-            menu.Items.Add("完整视图",null,(s,e)=>ShowPanel(compact: false));
             menu.Items.Add("设置",null,(s,e)=>Settings());
             menu.Items.Add("退出",null,(s,e)=>ExitLauncher());
             tray.ContextMenuStrip=menu;
@@ -1540,7 +1509,6 @@ namespace Qige
             bool panelEdited=false, islandEdited=false, dockEdited=false, appearanceEdited=false;
             bool groupPreviewed=false, fillingGroups=false, committed=false, refreshingSettings=false;
             string originalGroup=group;
-            bool originalRecent=Get<RadioButton>("Recent").IsChecked==true;
             ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
             ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
             foreach (var pane in new[] { "OptionsPane", "AppearancePane", "DockPane" })
@@ -1769,9 +1737,6 @@ namespace Qige
                 panelEdited=true;
                 groupPreviewed=true;
                 group=((CategoryItem)groupChoice.SelectedItem).Key;
-                buildingTabs=true;
-                try { Get<RadioButton>("AllApps").IsChecked=true; }
-                finally { buildingTabs=false; }
                 RebuildGroups();
                 QueueSearch();
             };
@@ -1807,9 +1772,6 @@ namespace Qige
                 if(groupPreviewed && !committed)
                 {
                     group=originalGroup;
-                    buildingTabs=true;
-                    try { Get<RadioButton>(originalRecent ? "Recent" : "AllApps").IsChecked=true; }
-                    finally { buildingTabs=false; }
                     RebuildGroups();
                     QueueSearch();
                 }

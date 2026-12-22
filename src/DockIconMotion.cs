@@ -16,6 +16,7 @@ namespace Qige
 
         internal bool Advance(double target,double seconds,double frequency,double damping,double tolerance)
         {
+            if (Value==target && velocity==0) return false;
             if (seconds <= 0) return Math.Abs(Value-target)>tolerance || Math.Abs(velocity)>tolerance*frequency;
 
             // Closed-form damped oscillator. Retargeting preserves its momentum and
@@ -40,15 +41,22 @@ namespace Qige
         internal readonly ScaleTransform Scale=new ScaleTransform(1,1);
         private readonly TranslateTransform offset=new TranslateTransform();
         private readonly TranslateTransform position=new TranslateTransform();
+        private readonly ScaleTransform hitScale=new ScaleTransform();
         private readonly DockSpring zoom=new DockSpring(1), horizontal=new DockSpring(0), lift=new DockSpring(0);
-        private double targetZoom=1, targetX, targetY, layoutX;
+        private readonly Grid content;
+        private double targetZoom=1, targetX, targetY;
 
-        internal DockIconMotion(Button button,FrameworkElement artwork,string path)
+        internal DockIconMotion(Button button,Grid content,FrameworkElement artwork,string path)
         {
             Button=button;
+            this.content=content;
             Artwork=artwork;
             Path=path;
             button.RenderTransform=position;
+            // Include the spacing and lifted part of the icon in the button's hit area.
+            // Only the plate and actual artwork supply pixels to the layered window.
+            content.Children.Insert(0,new Border { Background=Brushes.Transparent,
+                RenderTransformOrigin=new Point(0.5,1), RenderTransform=hitScale });
             artwork.RenderTransformOrigin=new Point(0.5,1);
             artwork.RenderTransform=new TransformGroup { Children=new TransformCollection { Scale,offset } };
         }
@@ -78,25 +86,36 @@ namespace Qige
             }
             else
             {
-                moving=zoom.Advance(targetZoom,seconds,24,0.68,0.001);
+                moving=zoom.Advance(targetZoom,seconds,24,0.68,0.0005);
                 moving|=horizontal.Advance(targetX,seconds,26,0.78,0.05);
                 moving|=lift.Advance(targetY,seconds,26,0.78,0.05);
             }
-            Scale.ScaleX=Scale.ScaleY=zoom.Value;
-            position.X=horizontal.Value+layoutX;
-            offset.Y=lift.Value;
-            var tip=Button.ToolTip as ToolTip;
-            if (tip != null && tip.IsOpen) UpdateNamePosition(tip);
+            if (Scale.ScaleX!=zoom.Value) Scale.ScaleX=Scale.ScaleY=zoom.Value;
+            if (offset.Y!=lift.Value) offset.Y=lift.Value;
             return moving;
         }
 
         internal void Place(double x)
         {
-            layoutX=x;
-            position.X=horizontal.Value+layoutX;
+            double next=horizontal.Value+x;
+            if (position.X!=next) position.X=next;
             var tip=Button.ToolTip as ToolTip;
             if (tip != null && tip.IsOpen) UpdateNamePosition(tip);
         }
+
+        internal void SetHitWidth(double width)
+        {
+            double sx=width/content.Width;
+            double sy=(Button.Height+Math.Max(0,Scale.ScaleY-1)*Artwork.Height)/content.Height;
+            if (hitScale.ScaleX!=sx) hitScale.ScaleX=sx;
+            if (hitScale.ScaleY!=sy) hitScale.ScaleY=sy;
+        }
+
+        // The buttons are direct children of DockItems. Their layout offsets do
+        // not include the render transform and already account for DPI rounding.
+        internal double SlotCenter { get { return VisualTreeHelper.GetOffset(Button).X+Button.ActualWidth/2; } }
+        internal double SlotOffset { get { return position.X; } }
+        internal double Expansion { get { return Math.Max(0,zoom.Value-1)*Artwork.Width; } }
 
         internal void FollowPointer(double displacement)
         {
@@ -112,6 +131,7 @@ namespace Qige
             zoom.Reset(scale);
             Target(1);
             Step(0,false);
+            Place(0);
         }
 
         internal void UpdateNamePosition(ToolTip tip)

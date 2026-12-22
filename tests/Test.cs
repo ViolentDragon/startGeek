@@ -667,9 +667,9 @@ class Test
             var backdrop=(DockBackdrop)typeof(DesktopDock).GetField("backdrop",members).GetValue(dock);
             var edge=(DockGlassEdge)typeof(DesktopDock).GetField("glassEdge",members).GetValue(dock);
             Assert(window.AllowsTransparency && ((SolidColorBrush)window.Background).Color.A==0 &&
-                plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==0 &&
+                plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==1 &&
                 plate.BorderBrush==DesktopDock.ClearOutline && plate.Effect==null && backdrop.Handle==IntPtr.Zero && edge.Source==null,
-                "the default Dock has a visible glass outline with a fully transparent interior and no blur or shadow");
+                "the clear Dock has a continuous hit surface with a glass outline and no blur or shadow");
             var outlineRender=new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth),(int)Math.Ceiling(window.ActualHeight),96,96,PixelFormats.Pbgra32);
             outlineRender.Render(window);
             var outlineOrigin=plate.TranslatePoint(new Point(0,0),window);
@@ -684,8 +684,14 @@ class Test
             outlineRender.CopyPixels(new Int32Rect(outlineMiddleX,outlineTop,1,3),straightPixels,4,0);
             byte endAlpha=Math.Max(endPixels[3],Math.Max(endPixels[7],endPixels[11]));
             byte straightAlpha=Math.Max(straightPixels[3],Math.Max(straightPixels[7],straightPixels[11]));
-            Assert(centerPixel[3]==0 && endAlpha>80 && straightAlpha>0 && endAlpha>straightAlpha,
+            Assert(centerPixel[3]==1 && endAlpha>80 && straightAlpha>0 && endAlpha>straightAlpha,
                 "the rendered glass outline has bright rounded ends, subtle straight sides and a clear interior");
+            var scanline=new byte[(int)plate.ActualWidth*4];
+            outlineRender.CopyPixels(new Int32Rect(outlineLeft,outlineMiddleY,scanline.Length/4,1),scanline,scanline.Length,0);
+            Assert(Enumerable.Range(3,scanline.Length/4-6).All(x=>scanline[4*x+3]!=0),
+                "continuous horizontal motion cannot fall through the layered Dock between icons");
+            outlineRender.CopyPixels(new Int32Rect(outlineMiddleX,outlineTop-5,1,1),centerPixel,4,0);
+            Assert(centerPixel[3]==0,"unused headroom above the Dock still passes clicks to the desktop");
             var pinnedArtwork=FindVisual<Grid>(firstButton,"DockArtwork");
             double restPlateWidth=plate.ActualWidth, restingWindowWidth=window.ActualWidth;
             Assert(Math.Abs(pinnedArtwork.TranslatePoint(new Point(0,pinnedArtwork.ActualHeight/2),plate).Y-plate.ActualHeight/2)<1,
@@ -712,9 +718,13 @@ class Test
             Assert(((ScaleTransform)firstButton.Tag).ScaleX>1.35 && ((ScaleTransform)secondButton.Tag).ScaleX>1.1,
                 "the Dock enlarges the hovered icon and its neighboring icon");
             Assert(plate.ActualWidth>restPlateWidth+10 && Math.Abs(window.ActualWidth-restingWindowWidth)<1 &&
-                plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==0 &&
+                plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==1 &&
                 plate.BorderBrush==DesktopDock.ClearOutline && edge.Source==null && backdrop.Handle==IntPtr.Zero,
                 "the outline follows magnification without filling the transparent Dock or blurring the desktop");
+            var hitPoint=firstButton.TranslatePoint(new Point(firstButton.ActualWidth+3,firstButton.ActualHeight/2),window);
+            var hit=window.InputHitTest(hitPoint) as DependencyObject;
+            Assert(hit!=null && firstButton.IsAncestorOf(hit),
+                "the spacing next to an enlarged icon belongs to its moving button");
             var nameTip=(ToolTip)firstButton.ToolTip;
             try
             {
@@ -881,7 +891,7 @@ class Test
                     Find<CheckBox>(settings,"DockCloseAnimation").IsChecked==true,
                     "reset restores the default Dock animation settings");
                 Assert(Find<ComboBox>(settings,"DockMaterial").SelectedIndex==(int)DockMaterial.Clear &&
-                    plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==0 &&
+                    plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==1 &&
                     plate.BorderBrush==DesktopDock.ClearOutline && backdrop.Handle==IntPtr.Zero && edge.Source==null,
                     "reset immediately previews the outline-only transparent Dock");
                 Find<CheckBox>(settings,"ShowDock").IsChecked=false;
@@ -1021,7 +1031,7 @@ class Test
                 var preview=Find<Border>(dialog,"DockPreviewPlate");
                 var liveDock=typeof(Launcher).GetField("dock",members).GetValue(launcher);
                 var livePlate=(Border)typeof(DesktopDock).GetField("surface",members).GetValue(liveDock);
-                Assert(livePlate.Visibility==Visibility.Visible && ((SolidColorBrush)livePlate.Background).Color.A==0 &&
+                Assert(livePlate.Visibility==Visibility.Visible && ((SolidColorBrush)livePlate.Background).Color.A==1 &&
                     ((SolidColorBrush)preview.Background).Color.A==0 && livePlate.BorderBrush==DesktopDock.ClearOutline &&
                     preview.BorderBrush==DesktopDock.ClearOutline && preview.BorderThickness.Left>0 &&
                     store.Load().Settings.Dock.Material==DockMaterial.Solid,

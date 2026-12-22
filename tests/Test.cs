@@ -354,6 +354,7 @@ class Test
                         Find<Button>(dialog,"Apply").Visibility==Visibility.Collapsed,
                         "the About settings show the current version, GitHub link and update action in their own tab");
                     Render(dialog,"settings-about");
+                    CheckSettingsLayout(dialog);
                 });
                 w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
                 launcher.Show();await Task.Delay(300);Render(w,"empty");
@@ -1249,6 +1250,36 @@ class Test
             await driver.Task;
         }
         finally { owner.Hide(); }
+    }
+
+    static void CheckSettingsLayout(Window dialog)
+    {
+        var title=Find<TextBlock>(dialog,"PageTitle");
+        var tabs=new[]{"LibraryTab","OptionsTab","DockTab","AppearanceTab","AboutTab"}
+            .Select(id=>Find<RadioButton>(dialog,id)).ToArray();
+        double previousBottom=0;
+        foreach(var tab in tabs)
+        {
+            var origin=tab.TranslatePoint(new Point(),dialog);
+            Assert(tab.IsVisible && origin.Y>=previousBottom && origin.X+tab.ActualWidth<=title.TranslatePoint(new Point(),dialog).X,
+                tab.Name+" is in the left navigation without overlapping another tab or the page");
+            previousBottom=origin.Y+tab.ActualHeight;
+        }
+
+        dialog.Width=dialog.MinWidth;
+        dialog.Height=dialog.MinHeight;
+        tabs[1].IsChecked=true;
+        dialog.UpdateLayout();
+        var pane=Find<ScrollViewer>(dialog,"OptionsPane");
+        var save=Find<Button>(dialog,"Apply");
+        var position=save.TranslatePoint(new Point(),dialog);
+        pane.ScrollToEnd();
+        dialog.UpdateLayout();
+        Assert(pane.VerticalOffset>0 && save.IsVisible && position==save.TranslatePoint(new Point(),dialog) &&
+            pane.TranslatePoint(new Point(0,pane.ActualHeight),dialog).Y<=position.Y &&
+            position.Y+save.ActualHeight<=dialog.ActualHeight && tabs.All(tab=>tab.IsVisible),
+            "narrow settings scroll the options while navigation and save stay in view");
+        Render(dialog,"settings-narrow");
     }
 
     static async Task<uint> CheckSettings(Window owner,Launcher launcher,string root)

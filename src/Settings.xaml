@@ -102,68 +102,105 @@
       </Setter>
     </Style>
     <Style x:Key="SettingsNavigation" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="#53657E"/>
+      <Setter Property="Foreground" Value="#384559"/>
+      <Setter Property="FontSize" Value="13"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="1,0"/>
+      <Setter Property="Margin" Value="0,1"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="NavSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="17" Height="34">
+        <Border x:Name="NavSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" MinHeight="36">
           <Grid>
-            <ContentPresenter Margin="12,0" VerticalAlignment="Center"/>
+            <Border x:Name="ActiveBar" Background="#57519F" CornerRadius="2" Width="3" Height="22"
+                    HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"/>
+            <DockPanel Margin="13,6,8,6" VerticalAlignment="Center">
+              <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe MDL2 Assets" FontSize="15" FontWeight="Normal"
+                         Width="26" VerticalAlignment="Center"/>
+              <ContentPresenter VerticalAlignment="Center"/>
+            </DockPanel>
           </Grid>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="NavSurface" Property="Background" Value="#EAEEF8"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="NavSurface" Property="Background" Value="#FFFFFF"/><Setter Property="Foreground" Value="#24314A"/></Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="NavSurface" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="NavSurface" Property="Background" Value="#E9EDF3"/></Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="NavSurface" Property="Background" Value="#E6E7F6"/>
+            <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible"/>
+            <Setter Property="Foreground" Value="#423C88"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+          </Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="NavSurface" Property="BorderBrush" Value="#57519F"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="SettingsScroll" TargetType="ScrollViewer">
+      <Setter Property="Visibility" Value="Collapsed"/>
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+      <Setter Property="Margin" Value="0,0,-14,0"/>
+    </Style>
+    <Style x:Key="SectionDivider" TargetType="Border">
+      <Setter Property="BorderBrush" Value="#D8DEE8"/>
+      <Setter Property="BorderThickness" Value="0,1,0,0"/>
+      <Setter Property="Margin" Value="0,20,0,0"/>
+      <Setter Property="Padding" Value="0,16,0,0"/>
+    </Style>
   </Window.Resources>
   <Grid>
-    <Grid.RowDefinitions><RowDefinition Height="62"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-    <Border Background="#C8F5F7FD" BorderBrush="#B8D0D8E6" BorderThickness="0,0,0,1">
-      <DockPanel Margin="22,0">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <Border CornerRadius="10" Background="#57519F" Width="32" Height="32">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="1*" MinWidth="154" MaxWidth="202"/>
+      <ColumnDefinition Width="4*"/>
+    </Grid.ColumnDefinitions>
+    <Border Background="#F7F8FAFC" BorderBrush="#D8DEE8" BorderThickness="0,0,1,0">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Height="68" Margin="20,0,0,0">
+          <Border CornerRadius="8" Background="#57519F" Width="30" Height="30">
             <Path Data="{DynamicResource QigeMark}" Width="16" Height="16" Stretch="Uniform" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
-          <TextBlock Text="启格设置" FontSize="18" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center"/>
+          <TextBlock Text="启格设置" FontSize="16" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center"/>
         </StackPanel>
-        <Border HorizontalAlignment="Right" VerticalAlignment="Center" Background="#DEE5F1" Padding="3" CornerRadius="20">
-          <StackPanel Orientation="Horizontal">
-        <RadioButton x:Name="LibraryTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" IsChecked="True" AutomationProperties.Name="软件管理">
-          <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8A9;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="软件管理"/></StackPanel>
-        </RadioButton>
-        <RadioButton x:Name="OptionsTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" AutomationProperties.Name="面板与启动">
-          <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE765;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="面板与启动"/></StackPanel>
-        </RadioButton>
-        <RadioButton x:Name="DockTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" AutomationProperties.Name="Dock">
-          <StackPanel Orientation="Horizontal"><TextBlock Text="&#xECA5;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="Dock"/></StackPanel>
-        </RadioButton>
-        <RadioButton x:Name="AppearanceTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" AutomationProperties.Name="外观">
-          <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE790;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="外观"/></StackPanel>
-        </RadioButton>
-        <RadioButton x:Name="AboutTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" AutomationProperties.Name="关于">
-          <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE946;" FontFamily="Segoe MDL2 Assets" Width="24"/><TextBlock Text="关于"/></StackPanel>
-        </RadioButton>
+        <Border DockPanel.Dock="Bottom" BorderBrush="#D8DEE8" BorderThickness="0,1,0,0" Margin="12,0" Padding="0,10">
+          <StackPanel>
+            <Button x:Name="HideButton" Style="{DynamicResource ButtonBase}" HorizontalContentAlignment="Left" Padding="13,7" AutomationProperties.Name="隐藏面板">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="&#xED1A;" FontFamily="Segoe MDL2 Assets" Width="26" FontSize="15" VerticalAlignment="Center"/>
+                <TextBlock Text="隐藏面板"/>
+              </StackPanel>
+            </Button>
+            <Button x:Name="ExitButton" Style="{DynamicResource ButtonBase}" HorizontalContentAlignment="Left" Padding="13,7" AutomationProperties.Name="退出启格">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="&#xE7E8;" FontFamily="Segoe MDL2 Assets" Width="26" FontSize="15" VerticalAlignment="Center"/>
+                <TextBlock Text="退出启格"/>
+              </StackPanel>
+            </Button>
           </StackPanel>
         </Border>
+        <StackPanel Margin="12,10,12,0" KeyboardNavigation.DirectionalNavigation="Cycle">
+          <RadioButton x:Name="LibraryTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE8A9;" Content="软件管理" IsChecked="True"/>
+          <RadioButton x:Name="OptionsTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE765;" Content="面板与启动"/>
+          <RadioButton x:Name="DockTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xECA5;" Content="Dock"/>
+          <RadioButton x:Name="AppearanceTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE790;" Content="外观"/>
+          <Border Height="1" Background="#D8DEE8" Margin="6,11"/>
+          <RadioButton x:Name="AboutTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE946;" Content="关于"/>
+        </StackPanel>
       </DockPanel>
     </Border>
-    <Grid Grid.Row="1" Margin="24,17,24,14">
-      <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <DockPanel Margin="0,0,0,12">
-        <TextBlock x:Name="PageTitle" Text="软件管理" FontSize="26" FontWeight="SemiBold" VerticalAlignment="Center"/>
-      </DockPanel>
+    <Border Grid.Column="1" Background="#FAFFFFFF" Padding="24,0">
+    <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Border MinHeight="68" Margin="0,0,0,18" BorderBrush="#D8DEE8" BorderThickness="0,0,0,1">
+        <DockPanel VerticalAlignment="Center">
+          <TextBlock x:Name="EntryCount" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#53657E"
+                     Visibility="{Binding Visibility, ElementName=LibraryPane}"/>
+          <TextBlock x:Name="PageTitle" Text="软件管理" FontSize="22" FontWeight="SemiBold"/>
+        </DockPanel>
+      </Border>
     <Grid Grid.Row="1" x:Name="LibraryPane" Background="Transparent">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <WrapPanel>
         <Button x:Name="ScanFolder" Style="{DynamicResource Primary}" Content="扫描文件夹" Margin="0,0,6,0"/>
         <Button x:Name="AddFile" Style="{DynamicResource Outline}" Content="添加软件" Margin="0,0,6,0" ToolTip="选择软件，或从桌面、资源管理器拖入软件管理页"/>
         <Button x:Name="ImportMenu" Style="{DynamicResource Outline}" Content="从开始菜单添加" Margin="0,0,6,0"/>
         <Button x:Name="ManageGroups" Style="{DynamicResource Outline}" Content="管理分组"/>
       </WrapPanel>
-      <Grid Grid.Row="2" Margin="0,14,0,9">
+      <Grid Grid.Row="1" Margin="0,14,0,9">
         <TextBox x:Name="Filter" MaxLength="200" Padding="33,7,10,7" AutomationProperties.Name="查找收纳项"/>
         <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" Margin="11,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
         <TextBlock Text="查找收纳项" Foreground="#53657E" Margin="34,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
@@ -172,7 +209,7 @@
           </Style></TextBlock.Style>
         </TextBlock>
       </Grid>
-      <Grid Grid.Row="3">
+      <Grid Grid.Row="2">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <ListBox x:Name="Entries" Padding="5" Background="#F8FAFF" Foreground="#24314A" BorderBrush="#B7C5D8" ItemContainerStyle="{DynamicResource ResultContainer}"
                  SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible"
@@ -187,16 +224,16 @@
         </ListBox>
         <ContentControl x:Name="EntryAlphabet" Grid.Column="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
       </Grid>
-      <DockPanel Grid.Row="4" Margin="0,10,0,2"><TextBlock x:Name="EntryCount" VerticalAlignment="Center" Foreground="#53657E" DockPanel.Dock="Left"/>
-        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
-          <Button x:Name="SelectEntries" Content="全选当前结果" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
+      <DockPanel Grid.Row="3" Margin="0,12,0,0">
+        <Button x:Name="SelectEntries" Content="全选当前结果" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
+        <WrapPanel HorizontalAlignment="Right">
           <Button x:Name="EditEntry" Content="编辑软件" ToolTip="修改名称、图标与分组" Style="{DynamicResource Outline}"/>
           <Button x:Name="MoveEntries" Content="移动到分组" Style="{DynamicResource Outline}" Margin="6,0,0,0"/>
           <Button x:Name="RemoveEntry" Content="移出收纳库" Style="{DynamicResource Outline}" Margin="6,0,0,0"/>
-        </StackPanel>
+        </WrapPanel>
       </DockPanel>
     </Grid>
-    <ScrollViewer Grid.Row="1" x:Name="OptionsPane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"><StackPanel Margin="0,0,10,0">
+    <ScrollViewer Grid.Row="1" x:Name="OptionsPane" Style="{StaticResource SettingsScroll}"><StackPanel Margin="0,0,14,0">
       <TextBlock Style="{StaticResource SectionTitle}" Text="分组与显示"/>
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <StackPanel><Label Content="分组标签显示方式"/><ComboBox x:Name="TabStyle" AutomationProperties.Name="分组标签显示方式"/></StackPanel>
@@ -204,7 +241,7 @@
       </Grid>
       <CheckBox x:Name="ShowSettingsButton" Content="在面板显示设置齿轮" Margin="0,12,0,0" VerticalContentAlignment="Center"/>
       <TextBlock Text="隐藏齿轮后，可按 F5 或右键面板选择「设置」。" FontSize="12" Foreground="#53657E" Margin="0,4,0,0" TextWrapping="Wrap"/>
-      <Border BorderBrush="#CBD4E5" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
+      <Border Style="{StaticResource SectionDivider}">
         <TextBlock Style="{StaticResource SectionTitle}" Text="灵动岛"/>
       </Border>
       <CheckBox x:Name="ShowIsland" Content="在主屏幕顶部显示灵动岛" Margin="0,7,0,0" VerticalContentAlignment="Center"/>
@@ -239,7 +276,7 @@
         <Button x:Name="PickIslandMusic" Content="选择程序" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
         <ComboBox x:Name="IslandMusicChoice" SelectedValuePath="Tag" AutomationProperties.Name="灵动岛音乐播放器"/>
       </DockPanel>
-      <Border BorderBrush="#CBD4E5" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
+      <Border Style="{StaticResource SectionDivider}">
         <TextBlock Style="{StaticResource SectionTitle}" Text="快捷键与启动"/>
       </Border>
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -255,7 +292,7 @@
           <TextBlock x:Name="StartState" FontSize="12" TextWrapping="Wrap" Foreground="#53657E" Margin="0,4,0,0"/>
         </StackPanel>
       </Grid>
-      <Border BorderBrush="#CBD4E5" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
+      <Border Style="{StaticResource SectionDivider}">
         <TextBlock Style="{StaticResource SectionTitle}" Text="检索服务"/>
       </Border>
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -268,8 +305,8 @@
       </Grid>
       <TextBlock Text="呼出后直接打字搜索，按 Esc 收起搜索，再按一次隐藏面板。" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#53657E"/>
     </StackPanel></ScrollViewer>
-    <ScrollViewer Grid.Row="1" x:Name="DockPane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-      <StackPanel Margin="0,0,12,0">
+    <ScrollViewer Grid.Row="1" x:Name="DockPane" Style="{StaticResource SettingsScroll}">
+      <StackPanel Margin="0,0,14,0">
         <CheckBox x:Name="ShowDock" Content="在桌面显示 Dock" MinHeight="28" VerticalContentAlignment="Center"/>
         <StackPanel x:Name="DockControls" Margin="0,8,0,0">
           <Border Height="100" BorderBrush="#CDD8EA" BorderThickness="1" CornerRadius="9" Background="#E9EFF9" ClipToBounds="True">
@@ -361,8 +398,8 @@
         </StackPanel>
       </StackPanel>
     </ScrollViewer>
-    <ScrollViewer Grid.Row="1" x:Name="AppearancePane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-      <StackPanel Margin="0,0,12,0">
+    <ScrollViewer Grid.Row="1" x:Name="AppearancePane" Style="{StaticResource SettingsScroll}">
+      <StackPanel Margin="0,0,14,0">
         <TextBlock Text="面板预览" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
         <Border Height="148" BorderThickness="1" BorderBrush="{DynamicResource GlassEdge}" CornerRadius="8">
           <Grid>
@@ -408,70 +445,75 @@
         </WrapPanel>
       </StackPanel>
     </ScrollViewer>
-    <ScrollViewer Grid.Row="1" x:Name="AboutPane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-      <StackPanel Margin="0,0,12,0">
-        <Border Background="#FAFFFFFF" BorderBrush="#D6DEEC" BorderThickness="1" CornerRadius="12" Padding="20">
-          <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Border Width="64" Height="64" CornerRadius="16" Background="#57519F" VerticalAlignment="Center">
-              <Path Data="{DynamicResource QigeMark}" Width="32" Height="32" Stretch="Uniform" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="17,0,0,0">
-              <TextBlock Text="启格 · 软件收纳" FontSize="22" FontWeight="SemiBold"/>
-              <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
-                <TextBlock Text="当前版本" Foreground="#53657E" Margin="0,0,8,0"/>
-                <TextBlock x:Name="AboutVersion" FontWeight="SemiBold" AutomationProperties.Name="当前版本"/>
-              </StackPanel>
+    <ScrollViewer Grid.Row="1" x:Name="AboutPane" Style="{StaticResource SettingsScroll}">
+      <StackPanel Margin="0,0,14,0">
+        <DockPanel Margin="0,2,0,6">
+          <Border Width="54" Height="54" CornerRadius="13" Background="#57519F" Margin="0,0,14,0">
+            <Path Data="{DynamicResource QigeMark}" Width="28" Height="28" Stretch="Uniform" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="启格 · 软件收纳" FontSize="18" FontWeight="SemiBold"/>
+            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+              <TextBlock Text="当前版本" Foreground="#53657E" Margin="0,0,8,0"/>
+              <TextBlock x:Name="AboutVersion" FontWeight="SemiBold" AutomationProperties.Name="当前版本"/>
             </StackPanel>
-          </Grid>
-        </Border>
-        <TextBlock Text="软件更新" Style="{StaticResource SectionTitle}" Margin="0,20,0,8"/>
-        <Border Background="#FAFFFFFF" BorderBrush="#D6DEEC" BorderThickness="1" CornerRadius="12" Padding="17">
+          </StackPanel>
+        </DockPanel>
+        <TextBlock Text="软件更新" Style="{StaticResource SectionTitle}" Margin="0,24,0,10"/>
+        <Border BorderBrush="#D4DCE7" BorderThickness="1" CornerRadius="7">
           <StackPanel>
-            <Grid>
+            <Grid Margin="16">
               <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <StackPanel Margin="0,0,12,0">
+              <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal">
-                  <TextBlock Text="最新版本" Foreground="#53657E" Margin="0,0,8,0"/>
+                  <TextBlock Text="最新版本" FontWeight="SemiBold" Margin="0,0,8,0"/>
                   <TextBlock x:Name="AboutLatestVersion" Text="尚未检查" FontWeight="SemiBold" AutomationProperties.Name="最新版本"/>
                 </StackPanel>
                 <TextBlock x:Name="AboutUpdateStatus" Text="检查 GitHub 上的正式版本。" Foreground="#53657E" TextWrapping="Wrap" Margin="0,5,0,0"/>
               </StackPanel>
               <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="AboutCancelUpdate" Content="取消" Style="{DynamicResource Outline}" Visibility="Collapsed" Margin="0,0,8,0"/>
-                <Button x:Name="AboutUpdate" Content="检查更新" Style="{DynamicResource Primary}" MinWidth="94"/>
+                <Button x:Name="AboutUpdate" Content="检查更新" Style="{DynamicResource Primary}" MinWidth="100"/>
               </StackPanel>
             </Grid>
-            <ProgressBar x:Name="AboutUpdateProgress" Visibility="Collapsed" Minimum="0" Maximum="100" Height="5" Margin="0,13,0,0"
+            <ProgressBar x:Name="AboutUpdateProgress" Visibility="Collapsed" Minimum="0" Maximum="100" Height="5" Margin="16,0,16,16"
                          Foreground="{DynamicResource Accent}" Background="#DEE5F1" AutomationProperties.Name="更新进度"/>
-            <TextBlock Text="更新完成后会自动重启启格，请先保存本次设置。" Margin="0,12,0,0" Foreground="#53657E" TextWrapping="Wrap"/>
+            <Border BorderBrush="#E0E5ED" BorderThickness="0,1,0,0" CornerRadius="0,0,7,7" Background="#F7F9FC" Padding="16,11">
+              <DockPanel>
+                <TextBlock Text="&#xE946;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#53657E" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                <TextBlock Text="更新后启格将自动重启，请先保存设置。" Foreground="#53657E" TextWrapping="Wrap"/>
+              </DockPanel>
+            </Border>
           </StackPanel>
         </Border>
-        <TextBlock Text="项目" Style="{StaticResource SectionTitle}" Margin="0,20,0,8"/>
-        <Border Background="#FAFFFFFF" BorderBrush="#D6DEEC" BorderThickness="1" CornerRadius="12" Padding="17">
-          <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-              <TextBlock Text="GitHub" FontSize="15" FontWeight="SemiBold"/>
-              <TextBlock Text="ViolentDragon/startGeek" Foreground="#53657E" Margin="0,4,0,0"/>
-            </StackPanel>
-            <Button Grid.Column="1" x:Name="AboutGitHub" Style="{DynamicResource Outline}" VerticalAlignment="Center" AutomationProperties.Name="访问 GitHub 项目">
-              <StackPanel Orientation="Horizontal"><TextBlock Text="访问项目"/><TextBlock Text="&#xE8A7;" FontFamily="Segoe MDL2 Assets" Margin="7,0,0,0"/></StackPanel>
+        <TextBlock Text="项目仓库" Style="{StaticResource SectionTitle}" Margin="0,24,0,10"/>
+        <Border BorderBrush="#D4DCE7" BorderThickness="1" CornerRadius="7" Padding="16">
+          <DockPanel>
+            <Button DockPanel.Dock="Right" x:Name="AboutGitHub" Style="{DynamicResource Outline}" MinWidth="100"
+                    VerticalAlignment="Center" AutomationProperties.Name="访问 GitHub 项目">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="访问项目"/>
+                <TextBlock Text="&#xE8A7;" FontFamily="Segoe MDL2 Assets" Margin="7,0,0,0" VerticalAlignment="Center"/>
+              </StackPanel>
             </Button>
-          </Grid>
+            <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+              <TextBlock Text="ViolentDragon/startGeek" FontSize="14" FontWeight="SemiBold"/>
+              <TextBlock Text="GitHub" Foreground="#53657E" Margin="0,4,0,0"/>
+            </StackPanel>
+          </DockPanel>
         </Border>
       </StackPanel>
     </ScrollViewer>
-    <Border Grid.Row="2" BorderBrush="#C9D3E3" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0">
-    <DockPanel LastChildFill="True">
-      <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,12,0">
-        <Button x:Name="HideButton" Content="隐藏面板" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
-        <Button x:Name="ExitButton" Content="退出启格" Style="{DynamicResource ButtonBase}"/>
-      </StackPanel>
-      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="Done" Content="关闭" Style="{DynamicResource Outline}" IsCancel="True" ToolTip="关闭并撤销未保存的设置预览"/><Button x:Name="Apply" Content="保存设置" Style="{DynamicResource Primary}" Visibility="Collapsed" Margin="6,0,0,0" ToolTip="保存本次调整的设置"/></StackPanel>
-      <TextBlock x:Name="Feedback" Foreground="{DynamicResource Accent}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
-    </DockPanel>
+    <Border Grid.Row="2" BorderBrush="#D8DEE8" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,14">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="Done" Content="关闭" Style="{DynamicResource Outline}" IsCancel="True" MinWidth="72" ToolTip="关闭并撤销未保存的设置预览"/>
+          <Button x:Name="Apply" Content="保存设置" Style="{DynamicResource Primary}" Visibility="Collapsed" Margin="8,0,0,0" ToolTip="保存本次调整的设置"/>
+        </StackPanel>
+        <TextBlock x:Name="Feedback" Foreground="{DynamicResource Accent}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
+      </DockPanel>
     </Border>
     </Grid>
+    </Border>
   </Grid>
 </Window>

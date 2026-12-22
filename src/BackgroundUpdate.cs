@@ -1,5 +1,4 @@
 using System;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -20,7 +19,7 @@ namespace Qige
 
         internal BackgroundUpdate(Func<UpdateRelease,CancellationToken,Task<AppUpdate.PreparedUpdate>> download=null)
         {
-            this.download=download ?? ((item,token)=>AppUpdate.Download(item,Assembly.GetExecutingAssembly().Location,null,token));
+            this.download=download ?? ((item,token)=>AppUpdate.Download(item,AppUpdate.InstallationPath,null,token));
         }
 
         internal void SetRelease(UpdateRelease next)

@@ -37,11 +37,14 @@ function Send-ReleaseJson($method, $uri, $values, $headers) {
 }
 function Invoke-RestMethod($method, $uri, $headers, $inFile, $contentType, $timeoutSec) {
     if ($uri -eq $api) { return @{ permissions=@{push=$true}; private=$false } }
-    if ($method -ne 'Post' -or $uri -notmatch '/releases/(v[0-9]+\.[0-9]+\.[0-9]+)/assets\?name=Qige.exe$') { throw "Unexpected HTTP call: $uri" }
+    if ($method -ne 'Post' -or $uri -notmatch '/releases/(v[0-9]+\.[0-9]+\.[0-9]+)/assets\?name=(Qige\.exe|Qige-from-v\d+\.\d+\.\d+\.delta)$') { throw "Unexpected HTTP call: $uri" }
     $tag = $Matches[1]
-    $asset = [pscustomobject]@{ id=$tag; name='Qige.exe'; state='uploaded'; digest="sha256:$(Get-Sha256 $inFile)"; browser_download_url="fixture/$tag" }
-    $state.Files[$tag] = $inFile
-    $state.Releases[$tag].assets = @($asset)
+    $name = $Matches[2]
+    $id = "$tag-$name"
+    if ($state.Files.ContainsKey($id)) { throw "Duplicate upload: $id" }
+    $asset = [pscustomobject]@{ id=$id; name=$name; state='uploaded'; digest="sha256:$(Get-Sha256 $inFile)"; browser_download_url="fixture/$id" }
+    $state.Files[$id] = $inFile
+    $state.Releases[$tag].assets += $asset
     return $asset
 }
 function Invoke-WebRequest([switch]$UseBasicParsing, $uri, $headers, $outFile, $timeoutSec) {
@@ -74,6 +77,10 @@ try {
         } else {
             Copy-Item -LiteralPath (Join-Path $project $path) -Destination $root -Recurse
         }
+    }
+    # Build the real managed launcher without regenerating large embedded third-party archives for each tag.
+    foreach ($resource in @('phone-resources.ps1','genie-resources.ps1')) {
+        [IO.File]::WriteAllText((Join-Path $root "src\$resource"),'# No native resources in publisher fixture')
     }
     Invoke-Git add -A
     Invoke-Git commit -m 'Fixture with historical tags'
@@ -115,6 +122,13 @@ try {
     $remoteTag = Invoke-Git --git-dir $remoteUrl rev-parse refs/tags/v3.2.10
     Assert-That ($remoteTag -ceq $localHead -and (Invoke-Git --git-dir $remoteUrl rev-parse main) -ceq $localHead) 'remote tag and branch match the published source'
     Assert-PackageVersion (Join-Path $cache 'download-v3.2.10.exe') 'v3.2.10'
+    $names = $state.Releases['v3.2.10'].assets | ForEach-Object { $_.name }
+    Assert-That (($names -join ',') -ceq 'Qige.exe,Qige-from-v3.2.9.delta,Qige-from-v3.2.8.delta,Qige-from-v3.2.7.delta') 'only the three preceding versions have direct delta assets'
+    foreach ($previous in 'v3.2.7','v3.2.8','v3.2.9') {
+        $patch = Join-Path $cache "download-v3.2.10-Qige-from-$previous.delta"
+        Assert-Delta (Join-Path $cache "download-$previous.exe") $patch (Get-Sha256 (Join-Path $cache 'download-v3.2.10.exe'))
+        Assert-That ((Get-Item -LiteralPath $patch).Length -lt (Get-Item -LiteralPath (Join-Path $cache 'download-v3.2.10.exe')).Length) "downloaded delta from $previous restores the new version and is smaller than the full program"
+    }
     Assert-That ((Invoke-Git tag --list v3.2.3) -and (Invoke-Git tag --list v1.5.0)) 'historical tags remain in place'
 } finally {
     Pop-Location

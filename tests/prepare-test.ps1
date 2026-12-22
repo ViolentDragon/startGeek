@@ -66,11 +66,16 @@ $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationClient.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationTypes.dll')
 & $csc @arguments
 if ($LASTEXITCODE -ne 0) {throw 'test compile failed'}
-$updateFixtureArgs=@('/nologo','/target:winexe','/main:UpdateFixture','/codepage:65001',"/out:$testing\UpdateCandidate.exe",(Join-Path $source 'AppUpdate.cs'),(Join-Path $PSScriptRoot 'UpdateFixture.cs'))
+$updateFixtureArgs=@('/nologo','/target:winexe','/main:UpdateFixture','/codepage:65001',(Join-Path $source 'AppUpdate.cs'),(Join-Path $source 'UpdateDelta.cs'),(Join-Path $source 'BackgroundUpdate.cs'),(Join-Path $PSScriptRoot 'UpdateFixture.cs'))
 foreach($ref in @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Runtime.Serialization.dll','System.Net.Http.dll')) {
   $updateFixtureArgs += '/r:'+(Join-Path $framework $ref)
 }
-& $csc @updateFixtureArgs
+& $csc "/out:$testing\UpdateBase.exe" @updateFixtureArgs (Join-Path $source 'ReleaseVersion.cs')
+if ($LASTEXITCODE -ne 0) {throw 'update base compile failed'}
+$current=[Reflection.AssemblyName]::GetAssemblyName("$testing\UpdateBase.exe").Version
+$next=[version]::new($current.Major,$current.Minor,($current.Build+3),0)
+[IO.File]::WriteAllText("$testing\NextVersion.cs",'[assembly: System.Reflection.AssemblyVersion("'+$next+'")]')
+& $csc "/out:$testing\UpdateCandidate.exe" @updateFixtureArgs "$testing\NextVersion.cs"
 if ($LASTEXITCODE -ne 0) {throw 'update fixture compile failed'}
 $ini=@('[Everything]','run_as_admin=0','run_in_background=1','show_tray_icon=0','auto_include_fixed_volumes=0','auto_include_removable_volumes=0','auto_include_fixed_refs_volumes=0','auto_include_removable_refs_volumes=0','show_ntfs_service_dialog=0','show_indexing_progress=0','check_for_updates_on_startup=0','app_data=0',('folders="'+$extra+'"'))
 $ini[-1] = 'folders="' + $extra.Replace('\','\\') + '"'

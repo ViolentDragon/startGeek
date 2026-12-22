@@ -33,21 +33,6 @@ class Test
     static void Assert(bool ok, string msg){if(!ok)throw new Exception(msg);Console.WriteLine("PASS "+msg);}
     [STAThread] static int Main(string[] args)
     {
-        if(args.Length>0 && args[0]==AppUpdate.InstallArgument) return AppUpdate.Install(args);
-        if(args.Length==4 && args[0]=="--update-fixture-parent")
-        {
-            var release=new UpdateRelease { Version=Version.Parse(args[2]), Hash=args[3] };
-            using(var background=new BackgroundUpdate((item,token)=>Task.FromResult(
-                new AppUpdate.PreparedUpdate(args[1],Assembly.GetExecutingAssembly().Location,item))))
-            {
-                background.SetRelease(release);
-                if(!background.Prepare().GetAwaiter().GetResult()) return 1;
-                background.Install();
-            }
-            Thread.Sleep(400);
-            return 0;
-        }
-        if(args.Length==3 && args[0]==AppUpdate.CleanupArgument) return 0;
         if (args.Length == 2 && (args[0] == "--dock-window" || args[0]=="--dock-tray"))
         {
             var fixture = new Application();
@@ -203,12 +188,16 @@ class Test
 
     private sealed class UpdateResponse : HttpMessageHandler
     {
-        private readonly byte[] bytes;
-        internal UpdateResponse(byte[] bytes) { this.bytes=bytes; }
+        private readonly byte[] bytes,delta;
+        internal readonly List<Uri> Requests=new List<Uri>();
+        internal UpdateResponse(byte[] bytes,byte[] delta=null) { this.bytes=bytes; this.delta=delta; }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content=new ByteArrayContent(bytes) });
+            Requests.Add(request.RequestUri);
+            var data=request.RequestUri.AbsolutePath.EndsWith(".delta") ? delta : bytes;
+            return Task.FromResult(data==null ? new HttpResponseMessage(HttpStatusCode.NotFound) :
+                new HttpResponseMessage(HttpStatusCode.OK) { Content=new ByteArrayContent(data) });
         }
     }
 
@@ -222,16 +211,19 @@ class Test
         string folder=Path.Combine(root,"update-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         string target=Path.Combine(folder,"启格 test.exe");
-        File.Copy(Assembly.GetExecutingAssembly().Location,target);
-        byte[] candidate=File.ReadAllBytes(Path.Combine(root,"UpdateCandidate.exe"));
+        File.Copy(Path.Combine(root,"UpdateBase.exe"),target);
+        var candidateFile=Path.Combine(root,"UpdateCandidate.exe");
+        byte[] candidate=File.ReadAllBytes(candidateFile);
+        var current=AppUpdate.CurrentVersion;
+        var next=new Version(current.Major,current.Minor,current.Build+3);
         string hash;
         using(var sha=SHA256.Create()) hash=BitConverter.ToString(sha.ComputeHash(candidate)).Replace("-","").ToLowerInvariant();
-        string url=AppUpdate.ProjectUrl+"/releases/download/v65000.0.0/Qige.exe";
-        string json="{\"tag_name\":\"v65000.0.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{"+
+        string url=AppUpdate.ProjectUrl+"/releases/download/v"+next+"/Qige.exe";
+        string json="{\"tag_name\":\"v"+next+"\",\"draft\":false,\"prerelease\":false,\"assets\":[{"+
             "\"name\":\"Qige.exe\",\"state\":\"uploaded\",\"size\":"+candidate.Length+",\"digest\":\"sha256:"+hash+
             "\",\"browser_download_url\":\""+url+"\"}]}";
         var release=ParseUpdate(json);
-        Assert(release.Version==new Version(65000,0,0) && release.Version>AppUpdate.CurrentVersion &&
+        Assert(release.Version==next && release.Delta==null && release.Version>AppUpdate.CurrentVersion &&
             release.Hash==hash && release.Size==candidate.Length && release.Download.AbsoluteUri==url,
             "update checks read the official release version, exact package and SHA-256");
         foreach(var invalid in new[]{json.Replace("\"prerelease\":false","\"prerelease\":true"),
@@ -249,16 +241,54 @@ class Test
             AssemblyName.GetAssemblyName(target).Version==Assembly.GetExecutingAssembly().GetName().Version,
             "a mismatched package leaves the running version and update directory intact");
         await CheckBackgroundUpdate(release,folder,target,candidate);
+        string patch=Path.Combine(folder,UpdateDelta.AssetName(current));
+        UpdateDelta.Create(target,candidateFile,patch);
+        byte[] delta=File.ReadAllBytes(patch);
+        string patchHash;
+        using(var sha=SHA256.Create()) patchHash=BitConverter.ToString(sha.ComputeHash(delta)).Replace("-","").ToLowerInvariant();
+        string deltaUrl=url.Replace("Qige.exe",Path.GetFileName(patch));
+        json=json.Replace("]}",",{\"name\":\""+Path.GetFileName(patch)+"\",\"state\":\"uploaded\",\"size\":"+delta.Length+
+            ",\"digest\":\"sha256:"+patchHash+"\",\"browser_download_url\":\""+deltaUrl+"\"}]}");
+        release=ParseUpdate(json);
+        Assert(release.Delta!=null && release.Delta.Download.AbsoluteUri==deltaUrl && release.Delta.Hash==patchHash &&
+            release.Delta.Size<candidate.Length,"a verified direct patch is selected three releases behind");
+        for(int distance=1;distance<=4;distance++)
+        {
+            var version=new Version(current.Major,current.Minor,current.Build+distance);
+            var choice=ParseUpdate(json.Replace("v"+next,"v"+version));
+            Assert((choice.Delta!=null)==(distance<=3),"delta policy at a distance of "+distance+" release(s)");
+        }
+        Assert(ParseUpdate(json.Replace(deltaUrl,"https://example.invalid/a.delta")).Delta==null &&
+            ParseUpdate(json.Replace(patchHash,"bad")).Delta==null,"invalid patch metadata preserves the full release");
+        using(var cached=new UpdateReminder(Path.Combine(folder,"cache"),token=>Task.FromResult(release),(item,time)=>{}))
+        {
+            cached.SetEnabled(true);
+            await cached.CheckNow();
+        }
+        using(var cached=new UpdateReminder(Path.Combine(folder,"cache"),token=>Task.FromResult(release),(item,time)=>{}))
+            Assert(cached.Latest.Delta.Hash==patchHash && cached.Latest.Delta.Download.AbsoluteUri==deltaUrl,
+                "the daily cache preserves only the patch for the installed version");
+        foreach(var broken in new[]{null,new byte[delta.Length]})
+        {
+            var fallback=new UpdateResponse(candidate,broken);
+            using(await AppUpdate.Download(release,target,null,CancellationToken.None,new HttpClient(fallback)))
+                Assert(fallback.Requests.SequenceEqual(new[]{release.Delta.Download,release.Download}),
+                    "a missing or corrupt delta falls back to the verified full update");
+        }
+        var transport=new UpdateResponse(null,delta);
         int percent=0;
         using(var prepared=await AppUpdate.Download(release,target,new Progress<int>(value=>percent=value),CancellationToken.None,
-            new HttpClient(new UpdateResponse(candidate))))
+            new HttpClient(transport)))
         {
             string stage=Directory.GetDirectories(folder,".qige-update-*").Single();
+            Assert(transport.Requests.SequenceEqual(new[]{release.Delta.Download}) &&
+                File.ReadAllBytes(Path.Combine(stage,"Qige.exe")).SequenceEqual(candidate) && !File.Exists(Path.Combine(stage,"update.delta")),
+                "the direct patch reconstructs the exact executable without downloading the full package");
             Assert(File.Exists(Path.Combine(stage,"Qige.exe")) && File.Exists(Path.Combine(stage,"apply.exe")) && percent==100 &&
                 AssemblyName.GetAssemblyName(target).Version==Assembly.GetExecutingAssembly().GetName().Version,
                 "download progress reaches completion and stages a verified replacement without touching the installed file");
             using(var parent=Process.Start(new ProcessStartInfo(target,"--update-fixture-parent \""+stage+"\" "+release.Version+" "+release.Hash)
-                { UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=folder }))
+                { UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=root }))
             {
                 bool stopped=await Task.Run(()=>parent.WaitForExit(10000));
                 if(!stopped) parent.Kill();
@@ -267,8 +297,8 @@ class Test
             for(int attempt=0;attempt<200 && (Directory.Exists(stage) || !File.Exists(Path.Combine(folder,"updated.ok")));attempt++)
                 await Task.Delay(50);
             Assert(File.Exists(Path.Combine(folder,"updated.ok")) && !Directory.Exists(stage) &&
-                AssemblyName.GetAssemblyName(target).Version==new Version(65000,0,0,0),
-                "updater waits for exit, replaces the same executable, relaunches the new version and removes temporary files");
+                File.ReadAllBytes(target).SequenceEqual(candidate) && !File.Exists(Path.Combine(folder,"Qige.exe")),
+                "updater replaces the renamed executable at its real path, restarts it and cleans up despite a different working directory");
         }
     }
 

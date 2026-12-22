@@ -1,5 +1,4 @@
 using System;
-using System.Reflection;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -98,14 +97,14 @@ namespace Qige
                 }
                 else
                 {
-                    status.Text="正在下载安装包…";
+                    status.Text=release.Delta==null ? "正在下载完整更新包…" : "正在下载差量更新包…";
                     var reporting=new Progress<int>(percent=>{
                         if(closed || operation!=action) return;
                         progress.IsIndeterminate=false;
                         progress.Value=percent;
-                        status.Text=percent==100 ? "下载完成，正在校验安装包…" : "正在下载 " + percent + "%";
+                        status.Text=percent==100 ? "正在准备并校验更新包…" : "正在下载 " + percent + "%";
                     });
-                    using(var prepared=await AppUpdate.Download(release,Assembly.GetExecutingAssembly().Location,reporting,action.Token))
+                    using(var prepared=await AppUpdate.Download(release,AppUpdate.InstallationPath,reporting,action.Token))
                     {
                         if(closed) return;
                         action.Token.ThrowIfCancellationRequested();

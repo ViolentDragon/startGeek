@@ -194,6 +194,67 @@ function Assert-PackageVersion([string]$exe, [string]$tag) {
     }
 }
 
+function Receive-Asset($asset, [string]$download, $headers, [bool]$useAssetApi) {
+    if (!$asset -or $asset.state -ne 'uploaded' -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') {
+        throw "Invalid release asset for $download."
+    }
+    if (!$useAssetApi) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $download -TimeoutSec 300
+            $useAssetApi = ("sha256:$(Get-Sha256 $download)" -ne $asset.digest)
+        } catch { $useAssetApi = $true }
+    }
+    if ($useAssetApi) {
+        $downloadHeaders = $headers.Clone()
+        $downloadHeaders.Accept = 'application/octet-stream'
+        Invoke-WebRequest -UseBasicParsing -Uri "$api/releases/assets/$($asset.id)" -Headers $downloadHeaders -OutFile $download -TimeoutSec 300
+    }
+    if ("sha256:$(Get-Sha256 $download)" -ne $asset.digest) { throw "Downloaded asset checksum mismatch: $download" }
+}
+
+function Send-Asset($release, [string]$name, [string]$path, $headers) {
+    $asset = $release.assets | Where-Object { $_.name -ceq $name } | Select-Object -First 1
+    if ($asset -and $asset.state -eq 'starter' -and $asset.size -eq 0) {
+        Invoke-RestMethod -Method Delete -Uri "$api/releases/assets/$($asset.id)" -Headers $headers | Out-Null
+        $asset = $null
+    }
+    if (!$asset) {
+        $upload = "https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=$name"
+        $asset = Invoke-RestMethod -Method Post -Uri $upload -Headers $headers -InFile $path -ContentType 'application/octet-stream' -TimeoutSec 120
+        if ($asset.digest -ne "sha256:$(Get-Sha256 $path)") { throw "Upload checksum mismatch: $name" }
+    }
+    if ($asset.state -ne 'uploaded' -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw "Incomplete asset: $name" }
+    return $asset
+}
+
+function Get-DeltaBases([string]$tag, $headers, $metadata) {
+    if (!('Qige.UpdateDelta' -as [type])) { Add-Type -Path (Join-Path $root 'src\UpdateDelta.cs') }
+    $target = [version]$tag.Substring(1)
+    for ($step=1; $step -le [Qige.UpdateDelta]::Window -and $step -le $target.Build; $step++) {
+        $version = [version]::new($target.Major,$target.Minor,($target.Build-$step))
+        $previous = "v$version"
+        if (!(Invoke-Git tag --list $previous)) { continue }
+        $old = Find-Release $previous $headers
+        $asset = $old.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' } | Select-Object -First 1
+        if (!$asset -or $old.draft -or !$asset.digest) { continue }
+        # Deltas must start from the exact published bytes, never a local rebuild of an old commit.
+        $source = Join-Path $cache "download-$previous.exe"
+        if (!(Test-Path -LiteralPath $source) -or "sha256:$(Get-Sha256 $source)" -ne $asset.digest) {
+            Receive-Asset $asset $source $headers $metadata.private
+        }
+        Assert-PackageVersion $source $previous
+        [pscustomobject]@{ Name=[Qige.UpdateDelta]::AssetName($version); Source=$source }
+    }
+}
+
+function Assert-Delta([string]$source, [string]$patch, [string]$expected) {
+    $result = Join-Path $cache ("check-" + [guid]::NewGuid().ToString('N') + ".exe")
+    try {
+        [Qige.UpdateDelta]::Apply($source,$patch,$result)
+        if ((Get-Sha256 $result) -ne $expected) { throw "Delta does not reproduce the published program: $patch" }
+    } finally { [IO.File]::Delete($result) }
+}
+
 function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $tree = Invoke-Git rev-parse "${commit}^{tree}"
     $exe = Build-Snapshot $tree
@@ -213,43 +274,47 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
         $release = Send-ReleaseJson Post "$api/releases" @{tag_name=$tag;target_commitish=$commit;name="启格 $tag";body=$notes;draft=$true} $headers
     }
 
+    $bases = @(Get-DeltaBases $tag $headers $metadata)
     $asset = $release.assets | Where-Object { $_.name -ceq 'Qige.exe' } | Select-Object -First 1
     if ($release.draft -or !$asset -or $asset.state -ne 'uploaded') {
-        if ($asset -and $asset.state -eq 'starter' -and $asset.size -eq 0) {
-            Invoke-RestMethod -Method Delete -Uri "$api/releases/assets/$($asset.id)" -Headers $headers | Out-Null
-            $asset = $null
+        $asset = Send-Asset $release 'Qige.exe' $exe $headers
+        $expected = $asset.digest.Substring(7)
+        if ($expected -ne $localHash) {
+            # A resumed draft can contain a previous machine's build.
+            $exe = Join-Path $cache "draft-$tag.exe"
+            Receive-Asset $asset $exe $headers $true
+            Assert-PackageVersion $exe $tag
         }
-        if (!$asset) {
-            $upload = "https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=Qige.exe"
-            $asset = Invoke-RestMethod -Method Post -Uri $upload -Headers $headers -InFile $exe -ContentType 'application/octet-stream' -TimeoutSec 120
-            if ($asset.digest -ne "sha256:$localHash") { throw 'The uploaded asset differs from the local build.' }
+        foreach ($base in $bases) {
+            $patch = Join-Path $cache "$tag-$($base.Name)"
+            $existing = $release.assets | Where-Object { $_.name -ceq $base.Name -and $_.state -eq 'uploaded' } | Select-Object -First 1
+            if ($existing) {
+                Receive-Asset $existing $patch $headers $true
+            } else {
+                Write-Host "Creating $($base.Name) for $tag"
+                [Qige.UpdateDelta]::Create($base.Source,$exe,$patch)
+            }
+            Assert-Delta $base.Source $patch $expected
+            if (!$existing) { [void](Send-Asset $release $base.Name $patch $headers) }
         }
-        if ($asset.state -ne 'uploaded') { throw 'GitHub has not completed the asset upload.' }
-        # A previous run or another computer may have already uploaded this commit's build.
-        $assetHash = [string]$asset.digest
-        if ($assetHash -notmatch '^sha256:([a-f0-9]{64})$') { throw 'GitHub did not report an uploaded asset digest. Retry the release.' }
-        $notes = $notes.Replace($localHash,$Matches[1])
+        $notes = $notes.Replace($localHash,$expected)
         $release = Send-ReleaseJson Patch "$api/releases/$($release.id)" @{draft=$false;body=$notes;make_latest='true'} $headers
     }
 
     $asset = $release.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' } | Select-Object -First 1
     if (!$asset) { throw "Release $tag has no uploaded Qige.exe." }
     $download = Join-Path $cache "download-$tag.exe"
-    $useAssetApi = $metadata.private
-    if (!$useAssetApi) {
-        try {
-            Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $download -TimeoutSec 300
-            $useAssetApi = ("sha256:$(Get-Sha256 $download)" -ne $asset.digest)
-        } catch { $useAssetApi = $true }
-    }
-    if ($useAssetApi) {
-        $downloadHeaders = $headers.Clone()
-        $downloadHeaders.Accept = 'application/octet-stream'
-        Invoke-WebRequest -UseBasicParsing -Uri "$api/releases/assets/$($asset.id)" -Headers $downloadHeaders -OutFile $download -TimeoutSec 300
-    }
+    Receive-Asset $asset $download $headers $metadata.private
     $verified = Get-Sha256 $download
     if ("sha256:$verified" -ne $asset.digest -or $release.body -notmatch $verified) { throw 'Downloaded release checksum mismatch.' }
     Assert-PackageVersion $download $tag
+    foreach ($base in $bases) {
+        $delta = $release.assets | Where-Object { $_.name -ceq $base.Name } | Select-Object -First 1
+        $patch = Join-Path $cache "download-$tag-$($base.Name)"
+        Receive-Asset $delta $patch $headers $metadata.private
+        Assert-Delta $base.Source $patch $verified
+        Write-Host "Verified $($base.Name): $((Get-Item -LiteralPath $patch).Length) bytes"
+    }
     [IO.File]::Delete($pending)
     Write-Host "Published: $($release.html_url)"
     Write-Host "Download: $($asset.browser_download_url)"

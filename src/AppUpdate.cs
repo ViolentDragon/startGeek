@@ -15,12 +15,17 @@ using System.Windows;
 
 namespace Qige
 {
-    internal sealed class UpdateRelease
+    internal class UpdateAsset
     {
-        internal Version Version;
         internal string Hash;
         internal long Size;
         internal Uri Download;
+    }
+
+    internal sealed class UpdateRelease : UpdateAsset
+    {
+        internal Version Version;
+        internal UpdateAsset Delta;
     }
 
     internal static class AppUpdate
@@ -28,12 +33,16 @@ namespace Qige
         internal const string ProjectUrl="https://github.com/ViolentDragon/startGeek";
         internal const string InstallArgument="--install-update", CleanupArgument="--updated";
         private const string StagePrefix=".qige-update-", PackageName="Qige.exe", WorkerName="apply.exe", BackupName="previous.exe";
+        private const string PatchName="update.delta";
         private const long MaxPackageSize=256L*1024*1024;
 
         internal static Version CurrentVersion
         {
             get { var v=Assembly.GetExecutingAssembly().GetName().Version; return new Version(v.Major,v.Minor,v.Build); }
         }
+
+        // Keep the installed file's path and name even when launched through a shortcut or from another directory.
+        internal static string InstallationPath { get { return Path.GetFullPath(Assembly.GetExecutingAssembly().Location); } }
 
         private static HttpClient CreateClient()
         {
@@ -69,12 +78,16 @@ namespace Qige
             return hash!=null && hash.Length==64 && hash.All(c=>(c>='0' && c<='9') || (c>='a' && c<='f') || (c>='A' && c<='F'));
         }
 
-        internal static UpdateRelease FromMetadata(Version version,long size,string hash)
+        internal static UpdateRelease FromMetadata(Version version,long size,string hash,
+            long deltaSize=0,string deltaHash=null)
         {
             if(version==null || version.Build<0 || version.Revision>=0 || version.Major>65534 || version.Minor>65534 ||
                 version.Build>65534 || size<=0 || size>MaxPackageSize || !IsHash(hash)) return null;
-            return new UpdateRelease { Version=version, Size=size, Hash=hash,
-                Download=new Uri(ProjectUrl+"/releases/download/v"+version+"/"+PackageName) };
+            string directory=ProjectUrl+"/releases/download/v"+version+"/";
+            var result=new UpdateRelease { Version=version, Size=size, Hash=hash, Download=new Uri(directory+PackageName) };
+            if(UpdateDelta.Supports(CurrentVersion,version) && deltaSize>0 && deltaSize<size && IsHash(deltaHash))
+                result.Delta=new UpdateAsset { Size=deltaSize, Hash=deltaHash, Download=new Uri(directory+UpdateDelta.AssetName(CurrentVersion)) };
+            return result;
         }
 
         internal static UpdateRelease ReadRelease(Stream stream)
@@ -83,15 +96,22 @@ namespace Qige
             Version version;
             if(release==null || release.Draft || release.Prerelease || !TryVersion(release.Tag,out version))
                 throw new InvalidDataException("GitHub 未返回有效的正式版本。");
-            var expectedUrl=ProjectUrl+"/releases/download/"+release.Tag+"/"+PackageName;
-            var asset=(release.Assets ?? new AssetInfo[0]).SingleOrDefault(a=>a!=null && a.Name==PackageName);
-            if(asset==null || asset.State!="uploaded" ||
-                !String.Equals(asset.Url,expectedUrl,StringComparison.OrdinalIgnoreCase) ||
-                asset.Digest==null || !asset.Digest.StartsWith("sha256:",StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("最新版安装包尚未就绪或缺少有效的校验信息。");
-            var result=FromMetadata(version,asset.Size,asset.Digest.Substring(7));
+            string directory=ProjectUrl+"/releases/download/"+release.Tag+"/";
+            var assets=release.Assets ?? new AssetInfo[0];
+            var asset=assets.SingleOrDefault(a=>a!=null && a.Name==PackageName);
+            string deltaName=UpdateDelta.AssetName(CurrentVersion);
+            var delta=assets.FirstOrDefault(a=>a!=null && a.Name==deltaName);
+            var result=asset==null ? null : FromMetadata(version,asset.Size,AssetHash(asset,directory),
+                delta==null ? 0 : delta.Size,AssetHash(delta,directory));
             if(result==null) throw new InvalidDataException("最新版安装包尚未就绪或缺少有效的校验信息。");
             return result;
+        }
+
+        private static string AssetHash(AssetInfo asset,string directory)
+        {
+            if(asset==null || asset.State!="uploaded" || !String.Equals(asset.Url,directory+asset.Name,StringComparison.OrdinalIgnoreCase) ||
+                asset.Digest==null || !asset.Digest.StartsWith("sha256:",StringComparison.OrdinalIgnoreCase)) return null;
+            return asset.Digest.Substring(7);
         }
 
         private static bool AllowedDownload(Uri uri)
@@ -120,6 +140,63 @@ namespace Qige
             throw new InvalidDataException("安装包下载地址重定向次数过多。");
         }
 
+        private static async Task Fetch(HttpClient client,UpdateAsset asset,string path,IProgress<int> progress,CancellationToken token)
+        {
+            using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                timeout.CancelAfter(TimeSpan.FromMinutes(10));
+                var cancellation=timeout.Token;
+                using(var response=await OpenDownload(client,asset.Download,cancellation).ConfigureAwait(false))
+                using(cancellation.Register(response.Dispose))
+                using(var input=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
+                {
+                    long total=0; int read, previous=-1;
+                    var buffer=new byte[65536];
+                    while((read=await input.ReadAsync(buffer,0,buffer.Length,cancellation).ConfigureAwait(false))!=0)
+                    {
+                        total+=read;
+                        if(total>asset.Size) throw new InvalidDataException("安装包大小与发布信息不符。");
+                        await output.WriteAsync(buffer,0,read,cancellation).ConfigureAwait(false);
+                        int percent=(int)(total*100/asset.Size);
+                        if(percent!=previous && progress!=null){previous=percent;progress.Report(percent);}
+                    }
+                    if(total!=asset.Size) throw new InvalidDataException("安装包下载不完整。");
+                }
+            }
+        }
+
+        private static async Task<bool> TryDelta(HttpClient client,UpdateRelease release,string target,string package,
+            IProgress<int> progress,CancellationToken token)
+        {
+            if(release.Delta==null) return false;
+            string patch=Path.Combine(Path.GetDirectoryName(package),PatchName);
+            try
+            {
+                await Fetch(client,release.Delta,patch,progress,token).ConfigureAwait(false);
+                await Task.Run(()=>{
+                    VerifyHash(patch,release.Delta.Hash);
+                    token.ThrowIfCancellationRequested();
+                    UpdateDelta.Apply(target,patch,package);
+                    token.ThrowIfCancellationRequested();
+                    VerifyPackage(package,release.Version,release.Hash);
+                },token).ConfigureAwait(false);
+                return true;
+            }
+            catch(Exception error)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!(error is IOException || error is InvalidDataException || error is HttpRequestException ||
+                    error is OperationCanceledException || error is System.ComponentModel.Win32Exception ||
+                    error is DllNotFoundException || error is EntryPointNotFoundException)) throw;
+                // A missing patch, a locally rebuilt executable or a damaged result can still use the full release.
+                File.Delete(package);
+                if(progress!=null) progress.Report(0);
+                return false;
+            }
+            finally { File.Delete(patch); }
+        }
+
         internal static async Task<PreparedUpdate> Download(UpdateRelease release,string target,IProgress<int> progress,CancellationToken token,HttpClient transport=null)
         {
             target=Path.GetFullPath(target);
@@ -128,42 +205,22 @@ namespace Qige
             try
             {
                 string package=Path.Combine(stage,PackageName);
-                using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token))
                 using(var client=transport ?? CreateClient())
                 {
-                    timeout.CancelAfter(TimeSpan.FromMinutes(10));
-                    var cancellation=timeout.Token;
-                    using(var response=await OpenDownload(client,release.Download,cancellation).ConfigureAwait(false))
-                    using(cancellation.Register(response.Dispose))
-                    using(var input=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                    using(var output=new FileStream(package,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
+                    if(!await TryDelta(client,release,target,package,progress,token).ConfigureAwait(false))
                     {
-                        long total=0; int read, previous=-1;
-                        var buffer=new byte[65536];
-                        while((read=await input.ReadAsync(buffer,0,buffer.Length,cancellation).ConfigureAwait(false))!=0)
-                        {
-                            total+=read;
-                            if(total>release.Size) throw new InvalidDataException("安装包大小与发布信息不符。");
-                            await output.WriteAsync(buffer,0,read,cancellation).ConfigureAwait(false);
-                            int percent=(int)(total*100/release.Size);
-                            if(percent!=previous && progress!=null){previous=percent;progress.Report(percent);}
-                        }
-                        if(total!=release.Size) throw new InvalidDataException("安装包下载不完整。");
+                        await Fetch(client,release,package,progress,token).ConfigureAwait(false);
+                        await Task.Run(()=>VerifyPackage(package,release.Version,release.Hash),token).ConfigureAwait(false);
                     }
                 }
-                token.ThrowIfCancellationRequested();
-                await Task.Run(()=>{
-                    VerifyPackage(package,release.Version,release.Hash);
-                    token.ThrowIfCancellationRequested();
-                    File.Copy(target,Path.Combine(stage,WorkerName));
-                },token).ConfigureAwait(false);
+                await Task.Run(()=>File.Copy(target,Path.Combine(stage,WorkerName)),token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 return new PreparedUpdate(stage,target,release);
             }
             catch { CleanStage(stage); throw; }
         }
 
-        internal static void VerifyPackage(string file,Version version,string expectedHash)
+        private static void VerifyHash(string file,string expectedHash)
         {
             if(!IsHash(expectedHash)) throw new InvalidDataException("安装包校验值无效。");
             string hash;
@@ -171,6 +228,11 @@ namespace Qige
             using(var stream=File.OpenRead(file)) hash=BitConverter.ToString(algorithm.ComputeHash(stream)).Replace("-","");
             if(!String.Equals(hash,expectedHash,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("安装包 SHA-256 校验失败，请重新下载。");
+        }
+
+        internal static void VerifyPackage(string file,Version version,string expectedHash)
+        {
+            VerifyHash(file,expectedHash);
             var info=FileVersionInfo.GetVersionInfo(file);
             if(info.ProductName!="启格" || info.FileMajorPart!=version.Major || info.FileMinorPart!=version.Minor ||
                 info.FileBuildPart!=version.Build || info.FilePrivatePart!=0)
@@ -191,8 +253,8 @@ namespace Qige
 
         private static void CleanStage(string stage)
         {
-            // Only remove the three files created for this particular update, never recursively delete a directory.
-            foreach(string name in new[]{PackageName,BackupName,WorkerName})
+            // Only remove files created for this particular update, never recursively delete a directory.
+            foreach(string name in new[]{PackageName,BackupName,WorkerName,PatchName})
                 try { File.Delete(Path.Combine(stage,name)); } catch(IOException){} catch(UnauthorizedAccessException){}
             try { Directory.Delete(stage); } catch(IOException){} catch(UnauthorizedAccessException){}
         }

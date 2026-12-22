@@ -2,15 +2,29 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using Qige;
 
 [assembly: AssemblyProduct("启格")]
-[assembly: AssemblyVersion("65000.0.0.0")]
 
 class UpdateFixture
 {
     [STAThread] static int Main(string[] args)
     {
+        if(args.Length>0 && args[0]==AppUpdate.InstallArgument) return AppUpdate.Install(args);
+        if(args.Length==4 && args[0]=="--update-fixture-parent")
+        {
+            var release=new UpdateRelease { Version=Version.Parse(args[2]), Hash=args[3] };
+            using(var background=new BackgroundUpdate((item,token)=>Task.FromResult(
+                new AppUpdate.PreparedUpdate(args[1],AppUpdate.InstallationPath,item))))
+            {
+                background.SetRelease(release);
+                if(!background.Prepare().GetAwaiter().GetResult()) return 1;
+                background.Install();
+            }
+            Thread.Sleep(400);
+            return 0;
+        }
         if(args.Length!=3 || args[0]!=AppUpdate.CleanupArgument) return 1;
         string folder=AppDomain.CurrentDomain.BaseDirectory;
         AppUpdate.CleanupAfterRestart(args);

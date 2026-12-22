@@ -37,7 +37,7 @@ namespace Qige
                 {
                     string[] lines=File.ReadAllLines(file);
                     Version version; long ticks,size;
-                    if(lines.Length==6)
+                    if(lines.Length==6 || lines.Length==9)
                     {
                         DateTime.TryParseExact(lines[0],"yyyyMMdd",CultureInfo.InvariantCulture,DateTimeStyles.None,out checkedDay);
                         if(Version.TryParse(lines[1],out version) && version.Build>=0 && version.Revision<0 &&
@@ -46,8 +46,11 @@ namespace Qige
                             reminded=version;
                             remindedAt=new DateTimeOffset(ticks,TimeSpan.Zero);
                         }
+                        long deltaSize=0;
+                        if(lines.Length==9 && lines[6]==AppUpdate.CurrentVersion.ToString(3))
+                            Int64.TryParse(lines[7],NumberStyles.None,CultureInfo.InvariantCulture,out deltaSize);
                         if(Version.TryParse(lines[3],out version) && Int64.TryParse(lines[4],NumberStyles.None,CultureInfo.InvariantCulture,out size))
-                            Latest=AppUpdate.FromMetadata(version,size,lines[5]);
+                            Latest=AppUpdate.FromMetadata(version,size,lines[5],deltaSize,deltaSize>0 ? lines[8] : null);
                         if(Latest!=null && Latest.Version>AppUpdate.CurrentVersion && Latest.Version==reminded) Arrival=remindedAt;
                     }
                 }
@@ -122,10 +125,12 @@ namespace Qige
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
                 string temporary=file+".tmp";
+                var delta=Latest==null ? null : Latest.Delta;
                 File.WriteAllLines(temporary,new[]{checkedDay.ToString("yyyyMMdd",CultureInfo.InvariantCulture),
                     reminded==null ? "" : reminded.ToString(3),remindedAt.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture),
                     Latest==null ? "" : Latest.Version.ToString(3),Latest==null ? "0" : Latest.Size.ToString(CultureInfo.InvariantCulture),
-                    Latest==null ? "" : Latest.Hash});
+                    Latest==null ? "" : Latest.Hash,AppUpdate.CurrentVersion.ToString(3),
+                    delta==null ? "0" : delta.Size.ToString(CultureInfo.InvariantCulture),delta==null ? "" : delta.Hash});
                 if(File.Exists(file)) File.Replace(temporary,file,null);
                 else File.Move(temporary,file);
             }

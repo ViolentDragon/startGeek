@@ -99,6 +99,10 @@ namespace Qige
         {
             this.window = window;
             this.defaultWallpaper = defaultWallpaper;
+            // A fixed desktop behind the panel makes changes in transparency visible.
+            window.Resources["ScenicBackdrop"] = new ImageBrush(defaultWallpaper()) { Stretch = Stretch.UniformToFill };
+            Find<ItemsControl>("SampleIcons").ItemsSource = Array.ConvertAll(
+                new[] { 0, 2, 3, 4, 7 }, i => new { BuiltInIcon.All[i].Name, BuiltInIcon.All[i].Image });
             backdrop = Find<Border>("BackdropPreview");
             imagePreview = Find<Border>("ImagePreview");
             accentPreview = Find<Border>("AccentPreview");
@@ -179,6 +183,9 @@ namespace Qige
             imagePreview.Background = Settings.ImageBrush(Wallpaper);
             Find<Grid>("PreviewLayers").Opacity = Settings.BackdropOpacity;
             accentPreview.BorderBrush = new SolidColorBrush(Settings.Accent);
+            Find<Border>("GlassSwatch").Background = new SolidColorBrush(Settings.BaseColor);
+            Find<TextBlock>("GlassHex").Text = "#" + Settings.BaseColor.ToString().Substring(3);
+            Find<TextBlock>("AccentHex").Text = "#" + Settings.Accent.ToString().Substring(3);
             clear.IsEnabled = image != null;
             if(Changed!=null) Changed();
         }

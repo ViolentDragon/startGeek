@@ -361,7 +361,7 @@ namespace Qige
             previewPlate.BorderThickness=new Thickness(clear ? DesktopDock.ClearOutlineWidth : 1);
             previewPlate.CornerRadius=new CornerRadius(clear ? 24 : 12);
             if(previewItems.Children.Count==1 && previewItems.Children[0] is TextBlock)
-                ((TextBlock)previewItems.Children[0]).Foreground=settings.Material==DockMaterial.Solid ? Brushes.White : Brushes.DarkSlateGray;
+                ((TextBlock)previewItems.Children[0]).Foreground=settings.Material==DockMaterial.Glass ? Brushes.DarkSlateGray : Brushes.White;
             double factor=settings.Scale/100.0;
             previewItems.LayoutTransform=new ScaleTransform(factor,factor);
             if(notify && Changed!=null) Changed();

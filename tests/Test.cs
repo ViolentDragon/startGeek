@@ -1426,6 +1426,21 @@ class Test
             Find<Button>(dialog,"Apply").IsVisible,"the Island page groups display, widgets, weather, pet, music and USB settings");
         Render(dialog,"settings-island");
 
+        foreach(var name in new[]{"Library","Options","Dock","Appearance"})
+        {
+            Find<RadioButton>(dialog,name+"Tab").IsChecked=true;
+            dialog.UpdateLayout();
+            Assert(Find<Button>(dialog,"ScanFolder").IsVisible==(name=="Library") &&
+                Find<CheckBox>(dialog,"ShowDock").IsVisible==(name=="Dock") &&
+                Find<Button>(dialog,"ResetAppearance").IsVisible==(name=="Appearance") &&
+                !Find<CheckBox>(dialog,"ShowIsland").IsVisible,
+                name+" shows only the current page's header actions");
+            Render(dialog,"settings-"+name.ToLowerInvariant()+"-default");
+        }
+        Assert(Find<ItemsControl>(dialog,"SampleIcons").Items.Count==5 &&
+            Find<TextBlock>(dialog,"GlassHex").Text=="#DFEBFA" && Find<TextBlock>(dialog,"AccentHex").Text=="#514B9E",
+            "appearance previews five icons and both default colors");
+
         dialog.Width=dialog.MinWidth;
         dialog.Height=dialog.MinHeight;
         tabs[1].IsChecked=true;
@@ -1443,12 +1458,31 @@ class Test
             position.Y+save.ActualHeight<=dialog.ActualHeight && tabs.All(tab=>tab.IsVisible),
             "narrow settings scroll the options while navigation and save stay in view");
         Render(dialog,"settings-narrow");
+        foreach(var name in new[]{"Library","About","Appearance","Dock"})
+        {
+            Find<RadioButton>(dialog,name+"Tab").IsChecked=true;
+            dialog.UpdateLayout();
+            var content=Find<FrameworkElement>(dialog,name+"Pane");
+            Assert(content.IsVisible && content.ActualWidth>0 && content.TranslatePoint(new Point(0,content.ActualHeight),dialog).Y<=
+                Find<Button>(dialog,"Done").TranslatePoint(new Point(),dialog).Y,
+                name+" content stays above the footer at minimum size");
+            Render(dialog,"settings-"+name.ToLowerInvariant()+"-narrow");
+        }
+        var dockPane=Find<ScrollViewer>(dialog,"DockPane");
+        var dockSwitch=Find<CheckBox>(dialog,"ShowDock");
+        var switchPosition=dockSwitch.TranslatePoint(new Point(),dialog);
+        dockPane.ScrollToEnd();
+        dialog.UpdateLayout();
+        Assert(dockPane.VerticalOffset>0 && dockSwitch.IsVisible && dockSwitch.TranslatePoint(new Point(),dialog)==switchPosition,
+            "Dock switch stays accessible while editing animation settings");
         islandTab.IsChecked=true;
         dialog.UpdateLayout();
         var islandPane=Find<ScrollViewer>(dialog,"IslandPane");
         islandPane.ScrollToEnd();
         dialog.UpdateLayout();
         var usb=Find<CheckBox>(dialog,"AutoUsbMirror");
+        Assert(Find<CheckBox>(dialog,"ShowIsland").TranslatePoint(new Point(),dialog).Y <
+            islandPane.TranslatePoint(new Point(),dialog).Y, "Island visibility is pinned above the scrolled settings");
         Assert(usb.TranslatePoint(new Point(0,usb.ActualHeight),dialog).Y<=save.TranslatePoint(new Point(),dialog).Y &&
             islandPane.VerticalOffset>0 && save.IsVisible,"the last Island setting remains reachable at minimum window size");
         Find<ComboBox>(dialog,"IslandMascotChoice").SelectedIndex=IslandMascot.GifChoice;

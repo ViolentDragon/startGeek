@@ -12,13 +12,18 @@ namespace Qige
         private readonly Button update,cancel;
         private readonly ProgressBar progress;
         private readonly Action restart;
+        private readonly BackgroundUpdate background;
         private CancellationTokenSource operation;
         private UpdateRelease release;
         private bool closed;
 
-        internal AboutSettings(Window window,Action restart,UpdateRelease cached=null)
+        internal bool Busy { get { return operation!=null; } }
+        private UpdateState State { get { return background==null ? UpdateState.Available : background.State; } }
+
+        internal AboutSettings(Window window,Action restart,UpdateRelease cached=null,BackgroundUpdate background=null)
         {
             this.restart=restart;
+            this.background=background;
             ((TextBlock)window.FindName("AboutVersion")).Text="v"+AppUpdate.CurrentVersion;
             latest=(TextBlock)window.FindName("AboutLatestVersion");
             status=(TextBlock)window.FindName("AboutUpdateStatus");
@@ -40,7 +45,22 @@ namespace Qige
             if(closed || operation!=null || detected==null) return;
             release=detected;
             ShowRelease();
-            update.Content=release.Version>AppUpdate.CurrentVersion ? "立即更新" : "检查更新";
+            update.IsEnabled=State!=UpdateState.Downloading;
+            if(State==UpdateState.Downloading)
+            {
+                status.Text="正在后台下载，校验通过后会提醒你安装。";
+                update.Content="下载中";
+            }
+            else if(State==UpdateState.Ready)
+            {
+                status.Text="更新包已通过校验，安装时会重启启格。";
+                update.Content="立即安装";
+            }
+            else
+            {
+                if(State==UpdateState.Failed) status.Text="后台更新失败。"+background.Error;
+                update.Content=release.Version>AppUpdate.CurrentVersion ? "立即更新" : "检查更新";
+            }
         }
 
         private void ShowRelease()
@@ -51,7 +71,13 @@ namespace Qige
 
         private async void UpdateClick(object sender,RoutedEventArgs args)
         {
-            if(operation!=null) return;
+            if(operation!=null || State==UpdateState.Downloading) return;
+            if(State==UpdateState.Ready)
+            {
+                try { background.Install(); restart(); }
+                catch(Exception error) { status.Text="无法启动安装程序。"+error.GetBaseException().Message; }
+                return;
+            }
             var action=new CancellationTokenSource();
             operation=action;
             bool downloading=release!=null && release.Version>AppUpdate.CurrentVersion;

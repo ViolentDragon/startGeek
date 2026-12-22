@@ -36,7 +36,13 @@ class Test
         if(args.Length==4 && args[0]=="--update-fixture-parent")
         {
             var release=new UpdateRelease { Version=Version.Parse(args[2]), Hash=args[3] };
-            using(var prepared=new AppUpdate.PreparedUpdate(args[1],Assembly.GetExecutingAssembly().Location,release)) prepared.Start();
+            using(var background=new BackgroundUpdate((item,token)=>Task.FromResult(
+                new AppUpdate.PreparedUpdate(args[1],Assembly.GetExecutingAssembly().Location,item))))
+            {
+                background.SetRelease(release);
+                if(!background.Prepare().GetAwaiter().GetResult()) return 1;
+                background.Install();
+            }
             Thread.Sleep(400);
             return 0;
         }
@@ -228,6 +234,7 @@ class Test
         Assert(mismatch && Directory.GetDirectories(folder,".qige-update-*").Length==0 &&
             AssemblyName.GetAssemblyName(target).Version==Assembly.GetExecutingAssembly().GetName().Version,
             "a mismatched package leaves the running version and update directory intact");
+        await CheckBackgroundUpdate(release,folder,target,candidate);
         int percent=0;
         using(var prepared=await AppUpdate.Download(release,target,new Progress<int>(value=>percent=value),CancellationToken.None,
             new HttpClient(new UpdateResponse(candidate))))
@@ -249,6 +256,74 @@ class Test
                 AssemblyName.GetAssemblyName(target).Version==new Version(65000,0,0,0),
                 "updater waits for exit, replaces the same executable, relaunches the new version and removes temporary files");
         }
+    }
+
+    static async Task CheckBackgroundUpdate(UpdateRelease release,string folder,string target,byte[] candidate)
+    {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var pending=new TaskCompletionSource<AppUpdate.PreparedUpdate>();
+        int attempts=0;
+        using(var launcher=new Launcher(Path.Combine(folder,"silent")))
+        {
+            launcher.StartIsland();
+            launcher.StartUpdateChecks(token=>Task.FromResult(release),download:(item,token)=>{
+                if(++attempts==1) return pending.Task;
+                return AppUpdate.Download(item,target,null,token,new HttpClient(new UpdateResponse(candidate)));
+            });
+            var reminder=(UpdateReminder)typeof(Launcher).GetField("updateReminder",members).GetValue(launcher);
+            var background=(BackgroundUpdate)typeof(Launcher).GetField("backgroundUpdate",members).GetValue(launcher);
+            var island=(DesktopIsland)typeof(Launcher).GetField("island",members).GetValue(launcher);
+            var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            var notices=Find<ItemsControl>(window,"IslandNotices");
+            Action expand=()=>{
+                typeof(DesktopIsland).GetMethod("SetExpanded",members).Invoke(island,new object[]{true});
+                window.UpdateLayout();
+            };
+            await reminder.CheckNow();
+            expand();
+            Click(FindVisual<Button>(notices,"BackgroundUpdate"));
+            Assert(background.State==UpdateState.Downloading && attempts==1 && !await background.Prepare() && attempts==1 &&
+                !Find<StackPanel>(window,"IslandDetails").IsVisible && typeof(Launcher).GetField("main",members).GetValue(launcher)==null,
+                "silent download collapses the island, opens no launcher window and rejects duplicate downloads");
+            Action showAbout=()=>typeof(Launcher).GetMethod("OpenSettingsPage",members).Invoke(launcher,new object[]{"AboutTab"});
+            WithDialog(launcher.Main,"启格设置",showAbout,dialog=>{
+                Assert(!Find<Button>(dialog,"AboutUpdate").IsEnabled,"About prevents a second update while a silent download runs");
+            });
+            pending.SetException(new InvalidDataException("下载不完整"));
+            await Task.Yield();
+            expand();
+            var retry=FindVisual<Button>(notices,"BackgroundUpdate");
+            Assert(background.State==UpdateState.Failed && retry.IsVisible && launcher.Main.OwnedWindows.Count==0,
+                "a background failure leaves a retry action without an install prompt");
+            Click(retry);
+            Window prompt=null;
+            for(int i=0;i<200 && prompt==null;i++)
+            {
+                await Task.Delay(20);
+                prompt=launcher.Main.OwnedWindows.Cast<Window>().FirstOrDefault(w=>w.Title=="启格更新已就绪");
+            }
+            try
+            {
+                Assert(prompt!=null && prompt.IsVisible && background.State==UpdateState.Ready && attempts==2 &&
+                    AssemblyName.GetAssemblyName(target).Version==Assembly.GetExecutingAssembly().GetName().Version,
+                    "only a verified download opens the install prompt and the running version remains untouched");
+                var buttons=((DockPanel)prompt.Content).Children.OfType<StackPanel>().SelectMany(p=>p.Children.OfType<Button>());
+                Assert(buttons.Select(b=>(string)b.Content).SequenceEqual(new[]{"稍后","立即安装"}),
+                    "installation requires an explicit choice and can be deferred");
+                Render(prompt,"update-ready");
+            }
+            finally { if(prompt!=null) prompt.DialogResult=false; }
+            await Task.Yield();
+            expand();
+            Assert(notices.Items.Cast<IslandNotice>().Single(n=>n.IsUpdate).UpdateAction=="去安装" &&
+                !FindVisual<Button>(notices,"BackgroundUpdate").IsVisible,"a deferred package stays ready without a second download action");
+            WithDialog(launcher.Main,"启格设置",showAbout,dialog=>{
+                var action=Find<Button>(dialog,"AboutUpdate");
+                Assert(action.IsEnabled && (string)action.Content=="立即安装" && attempts==2,
+                    "reopening About after choosing Later reuses the verified package");
+            });
+        }
+        Assert(!Directory.EnumerateDirectories(folder,".qige-update-*").Any(),"exiting cleans up a deferred update");
     }
 
     static async void Run()
@@ -2183,10 +2258,12 @@ class Test
             banner.Observe(new[]{another,toast});
             Assert(!prompt.IsVisible,"the next notification poll does not replay the greeting");
             var update=new IslandNotice { Source="启格", UpdateVersion=new Version(65000,0,0), Created=DateTimeOffset.UtcNow };
-            var mail=new IslandNotice { Id=9, Source="邮件", Created=update.Created.AddMilliseconds(1) };
+            banner.Observe(new[]{update});
+            Assert(!prompt.IsVisible && !action.IsVisible,"an update only appears in All and does not take over the clock");
+            var mail=new IslandNotice { Id=9, Source="邮件", AppId="Mail", Created=update.Created.AddMilliseconds(1) };
             banner.Observe(new[]{mail,update});
-            Assert(prompt.Text=="叮！有新版本啦" && action.IsVisible && action.DataContext==update &&
-                timer.Interval>TimeSpan.FromSeconds(3.2),"a new update has its own clickable greeting and takes priority over an ordinary notification");
+            Assert(prompt.Text=="叮……收到新通知啦" && action.IsVisible && action.DataContext==mail,
+                "updates do not redirect the clock or inflate the ordinary notification count");
         }
         finally { banner.Stop(); window.Close(); }
     }
@@ -2218,13 +2295,35 @@ class Test
             Assert(calls==1 && list.Items.Cast<IslandNotice>().Single(item=>item.UpdateVersion!=null)==notice,
                 "repeated checks on the same calendar day do not contact GitHub or replay the reminder");
             typeof(DesktopIsland).GetMethod("SetExpanded",members).Invoke(island,new object[]{true});
-            typeof(DesktopIsland).GetMethod("FilterNotifications",members).Invoke(island,new object[]{notice.SourceKey});
+            var taskbar=(IslandTaskbarNotices)typeof(DesktopIsland).GetField("taskbarNotices",members).GetValue(island);
+            taskbar.Record("启格",arrival.Value);
+            taskbar.Record("Qige.exe",arrival.Value);
+            Assert(taskbar.Merge(new List<IslandNotice>()).Count==0,"Qige taskbar flashes never produce generic alerts");
+            var refresh=typeof(DesktopIsland).GetMethod("UpdateNotifications",members);
+            var categories=Find<WrapPanel>(window,"NoticeCategories");
+            var mail=new IslandNotice { Id=8, Source="邮件", Title="启格", Message="启格有更新", Created=arrival.Value };
+            var own=new IslandNotice { Id=9, Source="启格", Created=arrival.Value };
+            var ownId=new IslandNotice { Id=10, Source="Windows 通知", AppId="Qige.Launcher", Created=arrival.Value };
+            refresh.Invoke(island,new object[]{new List<IslandNotice>{notice,own,ownId,mail}});
+            window.UpdateLayout();
+            Assert(list.Items.Count==2 && categories.Children.Count==1 && Find<FrameworkElement>(window,"NoticeFilters").IsVisible &&
+                (string)((RadioButton)categories.Children[0]).ToolTip=="邮件","only external senders get categories alongside a genuine update");
+            ((RadioButton)categories.Children[0]).IsChecked=true;
+            Assert(list.Items.Count==1 && list.Items[0]==mail,"an app category excludes updates and keeps messages mentioning Qige");
+            Find<RadioButton>(window,"AllNotices").IsChecked=true;
+            window.UpdateLayout();
+            Assert(list.Items.Count==2 && list.Items[0]==notice,"All restores the update beside the other notifications");
+            Render(window,"island-update-mixed");
+            refresh.Invoke(island,new object[]{new List<IslandNotice>{notice}});
             window.UpdateLayout();
             var row=FindVisual<Button>(list,"OpenNotice");
-            Assert(notice.IconRow.Entry.Target==Assembly.GetExecutingAssembly().Location &&
-                FindVisual<TextBlock>(row,"NoticeHeading").Text=="发现新版本 v"+next.Version &&
-                FindVisual<TextBlock>(row,"NoticeSummary").Text=="启格 · 点击进入更新页面",
-                "update cards lead with the available version and use the local Qige icon");
+            Assert(categories.Children.Count==0 && !Find<FrameworkElement>(window,"NoticeFilters").IsVisible &&
+                notice.IconRow==null && FindVisual<Image>(list,"NoticeIcon")==null && FindVisual<Border>(list,"NoticeFallback")==null &&
+                FindVisual<TextBlock>(row,"NoticeHeading").Text=="启格有更新" &&
+                FindVisual<TextBlock>(row,"NoticeSummary").Text=="v"+next.Version &&
+                FindVisual<Button>(list,"BackgroundUpdate").IsVisible && notice.UpdateAction=="去更新",
+                "a standalone update has no source chip, icon or fallback and offers both update actions");
+            Render(window,"island-update");
             WithDialog(launcher.Main,"启格设置",()=>Click(row),dialog=>{
                 dialog.UpdateLayout();
                 Assert(Find<RadioButton>(dialog,"AboutTab").IsChecked==true && Find<ScrollViewer>(dialog,"AboutPane").IsVisible &&

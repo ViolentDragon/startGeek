@@ -12,7 +12,6 @@ namespace Qige
     internal sealed class IslandNoticePrompt
     {
         private static readonly TimeSpan HoldTime = TimeSpan.FromSeconds(3.2);
-        private static readonly TimeSpan UpdateHoldTime = TimeSpan.FromSeconds(6);
         private static readonly TimeSpan TurnTime = TimeSpan.FromMilliseconds(220);
         private static readonly TimeSpan Freshness = TimeSpan.FromSeconds(24);
         private static readonly TimeSpan ToastMatchWindow = TimeSpan.FromSeconds(6);
@@ -67,14 +66,13 @@ namespace Qige
             // Reconcile the current page with the live list, including enriched chat rows
             // and Windows toasts that replace a taskbar flash during the animation.
             var active = new HashSet<Arrival>();
-            IslandNotice latest = null,update = null;
+            IslandNotice latest = null;
             foreach (var notice in notices)
             {
-                if (notice.Created <= cutoff) continue;
+                if (notice.IsUpdate || notice.Created <= cutoff) continue;
                 var arrival = RememberArrival(notice);
                 if (arrival.Page != page || arrival.Created != notice.Created || !active.Add(arrival)) continue;
                 if (latest == null || notice.Created > latest.Created) latest = notice;
-                if(notice.UpdateVersion!=null) update=notice;
             }
             if (latest == null)
             {
@@ -82,22 +80,11 @@ namespace Qige
                 return;
             }
 
-            var previous=open.DataContext as IslandNotice;
-            var target=update ?? latest;
-            open.DataContext = target;
-            open.Visibility = target.CanOpen ? Visibility.Visible : Visibility.Collapsed;
-            prompt.Text = update!=null ? "叮！有新版本啦" : active.Count == 1 ? "叮……收到新通知啦" :
+            open.DataContext = latest;
+            open.Visibility = latest.CanOpen ? Visibility.Visible : Visibility.Collapsed;
+            prompt.Text = active.Count == 1 ? "叮……收到新通知啦" :
                 "叮……" + (active.Count > 99 ? "99+" : active.Count.ToString()) + " 条新通知";
-            if (hold.IsEnabled)
-            {
-                if(update!=null && (previous==null || previous.NoticeKey!=update.NoticeKey))
-                {
-                    hold.Stop();hold.Interval=UpdateHoldTime;hold.Start();
-                }
-                return;
-            }
-            if(update!=null) hold.Interval=UpdateHoldTime;
-            else if(hold.Interval==UpdateHoldTime) hold.Interval=HoldTime;
+            if (hold.IsEnabled) return;
             hold.Start();
             TurnPage(true, SystemParameters.ClientAreaAnimation);
         }
@@ -114,7 +101,6 @@ namespace Qige
 
             if (toasts.TryGetValue(notice.NoticeKey, out known) && known.Created >= notice.Created) return known;
             var toast = new Arrival { Created = notice.Created, Page = slot.IsVisible ? page : 0 };
-            if(notice.UpdateVersion!=null) return toasts[notice.NoticeKey]=toast;
             Arrival flash;
             if (flashes.TryGetValue(IslandTaskbarNotices.SourceKey(notice.Source), out flash) && !flash.MatchedToast &&
                 flash.Created.LocalDateTime.Date == notice.LocalDay &&

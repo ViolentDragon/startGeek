@@ -19,6 +19,29 @@ namespace Qige
         public DateTimeOffset Created { get; set; }
         internal string TaskbarSourceKey { get; set; }
         internal Version UpdateVersion { get; set; }
+        internal UpdateState UpdateState { get; set; }
+        public bool IsUpdate { get { return UpdateVersion!=null; } }
+        public bool CanDownload { get { return UpdateState==UpdateState.Available || UpdateState==UpdateState.Failed; } }
+        public string UpdateAction
+        {
+            get { return UpdateState==UpdateState.Ready ? "去安装" : UpdateState==UpdateState.Downloading ? "查看详情" : "去更新"; }
+        }
+        internal bool IsQigeMessage
+        {
+            get { return !IsUpdate && (IsQigeSender(Source) || IsQigeSender(AppId) || IsQigeSender(TargetProcessName)); }
+        }
+        private static bool IsQigeSender(string name)
+        {
+            if(String.IsNullOrWhiteSpace(name)) return false;
+            name=name.Trim();
+            if(name.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
+            {
+                int start=Math.Max(name.LastIndexOf('\\'),name.LastIndexOf('/'))+1;
+                name=name.Substring(start,name.Length-start-4);
+            }
+            return name=="启格" || name=="启格 · 软件收纳" || name.Equals("Qige",StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Qige.Launcher",StringComparison.OrdinalIgnoreCase) || name.Equals("QigeLauncher",StringComparison.OrdinalIgnoreCase);
+        }
         internal IntPtr TargetWindow { get; set; }
         internal uint TargetProcess { get; set; }
         internal string TargetProcessName { get; set; }
@@ -45,7 +68,7 @@ namespace Qige
         {
             get
             {
-                if (UpdateVersion != null) return Assembly.GetExecutingAssembly().Location;
+                if (IsUpdate) return null;
                 if (!String.IsNullOrEmpty(TargetExecutable)) return TargetExecutable;
                 return IslandNoticeActions.IsRegisteredAppId(AppId) ? AppEntry.ShellPrefix + AppId : null;
             }
@@ -64,6 +87,7 @@ namespace Qige
         {
             get
             {
+                if (IsUpdate) return Message;
                 if (Conversation != null) return Source + " · " + Conversation.Count + " 条新消息";
                 if (String.IsNullOrWhiteSpace(Message)) return HasTitle ? Title : "";
                 return HasTitle ? Source + " · " + Message : Message;
@@ -194,7 +218,7 @@ namespace Qige
                 }
                 catch (TargetInvocationException) { } // An app may have been removed while its toast is still present.
                 // Skip browser content before extracting text or matching a website to a taskbar sender.
-                if (IslandBrowserSource.Matches(notice)) continue;
+                if (notice.IsQigeMessage || IslandBrowserSource.Matches(notice)) continue;
                 try
                 {
                     var visual = Value(Value(record,"Notification"),"Visual");

@@ -180,6 +180,33 @@
         </Trigger>
       </DataTemplate.Triggers>
     </DataTemplate>
+    <DataTemplate x:Key="UpdateRow">
+      <Border Background="{StaticResource IslandInset}" BorderBrush="{StaticResource IslandHairline}" BorderThickness="1"
+              CornerRadius="16" Margin="0,3">
+        <DockPanel>
+          <Button x:Name="BackgroundUpdate" DockPanel.Dock="Right" Content="后台静默更新" Style="{StaticResource IslandButton}"
+                  Background="{StaticResource IslandInset}" Padding="10,6" Margin="3,0,10,0" VerticalAlignment="Center"
+                  ToolTip="在后台下载，校验完成后提醒你安装" AutomationProperties.Name="后台静默更新"/>
+          <Button x:Name="OpenNotice" Style="{StaticResource IslandButton}" HorizontalContentAlignment="Stretch" Padding="11,7,8,7"
+                  AutomationProperties.Name="{Binding OpenLabel}" AutomationProperties.HelpText="{Binding Summary}">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Right" Text="{Binding UpdateAction}" Foreground="{StaticResource IslandSignal}"
+                         FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center"/>
+              <StackPanel>
+                <TextBlock x:Name="NoticeHeading" Text="{Binding Heading}" FontWeight="SemiBold" FontSize="13"/>
+                <TextBlock x:Name="NoticeSummary" Text="{Binding Summary}" Foreground="{StaticResource SecondaryText}"
+                           FontFamily="Segoe UI" FontSize="12" Margin="0,1,0,0"/>
+              </StackPanel>
+            </DockPanel>
+          </Button>
+        </DockPanel>
+      </Border>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding CanDownload}" Value="False">
+          <Setter TargetName="BackgroundUpdate" Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
   </Window.Resources>
   <Grid x:Name="IslandFrame" AutomationProperties.Name="启格灵动岛">
     <!-- Only the bottom arc is visible at the screen boundary. The rest of the
@@ -409,7 +436,18 @@
             <TextBlock x:Name="NoticeOpenStatus" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12"
                        Margin="0,5,0,0" Visibility="Collapsed"/>
             <ScrollViewer x:Name="NoticeScroll" MaxHeight="286" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-              <ItemsControl x:Name="IslandNotices" ItemTemplate="{StaticResource NoticeRow}"/>
+              <ItemsControl x:Name="IslandNotices">
+                <ItemsControl.ItemContainerStyle>
+                  <Style TargetType="ContentPresenter">
+                    <Setter Property="ContentTemplate" Value="{StaticResource NoticeRow}"/>
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding IsUpdate}" Value="True">
+                        <Setter Property="ContentTemplate" Value="{StaticResource UpdateRow}"/>
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </ItemsControl.ItemContainerStyle>
+              </ItemsControl>
             </ScrollViewer>
           </StackPanel>
         </Border>

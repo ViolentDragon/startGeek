@@ -134,6 +134,7 @@ namespace Qige
         private Window settingsWindow;
         private AboutSettings activeAboutEditor;
         private UpdateReminder updateReminder;
+        private BackgroundUpdate backgroundUpdate;
         private Func<Preferences> visualSettings;
         private Action finishVisualPreview;
         private DockSettingsEditor activeDockEditor;
@@ -1221,14 +1222,44 @@ namespace Qige
             if (main == null) releasePanel.Start();
         }
 
-        internal void StartUpdateChecks(Func<CancellationToken,Task<UpdateRelease>> check = null,Func<DateTimeOffset> now=null)
+        internal void StartUpdateChecks(Func<CancellationToken,Task<UpdateRelease>> check = null,Func<DateTimeOffset> now=null,
+            Func<UpdateRelease,CancellationToken,Task<AppUpdate.PreparedUpdate>> download=null)
         {
             if(updateReminder!=null) return;
+            backgroundUpdate=new BackgroundUpdate(download);
+            backgroundUpdate.Changed+=RefreshUpdate;
             updateReminder=new UpdateReminder(dataDirectory,check ?? AppUpdate.Check,(release,arrived)=>{
-                if(island!=null) island.SetUpdateNotice(release.Version,arrived);
-                if(activeAboutEditor!=null) activeAboutEditor.PresentRelease(release);
+                backgroundUpdate.SetRelease(release);
+                RefreshUpdate();
             },now);
             updateReminder.SetEnabled(!CurrentVisualSettings.HideIsland);
+        }
+
+        private void RefreshUpdate()
+        {
+            var release=updateReminder.Latest;
+            if(island!=null) island.SetUpdateNotice(release.Version,updateReminder.Arrival,backgroundUpdate.State);
+            if(activeAboutEditor!=null) activeAboutEditor.PresentRelease(release);
+        }
+
+        private async void DownloadUpdate()
+        {
+            if(backgroundUpdate==null || exiting || (activeAboutEditor!=null && activeAboutEditor.Busy)) return;
+            if(!await backgroundUpdate.Prepare() || exiting) return;
+            var owner=Owner;
+            if(!owner.IsVisible) new WindowInteropHelper(owner).EnsureHandle();
+            var prompt=new Dialog(owner,"启格更新已就绪","立即安装");
+            prompt.Window.MinHeight=0;
+            prompt.Window.SizeToContent=SizeToContent.Height;
+            if(!owner.IsVisible) prompt.Window.WindowStartupLocation=WindowStartupLocation.CenterScreen;
+            prompt.Buttons.Children.OfType<Button>().Single(button=>button.IsCancel).Content="稍后";
+            prompt.Fields.Children.Add(new TextBlock { Text="启格 v"+updateReminder.Latest.Version+" 已下载并通过校验。安装时会重启启格。",
+                TextWrapping=TextWrapping.Wrap });
+            prompt.Status.Text="本次运行期间，也可以在「设置 → 关于」中安装。";
+            prompt.Accept.Click+=(sender,args)=>prompt.Window.DialogResult=true;
+            if(prompt.Window.ShowDialog()!=true || exiting || backgroundUpdate.State!=UpdateState.Ready) return;
+            try { backgroundUpdate.Install(); ExitLauncher(); }
+            catch(Exception error) { Notify("无法启动安装程序。"+error.GetBaseException().Message); }
         }
 
         internal void StartDock()
@@ -1406,12 +1437,12 @@ namespace Qige
                     prefs.IslandTodos = todos;
                     return Save(data.Entries,prefs);
                 }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory,
-                    openUpdate: () => OpenSettingsPage("AboutTab"));
+                    openUpdate: () => OpenSettingsPage("AboutTab"),downloadUpdate: DownloadUpdate);
             }
             if(island==null) return;
             island.Apply(settings);
             if(!settings.HideIsland && updateReminder!=null && updateReminder.Latest!=null)
-                island.SetUpdateNotice(updateReminder.Latest.Version,updateReminder.Arrival);
+                island.SetUpdateNotice(updateReminder.Latest.Version,updateReminder.Arrival,backgroundUpdate.State);
         }
 
         private AndroidPhoneWindow PhoneWindow()
@@ -1730,7 +1761,7 @@ namespace Qige
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
             var dockTab=(RadioButton)w.FindName("DockTab");
             var aboutTab=(RadioButton)w.FindName("AboutTab");
-            activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder==null ? null : updateReminder.Latest);
+            activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder==null ? null : updateReminder.Latest,backgroundUpdate);
             var appearance=new AppearanceEditor(w, data.Settings.Appearance, () => DefaultWallpaper);
             var pages=new Dictionary<RadioButton,FrameworkElement> {
                 {library, (Grid)w.FindName("LibraryPane")},
@@ -2007,6 +2038,7 @@ namespace Qige
         {
             disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();releasePanel.Stop();
             if(updateReminder!=null) updateReminder.Dispose();
+            if(backgroundUpdate!=null) backgroundUpdate.Dispose();
             if(island != null) island.Dispose();
             if(dock != null) dock.Dispose();
             dockAnimations.Dispose();

@@ -137,7 +137,7 @@ namespace Qige
 
         private void Record(IslandNotice alert,DateTimeOffset received)
         {
-            if (IslandBrowserSource.Matches(alert)) return;
+            if (alert.IsQigeMessage || IslandBrowserSource.Matches(alert)) return;
             string name = alert.Source;
             IslandNotice previous;
             latest.TryGetValue(name,out previous);

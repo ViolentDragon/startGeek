@@ -26,6 +26,7 @@ namespace Qige
         private AndroidPhoneWindow phone;
         private readonly Action showPhone;
         private readonly Action openUpdate;
+        private readonly Action downloadUpdate;
         private readonly StackPanel details;
         private readonly IslandGlass glass;
         private readonly Button toggle, access, clear, music;
@@ -77,7 +78,7 @@ namespace Qige
             Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null,
             Action<string> openUsbFolder = null, Action showPhone = null, string noticeDirectory = null,
             Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null, Func<DateTime> localNow = null,
-            Action openUpdate = null)
+            Action openUpdate = null, Action downloadUpdate = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             noticeHistory = new IslandNoticeHistory(noticeDirectory);
@@ -85,6 +86,7 @@ namespace Qige
             this.openNotice = openNotice ?? (async (item,token) => (await IslandNoticeWorker.Run(item,true,token)).Opened);
             this.showPhone = showPhone;
             this.openUpdate = openUpdate;
+            this.downloadUpdate = downloadUpdate;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
             this.localNow = localNow ?? (() => DateTime.Now);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
@@ -359,18 +361,22 @@ namespace Qige
             access.Visibility = canRequest ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        internal void SetUpdateNotice(Version version,DateTimeOffset? arrived)
+        internal void SetUpdateNotice(Version version,DateTimeOffset? arrived,UpdateState state=UpdateState.Available)
         {
-            if(version==null || !arrived.HasValue || arrived.Value.LocalDateTime.Date!=localNow().Date)
+            if(version==null || version<=AppUpdate.CurrentVersion || !arrived.HasValue || arrived.Value.LocalDateTime.Date!=localNow().Date)
             {
                 if(updateNotice==null) return;
                 updateNotice=null;
             }
             else
             {
-                if(updateNotice!=null && updateNotice.UpdateVersion==version && updateNotice.Created==arrived.Value) return;
-                updateNotice=new IslandNotice { UpdateVersion=version, Source="启格", Title="发现新版本 v"+version,
-                    Message="点击进入更新页面", Created=arrived.Value };
+                if(updateNotice!=null && updateNotice.UpdateVersion==version && updateNotice.Created==arrived.Value &&
+                    updateNotice.UpdateState==state) return;
+                string title=state==UpdateState.Downloading ? "启格正在后台下载" :
+                    state==UpdateState.Ready ? "启格更新已就绪" :
+                    state==UpdateState.Failed ? "启格更新失败" : "启格有更新";
+                updateNotice=new IslandNotice { UpdateVersion=version, UpdateState=state, Source="启格", Title=title,
+                    Message="v"+version, Created=arrived.Value };
             }
             UpdateCombinedNotifications();
         }
@@ -433,6 +439,11 @@ namespace Qige
             noticeOpenStatus.Visibility = Visibility.Collapsed;
             if(item.UpdateVersion!=null)
             {
+                if(button.Name=="BackgroundUpdate")
+                {
+                    if(item==updateNotice && item.CanDownload && downloadUpdate!=null) downloadUpdate();
+                    return;
+                }
                 var updated=saveClearedThrough(item.SourceKey,item.Created.UtcDateTime.Ticks);
                 if(updated!=null) notificationPreferences=updated;
                 updateNotice=null;
@@ -473,7 +484,7 @@ namespace Qige
         {
             var today = localNow().Date;
             noticeSnapshot = snapshot.Where(notice => notice.LocalDay == today).ToList();
-            current = noticeSnapshot.Where(notice => !IslandBrowserSource.Matches(notice) && !noticeHistory.IsRead(notice) &&
+            current = noticeSnapshot.Where(notice => !notice.IsQigeMessage && !IslandBrowserSource.Matches(notice) && !noticeHistory.IsRead(notice) &&
                 notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
             noticePrompt.Observe(current);
             seen.IntersectWith(current.Select(notice => notice.NoticeKey));
@@ -483,10 +494,11 @@ namespace Qige
 
         private void UpdateNoticeFilters()
         {
-            var sources = current.GroupBy(notice => notice.SourceKey).Select(group => group.First())
+            var sources = current.Where(notice=>!notice.IsUpdate).GroupBy(notice => notice.SourceKey).Select(group => group.First())
                 .OrderBy(notice => notice.Source,StringComparer.CurrentCultureIgnoreCase).ThenBy(notice => notice.SourceKey).ToList();
-            noticeFilters.Visibility = sources.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-            if (filter != null && (sources.Count < 2 || !sources.Any(source => source.SourceKey == filter))) filter = null;
+            bool showFilters = sources.Count > 1 || (sources.Count == 1 && current.Any(notice=>notice.IsUpdate));
+            noticeFilters.Visibility = showFilters ? Visibility.Visible : Visibility.Collapsed;
+            if (filter != null && (!showFilters || !sources.Any(source => source.SourceKey == filter))) filter = null;
             allNotices.IsChecked = filter == null;
             if (sources.Count == noticeCategories.Children.Count && sources.Zip(noticeCategories.Children.Cast<RadioButton>(),
                 (source,button) => source.SourceKey == (string)button.Tag && source.Source == (string)button.ToolTip).All(same => same)) return;
@@ -515,7 +527,7 @@ namespace Qige
 
         private IEnumerable<IslandNotice> FilteredNotices()
         {
-            return filter == null ? current : current.Where(notice => notice.SourceKey == filter);
+            return filter == null ? current : current.Where(notice => !notice.IsUpdate && notice.SourceKey == filter);
         }
 
         private void ShowNotifications()

@@ -222,19 +222,41 @@
       <DoubleAnimation Storyboard.TargetName="SelectionRing" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
       <DoubleAnimation Storyboard.TargetName="IconLift" Storyboard.TargetProperty="Y" To="-1" Duration="0"/>
     </Storyboard>
-    <Style x:Key="LetterButton" TargetType="Button" BasedOn="{StaticResource ButtonBase}">
-      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+    <Style x:Key="LetterButton" TargetType="Button">
       <Setter Property="FontFamily" Value="Segoe UI"/>
-      <Style.Triggers>
-        <Trigger Property="IsEnabled" Value="True">
-          <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-          <Setter Property="FontWeight" Value="SemiBold"/>
-        </Trigger>
-        <Trigger Property="IsMouseOver" Value="True">
-          <Setter Property="Background" Value="#ECFFFFFF"/>
-          <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
-        </Trigger>
-      </Style.Triggers>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Grid Background="Transparent">
+          <TextBlock x:Name="Letter" Text="{TemplateBinding Content}" IsHitTestVisible="False"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+            <TextBlock.RenderTransform><ScaleTransform x:Name="LetterScale"/></TextBlock.RenderTransform>
+          </TextBlock>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsEnabled" Value="False">
+            <Setter TargetName="Letter" Property="Opacity" Value="0.4"/>
+            <Setter TargetName="Letter" Property="FontWeight" Value="Normal"/>
+          </Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True">
+            <Setter TargetName="Letter" Property="TextDecorations" Value="Underline"/>
+          </Trigger>
+          <EventTrigger RoutedEvent="Mouse.MouseEnter">
+            <BeginStoryboard><Storyboard Storyboard.TargetName="LetterScale">
+              <DoubleAnimation Storyboard.TargetProperty="ScaleX" To="1.55" Duration="0:0:0.10" EasingFunction="{StaticResource TileEase}"/>
+              <DoubleAnimation Storyboard.TargetProperty="ScaleY" To="1.55" Duration="0:0:0.10" EasingFunction="{StaticResource TileEase}"/>
+            </Storyboard></BeginStoryboard>
+          </EventTrigger>
+          <EventTrigger RoutedEvent="Mouse.MouseLeave">
+            <BeginStoryboard><Storyboard Storyboard.TargetName="LetterScale" FillBehavior="Stop">
+              <DoubleAnimation Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.08"/>
+              <DoubleAnimation Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.08"/>
+            </Storyboard></BeginStoryboard>
+          </EventTrigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="RailScroll" TargetType="ScrollBar">
       <Setter Property="Width" Value="12"/>
@@ -446,7 +468,7 @@
             </Border>
           </Grid>
           <ScrollBar x:Name="TileScroll" Grid.Column="1" Style="{StaticResource RailScroll}" Orientation="Vertical" SmallChange="1" Margin="5,0,0,0" AutomationProperties.Name="滚动软件网格"/>
-          <Border x:Name="AlphabetFrame" Grid.Column="2" Background="#D5F9FCFF" BorderBrush="#BEFFFFFF" BorderThickness="1" CornerRadius="14" Padding="1,5">
+          <Border x:Name="AlphabetFrame" Grid.Column="2" Padding="2,6">
             <ContentControl x:Name="TileAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
           </Border>
         </Grid>

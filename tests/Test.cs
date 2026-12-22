@@ -2229,6 +2229,30 @@ class Test
                 !Find<ScrollBar>(w,"TileScroll").IsVisible && !Find<StackPanel>(w,"Pager").IsVisible &&
                 letter('A').IsEnabled && !letter('B').IsEnabled && letter('W').IsEnabled && letter('Z').IsEnabled,
                 "the quick grid has a slim alphabet with only matching initials enabled");
+            var glyph=FindVisual<TextBlock>(letter('W'),"Letter");
+            var scale=(ScaleTransform)glyph.RenderTransform;
+            var nextScale=(ScaleTransform)FindVisual<TextBlock>(letter('Z'),"Letter").RenderTransform;
+            var slot=letter('W').RenderSize;
+            var nextPosition=letter('Z').TranslatePoint(new Point(),w);
+            var gridSize=list.RenderSize;
+            Assert(rail.Background==null && rail.BorderBrush==null && rail.BorderThickness==new Thickness(0) &&
+                ((SolidColorBrush)((Grid)glyph.Parent).Background).Color.A==0 && !glyph.IsHitTestVisible,
+                "the panel alphabet draws only letters with transparent, fixed hit targets");
+            Action<char,RoutedEvent> pointAt=(key,routed)=>letter(key).RaiseEvent(
+                new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=routed});
+            pointAt('W',Mouse.MouseEnterEvent);
+            for(int frame=0;frame<40 && scale.ScaleX<1.54;frame++) await Task.Delay(20);
+            Assert(scale.ScaleX>1.5 && scale.ScaleX==scale.ScaleY && nextScale.ScaleX==1 &&
+                letter('W').RenderSize==slot && letter('Z').TranslatePoint(new Point(),w)==nextPosition &&
+                list.RenderSize==gridSize,"hover magnifies one letter without moving the grid or neighboring letters");
+            Render(w,"alphabet-hover");
+            pointAt('W',Mouse.MouseLeaveEvent);
+            pointAt('Z',Mouse.MouseEnterEvent);
+            for(int frame=0;frame<40 && (scale.ScaleX!=1 || nextScale.ScaleX<1.54);frame++) await Task.Delay(20);
+            Assert(scale.ScaleX==1 && nextScale.ScaleX>1.5,"hover follows the pointer to the next letter");
+            pointAt('Z',Mouse.MouseLeaveEvent);
+            for(int frame=0;frame<40 && nextScale.ScaleX!=1;frame++) await Task.Delay(20);
+            Assert(nextScale.ScaleX==1 && nextScale.ScaleY==1,"leaving the alphabet restores the original size");
             Click(letter('W'));
             Assert(((Row)list.SelectedItem).Name=="微信" && area.IsKeyboardFocused &&
                 Find<Grid>(w,"SearchBar").Opacity==0 && search.Text=="",

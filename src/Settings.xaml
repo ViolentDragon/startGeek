@@ -621,36 +621,6 @@
                 </DockPanel>
               </StackPanel>
             </Border>
-            <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
-              <StackPanel>
-                <DockPanel>
-                  <CheckBox x:Name="DockGenie" Style="{StaticResource SettingsSwitch}" Content="启用神灯动画" DockPanel.Dock="Right"
-                            ToolTip="适用于从桌面、开始菜单、任务栏或启格打开的窗口。动画临时使用窗口画面，仅在内存中处理。"/>
-                  <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE768;" Content="窗口动画"/>
-                </DockPanel>
-                  <StackPanel x:Name="DockAnimationOptions" IsEnabled="{Binding IsChecked,ElementName=DockGenie}">
-                    <Grid MinHeight="44">
-                      <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/><ColumnDefinition Width="1.4*" MaxWidth="250"/>
-                        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
-                      </Grid.ColumnDefinitions>
-                      <Label Content="动画时长" Target="{Binding ElementName=DockDurationText}" VerticalAlignment="Center" Padding="0"/>
-                      <Slider x:Name="DockAnimationDuration" Grid.Column="1" VerticalAlignment="Center"
-                              TickFrequency="10" IsSnapToTickEnabled="True" SmallChange="10" LargeChange="50"
-                              IsMoveToPointEnabled="True" AutomationProperties.Name="动画时长（毫秒）"/>
-                      <TextBox x:Name="DockDurationText" Grid.Column="2" Margin="12,0,6,0" Width="60" Height="29"
-                               VerticalContentAlignment="Center" TextAlignment="Center" Padding="2,0" MaxLength="4"
-                               ToolTip="50 到 2000 毫秒" AutomationProperties.Name="输入动画时长（毫秒）"/>
-                      <TextBlock Grid.Column="3" Text="ms" Foreground="#53657E" VerticalAlignment="Center"/>
-                    </Grid>
-                    <Border Style="{StaticResource Rule}" Margin="0,5"/>
-                    <CheckBox x:Name="DockOpenAnimation" Style="{StaticResource SettingsSwitch}" Content="应用打开动画"
-                              ToolTip="打开应用、从任务栏还原窗口或最大化窗口时播放神灯动画。"/>
-                    <Border Style="{StaticResource Rule}" Margin="0,5"/>
-                    <CheckBox x:Name="DockCloseAnimation" Style="{StaticResource SettingsSwitch}" Content="窗口关闭动画"/>
-                  </StackPanel>
-                </StackPanel>
-            </Border>
           </StackPanel>
         </ScrollViewer>
         <ScrollViewer Grid.Row="1" x:Name="AppearancePane" Style="{StaticResource SettingsScroll}">
@@ -737,6 +707,36 @@
                     </StackPanel>
                   </Button>
                 </Grid>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
+              <StackPanel>
+                <DockPanel>
+                  <CheckBox x:Name="DockGenie" Style="{StaticResource SettingsSwitch}" Content="启用神灯动画" DockPanel.Dock="Right"
+                            ToolTip="适用于从桌面、开始菜单、任务栏或启格打开的窗口。动画临时使用窗口画面，仅在内存中处理。"/>
+                  <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE768;" Content="窗口动画"/>
+                </DockPanel>
+                <StackPanel x:Name="DockAnimationOptions" IsEnabled="{Binding IsChecked,ElementName=DockGenie}">
+                  <Grid MinHeight="44">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/><ColumnDefinition Width="1.4*" MaxWidth="250"/>
+                      <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Label Content="动画时长" Target="{Binding ElementName=DockDurationText}" VerticalAlignment="Center" Padding="0"/>
+                    <Slider x:Name="DockAnimationDuration" Grid.Column="1" VerticalAlignment="Center"
+                            TickFrequency="10" IsSnapToTickEnabled="True" SmallChange="10" LargeChange="50"
+                            IsMoveToPointEnabled="True" AutomationProperties.Name="动画时长（毫秒）"/>
+                    <TextBox x:Name="DockDurationText" Grid.Column="2" Margin="12,0,6,0" Width="60" Height="29"
+                             VerticalContentAlignment="Center" TextAlignment="Center" Padding="2,0" MaxLength="4"
+                             ToolTip="50 到 2000 毫秒" AutomationProperties.Name="输入动画时长（毫秒）"/>
+                    <TextBlock Grid.Column="3" Text="ms" Foreground="#53657E" VerticalAlignment="Center"/>
+                  </Grid>
+                  <Border Style="{StaticResource Rule}" Margin="0,5"/>
+                  <CheckBox x:Name="DockOpenAnimation" Style="{StaticResource SettingsSwitch}" Content="应用打开动画"
+                            ToolTip="打开应用、从任务栏还原窗口或最大化窗口时播放神灯动画。"/>
+                  <Border Style="{StaticResource Rule}" Margin="0,5"/>
+                  <CheckBox x:Name="DockCloseAnimation" Style="{StaticResource SettingsSwitch}" Content="窗口关闭动画"/>
+                </StackPanel>
               </StackPanel>
             </Border>
           </StackPanel>

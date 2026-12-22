@@ -374,6 +374,7 @@ class Test
     {
         try{
             await CheckAppUpdate();
+            CheckWindowAnimationSettings();
             await CheckPanelLifetime();
             var copies = Path.Combine(root,"copies");
             string latest = Path.Combine(copies,@"current\TwinApp\TwinApp.exe");
@@ -1184,7 +1185,6 @@ class Test
                     await CheckRunningToggle(runningButton,handle,"newly pinned");
                     editPin.Invoke(launcher,new object[]{Assembly.GetExecutingAssembly().Location,0});
                     await EditDockSettings(launcher,settings=>{
-                        CheckDockAnimationOptions(settings);
                         Find<Slider>(settings,"DockScale").Value=120;
                         Find<Slider>(settings,"DockOffset").Value=16;
                         Find<ComboBox>(settings,"DockMaterial").SelectedIndex=(int)DockMaterial.Solid;
@@ -1199,8 +1199,6 @@ class Test
                     });
                     window.UpdateLayout();
                     var configured=store.Load().Settings;
-                    Assert(DockWindowAnimations.Options(configured.Dock)=="C 420 0 0 0",
-                        "the saved open switch controls both launch and restore/maximize for the player");
                     Assert(configured.Dock.Scale==120 && configured.Dock.BottomOffset==16 &&
                         configured.Dock.Material==DockMaterial.Solid && configured.Dock.Alignment==DockAlignment.Left &&
                         configured.Dock.DisableMagnification && configured.Dock.HideRunningApps &&
@@ -1239,13 +1237,7 @@ class Test
                 }
             }
             await EditDockSettings(launcher,settings=>{
-                Assert(Find<TextBox>(settings,"DockDurationText").Text=="420" &&
-                    Find<CheckBox>(settings,"DockOpenAnimation").IsChecked==false,"reopening Dock settings restores animation choices");
                 Click(Find<Button>(settings,"DockResetStyle"));
-                Assert(Find<Slider>(settings,"DockAnimationDuration").Value==400 &&
-                    Find<CheckBox>(settings,"DockGenie").IsChecked==true && Find<CheckBox>(settings,"DockOpenAnimation").IsChecked==true &&
-                    Find<CheckBox>(settings,"DockCloseAnimation").IsChecked==true,
-                    "reset restores the default Dock animation settings");
                 Assert(Find<ComboBox>(settings,"DockMaterial").SelectedIndex==(int)DockMaterial.Clear &&
                     plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==1 &&
                     plate.BorderBrush==DesktopDock.ClearOutline && backdrop.Handle==IntPtr.Zero && edge.Source==null,
@@ -1398,7 +1390,54 @@ class Test
     }
 
 
-    static void CheckDockAnimationOptions(Window settings)
+    static void CheckWindowAnimationSettings()
+    {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var folder=Path.Combine(root,"animations-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        data.Settings.HideDock=true;
+        data.Settings.Dock=new DockSettings { Scale=120, Material=DockMaterial.Solid };
+        store.Save(data);
+        using(var launcher=new Launcher(folder))
+        {
+            launcher.StartDock();
+            var animations=typeof(Launcher).GetField("dockAnimations",members).GetValue(launcher);
+            Func<DockSettings> live=()=>(DockSettings)typeof(DockWindowAnimations).GetField("settings",members).GetValue(animations);
+            Action open=()=>typeof(Launcher).GetMethod("OpenSettingsPage",members).Invoke(launcher,new object[]{"AppearanceTab"});
+            WithDialog(launcher.Main,"启格设置",open,settings=>{
+                CheckWindowAnimationOptions(settings);
+                Assert(DockWindowAnimations.Options(live())=="C 420 0 0 0" && !store.Load().Settings.Dock.DisableOpenAnimation,
+                    "Appearance previews window effects with Dock hidden without writing the draft");
+                Click(Find<Button>(settings,"Apply"));
+            });
+            var saved=store.Load().Settings;
+            Assert(DockWindowAnimations.Options(saved.Dock)=="C 420 0 0 0" && saved.HideDock && saved.Dock.Scale==120 &&
+                saved.Dock.Material==DockMaterial.Solid,"saving only window animations preserves Dock settings");
+            WithDialog(launcher.Main,"启格设置",open,settings=>{
+                Assert(Find<TextBox>(settings,"DockDurationText").Text=="420" &&
+                    Find<CheckBox>(settings,"DockOpenAnimation").IsChecked==false,"Appearance restores custom window animations");
+                Click(Find<Button>(settings,"ResetAppearance"));
+                Assert(DockWindowAnimations.Options(live())=="C 400 1 1 1" && live().Scale==120 &&
+                    live().Material==DockMaterial.Solid,"resetting Appearance restores animations without changing Dock style");
+                Click(Find<Button>(settings,"Done"));
+            });
+            Assert(DockWindowAnimations.Options(live())=="C 420 0 0 0","closing Appearance rolls back unsaved animation changes");
+            WithDialog(launcher.Main,"启格设置",open,settings=>{
+                Find<RadioButton>(settings,"DockTab").IsChecked=true;
+                Click(Find<Button>(settings,"DockResetStyle"));
+                Assert(!Find<CheckBox>(settings,"DockGenie").IsVisible && live().Scale==100 &&
+                    DockWindowAnimations.Options(live())=="C 420 0 0 0","Dock reset leaves window animations untouched");
+                Find<RadioButton>(settings,"AppearanceTab").IsChecked=true;
+                Click(Find<Button>(settings,"ResetAppearance"));
+                Click(Find<Button>(settings,"Apply"));
+            });
+            Assert(DockWindowAnimations.Options(store.Load().Settings.Dock)=="C 400 1 1 1",
+                "the default animation duration and switches persist after saving Appearance");
+        }
+    }
+
+    static void CheckWindowAnimationOptions(Window settings)
     {
         var defaults=new DockSettings().Normalized();
         var master=Find<CheckBox>(settings,"DockGenie");
@@ -1426,10 +1465,12 @@ class Test
         Assert(new DockSettings { AnimationDuration=-5 }.Normalized().AnimationDuration==50 &&
             new DockSettings { AnimationDuration=9999 }.Normalized().AnimationDuration==2000,
             "invalid animation durations are bounded");
-        var pane=Find<ScrollViewer>(settings,"DockPane");
+        var pane=Find<ScrollViewer>(settings,"AppearancePane");
         pane.ScrollToEnd();
         settings.UpdateLayout();
-        Render(settings,"dock-animation");
+        Assert(pane.IsVisible && master.IsVisible && input.IsVisible && open.IsVisible && close.IsVisible &&
+            !Find<ScrollViewer>(settings,"DockPane").IsVisible,"Appearance contains the complete window animation section");
+        Render(settings,"appearance-animation");
         master.IsChecked=false;
         Assert(!slider.IsEnabled && !input.IsEnabled && !open.IsEnabled && !close.IsEnabled,
             "turning off the genie effect disables its dependent controls");
@@ -1622,6 +1663,8 @@ class Test
             dialog.UpdateLayout();
             Assert(Find<Button>(dialog,"ScanFolder").IsVisible==(name=="Library") &&
                 Find<CheckBox>(dialog,"ShowDock").IsVisible==(name=="Dock") &&
+                Find<CheckBox>(dialog,"DockGenie").IsVisible==(name=="Appearance") &&
+                Find<StackPanel>(dialog,"DockAnimationOptions").IsVisible==(name=="Appearance") &&
                 Find<Button>(dialog,"ResetAppearance").IsVisible==(name=="Appearance") &&
                 !Find<CheckBox>(dialog,"ShowIsland").IsVisible,
                 name+" shows only the current page's header actions");
@@ -1663,8 +1706,17 @@ class Test
         var switchPosition=dockSwitch.TranslatePoint(new Point(),dialog);
         dockPane.ScrollToEnd();
         dialog.UpdateLayout();
-        Assert(dockPane.VerticalOffset>0 && dockSwitch.IsVisible && dockSwitch.TranslatePoint(new Point(),dialog)==switchPosition,
-            "Dock switch stays accessible while editing animation settings");
+        Assert(dockSwitch.IsVisible && dockSwitch.TranslatePoint(new Point(),dialog)==switchPosition &&
+            Find<ListBox>(dialog,"DockPinnedApps").IsVisible,"Dock switch stays accessible while editing pins");
+        Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
+        var appearancePane=Find<ScrollViewer>(dialog,"AppearancePane");
+        appearancePane.ScrollToEnd();
+        dialog.UpdateLayout();
+        var closeAnimation=Find<CheckBox>(dialog,"DockCloseAnimation");
+        Assert(appearancePane.VerticalOffset>0 && Find<CheckBox>(dialog,"DockGenie").TranslatePoint(new Point(),appearancePane).Y>=0 &&
+            closeAnimation.TranslatePoint(new Point(0,closeAnimation.ActualHeight),dialog).Y<=save.TranslatePoint(new Point(),dialog).Y &&
+            save.IsVisible,"window animation controls stay above Save at minimum size");
+        Render(dialog,"appearance-animation-narrow");
         islandTab.IsChecked=true;
         dialog.UpdateLayout();
         var islandPane=Find<ScrollViewer>(dialog,"IslandPane");

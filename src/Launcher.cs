@@ -1631,7 +1631,7 @@ namespace Qige
 
         private void ConfigureSettings(Window w)
         {
-            bool panelEdited=false, islandEdited=false, dockEdited=false, appearanceEdited=false;
+            bool panelEdited=false, islandEdited=false, dockEdited=false, animationsEdited=false, appearanceEdited=false;
             bool groupPreviewed=false, fillingGroups=false, committed=false, refreshingSettings=false;
             string originalGroup=group;
             ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
@@ -1857,10 +1857,10 @@ namespace Qige
                     var target=(string)islandMusic.SelectedValue;
                     draft.IslandMusicTarget=String.IsNullOrEmpty(target)?null:target;
                 }
+                if(dockEdited || animationsEdited) draft.Dock=dockEditor.Settings;
                 if(dockEdited)
                 {
                     draft.HideDock=!dockEditor.Visible;
-                    draft.Dock=dockEditor.Settings;
                     draft.DockOrder=dockEditor.Order;
                     if(dockEditor.PinsChanged) draft.DockPins=dockEditor.Pins;
                     else if(dockEditor.Visible && draft.DockPins==null) draft.DockPins=dockEditor.Pins;
@@ -1881,6 +1881,7 @@ namespace Qige
                 QueueSearch();
             };
             dockEditor.Changed+=()=>{dockEdited=true;UpdateDock();};
+            dockEditor.AnimationsChanged+=()=>{animationsEdited=true;UpdateDock();};
             appearance.Changed+=()=>{
                 appearanceEdited=true;
                 ApplyPanelAppearance(appearance.Settings,appearance.Wallpaper);
@@ -1917,7 +1918,7 @@ namespace Qige
                 }
                 else if(panelEdited) UpdateTabs();
                 if(appearanceEdited) ApplyAppearance();
-                if(dockEdited || appearanceEdited) UpdateDock();
+                if(dockEdited || animationsEdited || appearanceEdited) UpdateDock();
                 if(islandEdited) ApplyIslandDisplay(data.Settings);
                 if(island!=null) island.EndWidgetPreview();
             };

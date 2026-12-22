@@ -131,6 +131,7 @@ namespace Qige
         private bool loading;
 
         internal event Action Changed;
+        internal event Action AnimationsChanged;
 
         internal bool Visible { get { return show.IsChecked == true; } }
         internal List<string> Pins { get { return new List<string>(paths); } }
@@ -201,8 +202,9 @@ namespace Qige
                 choices.Add(new DisplayChoice(settings.Monitor,"已选显示器（未连接）"));
             monitor.ItemsSource=choices;
             show.IsChecked=!preferences.HideDock;
-            Load(settings);
-            foreach(var check in new[]{ show,magnify,running,genie,openAnimation,closeAnimation })
+            LoadStyle(settings);
+            LoadAnimations(settings);
+            foreach(var check in new[]{ show,magnify,running })
             {
                 check.Checked+=(s,e)=>UpdatePreview();
                 check.Unchecked+=(s,e)=>UpdatePreview();
@@ -211,8 +213,14 @@ namespace Qige
                 combo.SelectionChanged+=(s,e)=>UpdatePreview();
             scale.ValueChanged+=(s,e)=>UpdatePreview();
             offset.ValueChanged+=(s,e)=>UpdatePreview();
-            durationText.TextChanged+=(s,e)=>UpdatePreview();
-            ((Button)window.FindName("DockResetStyle")).Click+=(s,e)=>Load(new DockSettings().Normalized());
+            foreach(var check in new[]{ genie,openAnimation,closeAnimation })
+            {
+                check.Checked+=(s,e)=>NotifyAnimations();
+                check.Unchecked+=(s,e)=>NotifyAnimations();
+            }
+            durationText.TextChanged+=(s,e)=>NotifyAnimations();
+            ((Button)window.FindName("DockResetStyle")).Click+=(s,e)=>LoadStyle(new DockSettings().Normalized());
+            ((Button)window.FindName("ResetAppearance")).Click+=(s,e)=>LoadAnimations(new DockSettings().Normalized());
             available.SelectionChanged+=(s,e)=>UpdateButtons();
             pinned.SelectionChanged+=(s,e)=>UpdateButtons();
             add.Click+=(s,e)=>{
@@ -241,7 +249,7 @@ namespace Qige
             durationText.Text=value.ToString();
         }
 
-        private void Load(DockSettings settings)
+        private void LoadStyle(DockSettings settings)
         {
             loading=true;
             try
@@ -253,13 +261,29 @@ namespace Qige
                 monitor.SelectedValue=settings.Monitor;
                 magnify.IsChecked=!settings.DisableMagnification;
                 running.IsChecked=!settings.HideRunningApps;
+            }
+            finally { loading=false; }
+            UpdatePreview();
+        }
+
+        // Window effects live on Appearance but keep their original storage for existing installations.
+        private void LoadAnimations(DockSettings settings)
+        {
+            loading=true;
+            try
+            {
                 genie.IsChecked=!settings.DisableGenie;
                 SetDuration(settings.AnimationDuration);
                 openAnimation.IsChecked=!settings.DisableOpenAnimation;
                 closeAnimation.IsChecked=!settings.DisableCloseAnimation;
             }
             finally { loading=false; }
-            UpdatePreview();
+            NotifyAnimations();
+        }
+
+        private void NotifyAnimations()
+        {
+            if(!loading && AnimationsChanged!=null) AnimationsChanged();
         }
 
         internal void RefreshEntries(IEnumerable<AppEntry> entries,IEnumerable<string> currentPins)

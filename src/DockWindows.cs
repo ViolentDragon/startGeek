@@ -47,23 +47,33 @@ namespace Qige
                 }
             }
 
-            private IslandNotice raised;
+            private IslandNotice raised,recent;
+            private int clickedAt;
             private WindowRef previous,above;
 
-            internal void Clear() { raised=null; }
+            internal void Clear() { raised=recent=null; }
+
+            internal IslandNotice Recent
+            {
+                get
+                {
+                    if (unchecked((uint)(Environment.TickCount-clickedAt))>DockSettings.MaxDuration) recent=null;
+                    return recent;
+                }
+            }
 
             internal void OnRefresh()
             {
-                if (raised!=null && (GetForegroundWindow()!=raised.TargetWindow || IsIconic(raised.TargetWindow))) Clear();
+                if (raised!=null && (GetForegroundWindow()!=raised.TargetWindow || IsIconic(raised.TargetWindow))) raised=null;
             }
 
             internal bool TryReturn(IslandNotice app)
             {
                 var last=raised;
-                Clear();
-                // A stale running tile must not restart a closed program. Leave modal
-                // dialogs to the existing activation path instead of hiding their owner.
-                if (app==null || !IslandNoticeActions.OwnsWindow(app)) return true;
+                raised=null;
+                recent=app;
+                clickedAt=Environment.TickCount;
+                // Leave modal dialogs to the activation path instead of hiding their owner.
                 var window=app.TargetWindow;
                 if (!IsWindowVisible(window) || IsIconic(window) || IslandNoticeActions.InputWindow(app)!=window) return false;
                 var foreground=GetForegroundWindow();
@@ -195,7 +205,7 @@ namespace Qige
             }
         }
 
-        internal static List<DockApplication> Read(List<DockApplication> previous=null)
+        internal static List<DockApplication> Read(List<DockApplication> previous=null,IslandNotice recent=null)
         {
             var apps = new Dictionary<string,DockApplication>(StringComparer.OrdinalIgnoreCase);
             using (var me = Process.GetCurrentProcess())
@@ -205,7 +215,7 @@ namespace Qige
                 var visited = new Dictionary<uint,DockApplication>();
                 EnumWindows((window,state) =>
                 {
-                    if (!IsIsolatedAppWindow(window)) return true;
+                    if (!IsIsolatedAppWindow(window,recent)) return true;
                     uint pid;
                     GetWindowThreadProcessId(window,out pid);
                     if (pid == 0 || pid == me.Id) return true;
@@ -251,20 +261,25 @@ namespace Qige
                 .ThenBy(app => app.Entry.Target,StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        internal static bool IsIsolatedAppWindow(IntPtr window)
+        internal static bool IsIsolatedAppWindow(IntPtr window,IslandNotice recent=null)
         {
             if (!IsWindowVisible(window) || window == GetShellWindow() || GetWindowTextLength(window) == 0) return false;
-            return IsApplicationFrame(window);
+            return IsApplicationFrame(window,recent);
         }
 
-        internal static bool IsApplicationFrame(IntPtr window)
+        internal static bool IsApplicationFrame(IntPtr window,IslandNotice recent=null)
         {
             const int extendedStyle = -20, toolWindow = 0x80, appWindow = 0x40000;
             int style = GetWindowLong(window,extendedStyle);
             if ((style & appWindow) == 0 && ((style & toolWindow) != 0 || GetWindow(window,4) != IntPtr.Zero))
                 return false;
             int cloaked;
-            return DwmGetWindowAttribute(window,14,out cloaked,sizeof(int)) != 0 || cloaked == 0;
+            if (DwmGetWindowAttribute(window,14,out cloaked,sizeof(int)) != 0 || cloaked==0) return true;
+            // Restore animations briefly cloak the real window. Keep only the foreground
+            // or the exact recently clicked window, never a shell-cloaked virtual desktop.
+            const int appCloaked=1;
+            return cloaked==appCloaked && (window==GetForegroundWindow() ||
+                (recent!=null && window==recent.TargetWindow && IslandNoticeActions.OwnsWindow(recent)));
         }
 
         private delegate bool VisitWindow(IntPtr window,IntPtr state);

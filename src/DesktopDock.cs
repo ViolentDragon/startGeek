@@ -58,6 +58,8 @@ namespace Qige
         private List<AppEntry> pins = new List<AppEntry>();
         private List<string> order = new List<string>();
         private List<DockApplication> running = new List<DockApplication>();
+        private readonly HashSet<string> checkingPins=new HashSet<string>(Paths);
+        private Task refreshTask;
         private SolidColorBrush accent = Brushes.SkyBlue;
         private readonly List<DockIconMotion> iconMotion = new List<DockIconMotion>();
         private double pointerX=Double.NaN, hoverX=Double.NaN;
@@ -74,7 +76,7 @@ namespace Qige
         private IntPtr handle;
         private DockSettings settings = new DockSettings().Normalized();
         private Rect workArea;
-        private bool dragging, dirty, busy, disposed, positioningBackdrop;
+        private bool dragging, dirty, disposed, positioningBackdrop;
 
         internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry,int> pinApp,Action<List<string>> reorder,
             DockWindowAnimations animations)
@@ -296,7 +298,6 @@ namespace Qige
             if(stopHover) SetHover(null);
             if(!rebuild) return;
             pins=next;
-            if (settings.HideRunningApps) windowToggle.Clear();
             order=nextOrder;
             accent=new SolidColorBrush(color);
             dropMarker.Background=accent;
@@ -316,22 +317,58 @@ namespace Qige
             windowAnimations.Activate(entry.ComparisonTarget,IntPtr.Zero);
         }
 
-        private async Task Refresh()
+        private Task Refresh()
         {
-            if (busy || !window.IsVisible) return;
-            busy=true;
-            try
+            if (refreshTask==null || refreshTask.IsCompleted) refreshTask=ReadWindows();
+            return refreshTask;
+        }
+
+        private async Task ReadWindows()
+        {
+            if (!window.IsVisible) return;
+            var previous=running;
+            var recent=windowToggle.Recent;
+            var next=await Task.Run(()=>DockWindows.Read(previous,recent));
+            if (disposed) return;
+            dirty |= !running.Select(app => app.Entry.Target).SequenceEqual(next.Select(app => app.Entry.Target),Paths);
+            running=next;
+            windowToggle.OnRefresh();
+            Rebuild();
+            windowAnimations.Sync(running);
+        }
+
+        private IslandNotice RunningWindow(string path)
+        {
+            var app=running.FirstOrDefault(value=>Paths.Equals(value.Entry.Target,path));
+            return app!=null && IslandNoticeActions.OwnsWindow(app.Window) ? app.Window : null;
+        }
+
+        private async void OpenTile(AppEntry entry,bool pinned)
+        {
+            string path=entry.ComparisonTarget;
+            var target=RunningWindow(path);
+            // A launch or exit can happen between polls. Recheck a missing pin
+            // before starting a new instance, sharing any in-flight refresh.
+            if (pinned && target==null && path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
             {
-                var previous=running;
-                var next=await Task.Run(()=>DockWindows.Read(previous));
-                if (disposed) return;
-                dirty |= !running.Select(app => app.Entry.Target).SequenceEqual(next.Select(app => app.Entry.Target),Paths);
-                running=next;
-                windowToggle.OnRefresh();
-                Rebuild();
-                windowAnimations.Sync(running);
+                if (!checkingPins.Add(path)) return;
+                try { await Refresh(); }
+                finally { checkingPins.Remove(path); }
+                if (disposed || !pins.Any(pin=>Paths.Equals(pin.Target,entry.Target))) return;
+                target=RunningWindow(path);
             }
-            finally { busy=false; }
+            if (target==null)
+            {
+                // A stale running-only tile must never relaunch a closed app.
+                if (!pinned) return;
+                windowToggle.Clear();
+            }
+            else
+            {
+                if (windowToggle.TryReturn(target)) return;
+                windowAnimations.Activate(path,target.TargetWindow);
+            }
+            openApp(entry,target);
         }
 
         private void Rebuild()
@@ -405,15 +442,8 @@ namespace Qige
             });
             if (icon.Source==null) LoadIcon(entry,icon,placeholder);
             else placeholder.Visibility=Visibility.Collapsed;
-            Action open = () =>
-            {
-                var app=running.FirstOrDefault(value=>Paths.Equals(value.Entry.Target,entry.ComparisonTarget));
-                if (index<pins.Count) windowToggle.Clear();
-                else if (windowToggle.TryReturn(app==null ? null : app.Window)) return;
-                if (app!=null) windowAnimations.Activate(entry.ComparisonTarget,app.Window.TargetWindow);
-                openApp(entry,app == null ? null : app.Window);
-            };
-            var button = Tile(entry,content,open,artwork);
+            bool pinned=index<pins.Count;
+            var button = Tile(entry,content,()=>OpenTile(entry,pinned),artwork);
             button.PreviewMouseLeftButtonDown += (sender,args) =>
             {
                 dragSource=index;

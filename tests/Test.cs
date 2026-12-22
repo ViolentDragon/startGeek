@@ -1058,12 +1058,7 @@ class Test
                         "dragging a running app left saves a single pin in the chosen slot and moves the divider without launching it");
                     var newPin=moved.Entries.Single(entry=>entry.Target==Assembly.GetExecutingAssembly().Location);
                     Assert(newPin.AllOnly && newPin.IsNew,"pinning an uncollected Dock app adds it to all apps with a NEW badge");
-                    Click(tile);
-                    for (int attempt=0;attempt<20 && IsIconic(handle);attempt++) await Task.Delay(40);
-                    Assert(!IsIconic(handle),"clicking a newly pinned Dock icon restores the existing window");
-                    Click(tiles.Children.OfType<Button>().First());
-                    await Task.Delay(120);
-                    Assert(!IsIconic(handle),"clicking the pinned icon again never minimizes the window");
+                    await CheckRunningToggle(runningButton,handle,"newly pinned");
                     editPin.Invoke(launcher,new object[]{Assembly.GetExecutingAssembly().Location,0});
                     await EditDockSettings(launcher,settings=>{
                         CheckDockAnimationOptions(settings);
@@ -1093,13 +1088,10 @@ class Test
                         Math.Abs(window.Left-SystemParameters.WorkArea.Left)<1 && plate.Visibility==Visibility.Visible,
                         "saving Dock settings updates the live Dock without adding settings controls or unpinned running software");
                     pin.Invoke(launcher,new object[]{AppEntry.FromFile(Assembly.GetExecutingAssembly().Location,"")});
-                    var pinnedFixture=tiles.Children.OfType<Button>().Single(isFixture);
-                    ShowWindowAsync(handle,7); // SW_SHOWMINNOACTIVE
-                    for (int attempt=0;attempt<25 && !IsIconic(handle);attempt++) await Task.Delay(40);
+                    // Simulate a window appearing just after the last running-app poll.
+                    showRunning(new List<DockApplication>());
                     Assert(IsIconic(handle),"the fixed application fixture has a minimized window");
-                    Click(pinnedFixture);
-                    for (int attempt=0;attempt<25 && IsIconic(handle);attempt++) await Task.Delay(40);
-                    Assert(!IsIconic(handle),"a pinned program can resume its existing window with the unpinned running section hidden");
+                    await CheckRunningToggle(runningButton,handle,"pinned with a stale list and the running section hidden");
                     // Constrain the viewport instead of depending on the test machine's display width.
                     var viewport=(ScrollViewer)typeof(DesktopDock).GetField("scroll",members).GetValue(dock);
                     double normalWidth=viewport.MaxWidth;
@@ -1142,13 +1134,19 @@ class Test
             await EditDockSettings(launcher,settings=>Find<CheckBox>(settings,"ShowDock").IsChecked=true);
             Assert(!store.Load().Settings.HideDock && Application.Current.Windows.Cast<Window>().Any(w=>w.Title=="启格 Dock" && w.IsVisible)
                 && hasExpectedTrayMenu(),"Dock settings restore the Dock without changing the tray menu");
+            var reopened=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="启格 Dock");
+            var restoredTiles=FindVisual<StackPanel>(reopened,"DockItems");
+            File.WriteAllText(Path.Combine(dir,"opened.ok"),"");
+            Click(restoredTiles.Children.OfType<Button>().Single(item=>AutomationProperties.GetName(item)==first.Name));
+            await CheckExternalLaunch(dir,"non-running pinned executable");
             var profile=AppEntry.FromFile(Path.Combine(dir,"工具","独立工作区.lnk"),"");
-            typeof(Launcher).GetMethod("OpenDockApp",members).Invoke(launcher,new object[]{profile,null});
+            pin.Invoke(launcher,new object[]{profile});
+            Click(restoredTiles.Children.OfType<Button>().Single(item=>AutomationProperties.GetName(item)==profile.Name));
             await CheckExternalLaunch(Path.Combine(dir,"工具"),"Dock shortcut","--workspace","test");
         }
     }
 
-    static async Task CheckRunningToggle(Func<Button> tile,IntPtr handle)
+    static async Task CheckRunningToggle(Func<Button> tile,IntPtr handle,string section="running")
     {
         var previous=new Window { Title="Dock previous window", Width=260, Height=160 };
         previous.Show();
@@ -1158,10 +1156,10 @@ class Test
             previous.Activate();
             Click(tile());
             for(int i=0;i<40 && (IsIconic(handle) || GetForegroundWindow()!=handle);i++) await Task.Delay(25);
-            Assert(!IsIconic(handle) && GetForegroundWindow()==handle,"the running section restores and activates the minimized window");
+            Assert(!IsIconic(handle) && GetForegroundWindow()==handle,section+" icon restores and activates the minimized window");
             Click(tile());
             for(int i=0;i<40 && !IsIconic(handle);i++) await Task.Delay(25);
-            Assert(IsIconic(handle),"a second running-icon click minimizes the very same window without closing it");
+            Assert(IsIconic(handle),section+" icon minimizes the very same window on a second click without closing it");
 
             ShowWindowAsync(handle,9); // SW_RESTORE
             for(int i=0;i<40 && (IsIconic(handle) || GetForegroundWindow()!=handle);i++) await Task.Delay(25);
@@ -1174,7 +1172,7 @@ class Test
             Click(tile());
             for(int i=0;i<40 && GetForegroundWindow()!=owner;i++) await Task.Delay(25);
             Assert(GetForegroundWindow()==owner && !IsIconic(handle) && IsAbove(owner,handle),
-                "a second click returns to the previous foreground window and leaves the background app open");
+                section+" icon returns to the previous foreground window on a second click and leaves the background app open");
             ShowWindowAsync(handle,7);
             for(int i=0;i<40 && !IsIconic(handle);i++) await Task.Delay(25);
         }

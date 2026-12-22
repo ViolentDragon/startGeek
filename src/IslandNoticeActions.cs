@@ -105,7 +105,13 @@ namespace Qige
 
         internal static IslandNoticeOpen WakeWeChat(IslandNotice notice)
         {
-            return RestoreWeChat(notice,() =>
+            return RestoreWeChat(notice,()=>RequestWeChatWake(notice),GetForegroundWindow);
+        }
+
+        internal static bool RequestWeChatWake(IslandNotice notice)
+        {
+            if (!IsWeChatProcess(notice)) return false;
+            try
             {
                 const uint isProtocol = 0x1000, executable = 2;
                 var handler = new StringBuilder(1024);
@@ -119,7 +125,10 @@ namespace Qige
                 }
                 DesktopShell.Open("weixin://");
                 return true;
-            },GetForegroundWindow);
+            }
+            catch (Win32Exception) { return false; }
+            catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return false; }
         }
 
         internal static IslandNoticeOpen RestoreWeChat(IslandNotice notice,Func<bool> request,Func<IntPtr> foreground)

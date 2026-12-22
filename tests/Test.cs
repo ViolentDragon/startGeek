@@ -26,6 +26,7 @@ using Qige;
 
 class Test
 {
+    const int RemoveFixtureTrayIcon=0x8000+42;
     static string root, dir, instance;
     static Application app;
     static bool exitClosedWindow;
@@ -47,7 +48,7 @@ class Test
             return 0;
         }
         if(args.Length==3 && args[0]==AppUpdate.CleanupArgument) return 0;
-        if (args.Length == 2 && args[0] == "--dock-window")
+        if (args.Length == 2 && (args[0] == "--dock-window" || args[0]=="--dock-tray"))
         {
             var fixture = new Application();
             var target=new Window { Title="Dock window fixture", Width=320, Height=220,
@@ -55,6 +56,19 @@ class Test
             // Synthetic WPF clicks do not give the driver the foreground rights of a real mouse click.
             int driver=Int32.Parse(args[1]);
             target.Activated+=(s,e)=>AllowSetForegroundWindow(driver);
+            if (args[0]=="--dock-tray")
+            {
+                using(var icon=new System.Windows.Forms.NotifyIcon { Icon=System.Drawing.SystemIcons.Application,
+                    Text="Qige tray fixture", Visible=true })
+                {
+                    target.SourceInitialized+=(s,e)=>HwndSource.FromHwnd(new WindowInteropHelper(target).Handle)
+                        .AddHook(delegate(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled){
+                            if(message==RemoveFixtureTrayIcon) { icon.Visible=false; handled=true; }
+                            return IntPtr.Zero;
+                        });
+                    return fixture.Run(target);
+                }
+            }
             return fixture.Run(target);
         }
         if (args.Length == 1 && args[0] == IslandNoticeWorker.Argument)
@@ -784,6 +798,7 @@ class Test
                 Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0 && groups.Visibility==Visibility.Collapsed,
                     "open from the tray menu restores the compact panel and respects the hidden dock preference");
                 await CheckDesktopDock();
+                await CheckDockTray();
                 CheckLiveSettingsPreview();
                 ClickSettingsAction(w,"ExitButton");
             }
@@ -1221,6 +1236,73 @@ class Test
             pin.Invoke(launcher,new object[]{profile});
             Click(restoredTiles.Children.OfType<Button>().Single(item=>AutomationProperties.GetName(item)==profile.Name));
             await CheckExternalLaunch(Path.Combine(dir,"工具"),"Dock shortcut","--workspace","test");
+        }
+    }
+
+    static async Task CheckDockTray()
+    {
+        var path=Assembly.GetExecutingAssembly().Location;
+        using(var fixture=Process.Start(new ProcessStartInfo(path,"--dock-tray "+Process.GetCurrentProcess().Id)
+            { UseShellExecute=false,CreateNoWindow=true }))
+        {
+            IntPtr handle=IntPtr.Zero;
+            try
+            {
+                for(int i=0;i<80 && handle==IntPtr.Zero;i++)
+                {
+                    await Task.Delay(40);
+                    fixture.Refresh();
+                    handle=fixture.MainWindowHandle;
+                }
+                Assert(handle!=IntPtr.Zero && IsIconic(handle) && DockWindows.TrayOrigin.Find(path)==null,
+                    "a minimized taskbar window is not a tray return even if the program has a notification icon");
+                ShowWindowAsync(handle,0);
+                for(int i=0;i<40 && DockWindows.IsWindowVisible(handle);i++) await Task.Delay(25);
+                var origin=await Task.Run(()=>DockWindows.TrayOrigin.Find(path));
+                Assert(origin!=null && origin.ProcessWindow.TargetProcess==(uint)fixture.Id,
+                    "the Dock detects the exact tray process before asking the app to restore itself");
+                int wakes=0;
+                using(var animations=new DockWindowAnimations())
+                using(var dock=new DesktopDock((entry,notice)=>{
+                    if (notice==null) { wakes++; ShowWindowAsync(handle,9); }
+                    else IslandNoticeActions.Open(notice);
+                },(entry,index)=>{},order=>{},animations))
+                {
+                    dock.Apply(new[]{AppEntry.FromFile(path,"")},Colors.AliceBlue,
+                        new DockSettings { HideRunningApps=true, DisableGenie=true });
+                    var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="启格 Dock");
+                    window.UpdateLayout();
+                    var items=FindVisual<StackPanel>(window,"DockItems");
+                    for(int cycle=1;cycle<=3;cycle++)
+                    {
+                        Click(items.Children.OfType<Button>().Single());
+                        for(int i=0;i<80 && (GetForegroundWindow()!=handle || IsIconic(handle));i++) await Task.Delay(25);
+                        Assert(wakes==cycle && DockWindows.IsWindowVisible(handle) && GetForegroundWindow()==handle && !IsIconic(handle),
+                            "clicking a tray pin wakes the existing client once, cycle "+cycle);
+                        if(cycle==1) await Task.Delay(1450);
+                        if(cycle==3)
+                        {
+                            PostMessage(handle,RemoveFixtureTrayIcon,IntPtr.Zero,IntPtr.Zero);
+                            await Task.Delay(250);
+                            Click(items.Children.OfType<Button>().Single());
+                            for(int i=0;i<80 && !IsIconic(handle);i++) await Task.Delay(25);
+                            Assert(!fixture.HasExited && DockWindows.IsWindowVisible(handle) && IsIconic(handle),
+                                "when the tray icon disappears the Dock keeps the window accessible on the taskbar");
+                            break;
+                        }
+                        Click(items.Children.OfType<Button>().Single());
+                        for(int i=0;i<80 && DockWindows.IsWindowVisible(handle);i++) await Task.Delay(25);
+                        Assert(!fixture.HasExited && !DockWindows.IsWindowVisible(handle) && !IsIconic(handle) &&
+                            !DockWindows.Read().Any(item=>item.Handles.Contains(handle)) && DockWindows.TrayOrigin.Find(path)!=null,
+                            "the second click returns the live client to the tray without a taskbar window, cycle "+cycle);
+                    }
+                }
+            }
+            finally
+            {
+                if(!fixture.HasExited && handle!=IntPtr.Zero) PostMessage(handle,0x10,IntPtr.Zero,IntPtr.Zero);
+                if(!fixture.WaitForExit(1500)) fixture.Kill();
+            }
         }
     }
 

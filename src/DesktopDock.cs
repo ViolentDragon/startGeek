@@ -46,6 +46,7 @@ namespace Qige
         private readonly ScrollViewer scroll;
         private readonly DockWindowAnimations windowAnimations;
         private readonly DockWindows.WindowToggle windowToggle=new DockWindows.WindowToggle();
+        private readonly Dictionary<uint,DockWindows.TrayOrigin> trayOrigins=new Dictionary<uint,DockWindows.TrayOrigin>();
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1250) };
         private readonly DispatcherTimer desktopTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
         private readonly Action<AppEntry, IslandNotice> openApp;
@@ -333,6 +334,14 @@ namespace Qige
             dirty |= !running.Select(app => app.Entry.Target).SequenceEqual(next.Select(app => app.Entry.Target),Paths);
             running=next;
             windowToggle.OnRefresh();
+            if (trayOrigins.Count>0)
+            {
+                foreach (var pid in trayOrigins.Keys.ToArray())
+                {
+                    var app=next.FirstOrDefault(item=>item.Window.TargetProcess==pid);
+                    if (!trayOrigins[pid].Observe(app==null ? null : app.Window)) trayOrigins.Remove(pid);
+                }
+            }
             Rebuild();
             windowAnimations.Sync(running);
         }
@@ -340,19 +349,26 @@ namespace Qige
         private IslandNotice RunningWindow(string path)
         {
             var app=running.FirstOrDefault(value=>Paths.Equals(value.Entry.Target,path));
-            return app!=null && IslandNoticeActions.OwnsWindow(app.Window) ? app.Window : null;
+            return app!=null && DockWindows.IsWindowVisible(app.Window.TargetWindow) &&
+                IslandNoticeActions.OwnsWindow(app.Window) ? app.Window : null;
         }
 
         private async void OpenTile(AppEntry entry,bool pinned)
         {
             string path=entry.ComparisonTarget;
             var target=RunningWindow(path);
+            DockWindows.TrayOrigin origin=null;
             // A launch or exit can happen between polls. Recheck a missing pin
             // before starting a new instance, sharing any in-flight refresh.
             if (pinned && target==null && path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
             {
                 if (!checkingPins.Add(path)) return;
-                try { await Refresh(); }
+                try
+                {
+                    await Refresh();
+                    if (!disposed && RunningWindow(path)==null)
+                        origin=await Task.Run(()=>DockWindows.TrayOrigin.Find(path));
+                }
                 finally { checkingPins.Remove(path); }
                 if (disposed || !pins.Any(pin=>Paths.Equals(pin.Target,entry.Target))) return;
                 target=RunningWindow(path);
@@ -362,9 +378,25 @@ namespace Qige
                 // A stale running-only tile must never relaunch a closed app.
                 if (!pinned) return;
                 windowToggle.Clear();
+                if (origin!=null)
+                {
+                    trayOrigins[origin.ProcessWindow.TargetProcess]=origin;
+                    // Have WeChat restore its own Qt window, never its hidden callback.
+                    if (IslandNoticeActions.RequestWeChatWake(origin.ProcessWindow)) return;
+                }
             }
             else
             {
+                if (trayOrigins.TryGetValue(target.TargetProcess,out origin))
+                {
+                    if (!origin.Observe(target)) trayOrigins.Remove(target.TargetProcess);
+                    else if (origin.TryHide(target))
+                    {
+                        trayOrigins.Remove(target.TargetProcess);
+                        windowToggle.Clear();
+                        return;
+                    }
+                }
                 if (windowToggle.TryReturn(target)) return;
                 windowAnimations.Activate(path,target.TargetWindow);
             }

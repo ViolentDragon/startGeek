@@ -16,7 +16,7 @@ namespace Qige
         internal readonly List<IntPtr> Handles=new List<IntPtr>();
     }
 
-    internal static class DockWindows
+    internal static partial class DockWindows
     {
         private const int ExtendedStyle=-20, Topmost=0x8, ToolWindow=0x80, NoActivate=0x08000000;
         private const uint PreviousWindow=3, NoZOrder=0x4;
@@ -302,7 +302,7 @@ namespace Qige
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
         [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
-        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr window);
         [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(IntPtr window,int index);

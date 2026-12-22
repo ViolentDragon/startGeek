@@ -255,7 +255,19 @@ namespace Qige
         {
             // Only remove files created for this particular update, never recursively delete a directory.
             foreach(string name in new[]{PackageName,BackupName,WorkerName,PatchName})
-                try { File.Delete(Path.Combine(stage,name)); } catch(IOException){} catch(UnauthorizedAccessException){}
+            {
+                string file=Path.Combine(stage,name);
+                try
+                {
+                    // File.Copy and a renamed backup both retain the old executable's read-only flag.
+                    if(!File.Exists(file)) continue;
+                    var attributes=File.GetAttributes(file);
+                    if((attributes & (FileAttributes.ReadOnly|FileAttributes.ReparsePoint))==FileAttributes.ReadOnly)
+                        File.SetAttributes(file,attributes & ~FileAttributes.ReadOnly);
+                    File.Delete(file);
+                }
+                catch(IOException){} catch(UnauthorizedAccessException){}
+            }
             try { Directory.Delete(stage); } catch(IOException){} catch(UnauthorizedAccessException){}
         }
 
@@ -308,16 +320,36 @@ namespace Qige
         private static Process Restart(string target,string stage)
         {
             using(var worker=Process.GetCurrentProcess())
-                return Process.Start(new ProcessStartInfo(target,CleanupArgument+" "+Path.GetFileName(stage)+" "+worker.Id)
+                return Process.Start(new ProcessStartInfo(target,stage==null ? "" : CleanupArgument+" "+Path.GetFileName(stage)+" "+worker.Id)
                     { UseShellExecute=false, WorkingDirectory=Path.GetDirectoryName(target) });
         }
 
-        private static void ReplaceWhenUnlocked(string package,string target,string backup)
+        private static void SwapFiles(string package,string target,string backup)
+        {
+            try { File.Replace(package,target,backup); }
+            catch(UnauthorizedAccessException)
+            {
+                // ReplaceFile can be denied on read-only executables even when both
+                // renames are allowed. The stage is on the same volume as the target.
+                if(File.Exists(backup) || !File.Exists(package) || !File.Exists(target)) throw;
+                File.Move(target,backup);
+                try { File.Move(package,target); }
+                catch
+                {
+                    // Never overwrite a file another process put at the target.
+                    File.Move(backup,target);
+                    throw;
+                }
+            }
+        }
+
+        internal static void ReplaceWhenUnlocked(string package,string target,string backup)
         {
             // A short-lived notification worker or antivirus scan can retain the old executable after the main process exits.
             for(int attempt=0;;attempt++)
             {
-                try { File.Replace(package,target,backup); return; }
+                if(File.Exists(backup)) throw new IOException("更新备份位置已被占用。");
+                try { SwapFiles(package,target,backup); return; }
                 catch(Exception error)
                 {
                     if(!(error is IOException || error is UnauthorizedAccessException) || attempt==15 ||
@@ -327,11 +359,24 @@ namespace Qige
             }
         }
 
-        internal static int Install(string[] args)
+        private static string InstallError(string step,string target,Exception error)
+        {
+            var cause=error.GetBaseException();
+            int code=cause.HResult & 0xffff;
+            string reason=cause.Message;
+            if(cause is UnauthorizedAccessException || cause.HResult==unchecked((int)0x80070005))
+                reason="访问被拒绝。请确认当前账户可以修改程序文件及其所在文件夹。";
+            else if(cause is IOException && (code==32 || code==33))
+                reason="文件仍被占用。请关闭其他正在使用此文件的程序后重试。";
+            return "更新未完成，"+step+"失败。\n"+reason+(target==null ? "" : "\n"+target);
+        }
+
+        internal static int Install(string[] args,Action<string> reportError=null)
         {
             string executable=Assembly.GetExecutingAssembly().Location;
             string stage=Path.GetDirectoryName(executable), target=null, backup=Path.Combine(stage,BackupName);
-            bool parentExited=false, replacing=false;
+            string step="检查更新参数", package=Path.Combine(stage,PackageName);
+            bool parentExited=false, replacing=false, installed=false;
             try
             {
                 int parentId; long startTicks; Version version;
@@ -342,38 +387,52 @@ namespace Qige
                 if(!SamePath(Path.GetDirectoryName(target),Path.GetDirectoryName(stage)) ||
                     !String.Equals(Path.GetExtension(target),".exe",StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("待更新程序位置无效。");
+                step="等待启格退出";
                 WaitForParent(parentId,startTicks,target);
                 parentExited=true;
+                step="检查原程序";
                 if(FileVersionInfo.GetVersionInfo(target).ProductName!="启格" ||
                     AssemblyName.GetAssemblyName(target).Version!=Assembly.GetExecutingAssembly().GetName().Version || version<=CurrentVersion)
                     throw new InvalidDataException("当前程序版本已变化，请重新检查更新。");
-                string package=Path.Combine(stage,PackageName);
+                step="校验更新包";
                 VerifyPackage(package,version,args[5]);
+                step="替换原程序";
+                if(File.Exists(backup)) throw new IOException("更新备份位置已被占用。");
                 replacing=true;
                 ReplaceWhenUnlocked(package,target,backup);
+                installed=true;
+                step="校验安装结果";
+                VerifyPackage(target,version,args[5]);
+                step="启动新版启格";
                 using(var next=Restart(target,stage))
                 {
                     if(next==null || (next.WaitForExit(1800) && next.ExitCode!=0))
-                        throw new IOException("更新后的启格未能启动。");
+                        throw new IOException("新版程序未正常运行。");
                 }
                 return 0;
             }
             catch(Exception error)
             {
-                string message="更新未完成。"+error.GetBaseException().Message;
+                string message=InstallError(step,target,error);
                 bool restored=true;
                 if(replacing && File.Exists(backup))
                 {
                     try
                     {
-                        if(File.Exists(target)) File.Replace(backup,target,null);
+                        if(installed && File.Exists(target)) ReplaceWhenUnlocked(backup,target,package);
                         else File.Move(backup,target);
+                        message+="\n已恢复原版本。";
                     }
                     catch(Exception restoreError) { restored=false;message+="\n恢复旧版本失败，备份位置："+backup+"\n"+restoreError.Message; }
                 }
                 if(parentExited && restored && File.Exists(target))
-                    try { using(var previous=Restart(target,stage)) {} } catch(Exception restartError) { message+="\n请手动打开启格。"+restartError.Message; }
-                MessageBox.Show(message,"启格更新",MessageBoxButton.OK,MessageBoxImage.Warning);
+                {
+                    // Leave an unexpected pre-existing backup untouched.
+                    try { using(var previous=Restart(target,File.Exists(backup) ? null : stage)) {} }
+                    catch(Exception restartError) { message+="\n请手动打开启格。"+restartError.Message; }
+                }
+                if(reportError!=null) reportError(message);
+                else MessageBox.Show(message,"启格更新",MessageBoxButton.OK,MessageBoxImage.Warning);
                 return 1;
             }
         }

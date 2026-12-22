@@ -30,7 +30,8 @@ try{
   try {
     $stdout=$test.StandardOutput.ReadToEndAsync()
     $stderr=$test.StandardError.ReadToEndAsync()
-    if(!$test.WaitForExit(40000)){ $test.Kill();throw 'Interface test timed out' }
+    # Includes separate updater, restart and rollback processes as well as the desktop tests.
+    if(!$test.WaitForExit(90000)){ $test.Kill();throw 'Interface test timed out' }
     $test.WaitForExit()
     [IO.File]::WriteAllText($out,$stdout.Result)
     [IO.File]::WriteAllText((Join-Path $testing 'error.log'),$stderr.Result)

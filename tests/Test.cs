@@ -329,6 +329,71 @@ class Test
                 File.ReadAllBytes(target).SequenceEqual(candidate) && !File.Exists(Path.Combine(folder,"Qige.exe")),
                 "updater replaces the renamed executable at its real path, restarts it and cleans up despite a different working directory");
         }
+        await CheckUpdateReplacement(folder,release,candidate);
+    }
+
+    static async Task CheckUpdateReplacement(string folder,UpdateRelease release,byte[] candidate)
+    {
+        string original=Path.Combine(root,"UpdateBase.exe");
+        foreach(string scenario in new[]{"只读安装","启动回退","持续占用"})
+        {
+            bool failStartup=scenario=="启动回退", locked=scenario=="持续占用";
+            string dir=Path.Combine(folder,scenario);
+            Directory.CreateDirectory(dir);
+            string target=Path.Combine(dir,"启格 test.exe");
+            string marker=Path.Combine(dir,"updated.ok"), error=Path.Combine(dir,"install-error.txt");
+            File.Copy(original,target);
+            if(!locked) File.SetAttributes(target,FileAttributes.ReadOnly);
+            if(failStartup) File.WriteAllText(Path.Combine(dir,"reject-"+release.Version),"");
+            using(locked ? File.OpenRead(target) : null)
+            using(await AppUpdate.Download(release,target,null,CancellationToken.None,
+                new HttpClient(new UpdateResponse(candidate))))
+            {
+                string stage=Directory.GetDirectories(dir,".qige-update-*").Single();
+                if(failStartup) File.SetAttributes(Path.Combine(stage,"Qige.exe"),FileAttributes.ReadOnly);
+                using(var parent=Process.Start(new ProcessStartInfo(target,"--update-fixture-parent \""+stage+"\" "+release.Version+" "+release.Hash)
+                    { UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=root }))
+                {
+                    if(!await Task.Run(()=>parent.WaitForExit(10000)) || parent.ExitCode!=0)
+                        throw new Exception("Read-only update fixture did not exit normally.");
+                }
+                for(int i=0;i<240 && (Directory.Exists(stage) || !File.Exists(marker));i++) await Task.Delay(50);
+                Assert(!Directory.Exists(stage) && File.Exists(marker),"the updater cleans up the stage after "+
+                    (locked ? "a persistent lock" : failStartup ? "rollback" : "read-only installation"));
+                if(locked)
+                {
+                    Assert(File.ReadAllBytes(target).SequenceEqual(File.ReadAllBytes(original)) &&
+                        File.ReadAllText(marker)==AppUpdate.CurrentVersion+".0" && File.ReadAllText(error).Contains(target) &&
+                        File.ReadAllText(error).Contains("占用"),"a persistent lock leaves the original usable and reports the affected path");
+                }
+                else if(failStartup)
+                {
+                    Assert(File.ReadAllBytes(target).SequenceEqual(File.ReadAllBytes(original)) &&
+                        File.ReadAllText(marker)==AppUpdate.CurrentVersion+".0" && File.ReadAllText(error).Contains(target) &&
+                        File.ReadAllText(error).Contains("已恢复原版本"),"failed startup restores and restarts the read-only original and reports its actual path");
+                    File.SetAttributes(target,FileAttributes.Normal);
+                }
+                else Assert(File.ReadAllBytes(target).SequenceEqual(candidate) && !File.Exists(error) &&
+                    File.ReadAllText(marker)==release.Version+".0","a verified full package replaces the read-only executable at its original path");
+            }
+        }
+
+        string heldDir=Path.Combine(folder,"暂时占用");
+        Directory.CreateDirectory(heldDir);
+        string oldFile=Path.Combine(heldDir,"original.exe"), package=Path.Combine(heldDir,"package.exe"), backup=Path.Combine(heldDir,"previous.exe");
+        File.Copy(original,oldFile);
+        File.WriteAllBytes(package,candidate);
+        Task swap;
+        using(File.OpenRead(oldFile))
+        {
+            swap=Task.Run(()=>AppUpdate.ReplaceWhenUnlocked(package,oldFile,backup));
+            await Task.Delay(150);
+            Assert(!swap.IsCompleted && File.Exists(oldFile) && File.Exists(package) && !File.Exists(backup),
+                "a temporary executable lock leaves both files in place while waiting");
+        }
+        await swap;
+        Assert(File.ReadAllBytes(oldFile).SequenceEqual(candidate) && File.ReadAllBytes(backup).SequenceEqual(File.ReadAllBytes(original)),
+            "replacement retries after the lock clears and retains the exact backup");
     }
 
     static async Task CheckBackgroundUpdate(UpdateRelease release,string folder,string target,byte[] candidate)

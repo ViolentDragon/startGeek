@@ -1,4 +1,4 @@
-#if QIGE_UPGRADE70
+#if QIGE_UPGRADE_ASSISTANT
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -15,33 +15,12 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("启格升级助手")]
 [assembly: AssemblyProduct("启格升级助手")]
-[assembly: AssemblyVersion("3.2.70.0")]
 
 namespace Qige
 {
     // This separate executable runs outside the old launcher's update process.
-    // Pin the original assets so a newer "latest" release cannot change this upgrade.
-    internal static class Upgrade70
+    internal static class UpgradeAssistant
     {
-        internal static readonly Version Destination=new Version(3,2,70);
-        internal const string Digest="92fb394831314bfb987558509ff56e99cd1b69e1e80535e045d368c939ceb8db";
-
-        internal static UpdateRelease Release(Version from)
-        {
-            var release=AppUpdate.FromMetadata(Destination,34571776,Digest);
-            if(!UpdateDelta.Supports(from,Destination)) return release;
-            var patch=new UpdateAsset { Download=new Uri(release.Download,UpdateDelta.AssetName(from)) };
-            switch(from.Build)
-            {
-                case 67: patch.Size=1178471; patch.Hash="6b6a71a7642566814856a579bb7e5965aa0d605153f7bf01a903c1de0d1e33dd"; break;
-                case 68: patch.Size=1157310; patch.Hash="81a73bf0d48fcfe583e74dc2763c0939212bf90641f6fd88251907966d9c6f18"; break;
-                case 69: patch.Size=68163; patch.Hash="c69da0dc4cd8429d4052d78ff0ef05643306c884755ceab418c276ffdfc2ba0f"; break;
-                default: return release;
-            }
-            release.Delta=patch;
-            return release;
-        }
-
         internal static Version Inspect(string file)
         {
             var info=FileVersionInfo.GetVersionInfo(file);
@@ -103,18 +82,18 @@ namespace Qige
         }
 
         // All three paths are on the same volume. Never clean a backup if restoration failed.
-        internal static void Install(string target,string originalHash,string stage,Action<string> launch)
+        internal static void Install(string target,string originalHash,string stage,UpdateRelease release,Action<string> launch)
         {
             string package=Path.Combine(stage,"Qige.exe"), backup=Path.Combine(stage,"previous.exe");
-            if(Inspect(target)>=Destination || Fingerprint(target)!=originalHash)
+            if(Inspect(target)>=release.Version || Fingerprint(target)!=originalHash)
                 throw new InvalidDataException("原程序已发生变化，请重新选择。");
-            AppUpdate.VerifyPackage(package,Destination,Digest);
+            AppUpdate.VerifyPackage(package,release.Version,release.Hash);
             bool installed=false;
             try
             {
                 AppUpdate.ReplaceWhenUnlocked(package,target,backup);
                 installed=true;
-                AppUpdate.VerifyPackage(target,Destination,Digest);
+                AppUpdate.VerifyPackage(target,release.Version,release.Hash);
                 launch(target);
             }
             catch(Exception error)
@@ -133,10 +112,11 @@ namespace Qige
             }
         }
 
-        internal static Window CreateWindow(string initialPath=null)
+        internal static Window CreateWindow(string initialPath=null,Func<CancellationToken,Version,Task<UpdateRelease>> check=null,
+            Func<Process> findRunning=null,Action<string> launch=null)
         {
             Window window;
-            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Upgrade70.xaml"))
+            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("UpgradeAssistant.xaml"))
                 window=(Window)XamlReader.Load(stream);
             var heading=(TextBlock)window.FindName("Heading");
             var installed=(TextBlock)window.FindName("Installed");
@@ -148,40 +128,67 @@ namespace Qige
             var cancel=(Button)window.FindName("Cancel");
             string target=null;
             Version version=null;
+            UpdateRelease release=null;
+            if(check==null) check=AppUpdate.Check;
+            if(findRunning==null) findRunning=Running;
+            if(launch==null) launch=StartInstalled;
             CancellationTokenSource operation=null;
             bool committing=false;
-            Action<string> select=path=>{
+            Func<string,Task> select=async path=>{
                 target=null;
+                release=null;
                 upgrade.IsEnabled=false;
+                upgrade.Content="立即更新";
+                heading.Text="更新到最新版";
                 installed.Text="选择要升级的启格";
                 location.Text=path;
                 try
                 {
                     version=Inspect(path);
                     installed.Text="启格 "+version;
-                    if(version>=Destination)
+                    target=path;
+                    operation=new CancellationTokenSource();
+                    choose.IsEnabled=false;
+                    status.Text="正在检查最新正式版…";
+                    release=await check(operation.Token,version);
+                    operation.Token.ThrowIfCancellationRequested();
+                    if(version>=release.Version)
                     {
-                        status.Text="当前版本已是 3.2.70 或更新版本，无需升级。";
+                        heading.Text="无需更新";
+                        status.Text="最新正式版为 "+release.Version+"，当前程序无需更新。";
                         return;
                     }
-                    target=path;
+                    heading.Text="更新到启格 "+release.Version;
                     upgrade.IsEnabled=true;
-                    var transfer=UpdateProgress.Initial(Release(version));
+                    var transfer=UpdateProgress.Initial(release);
                     status.Text="本次下载"+transfer.Kind+" "+transfer.Size+"，校验后自动重启启格。\n请先保存设置。升级会保留原文件名和收纳库。";
                 }
-                catch(Exception e) { status.Text=e.Message; }
+                catch(Exception e)
+                {
+                    release=null;
+                    status.Text=e is OperationCanceledException ? "版本检查已取消或超时。" : e.Message;
+                    if(target!=null) { upgrade.Content="重新检查"; upgrade.IsEnabled=true; }
+                }
+                finally
+                {
+                    choose.IsEnabled=true;
+                    if(operation!=null) { operation.Dispose(); operation=null; }
+                }
             };
-            choose.Click+=(s,e)=>{
+            choose.Click+=async (s,e)=>{
                 var picker=new OpenFileDialog { Title="选择原来的启格程序", Filter="启格程序 (*.exe)|*.exe" };
-                if(picker.ShowDialog(window)==true) select(picker.FileName);
+                if(picker.ShowDialog(window)==true) await select(picker.FileName);
             };
             status.Text="未检测到正在运行的启格，请选择原程序。";
-            try
-            {
-                if(initialPath!=null) select(initialPath);
-                else using(var running=Running()) if(running!=null) select(running.MainModule.FileName);
-            }
-            catch(Win32Exception) {} catch(InvalidOperationException) {}
+            window.Loaded+=async (s,e)=>{
+                try
+                {
+                    if(initialPath==null)
+                        using(var running=findRunning()) if(running!=null) initialPath=running.MainModule.FileName;
+                    if(initialPath!=null) await select(initialPath);
+                }
+                catch(Win32Exception) {} catch(InvalidOperationException) {}
+            };
             window.Closing+=(s,e)=>{
                 if(operation==null) return;
                 e.Cancel=true;
@@ -190,6 +197,7 @@ namespace Qige
             cancel.Click+=(s,e)=>window.Close();
             upgrade.Click+=async (s,e)=>{
                 if(target==null || operation!=null) return;
+                if(release==null) { await select(target); return; }
                 operation=new CancellationTokenSource();
                 var token=operation.Token;
                 choose.IsEnabled=upgrade.IsEnabled=false;
@@ -199,18 +207,18 @@ namespace Qige
                 bool success=false;
                 try
                 {
-                    var release=Release(version);
                     status.Text=UpdateProgress.Initial(release).Label;
+                    if(Inspect(target)!=version) throw new IOException("原版本已变化，请重新选择程序。");
                     var originalHash=await Task.Run(()=>Fingerprint(target),token);
                     Directory.CreateDirectory(stage);
                     var report=new Progress<UpdateProgress>(value=>{
-                        if(operation==null || committing) return;
+                        if(operation==null || operation.Token!=token || committing) return;
                         progress.Value=value.Percent;
                         status.Text=value.Label+(value.Percent==100 ? "\n正在校验安装包…" : "");
                     });
                     await AppUpdate.DownloadPackage(release,target,Path.Combine(stage,"Qige.exe"),report,token);
                     token.ThrowIfCancellationRequested();
-                    using(var running=Running())
+                    using(var running=findRunning())
                     {
                         if(running!=null)
                         {
@@ -229,10 +237,10 @@ namespace Qige
                     committing=true;
                     cancel.IsEnabled=false;
                     status.Text="正在原位置安装并启动启格…";
-                    await Task.Run(()=>Install(target,originalHash,stage,StartInstalled));
+                    await Task.Run(()=>Install(target,originalHash,stage,release,launch));
                     success=true;
-                    heading.Text="已升级到启格 3.2.70";
-                    installed.Text="启格 3.2.70";
+                    heading.Text="已更新到启格 "+release.Version;
+                    installed.Text="启格 "+release.Version;
                     status.Text="新版启格已启动。下次可在「设置 → 关于」中直接更新。";
                     upgrade.Visibility=choose.Visibility=Visibility.Collapsed;
                     cancel.Content="完成";
@@ -258,7 +266,7 @@ namespace Qige
         public static int Main()
         {
             bool first;
-            using(var single=new Mutex(false,@"Local\Qige.Upgrade.3.2.70",out first))
+            using(var single=new Mutex(false,@"Local\Qige.UpgradeAssistant",out first))
             {
                 if(!first) { MessageBox.Show("升级助手已打开。","启格升级助手"); return 0; }
                 return new Application().Run(CreateWindow());

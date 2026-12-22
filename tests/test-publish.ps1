@@ -37,12 +37,12 @@ function Send-ReleaseJson($method, $uri, $values, $headers) {
 }
 function Invoke-RestMethod($method, $uri, $headers, $inFile, $contentType, $timeoutSec) {
     if ($uri -eq $api) { return @{ permissions=@{push=$true}; private=$false } }
-    if ($method -ne 'Post' -or $uri -notmatch '/releases/(v[0-9]+\.[0-9]+\.[0-9]+)/assets\?name=(Qige\.exe|Qige-from-v\d+\.\d+\.\d+\.delta|Qige-Upgrade-3\.2\.70\.exe)$') { throw "Unexpected HTTP call: $uri" }
+    if ($method -ne 'Post' -or $uri -notmatch '/releases/(v[0-9]+\.[0-9]+\.[0-9]+)/assets\?name=(Qige\.exe|Qige-from-v\d+\.\d+\.\d+\.delta|Qige-Upgrade\.exe|Qige-update\.json)$') { throw "Unexpected HTTP call: $uri" }
     $tag = $Matches[1]
     $name = $Matches[2]
     $id = "$tag-$name"
     if ($state.Files.ContainsKey($id)) { throw "Duplicate upload: $id" }
-    $asset = [pscustomobject]@{ id=$id; name=$name; state='uploaded'; digest="sha256:$(Get-Sha256 $inFile)"; browser_download_url="fixture/$id" }
+    $asset = [pscustomobject]@{ id=$id; name=$name; state='uploaded'; size=(Get-Item -LiteralPath $inFile).Length; digest="sha256:$(Get-Sha256 $inFile)"; browser_download_url="fixture/$id" }
     $state.Files[$id] = $inFile
     $state.Releases[$tag].assets += $asset
     return $asset
@@ -123,7 +123,11 @@ try {
     Assert-That ($remoteTag -ceq $localHead -and (Invoke-Git --git-dir $remoteUrl rev-parse main) -ceq $localHead) 'remote tag and branch match the published source'
     Assert-PackageVersion (Join-Path $cache 'download-v3.2.10.exe') 'v3.2.10'
     $names = $state.Releases['v3.2.10'].assets | ForEach-Object { $_.name }
-    Assert-That (($names -join ',') -ceq 'Qige.exe,Qige-from-v3.2.9.delta,Qige-from-v3.2.8.delta,Qige-from-v3.2.7.delta') 'only the three preceding versions have direct delta assets'
+    Assert-That (($names -join ',') -ceq 'Qige.exe,Qige-Upgrade.exe,Qige-from-v3.2.9.delta,Qige-from-v3.2.8.delta,Qige-from-v3.2.7.delta,Qige-update.json') 'launcher and update assistant are published with only the three preceding delta assets'
+    $manifest=Get-Content -Raw -LiteralPath (Join-Path $cache 'download-v3.2.10-Qige-update.json') | ConvertFrom-Json
+    Assert-That ($manifest.tag_name -ceq 'v3.2.10' -and $manifest.assets.Count -eq 4 -and
+        $manifest.assets[0].digest -eq "sha256:$(Get-Sha256 (Join-Path $cache 'download-v3.2.10.exe'))" -and
+        $manifest.assets[1].browser_download_url.EndsWith('/releases/download/v3.2.10/Qige-from-v3.2.9.delta')) 'fallback manifest lists only the matching full package and three deltas'
     foreach ($previous in 'v3.2.7','v3.2.8','v3.2.9') {
         $patch = Join-Path $cache "download-v3.2.10-Qige-from-$previous.delta"
         Assert-Delta (Join-Path $cache "download-$previous.exe") $patch (Get-Sha256 (Join-Path $cache 'download-v3.2.10.exe'))
@@ -131,26 +135,11 @@ try {
     }
     Assert-That ((Invoke-Git tag --list v3.2.3) -and (Invoke-Git tag --list v1.5.0)) 'historical tags remain in place'
 
-    Invoke-Git tag v3.2.70 $localHead
-    Invoke-Git push origin refs/tags/v3.2.70
-    $app=[pscustomobject]@{name='Qige.exe';state='uploaded';digest='sha256:92fb394831314bfb987558509ff56e99cd1b69e1e80535e045d368c939ceb8db'}
-    $state.Releases['v3.2.70']=[pscustomobject]@{id='v3.2.70';draft=$false;assets=@($app);body='Original notes'}
-    $state.Latest='v3.2.70'
-    $Upgrade70=$true
-    $helper=& (Join-Path $root 'src\build-upgrade70.ps1')
-    $hash=Get-Sha256 $helper
-    Add-Content -LiteralPath README.md -Value $hash
-    Publish-Changes
-    $published=Invoke-Git rev-parse HEAD
-    Publish-Changes
-    $Upgrade70=$false
-    Publish-Changes -OnlyIfChanged
-    $release=$state.Releases['v3.2.70']
-    Assert-That ($release.assets.Count -eq 2 -and $release.assets[0] -eq $app -and $release.body.EndsWith('Original notes') -and
-        (Get-Sha256 (Join-Path $cache 'download-Qige-Upgrade-3.2.70.exe')) -ceq $hash) 'the supplemental assistant preserves the original asset and release notes'
-    Assert-That ((Invoke-Git --git-dir $remoteUrl rev-parse refs/tags/v3.2.70) -ceq $localHead -and
-        (Invoke-Git --git-dir $remoteUrl rev-parse main) -ceq $published -and $published -cne $localHead -and
-        $state.Latest -ceq 'v3.2.70' -and !(Invoke-Git tag --list v3.2.71)) 'repeat publication and the watcher do not move the tag or allocate another version'
+    $tool=Join-Path $cache 'download-v3.2.10-Qige-Upgrade.exe'
+    Assert-PackageVersion $tool 'v3.2.10'
+    Assert-That ((Get-Item -LiteralPath $tool).VersionInfo.ProductName -eq '启格升级助手' -and
+        $state.Releases['v3.2.10'].body.Contains('/releases/latest/download/Qige-Upgrade.exe')) 'releases provide the verified latest assistant entry'
+    Assert-That ((Get-Sha256 $tool) -eq (Get-Sha256 $state.Files['v3.2.10-Qige-Upgrade.exe'])) 'downloaded assistant matches the uploaded build'
 } finally {
     Pop-Location
     $resolved = (Resolve-Path -LiteralPath $fixture).Path

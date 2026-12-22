@@ -36,7 +36,7 @@
         <Path Fill="White" Data="M0,0 H9 V9 H0 Z M12,0 H22 L20,9 H12 Z M0,12 H9 V21 H0 Z M12,12 H20 V21 H12 Z"
               HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
-      <TextBlock x:Name="Heading" Text="升级到启格 3.2.70" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      <TextBlock x:Name="Heading" Text="更新到最新版" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center"/>
     </StackPanel>
     <Border CornerRadius="12" BorderBrush="#DFE5F5" BorderThickness="1" Background="White" Padding="14,12" Margin="0,18,0,0">
       <DockPanel>
@@ -53,7 +53,7 @@
     <TextBlock x:Name="Status" TextWrapping="Wrap" LineHeight="21" MinHeight="42" Margin="0,12,0,14" Foreground="#495776"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
       <Button x:Name="Cancel" Content="取消" MinWidth="76" Margin="0,0,10,0"/>
-      <Button x:Name="Upgrade" Content="确认升级" MinWidth="98" Background="#5750A5" BorderBrush="#5750A5"
+      <Button x:Name="Upgrade" Content="立即更新" MinWidth="98" Background="#5750A5" BorderBrush="#5750A5"
               Foreground="White" FontWeight="SemiBold" IsEnabled="False"/>
     </StackPanel>
   </StackPanel>

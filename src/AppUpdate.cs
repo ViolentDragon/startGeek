@@ -82,18 +82,41 @@ namespace Qige
             return client;
         }
 
-        internal static async Task<UpdateRelease> Check(CancellationToken token)
+        internal static Task<UpdateRelease> Check(CancellationToken token)
+        {
+            return Check(token,CurrentVersion);
+        }
+
+        // The standalone assistant can be newer or older than the selected launcher.
+        internal static async Task<UpdateRelease> Check(CancellationToken token,Version installed)
         {
             using(var client=CreateClient())
+                return await CheckLatest(client,token,installed).ConfigureAwait(false);
+        }
+
+        internal static async Task<UpdateRelease> CheckLatest(HttpClient client,CancellationToken token,Version installed)
+        {
+            try
             {
-                client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-                client.DefaultRequestHeaders.Add("X-GitHub-Api-Version","2022-11-28");
-                using(var response=await client.GetAsync("https://api.github.com/repos/ViolentDragon/startGeek/releases/latest",token).ConfigureAwait(false))
+                using(var request=new HttpRequestMessage(HttpMethod.Get,"https://api.github.com/repos/ViolentDragon/startGeek/releases/latest"))
                 {
-                    response.EnsureSuccessStatusCode();
-                    using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false)) return ReadRelease(stream);
+                    request.Headers.Accept.ParseAdd("application/vnd.github+json");
+                    request.Headers.Add("X-GitHub-Api-Version","2022-11-28");
+                    using(var response=await client.SendAsync(request,token).ConfigureAwait(false))
+                    {
+                        response.EnsureSuccessStatusCode();
+                        using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false)) return ReadRelease(stream,installed);
+                    }
                 }
             }
+            catch(HttpRequestException) { token.ThrowIfCancellationRequested(); }
+            catch(OperationCanceledException) { token.ThrowIfCancellationRequested(); }
+
+            // Anonymous API requests can be rate-limited independently of release downloads.
+            // Apply the same URL, version, size and digest checks to both sources.
+            var manifest=new Uri(ProjectUrl+"/releases/latest/download/Qige-update.json");
+            using(var response=await OpenDownload(client,manifest,token,HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
+            using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false)) return ReadRelease(stream,installed);
         }
 
         private static bool TryVersion(string tag,out Version version)
@@ -109,18 +132,19 @@ namespace Qige
         }
 
         internal static UpdateRelease FromMetadata(Version version,long size,string hash,
-            long deltaSize=0,string deltaHash=null)
+            long deltaSize=0,string deltaHash=null,Version installed=null)
         {
             if(version==null || version.Build<0 || version.Revision>=0 || version.Major>65534 || version.Minor>65534 ||
                 version.Build>65534 || size<=0 || size>MaxPackageSize || !IsHash(hash)) return null;
             string directory=ProjectUrl+"/releases/download/v"+version+"/";
             var result=new UpdateRelease { Version=version, Size=size, Hash=hash, Download=new Uri(directory+PackageName) };
-            if(UpdateDelta.Supports(CurrentVersion,version) && deltaSize>0 && deltaSize<size && IsHash(deltaHash))
-                result.Delta=new UpdateAsset { Size=deltaSize, Hash=deltaHash, Download=new Uri(directory+UpdateDelta.AssetName(CurrentVersion)) };
+            var source=installed ?? CurrentVersion;
+            if(UpdateDelta.Supports(source,version) && deltaSize>0 && deltaSize<size && IsHash(deltaHash))
+                result.Delta=new UpdateAsset { Size=deltaSize, Hash=deltaHash, Download=new Uri(directory+UpdateDelta.AssetName(source)) };
             return result;
         }
 
-        internal static UpdateRelease ReadRelease(Stream stream)
+        internal static UpdateRelease ReadRelease(Stream stream,Version installed=null)
         {
             var release=(ReleaseInfo)new DataContractJsonSerializer(typeof(ReleaseInfo)).ReadObject(stream);
             Version version;
@@ -129,10 +153,10 @@ namespace Qige
             string directory=ProjectUrl+"/releases/download/"+release.Tag+"/";
             var assets=release.Assets ?? new AssetInfo[0];
             var asset=assets.SingleOrDefault(a=>a!=null && a.Name==PackageName);
-            string deltaName=UpdateDelta.AssetName(CurrentVersion);
+            string deltaName=UpdateDelta.AssetName(installed ?? CurrentVersion);
             var delta=assets.FirstOrDefault(a=>a!=null && a.Name==deltaName);
             var result=asset==null ? null : FromMetadata(version,asset.Size,AssetHash(asset,directory),
-                delta==null ? 0 : delta.Size,AssetHash(delta,directory));
+                delta==null ? 0 : delta.Size,AssetHash(delta,directory),installed);
             if(result==null) throw new InvalidDataException("最新版安装包尚未就绪或缺少有效的校验信息。");
             return result;
         }
@@ -151,12 +175,13 @@ namespace Qige
                     uri.Host=="objects.githubusercontent.com" || uri.Host=="github-releases.githubusercontent.com");
         }
 
-        private static async Task<HttpResponseMessage> OpenDownload(HttpClient client,Uri uri,CancellationToken token)
+        private static async Task<HttpResponseMessage> OpenDownload(HttpClient client,Uri uri,CancellationToken token,
+            HttpCompletionOption completion=HttpCompletionOption.ResponseHeadersRead)
         {
             for(int redirects=0;redirects<6;redirects++)
             {
                 if(!AllowedDownload(uri)) throw new InvalidDataException("安装包下载地址不受信任。");
-                var response=await client.GetAsync(uri,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false);
+                var response=await client.GetAsync(uri,completion,token).ConfigureAwait(false);
                 int status=(int)response.StatusCode;
                 if(status>=300 && status<400 && response.Headers.Location!=null)
                 {

@@ -1,7 +1,6 @@
 ﻿[CmdletBinding()]
 param(
     [string]$Message = 'Update Qige launcher',
-    [switch]$Upgrade70,
     [switch]$Watch,
     [ValidateRange(2,3600)][int]$QuietSeconds = 30
 )
@@ -88,9 +87,14 @@ function Get-Sha256([string]$path) {
 function Build-Snapshot([string]$tree) {
     $working = Join-Path $cache $tree
     $exe = Join-Path $working 'bin\Qige.exe'
+    $assistant = Join-Path $working 'bin\Qige-Upgrade.exe'
+    $buildAssistant = Join-Path $working 'source\src\build-upgrade-assistant.ps1'
     $receipt = Join-Path $working 'sha256.txt'
     if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $receipt)) {
-        if ((Get-Sha256 $exe) -eq [IO.File]::ReadAllText($receipt).Trim()) { return $exe }
+        $hashes=[IO.File]::ReadAllLines($receipt)
+        if ((Get-Sha256 $exe) -eq $hashes[0] -and
+            (!(Test-Path -LiteralPath $buildAssistant) -or
+             ((Test-Path -LiteralPath $assistant) -and (Get-Sha256 $assistant) -eq $hashes[1]))) { return $exe }
     }
     [void][IO.Directory]::CreateDirectory($working)
     $zip = Join-Path $working 'snapshot.zip'
@@ -99,7 +103,12 @@ function Build-Snapshot([string]$tree) {
     Expand-Archive -LiteralPath $zip -DestinationPath $snapshot -Force
     & (Join-Path $snapshot 'src\build.ps1') -OutDir (Split-Path $exe -Parent) | Out-Host
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build did not produce Qige.exe.' }
-    [IO.File]::WriteAllText($receipt,(Get-Sha256 $exe))
+    $hashes=@(Get-Sha256 $exe)
+    if (Test-Path -LiteralPath $buildAssistant) {
+        & $buildAssistant -OutDir (Split-Path $exe -Parent) | Out-Host
+        $hashes+=Get-Sha256 $assistant
+    }
+    [IO.File]::WriteAllLines($receipt,[string[]]$hashes)
     return $exe
 }
 
@@ -125,44 +134,6 @@ function Test-GitAncestor([string]$older, [string]$newer) {
     return ($LASTEXITCODE -eq 0)
 }
 
-function Publish-Upgrade70($headers, $metadata) {
-    # This is an extra, separately named asset. The launcher, patches and tag must stay byte-for-byte unchanged.
-    $tag='v3.2.70'
-    $name='Qige-Upgrade-3.2.70.exe'
-    $release=Find-Release $tag $headers
-    $app=$release.assets | Where-Object { $_.name -ceq 'Qige.exe' }
-    if (!$release -or $release.draft -or $release.immutable -or
-        $app.digest -cne 'sha256:92fb394831314bfb987558509ff56e99cd1b69e1e80535e045d368c939ceb8db') {
-        throw 'Expected the original v3.2.70 release.'
-    }
-    if (!(Test-GitAncestor $tag HEAD) -or !(Test-GitAncestor 'origin/main' HEAD)) { throw 'Update main before publishing the assistant.' }
-    $allowed=@('README.md','publish.ps1','src/README.md','src/AppUpdate.cs','src/Upgrade70.cs','src/Upgrade70.xaml',
-        'src/build-upgrade70.ps1','tests/Upgrade70Tests.cs','tests/test-publish.ps1','src/AboutSettings.cs','tests/Test.cs')
-    $changes=@(Invoke-Git diff --name-only HEAD) + @(Invoke-Git ls-files --others --exclude-standard)
-    foreach($file in $changes) {
-        if($allowed -cnotcontains $file) { throw "Unexpected change during assistant publication: $file" }
-    }
-    $helper=& (Join-Path $root 'src\build-upgrade70.ps1')
-    $hash=Get-Sha256 $helper
-    if(![IO.File]::ReadAllText((Join-Path $root 'README.md')).ToLowerInvariant().Contains($hash)) {
-        throw 'Verify the helper and pin its exact SHA-256 in the upgrade instructions first.'
-    }
-    if($changes.Count) {
-        Invoke-Git add -- @changes
-        Invoke-Git commit -m $Message -m "Qige-Assistant: $tag" | Out-Host
-    }
-    $asset=Send-Asset $release $name $helper $headers
-    if($asset.digest -cne "sha256:$hash") { throw 'Existing upgrade assistant differs from the tested file.' }
-    $verified=Join-Path $cache "download-$name"
-    Receive-Asset $asset $verified $headers $metadata.private
-    Invoke-GitNetwork push origin HEAD:refs/heads/main | Out-Host
-    if(!$release.body.Contains($name)) {
-        $note="[旧版直升 3.2.70](https://github.com/$repo#upgrade70) · [升级助手]($($asset.browser_download_url))"
-        [void](Send-ReleaseJson Patch "$api/releases/$($release.id)" @{body="$note`n`n$($release.body)"} $headers)
-    }
-    Write-Host "Verified: $($asset.browser_download_url)   SHA-256: $hash"
-}
-
 function Publish-Changes([switch]$OnlyIfChanged) {
     if ((Invoke-Git symbolic-ref --short HEAD) -cne 'main') { throw 'Publish from the main branch.' }
     if ((Invoke-Git remote get-url --push origin) -cne $remoteUrl -or (Invoke-Git remote get-url origin) -cne $remoteUrl) {
@@ -172,11 +143,6 @@ function Publish-Changes([switch]$OnlyIfChanged) {
     $metadata = Invoke-RestMethod -Uri $api -Headers $headers -TimeoutSec 45
     if (!$metadata.permissions.push) { throw "GitHub account has no push access to $repo." }
     Invoke-GitNetwork fetch --tags origin
-    if ($Upgrade70) {
-        if ($Watch) { throw 'Publish the upgrade assistant separately from the watcher.' }
-        Publish-Upgrade70 $headers $metadata
-        return
-    }
     Invoke-Git add -A -- @paths
     # Never include an independently staged file outside this project's publication paths.
     $staged = @(Invoke-Git diff --cached --no-renames --name-only)
@@ -216,8 +182,6 @@ function Publish-Changes([switch]$OnlyIfChanged) {
         $resumed = $true
     }
     if (($OnlyIfChanged -or $resumed) -and !$staged.Count -and $head -ceq $latestCommit) { return }
-    if ($OnlyIfChanged -and !$staged.Count -and $latest -and
-        (Invoke-Git log -1 '--format=%(trailers:key=Qige-Assistant,valueonly)') -ceq $latest) { return }
     if (!(Test-GitAncestor 'origin/main' $head)) { throw 'Update your local main branch from origin/main before publishing.' }
 
     Set-ReleaseVersion $next
@@ -301,6 +265,18 @@ function Assert-Delta([string]$source, [string]$patch, [string]$expected) {
     } finally { [IO.File]::Delete($result) }
 }
 
+function Write-UpdateManifest([string]$tag, $assets, [string]$file) {
+    $entries = @(foreach ($asset in $assets) {
+        if ($asset.state -cne 'uploaded' -or $asset.size -le 0 -or $asset.digest -cnotmatch '^sha256:[a-f0-9]{64}$') {
+            throw "Missing published metadata for $($asset.name)"
+        }
+        [ordered]@{ name=$asset.name; state='uploaded'; size=$asset.size; digest=$asset.digest
+            browser_download_url="https://github.com/$repo/releases/download/$tag/$($asset.name)" }
+    })
+    $json = [ordered]@{ tag_name=$tag; draft=$false; prerelease=$false; assets=$entries } | ConvertTo-Json -Depth 5 -Compress
+    [IO.File]::WriteAllText($file,$json,[Text.UTF8Encoding]::new($false))
+}
+
 function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $tree = Invoke-Git rev-parse "${commit}^{tree}"
     $exe = Build-Snapshot $tree
@@ -315,7 +291,15 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
 
     $localHash = Get-Sha256 $exe
     $release = Find-Release $tag $headers
+    $assistantName='Qige-Upgrade.exe'
+    $manifestName='Qige-update.json'
+    $assistant=Join-Path (Split-Path $exe -Parent) $assistantName
+    $includeAssistant=Test-Path -LiteralPath $assistant -PathType Leaf
     $notes = "Windows desktop launcher. Download Qige.exe below.$([Environment]::NewLine)$([Environment]::NewLine)Commit: $commit$([Environment]::NewLine)SHA-256: $localHash"
+    if ($includeAssistant) {
+        Assert-PackageVersion $assistant $tag
+        $notes="[旧版更新到最新版](https://github.com/$repo/releases/latest/download/$assistantName) · [首次下载](https://github.com/$repo/releases/download/$tag/Qige.exe)`n`n$notes"
+    }
     if (!$release) {
         $release = Send-ReleaseJson Post "$api/releases" @{tag_name=$tag;target_commitish=$commit;name="启格 $tag";body=$notes;draft=$true} $headers
     }
@@ -324,6 +308,8 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $asset = $release.assets | Where-Object { $_.name -ceq 'Qige.exe' } | Select-Object -First 1
     if ($release.draft -or !$asset -or $asset.state -ne 'uploaded') {
         $asset = Send-Asset $release 'Qige.exe' $exe $headers
+        $updateAssets=@($asset)
+        if ($includeAssistant) { [void](Send-Asset $release $assistantName $assistant $headers) }
         $expected = $asset.digest.Substring(7)
         if ($expected -ne $localHash) {
             # A resumed draft can contain a previous machine's build.
@@ -341,7 +327,14 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
                 [Qige.UpdateDelta]::Create($base.Source,$exe,$patch)
             }
             Assert-Delta $base.Source $patch $expected
-            if (!$existing) { [void](Send-Asset $release $base.Name $patch $headers) }
+            if (!$existing) { $existing=Send-Asset $release $base.Name $patch $headers }
+            $updateAssets+=$existing
+        }
+        if ($includeAssistant) {
+            $manifest=Join-Path $cache "$tag-$manifestName"
+            Write-UpdateManifest $tag $updateAssets $manifest
+            $uploaded=Send-Asset $release $manifestName $manifest $headers
+            if ($uploaded.digest -cne "sha256:$(Get-Sha256 $manifest)") { throw 'Update manifest differs from release assets.' }
         }
         $notes = $notes.Replace($localHash,$expected)
         $release = Send-ReleaseJson Patch "$api/releases/$($release.id)" @{draft=$false;body=$notes;make_latest='true'} $headers
@@ -354,6 +347,22 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $verified = Get-Sha256 $download
     if ("sha256:$verified" -ne $asset.digest -or $release.body -notmatch $verified) { throw 'Downloaded release checksum mismatch.' }
     Assert-PackageVersion $download $tag
+    if ($includeAssistant) {
+        $updateTool=$release.assets | Where-Object { $_.name -ceq $assistantName } | Select-Object -First 1
+        $copy=Join-Path $cache "download-$tag-$assistantName"
+        Receive-Asset $updateTool $copy $headers $metadata.private
+        Assert-PackageVersion $copy $tag
+        Write-Host "Verified $assistantName for $tag"
+        $manifestAsset=$release.assets | Where-Object { $_.name -ceq $manifestName } | Select-Object -First 1
+        $downloadedManifest=Join-Path $cache "download-$tag-$manifestName"
+        Receive-Asset $manifestAsset $downloadedManifest $headers $metadata.private
+        $updates=@($asset)
+        foreach ($base in $bases) { $updates+=@($release.assets | Where-Object { $_.name -ceq $base.Name }) }
+        $expectedManifest=Join-Path $cache "$tag-$manifestName"
+        Write-UpdateManifest $tag $updates $expectedManifest
+        if ((Get-Sha256 $downloadedManifest) -cne (Get-Sha256 $expectedManifest)) { throw 'Incorrect published update manifest.' }
+        Write-Host "Verified $manifestName for $tag"
+    }
     foreach ($base in $bases) {
         $delta = $release.assets | Where-Object { $_.name -ceq $base.Name } | Select-Object -First 1
         $patch = Join-Path $cache "download-$tag-$($base.Name)"

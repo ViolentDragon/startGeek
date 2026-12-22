@@ -397,7 +397,7 @@
               <StackPanel>
                 <DockPanel>
                   <CheckBox x:Name="ShowSettingsButton" Content="显示设置齿轮" DockPanel.Dock="Right" Style="{StaticResource SettingsSwitch}"
-                            ToolTip="隐藏后仍可按 F5 或右键面板打开设置"/>
+                            ToolTip="隐藏后仍可按 F5，或右键软件图标或托盘图标选择「设置」"/>
                   <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE8A9;" Content="分组与显示"/>
                 </DockPanel>
                 <Grid>

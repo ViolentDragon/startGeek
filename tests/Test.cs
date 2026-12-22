@@ -603,7 +603,6 @@ class Test
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
-                var panelMenu=(ContextMenu)w.Resources["PanelMenu"];
                 var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
                 Action openFromTray = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
                     .Single(item => item.Text == "打开启格").PerformClick();
@@ -626,6 +625,8 @@ class Test
                 });
                 w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
                 launcher.Show();await Task.Delay(300);Render(w,"empty");
+                OpenContextMenuAt(w,new Point(w.ActualWidth-100,w.ActualHeight-32));
+                Assert(!(Mouse.Captured is ContextMenu),"right-clicking empty space beside the group bar leaves the panel clear");
                 var firstWallpaper=(ImageBrush)Find<Border>(w,"WallpaperLayer").Background;
                 var glass=(SolidColorBrush)Find<Border>(w,"Frame").Background;
                 Assert(firstWallpaper.Opacity==0.32 && w.Opacity==1 && (glass.Color.A<255 || SystemParameters.HighContrast),
@@ -664,7 +665,8 @@ class Test
                 Assert(search.Text=="M" && Find<Grid>(w,"SearchBar").Opacity==1,"first native keyboard character reveals search exactly once");
                 OpenContextMenuAt(w,search.TranslatePoint(new Point(search.ActualWidth/2,search.ActualHeight/2),w));
                 var editMenu=Mouse.Captured as ContextMenu;
-                Assert(!panelMenu.IsOpen,"the panel menu leaves right-clicks in the search editor to the text box");
+                Assert(editMenu==null || !editMenu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,"设置")),
+                    "right-clicking the search editor does not add a settings command");
                 if(editMenu!=null)editMenu.IsOpen=false;
                 search.Clear();PostMessage(hwnd,0x0102,new IntPtr('中'),IntPtr.Zero);await Task.Delay(100);
                 Assert(search.Text=="中","first Unicode input is preserved");
@@ -712,7 +714,7 @@ class Test
                 var menu=appTile.ContextMenu;
                 OpenContextMenuAt(w,appTile.TranslatePoint(new Point(appTile.ActualWidth/2,20),w));
                 await Task.Delay(80);
-                Assert(menu.IsOpen && !panelMenu.IsOpen,"right-clicking an app selects its own menu");
+                Assert(menu.IsOpen,"right-clicking an app selects its own menu");
                 var menuRow=(Row)list.Items[0];
                 Assert(menu.Items.OfType<MenuItem>().Any(item=>item.Command==menuRow.RevealFile && item.IsEnabled),
                     "right-click actions use the tile's file entry");
@@ -903,12 +905,10 @@ class Test
                 Assert(lib.Load().Settings.HideSettingsButton && settingsButton.Visibility==Visibility.Collapsed && closeButton.IsVisible,
                     "hiding the settings gear persists while the close badge stays visible");
                 OpenContextMenuAt(w,new Point(12,150));
-                Assert(panelMenu.IsOpen,"right-clicking the panel background opens the panel menu with the gear hidden");
-                await CheckMenuSettings(w,panelMenu,"the panel menu opens settings when the gear is hidden");
+                Assert(!(Mouse.Captured is ContextMenu),"right-clicking the panel background stays quiet with the gear hidden");
                 PostMessage(hwnd,0x00A5,new IntPtr(2),IntPtr.Zero);
                 await Task.Delay(100);
-                Assert(panelMenu.IsOpen,"the draggable top edge opens the same panel menu");
-                panelMenu.IsOpen=false;
+                Assert(!(Mouse.Captured is ContextMenu),"right-clicking the draggable top edge leaves the panel clear");
                 WithDialog(w,"启格设置",()=>PressF5(w,search),dialog=>{
                     Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
                     var toggle=Find<CheckBox>(dialog,"ShowSettingsButton");

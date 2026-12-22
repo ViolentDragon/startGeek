@@ -126,7 +126,6 @@ namespace Qige
         private ListBox results;
         private TileReorder tileReorder;
         private Grid tileArea;
-        private ContextMenu panelMenu;
         private ScrollBar tileScroll;
         private AlphabetBar tileAlphabet;
         private ImageSource defaultBackdrop;
@@ -206,10 +205,7 @@ namespace Qige
             search = Get<TextBox>("Search"); results = Get<ListBox>("Results");
             tileArea = Get<Grid>("TileArea");
             var tileMenu = (ContextMenu)Main.Resources["TileMenu"];
-            panelMenu = (ContextMenu)Main.Resources["PanelMenu"];
-            var openSettings = new ClickCommand(Settings);
-            foreach (var menu in new[] { panelMenu, tileMenu })
-                menu.Items.Add(new MenuItem { Header = "设置", InputGestureText = "F5", Command = openSettings });
+            tileMenu.Items.Add(new MenuItem { Header = "设置", InputGestureText = "F5", Command = new ClickCommand(Settings) });
             tileMenu.Opened += (s,e) => PopulateGroupMenu(tileMenu);
             var dockPin = tileMenu.Items.OfType<MenuItem>().Single(item => item.Name == "DockPin");
             dockPin.Click += (s,e) =>
@@ -391,8 +387,6 @@ namespace Qige
             revision++;
             debounce.Stop();
             if (everything != null) { everything.Dispose(); everything = null; }
-            panelMenu.IsOpen = false;
-            panelMenu.PlacementTarget = null;
             Get<Border>("WallpaperLayer").Background = null;
             results.ItemsSource = null;
             visibleTiles.Clear();
@@ -402,7 +396,7 @@ namespace Qige
             finally { releasingPanel = false; }
             main = null;
             search = null; results = null; tileArea = null; tileReorder = null;
-            panelMenu = null; tileScroll = null; tileAlphabet = null;
+            tileScroll = null; tileAlphabet = null;
             defaultBackdrop = null;
             emptyAction = null;
             libraryRows.Clear(); panelRows.Clear(); newRows.Clear(); matches.Clear();
@@ -1197,12 +1191,10 @@ namespace Qige
         }
         private IntPtr Messages(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled)
         {
-            // The draggable part of the panel receives a non-client right click instead of a WPF mouse event.
+            // Keep the draggable strip as quiet as the rest of the panel background.
             const int WM_NCRBUTTONUP = 0x00A5, HTCAPTION = 2;
             if (message == WM_NCRBUTTONUP && w.ToInt32() == HTCAPTION && main != null && main.IsEnabled)
             {
-                panelMenu.PlacementTarget = Main;
-                panelMenu.IsOpen = true;
                 handled = true;
                 return IntPtr.Zero;
             }

@@ -1728,21 +1728,24 @@ class Test
             hover(shortLabel);
             hover(wrappedLabel);
             // Let WPF finish the selection transition even when the UI thread is busy.
-            for (int frame=0;frame<60 && (firstRing.Opacity!=0 || secondRing.Opacity!=1 || lift.Y!=-2);frame++)
+            for (int frame=0;frame<60 && (firstRing.Opacity!=0 || secondRing.Opacity!=1 || lift.Y!=-1);frame++)
                 await Task.Delay(25);
             var selectedSurface=((SolidColorBrush)secondRing.Background).Color;
             Assert(list.SelectedIndex==1 && firstRing.Opacity==0 && secondRing.Opacity==1 &&
-                secondRing.ActualWidth>=80 && secondRing.ActualWidth<secondTile.ActualWidth &&
-                selectedSurface.A>=224 && selectedSurface.R<64 && ((SolidColorBrush)secondRing.BorderBrush).Color.R>=240 &&
+                !secondRing.IsHitTestVisible && selectedSurface.R>=240 && secondRing.Margin==new Thickness(0) &&
+                Math.Abs(secondRing.ActualWidth-secondRing.ActualHeight)<1 &&
+                secondRing.ActualWidth>=64 && secondRing.ActualWidth<=68 &&
+                secondRing.TranslatePoint(new Point(),list).Y>=0 &&
                 secondRing.TranslatePoint(new Point(0,secondRing.ActualHeight),w).Y<=wrappedLabel.TranslatePoint(new Point(),w).Y,
-                "moving across tiles transfers the single dark selection marker to the hovered app"+
+                "hover transfers a single close-fitting outline without clipping the first row or covering its label"+
                 " (index "+list.SelectedIndex+", opacity "+firstRing.Opacity+"/"+secondRing.Opacity+", lift "+lift.Y+")");
-            Assert(lift.Y==-2 && wrappedLabel.TranslatePoint(new Point(),w)==labelPosition && search.IsKeyboardFocusWithin,
+            Assert(lift.Y==-1 && wrappedLabel.TranslatePoint(new Point(),w)==labelPosition && search.IsKeyboardFocusWithin,
                 "hover lifts the icon without moving its label or taking typing focus");
             search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Left)
                 {RoutedEvent=Keyboard.PreviewKeyDownEvent});
             hover(wrappedLabel);
-            await Task.Delay(250);
+            for (int frame=0;frame<60 && (firstRing.Opacity!=1 || secondRing.Opacity!=0 || lift.Y!=0);frame++)
+                await Task.Delay(25);
             Assert(list.SelectedIndex==0 && firstRing.Opacity==1 && secondRing.Opacity==0 && lift.Y==0,
                 "arrow navigation starts at the hovered app and a stationary pointer leaves its selection in place");
             var area=Find<Grid>(w,"TileArea");

@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 
@@ -17,11 +18,12 @@ namespace Qige
         private dynamic target, sprite, shape;
         private Int32Rect currentBounds;
         private int currentRadius;
-        private bool attempted, visible, attached;
+        private bool attempted, visible;
+        private Dock? attached;
 
         internal IntPtr Handle { get { return visible ? source.Handle : IntPtr.Zero; } }
 
-        internal bool Show(IntPtr foreground,Int32Rect bounds,int radius,bool squareTop=false)
+        internal bool Show(IntPtr foreground,Int32Rect bounds,int radius,Dock? side=null)
         {
             if (foreground == IntPtr.Zero || bounds.Width <= 0 || bounds.Height <= 0 || !GlassSurface.SupportsAcrylic)
             {
@@ -33,12 +35,12 @@ namespace Qige
                 if (!attempted) Create(foreground);
                 if (source == null) return false;
                 if (currentBounds.Width != bounds.Width || currentBounds.Height != bounds.Height ||
-                    currentRadius != radius || squareTop != attached)
+                    currentRadius != radius || side != attached)
                 {
-                    // When attached, move just the top two arcs above the visible sprite.
-                    int extra = squareTop ? radius : 0;
-                    shape.Offset = new Vector2(0,-extra);
-                    shape.Size = new Vector2(bounds.Width,bounds.Height+extra);
+                    // Clip the two corners against the joined edge of the screen.
+                    shape.Offset = new Vector2(side==Dock.Left ? -radius : 0,side==Dock.Top ? -radius : 0);
+                    shape.Size = new Vector2(bounds.Width+(side==Dock.Left || side==Dock.Right ? radius : 0),
+                        bounds.Height+(side==Dock.Top || side==Dock.Bottom ? radius : 0));
                     shape.CornerRadius = new Vector2(radius,radius);
                     sprite.Size = new Vector2(bounds.Width,bounds.Height);
                 }
@@ -55,14 +57,14 @@ namespace Qige
 
             var handle=source.Handle;
             const uint nextWindow=2;
-            if (!visible || currentBounds != bounds || currentRadius != radius || squareTop != attached ||
+            if (!visible || currentBounds != bounds || currentRadius != radius || side != attached ||
                 GetWindow(foreground,nextWindow) != handle)
             {
                 if (!SetWindowPos(handle,foreground,bounds.X,bounds.Y,bounds.Width,bounds.Height,NoActivate|ShowWindowFlag))
                 { Hide(); return false; }
                 currentBounds=bounds;
                 currentRadius=radius;
-                attached=squareTop;
+                attached=side;
                 visible=true;
             }
             return true;

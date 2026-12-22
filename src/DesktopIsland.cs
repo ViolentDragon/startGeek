@@ -40,6 +40,7 @@ namespace Qige
         private readonly ScaleTransform[] musicBars;
         private readonly IslandMascot mascot;
         private readonly IslandPetDrag petDrag;
+        private readonly IslandPlacement placement;
         private readonly Func<bool,bool> saveManualTuck;
         private readonly IslandNoticePrompt noticePrompt;
         private readonly IslandNoticeHistory noticeHistory;
@@ -80,7 +81,8 @@ namespace Qige
             Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null,
             Action<string> openUsbFolder = null, Action showPhone = null, string noticeDirectory = null,
             Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null, Func<DateTime> localNow = null,
-            Action openUpdate = null, Action downloadUpdate = null, Func<bool,bool> saveManualTuck = null)
+            Action openUpdate = null, Action downloadUpdate = null, Func<bool,bool> saveManualTuck = null,
+            Func<IslandAnchor,bool> savePosition = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             this.saveManualTuck = saveManualTuck;
@@ -124,14 +126,19 @@ namespace Qige
                 .Select(name => (ScaleTransform)Find<Border>(name).RenderTransform).ToArray();
             mascot = new IslandMascot(Find<ContentControl>("IslandMascot"));
             petDrag = new IslandPetDrag(window,ToggleManualTuck,ToggleDetails);
-            window.MouseEnter += (sender,args) => { collapse.Stop(); SetExpanded(true); };
+            placement = new IslandPlacement(window,savePosition,() => {
+                RefreshPosition();
+                if (!disposed && window.IsVisible && !window.IsMouseOver) collapse.Start();
+            },ToggleDetails);
+            window.MouseEnter += (sender,args) => { collapse.Stop(); if(!placement.Pressed) SetExpanded(true); };
             window.MouseLeave += (sender,args) => collapse.Start();
             window.Deactivated += (sender,args) => { if (!window.IsMouseOver) collapse.Start(); };
             window.PreviewKeyDown += (sender,args) =>
             {
                 if (args.Key == Key.Escape)
                 {
-                    if (petDrag.Pressed) petDrag.Reset();
+                    if (placement.Pressed) placement.Cancel();
+                    else if (petDrag.Pressed) petDrag.Reset();
                     else SetExpanded(false);
                     args.Handled = true;
                 }
@@ -152,6 +159,9 @@ namespace Qige
             var phoneItem = new MenuItem { Header = "手机投屏" };
             phoneItem.Click += (sender,args) => OpenPhone();
             menu.Items.Add(phoneItem);
+            var restoreItem = new MenuItem { Header = "复原位置", ToolTip = "回到主屏幕顶部中央" };
+            restoreItem.Click += (sender,args) => placement.Restore();
+            menu.Items.Add(restoreItem);
             Find<Button>("OpenPhone").Click += (sender,args) => OpenPhone();
             window.ContextMenu=menu;
             menu.Closed+=(sender,args)=>{ if(!disposed && !window.IsMouseOver) collapse.Start(); };
@@ -162,9 +172,13 @@ namespace Qige
             taskbarNotices.Received += ReadConversations;
             collapse.Tick += (sender,args) => {
                 collapse.Stop();
-                if (!window.IsMouseOver && !menu.IsOpen && !petDrag.Pressed && !usb.KeepExpanded && !(window.IsActive && widgets.EditingTodo)) SetExpanded(false);
+                if (!window.IsMouseOver && !menu.IsOpen && !petDrag.Pressed && !placement.Pressed && !usb.KeepExpanded && !(window.IsActive && widgets.EditingTodo)) SetExpanded(false);
             };
             SystemParameters.StaticPropertyChanged += WorkAreaChanged;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplayChanged;
+            window.DpiChanged += (sender,args) => {
+                if (!placement.Pressed) DisplayChanged(sender,args);
+            };
         }
 
         private T Find<T>(string name) where T : class { return (T)window.FindName(name); }
@@ -200,6 +214,11 @@ namespace Qige
         public void Apply(Preferences settings)
         {
             notificationPreferences = settings;
+            if(placement.Anchor!=settings.IslandPosition)
+            {
+                placement.Apply(settings.IslandPosition);
+                RefreshPosition();
+            }
             musicCard.Apply(settings.IslandMusicTarget);
             mascot.Apply(settings.IslandMascot,settings.IslandMascotGif);
             if (settings.IslandManualTuck != petDrag.Manual)
@@ -219,6 +238,7 @@ namespace Qige
             if (settings.HideIsland)
             {
                 if (!window.IsVisible) return;
+                placement.Cancel();
                 visibilityVersion++;
                 CancelNoticeWork();
                 timeTick.Stop();
@@ -250,10 +270,25 @@ namespace Qige
 
         private void Position()
         {
-            var area = atEdge ? new Rect(0,0,SystemParameters.PrimaryScreenWidth,SystemParameters.PrimaryScreenHeight) : SystemParameters.WorkArea;
+            if(placement.Pressed || disposed) return;
+            var area = placement.Anchor!=null ? placement.Area(placement.Display) :
+                atEdge ? new Rect(0,0,SystemParameters.PrimaryScreenWidth,SystemParameters.PrimaryScreenHeight) : SystemParameters.WorkArea;
+            window.MaxHeight = area.Height;
             double width = window.ActualWidth > 0 ? window.ActualWidth : glass.CompactWidth;
-            window.Left = Math.Max(area.Left,area.Left + (area.Width - width) / 2);
-            window.Top = area.Top + (atEdge ? 0 : 8);
+            double height = window.ActualHeight > 0 ? window.ActualHeight : 48;
+            var point=placement.Anchor==null ?
+                new Point(area.Left+Math.Max(0,(area.Width-width)/2),area.Top+(atEdge ? 0 : 8)) :
+                placement.Anchor.Locate(area,new Size(width,height));
+            window.Left=point.X;
+            window.Top=point.Y;
+        }
+
+        private void RefreshPosition()
+        {
+            if(disposed) return;
+            UpdateForeground();
+            UpdateHeader();
+            Position();
         }
 
         private void ToggleManualTuck()
@@ -268,7 +303,7 @@ namespace Qige
 
         private void UpdateForeground()
         {
-            if (petDrag.Pressed) return;
+            if (petDrag.Pressed || placement.Pressed) return;
             bool next = petDrag.Manual || shouldTuckForForeground();
             if (next == atEdge) return;
             atEdge = next;
@@ -279,13 +314,22 @@ namespace Qige
 
         private void UpdateHeader()
         {
-            glass.SetState(atEdge,details.Visibility == Visibility.Visible);
+            glass.SetState(atEdge,details.Visibility == Visibility.Visible,placement.Anchor);
+        }
+
+        private void DisplayChanged(object sender,EventArgs args)
+        {
+            window.Dispatcher.BeginInvoke(new Action(() => {
+                if(disposed || placement.Pressed) return;
+                placement.Apply(placement.Anchor);
+                RefreshPosition();
+            }));
         }
 
         private void WorkAreaChanged(object sender,PropertyChangedEventArgs args)
         {
             if (args.PropertyName == "WorkArea" || args.PropertyName == "PrimaryScreenWidth" || args.PropertyName == "PrimaryScreenHeight")
-                window.Dispatcher.BeginInvoke(new Action(() => { if (!disposed) Position(); }));
+                DisplayChanged(sender,args);
             if (args.PropertyName == "ClientAreaAnimation")
                 window.Dispatcher.BeginInvoke(new Action(() => { if (!disposed) AnimateMusicIcon(); }));
         }
@@ -672,7 +716,7 @@ namespace Qige
             KeyEvent(win,0,2,UIntPtr.Zero);
         }
 
-        private static bool ShouldTuckForForeground()
+        private bool ShouldTuckForForeground()
         {
             IntPtr foreground = GetForegroundWindow();
             if (foreground == IntPtr.Zero || foreground == GetShellWindow()) return false;
@@ -682,16 +726,22 @@ namespace Qige
             var name = new StringBuilder(32);
             GetClassName(foreground,name,name.Capacity);
             string kind = name.ToString();
-            return kind != "Progman" && kind != "WorkerW" && kind != "Shell_TrayWnd" && kind != "Shell_SecondaryTrayWnd" &&
-                ShouldTuckOnPrimaryScreen(foreground);
+            if(kind=="Progman" || kind=="WorkerW" || kind=="Shell_TrayWnd" || kind=="Shell_SecondaryTrayWnd") return false;
+            var bounds=placement.Display.Bounds;
+            return ShouldTuckOnScreen(foreground,new NativePoint { X=bounds.Left,Y=bounds.Top },true);
         }
 
         internal static bool ShouldTuckOnPrimaryScreen(IntPtr handle,bool includeMaximized = true)
         {
+            return ShouldTuckOnScreen(handle,new NativePoint(),includeMaximized);
+        }
+
+        private static bool ShouldTuckOnScreen(IntPtr handle,NativePoint location,bool includeMaximized)
+        {
             if (!IsWindowVisible(handle) || IsIconic(handle)) return false;
 
             // A maximized browser can place its toolbar directly under the island.
-            var monitor = MonitorFromPoint(new NativePoint(),0);
+            var monitor = MonitorFromPoint(location,0);
             if (monitor == IntPtr.Zero) return false;
             if (includeMaximized && IsZoomed(handle) && MonitorFromWindow(handle,0) == monitor) return true;
 
@@ -737,6 +787,8 @@ namespace Qige
             taskbarNotices.Stop();
             collapse.Stop();
             SystemParameters.StaticPropertyChanged -= WorkAreaChanged;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged;
+            placement.Cancel();
             petDrag.Reset();
             mascot.Dispose();
             glass.Dispose();

@@ -396,7 +396,7 @@
               </StackPanel>
             </Button>
           </StackPanel>
-          <CheckBox x:Name="ShowIsland" Content="在主屏幕顶部显示灵动岛" Style="{StaticResource SettingsSwitch}" DockPanel.Dock="Right"
+          <CheckBox x:Name="ShowIsland" Content="显示灵动岛" ToolTip="拖动时间或空白处可贴边，右键可复原位置" Style="{StaticResource SettingsSwitch}" DockPanel.Dock="Right"
                     Visibility="{Binding Visibility,ElementName=IslandPane}" VerticalAlignment="Center"/>
           <CheckBox x:Name="ShowDock" Content="在桌面显示 Dock" Style="{StaticResource SettingsSwitch}" DockPanel.Dock="Right"
                     Visibility="{Binding Visibility,ElementName=DockPane}" VerticalAlignment="Center"/>

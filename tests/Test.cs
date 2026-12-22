@@ -588,6 +588,7 @@ class Test
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
             await CheckIslandPetDrag();
+            await CheckIslandPlacement();
             CheckIsland();
             CheckIslandNoticeDay();
             await CheckIslandNoticePrompt();
@@ -2768,6 +2769,126 @@ class Test
             Assert(Find<Border>(w,"ManualTuckMark").IsVisible,"a saved manual tuck starts at the edge even on an empty desktop");
         }
     }
+    static async Task CheckIslandPlacement()
+    {
+        const BindingFlags members=BindingFlags.NonPublic|BindingFlags.Instance;
+        var store=new LibraryStore(Path.Combine(root,"island-edges-"+Guid.NewGuid().ToString("N")));
+        var data=store.Load();
+        var area=SystemParameters.WorkArea;
+        bool writable=true, fullscreen=false;
+        int saves=0;
+        Func<IslandAnchor,bool> save=position=>{
+            if(!writable) return false;
+            data.Settings.IslandPosition=position;
+            store.Save(data);
+            saves++;
+            return true;
+        };
+        Func<DesktopIsland> create=()=>new DesktopIsland(()=>{},(key,cutoff)=>null,null,()=>fullscreen,
+            readUsb:()=>new UsbVolume[0],savePosition:save);
+        Func<DesktopIsland,Window> window=island=>(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+        var outside=new Rect(-1600,-250,1600,900);
+        var far=IslandAnchor.Drop("missing",outside,new Point(-1600,649),new Rect(-1600,570,370,80));
+        Assert(far.Side==Dock.Left && far.Locate(outside,new Size(370,280))==new Point(-1600,370),
+            "an anchor on a negative-coordinate monitor stays inside its corner after expansion");
+        using(var island=create())
+        {
+            island.Apply(data.Settings);
+            var w=window(island);
+            var move=(IslandPlacement)typeof(DesktopIsland).GetField("placement",members).GetValue(island);
+            var clock=Find<Button>(w,"IslandToggle");
+            var details=Find<StackPanel>(w,"IslandDetails");
+            var guide=Find<Border>(w,"IslandSnapGuide");
+            var foreground=typeof(DesktopIsland).GetMethod("UpdateForeground",members);
+            Action expand=()=>{
+                w.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+                w.UpdateLayout();
+            };
+            Func<Point> start=()=>new Point(w.Left+w.ActualWidth/2,w.Top+clock.TranslatePoint(new Point(0,20),w).Y);
+            expand();
+            var down=new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseDownEvent};
+            Find<FrameworkElement>(w,"IslandClockSlot").RaiseEvent(down);
+            Assert(down.Handled && move.Pressed && w.IsMouseCaptured,"pressing the time routes to island dragging before the clock button");
+            w.ReleaseMouseCapture();
+            foreach(string name in new[]{"PetHandle","OpenPhone","IslandMusic","OpenIslandPrompt","TodoInput","ClearNotices"})
+                Assert(!move.Begin(Find<FrameworkElement>(w,name),start()),name+" keeps its own input when moving the island");
+            var press=start();
+            Assert(move.Begin(clock,press) && w.IsMouseCaptured,"the clock captures a potential island drag");
+            move.End(new Point(press.X+1,press.Y));
+            Assert(!details.IsVisible && saves==0 && !w.IsMouseCaptured,"minor movement is still a clock click");
+            expand();
+            var original=new Point(w.Left,w.Top);
+            move.Begin(clock,start());
+            move.Move(new Point(area.Left+4,area.Top+100));
+            Assert(guide.IsVisible && guide.HorizontalAlignment==HorizontalAlignment.Left && saves==0,
+                "the screen-edge hint previews a drag without writing preferences");
+            w.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Escape)
+                {RoutedEvent=Keyboard.PreviewKeyDownEvent});
+            Assert(!guide.IsVisible && !move.Pressed && !w.IsMouseCaptured && details.IsVisible &&
+                (new Point(w.Left,w.Top)-original).Length<0.01 && saves==0,"Escape cancels the drag at the original position");
+            move.Begin(clock,start());
+            move.Move(new Point(area.Right-1,area.Top+200));
+            w.ReleaseMouseCapture();
+            Assert(!move.Pressed && (new Point(w.Left,w.Top)-original).Length<0.01 && saves==0,"lost capture rolls back an unfinished move");
+            foreach(Dock side in new[]{Dock.Left,Dock.Top,Dock.Right,Dock.Bottom})
+            {
+                expand();
+                bool vertical=side==Dock.Left || side==Dock.Right;
+                var pointer=new Point(side==Dock.Left ? area.Left+1 : side==Dock.Right ? area.Right-1 : area.Left+area.Width*0.71,
+                    side==Dock.Top ? area.Top+1 : side==Dock.Bottom ? area.Bottom-1 : area.Top+area.Height*0.38);
+                Func<bool> snapped=()=>Math.Abs(side==Dock.Left ? w.Left-area.Left : side==Dock.Top ? w.Top-area.Top :
+                    side==Dock.Bottom ? w.Top+w.ActualHeight-area.Bottom : w.Left+w.ActualWidth-area.Right)<1.5;
+                int before=saves;
+                Assert(move.Begin(side==Dock.Top ? (FrameworkElement)details : clock,start()),"press on the island for "+side);
+                move.Move(pointer);
+                move.End(pointer);
+                w.UpdateLayout();
+                Assert(!guide.IsVisible && snapped() && saves==before+1 && move.Anchor.Side==side &&
+                    details.IsVisible && store.Load().Settings.IslandPosition.Side==side,"dragging the island saves one "+side+" anchor");
+                Click(clock);
+                w.UpdateLayout();
+                Assert(!details.IsVisible && snapped(),"the compact clock stays on "+side);
+                fullscreen=true;
+                foreground.Invoke(island,null);
+                w.UpdateLayout();
+                Assert(snapped() && Math.Abs((vertical ? w.ActualWidth : w.ActualHeight)-6)<1,
+                    "fullscreen keeps a reachable thin indicator on "+side);
+                // Let WPF dispatch any real pointer exit caused by moving the HWND
+                // away from the previous edge before simulating hover on this one.
+                await w.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                expand();
+                await Task.Delay(250);
+                w.UpdateLayout();
+                Assert(snapped() && details.IsVisible && w.Left>=area.Left-1 && w.Top>=area.Top-1 &&
+                    w.Left+w.ActualWidth<=area.Right+1 && w.Top+w.ActualHeight<=area.Bottom+1,
+                    "hover expands inwards on "+side);
+                Render(w,"island-position-"+side);
+                fullscreen=false;
+                foreground.Invoke(island,null);
+                w.UpdateLayout();
+            }
+            writable=false;
+            move.Begin(clock,start());
+            move.End(new Point(area.Left+2,area.Top+100));
+            w.UpdateLayout();
+            Assert(move.Anchor.Side==Dock.Bottom && Math.Abs(w.Top+w.ActualHeight-area.Bottom)<1.5,
+                "a failed position save restores the previous anchor");
+        }
+        writable=true;
+        using(var island=create())
+        {
+            island.Apply(store.Load().Settings);
+            var w=window(island);
+            w.UpdateLayout();
+            Assert(Math.Abs(w.Top+w.ActualHeight-area.Bottom)<1.5 && w.Left+w.ActualWidth/2>area.Left+area.Width/2,
+                "restarting the island restores its side and offset");
+            var reset=w.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"复原位置"));
+            reset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            w.UpdateLayout();
+            Assert(store.Load().Settings.IslandPosition==null && Math.Abs(w.Left+w.ActualWidth/2-area.Left-area.Width/2)<2 &&
+                Math.Abs(w.Top-area.Top-8)<1,"the context menu clears the saved position and returns to the original top centre");
+        }
+    }
     static void CheckIslandNoticeDay()
     {
         const BindingFlags members = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -3726,10 +3847,20 @@ class Test
                 if(!first.SequenceEqual(current)) break;
             }
             Assert(!first.SequenceEqual(current),"imported multi-frame GIFs advance on the same island surface");
+            var placement=(IslandPlacement)typeof(DesktopIsland).GetField("placement",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(island);
+            var area=SystemParameters.WorkArea;
+            placement.Begin(Find<Button>(window,"IslandToggle"),new Point(window.Left+125,window.Top+20));
+            placement.End(new Point(area.Right-1,area.Top+area.Height/2));
+            Assert(store.Load().Settings.IslandPosition.Side==Dock.Right,"the launcher persists a drag to the right edge");
             var manual=window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"持续贴边隐藏"));
             manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Assert(store.Load().Settings.IslandManualTuck && Equals(manual.Header,"恢复自动贴边") &&
                 Find<Border>(window,"ManualTuckMark").IsVisible,"the island menu persists manual tucking through the launcher");
+            var reset=window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"复原位置"));
+            reset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var restored=store.Load().Settings;
+            Assert(restored.IslandPosition==null && restored.IslandManualTuck && Equals(manual.Header,"恢复自动贴边"),
+                "restoring the default location preserves the manual tuck preference");
             manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Assert(!store.Load().Settings.IslandManualTuck && store.Load().Settings.IslandMascot==IslandMascot.LuoXiaoheiChoice,
                 "restoring automatic tucking saves without changing the user's pet choice");

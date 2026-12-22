@@ -219,6 +219,7 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool HideSettingsButton { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideIsland { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool IslandManualTuck { get; set; }
+        [DataMember(EmitDefaultValue=false)] internal IslandAnchor IslandPosition { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideDock { get; set; }
         [DataMember(EmitDefaultValue=false)] public List<string> DockPins { get; set; }
         [DataMember(EmitDefaultValue=false)] public List<string> DockOrder { get; set; }

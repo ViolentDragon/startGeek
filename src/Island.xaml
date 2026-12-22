@@ -209,8 +209,7 @@
     </DataTemplate>
   </Window.Resources>
   <Grid x:Name="IslandFrame" AutomationProperties.Name="启格灵动岛">
-    <!-- Only the bottom arc is visible at the screen boundary. The rest of the
-         capsule stays clipped inside this window, even with a monitor above it. -->
+    <!-- Rotate only this clipped arc when the island is parked on another edge. -->
     <Grid x:Name="IslandEdge" Width="260" Height="6" Visibility="Collapsed" ClipToBounds="True"
           Background="Transparent" AutomationProperties.Name="移入展开灵动岛">
       <Border Margin="0,-42,0,0" Height="48" CornerRadius="24" Background="{StaticResource IslandTint}"
@@ -228,14 +227,14 @@
     </Grid>
     <Border x:Name="IslandSurface" Background="{StaticResource IslandTint}" BorderBrush="{StaticResource IslandRim}"
             BorderThickness="1" CornerRadius="24" MinWidth="260">
-    <StackPanel>
-      <StackPanel x:Name="IslandHeader">
+    <DockPanel>
+      <StackPanel x:Name="IslandHeader" DockPanel.Dock="Top">
       <Grid x:Name="IslandBar" Height="46">
         <Grid.Style><Style TargetType="Grid"><Style.Triggers>
           <DataTrigger Binding="{Binding Visibility,ElementName=UsbBadge}" Value="Visible"><Setter Property="MinWidth" Value="346"/></DataTrigger>
         </Style.Triggers></Style></Grid.Style>
       <Button x:Name="IslandToggle" MinWidth="258" Style="{StaticResource IslandButton}" HorizontalContentAlignment="Stretch" Padding="0"
-              AutomationProperties.Name="展开或收起灵动岛">
+              AutomationProperties.Name="展开或收起灵动岛" AutomationProperties.HelpText="按住拖动到屏幕边缘，右键可复原位置">
         <Button.Resources><SolidColorBrush x:Key="IslandButtonHover" Color="Transparent"/></Button.Resources>
         <Grid>
           <Grid x:Name="IslandClockSlot" FlowDirection="LeftToRight" Height="42" Width="128" HorizontalAlignment="Center" VerticalAlignment="Center" ClipToBounds="True">
@@ -343,6 +342,8 @@
         </StackPanel>
       </Border>
       </StackPanel>
+      <ScrollViewer Visibility="{Binding Visibility,ElementName=IslandDetails}" Focusable="False"
+                    HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
       <StackPanel x:Name="IslandDetails" Width="370" Visibility="Collapsed" Margin="0,0,0,2">
         <Border x:Name="UsbSection" Visibility="Collapsed" Background="{StaticResource IslandInset}" CornerRadius="17" Margin="12,2,12,6" Padding="13,10">
           <StackPanel>
@@ -475,7 +476,10 @@
           </StackPanel>
         </Border>
       </StackPanel>
-    </StackPanel>
+      </ScrollViewer>
+    </DockPanel>
     </Border>
+    <Border x:Name="IslandSnapGuide" Visibility="Collapsed" IsHitTestVisible="False" Margin="3"
+            Background="{StaticResource IslandSignal}" CornerRadius="2"/>
   </Grid>
 </Window>

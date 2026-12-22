@@ -1467,6 +1467,11 @@ namespace Qige
                         var prefs = data.Settings.Copy();
                         prefs.IslandManualTuck = value;
                         return Save(data.Entries,prefs);
+                    }, savePosition: position =>
+                    {
+                        var prefs = data.Settings.Copy();
+                        prefs.IslandPosition = position;
+                        return Save(data.Entries,prefs);
                     });
             }
             if(island==null) return;

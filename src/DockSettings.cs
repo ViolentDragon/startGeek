@@ -4,7 +4,6 @@ using System.Linq;
 using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.Windows.Media;
 using Forms = System.Windows.Forms;
 
@@ -117,16 +116,16 @@ namespace Qige
         private readonly CheckBox genie, openAnimation;
         private readonly Slider duration;
         private readonly TextBox durationText;
-        private readonly ComboBox material, alignment, monitor, available;
+        private readonly ComboBox monitor;
+        private readonly ListBox material, alignment;
         private readonly Slider scale, offset;
         private readonly ListBox pinned;
-        private readonly Button add, remove, up, down;
+        private readonly DockPinBoard board;
         private readonly Border previewPlate;
         private readonly Brush previewBorder;
-        private readonly StackPanel previewItems;
+        private readonly TextBlock empty;
         private readonly List<string> paths;
         private readonly List<string> original;
-        private List<AppEntry> collection;
         private bool loading;
 
         internal event Action Changed;
@@ -170,25 +169,21 @@ namespace Qige
                 durationText.SelectAll();
                 e.Handled=true;
             };
-            material=(ComboBox)window.FindName("DockMaterial");
-            alignment=(ComboBox)window.FindName("DockAlignment");
+            material=(ListBox)window.FindName("DockMaterial");
+            alignment=(ListBox)window.FindName("DockAlignment");
             monitor=(ComboBox)window.FindName("DockMonitor");
-            available=(ComboBox)window.FindName("DockAvailableApps");
             scale=(Slider)window.FindName("DockScale");
             offset=(Slider)window.FindName("DockOffset");
             pinned=(ListBox)window.FindName("DockPinnedApps");
-            add=(Button)window.FindName("DockAddPin");
-            remove=(Button)window.FindName("DockRemovePin");
-            up=(Button)window.FindName("DockPinUp");
-            down=(Button)window.FindName("DockPinDown");
+            board=new DockPinBoard(window,this,pinned);
             previewPlate=(Border)window.FindName("DockPreviewPlate");
             previewBorder=previewPlate.BorderBrush;
-            previewItems=(StackPanel)window.FindName("DockPreviewItems");
+            empty=(TextBlock)window.FindName("DockEmpty");
             paths=ValidPinPaths(initialPins).ToList();
             Order=preferences.DockOrder;
             original=new List<string>(paths);
-            material.ItemsSource=new[]{"毛玻璃","实色","透明（玻璃轮廓）"};
-            alignment.ItemsSource=new[]{"底部居中","底部靠左","底部靠右"};
+            material.ItemsSource=new[]{"毛玻璃","实色","透明"};
+            alignment.ItemsSource=new[]{"居中","靠左","靠右"};
             var displays=Forms.Screen.AllScreens;
             var choices=new List<DisplayChoice> { new DisplayChoice("", "主显示器") };
             for(int i=0;i<displays.Length;i++)
@@ -206,7 +201,7 @@ namespace Qige
                 check.Checked+=(s,e)=>UpdatePreview();
                 check.Unchecked+=(s,e)=>UpdatePreview();
             }
-            foreach(var combo in new[]{ material,alignment,monitor })
+            foreach(var combo in new System.Windows.Controls.Primitives.Selector[]{ material,alignment,monitor })
                 combo.SelectionChanged+=(s,e)=>UpdatePreview();
             scale.ValueChanged+=(s,e)=>UpdatePreview();
             offset.ValueChanged+=(s,e)=>UpdatePreview();
@@ -218,20 +213,6 @@ namespace Qige
             durationText.TextChanged+=(s,e)=>NotifyAnimations();
             ((Button)window.FindName("DockResetStyle")).Click+=(s,e)=>LoadStyle(new DockSettings().Normalized());
             ((Button)window.FindName("ResetAppearance")).Click+=(s,e)=>LoadAnimations(new DockSettings().Normalized());
-            available.SelectionChanged+=(s,e)=>UpdateButtons();
-            pinned.SelectionChanged+=(s,e)=>UpdateButtons();
-            add.Click+=(s,e)=>{
-                var entry=available.SelectedItem as AppEntry;
-                if(entry==null) return;
-                Pin(entry.Target);
-            };
-            remove.Click+=(s,e)=>{
-                var entry=pinned.SelectedItem as AppEntry;
-                if(entry==null) return;
-                EditPin(entry.Target,0);
-            };
-            up.Click+=(s,e)=>MovePin(-1);
-            down.Click+=(s,e)=>MovePin(1);
         }
 
         private int ReadDuration()
@@ -291,10 +272,12 @@ namespace Qige
                 original.Clear();
                 original.AddRange(paths);
             }
-            collection=entries.Where(entry=>entry.IsShellApp || DesktopDock.IsDockFile(entry.Target))
+            var collection=entries.Where(entry=>!String.IsNullOrWhiteSpace(entry.Target) &&
+                    (entry.IsShellApp || DesktopDock.IsDockFile(entry.Target)))
+                .GroupBy(entry=>entry.Target,StringComparer.OrdinalIgnoreCase).Select(group=>group.First())
                 .OrderBy(entry=>entry.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
-            var selected=pinned.SelectedItem as AppEntry;
-            UpdateLists(selected==null ? null : selected.Target,false);
+            board.SetLibrary(collection);
+            UpdateLists(null,false);
         }
 
         private static IEnumerable<string> ValidPinPaths(IEnumerable<string> pins)
@@ -302,10 +285,26 @@ namespace Qige
             return pins.Where(path=>!String.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase);
         }
 
-        private void MovePin(int direction)
+        // Convert the gap under the pointer to a pin index, preserving hidden entries.
+        internal void DropPin(string target,int gap)
         {
-            var entry=pinned.SelectedItem as AppEntry;
-            if(entry!=null) EditPin(entry.Target,direction);
+            var visible=pinned.Items.Cast<Row>().Select(row=>row.Entry.Target).ToList();
+            if(gap<0 || gap>visible.Count) return;
+            int from=visible.FindIndex(path=>StringComparer.OrdinalIgnoreCase.Equals(path,target));
+            if(from<0)
+            {
+                Pin(target,gap==visible.Count ? paths.Count :
+                    paths.FindIndex(path=>StringComparer.OrdinalIgnoreCase.Equals(path,visible[gap])));
+                return;
+            }
+            if(gap>from) gap--;
+            if(gap==from) return;
+            visible.RemoveAt(from);
+            visible.Insert(gap,target);
+            var sorted=DockItemOrder.ReorderPins(paths,visible);
+            paths.Clear();
+            paths.AddRange(sorted);
+            UpdateLists(target);
         }
 
         internal void Pin(string target,int index=int.MaxValue)
@@ -317,17 +316,16 @@ namespace Qige
 
         internal void Reorder(List<string> visible)
         {
-            var selected=pinned.SelectedItem as AppEntry;
             var sorted=DockItemOrder.ReorderPins(paths,visible);
             paths.Clear();
             paths.AddRange(sorted);
             Order=DockItemOrder.Merge(Order,visible);
-            UpdateLists(selected==null ? null : selected.Target);
+            UpdateLists(null);
         }
 
         internal void EditPin(string target,int direction)
         {
-            var displayed=pinned.Items.Cast<AppEntry>().ToList();
+            var displayed=pinned.Items.Cast<Row>().Select(row=>row.Entry).ToList();
             int index=displayed.FindIndex(entry=>String.Equals(entry.Target,target,StringComparison.OrdinalIgnoreCase));
             if(index<0) return;
             int from=paths.FindIndex(path=>String.Equals(path,target,StringComparison.OrdinalIgnoreCase));
@@ -348,30 +346,19 @@ namespace Qige
 
         private void UpdateLists(string target,bool notify=true)
         {
-            var lookup=collection.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
-            pinned.ItemsSource=paths.Where(lookup.ContainsKey).Select(path=>lookup[path]).ToList();
-            if(target!=null && lookup.ContainsKey(target)) pinned.SelectedItem=lookup[target];
-            var fixedPaths=new HashSet<string>(paths,StringComparer.OrdinalIgnoreCase);
-            available.ItemsSource=collection.Where(entry=>!fixedPaths.Contains(entry.Target)).ToList();
-            available.SelectedIndex=available.Items.Count>0?0:-1;
-            UpdateButtons();
-            UpdatePreviewItems();
+            var rows=board.MarkPins(paths);
+            pinned.ItemsSource=rows;
+            empty.Visibility=rows.Count==0 ? Visibility.Visible : Visibility.Collapsed;
+            var selected=rows.FirstOrDefault(row=>StringComparer.OrdinalIgnoreCase.Equals(row.Entry.Target,target));
+            if(selected!=null) pinned.ScrollIntoView(selected);
             UpdatePreview(notify);
-        }
-
-        private void UpdateButtons()
-        {
-            add.IsEnabled=available.SelectedIndex>=0;
-            remove.IsEnabled=pinned.SelectedIndex>=0;
-            up.IsEnabled=pinned.SelectedIndex>0;
-            down.IsEnabled=pinned.SelectedIndex>=0 && pinned.SelectedIndex<pinned.Items.Count-1;
         }
 
         private void UpdatePreview(bool notify=true)
         {
             if(loading) return;
             var settings=Settings;
-            previewPlate.Visibility=Visible ? Visibility.Visible : Visibility.Hidden;
+            previewPlate.Opacity=Visible ? 1 : 0.72;
             previewPlate.HorizontalAlignment=settings.Alignment==DockAlignment.Left ? HorizontalAlignment.Left :
                 settings.Alignment==DockAlignment.Right ? HorizontalAlignment.Right : HorizontalAlignment.Center;
             previewPlate.Margin=new Thickness(10,0,10,8+settings.BottomOffset*0.3);
@@ -380,37 +367,10 @@ namespace Qige
             previewPlate.BorderBrush=clear ? DesktopDock.ClearOutline : previewBorder;
             previewPlate.BorderThickness=new Thickness(clear ? DesktopDock.ClearOutlineWidth : 1);
             previewPlate.CornerRadius=new CornerRadius(clear ? 24 : 12);
-            if(previewItems.Children.Count==1 && previewItems.Children[0] is TextBlock)
-                ((TextBlock)previewItems.Children[0]).Foreground=settings.Material==DockMaterial.Glass ? Brushes.DarkSlateGray : Brushes.White;
+            empty.Foreground=settings.Material==DockMaterial.Glass ? Brushes.DarkSlateGray : Brushes.White;
             double factor=settings.Scale/100.0;
-            previewItems.LayoutTransform=new ScaleTransform(factor,factor);
+            pinned.LayoutTransform=new ScaleTransform(factor,factor);
             if(notify && Changed!=null) Changed();
-        }
-
-        private void UpdatePreviewItems()
-        {
-            previewItems.Children.Clear();
-            var apps=pinned.Items.Cast<AppEntry>().Take(6).ToList();
-            if(apps.Count==0)
-            {
-                previewItems.Children.Add(new TextBlock { Text="暂无固定软件",Height=24,Foreground=Brushes.White,
-                    VerticalAlignment=VerticalAlignment.Center });
-                return;
-            }
-            foreach(var entry in apps)
-            {
-                var row=new Row { Entry=entry };
-                var slot=new Grid { Width=24,Height=24,Margin=new Thickness(4,0,4,0) };
-                var fallback=new TextBlock { Text="\uE756",FontFamily=new FontFamily("Segoe MDL2 Assets"),
-                    FontSize=17,Foreground=new SolidColorBrush(Color.FromRgb(129,139,164)),
-                    HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
-                fallback.SetBinding(UIElement.VisibilityProperty,new Binding("Placeholder") { Source=row });
-                var image=new Image();
-                image.SetBinding(Image.SourceProperty,new Binding("Icon") { Source=row });
-                slot.Children.Add(fallback);
-                slot.Children.Add(image);
-                previewItems.Children.Add(slot);
-            }
         }
 
         private sealed class DisplayChoice

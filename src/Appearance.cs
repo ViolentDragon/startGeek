@@ -84,7 +84,7 @@ namespace Qige
         private readonly Window window;
         private readonly Func<ImageSource> defaultWallpaper;
         private readonly Border backdrop, imagePreview, accentPreview;
-        private readonly ComboBox fit;
+        private readonly ListBox fit;
         private readonly Slider opacity;
         private readonly Slider transparency;
         private readonly Button clear;
@@ -106,7 +106,7 @@ namespace Qige
             backdrop = Find<Border>("BackdropPreview");
             imagePreview = Find<Border>("ImagePreview");
             accentPreview = Find<Border>("AccentPreview");
-            fit = Find<ComboBox>("BackgroundFit");
+            fit = Find<ListBox>("BackgroundFit");
             fit.ItemsSource = new[] { "铺满并裁切", "完整显示", "拉伸填充" };
             opacity = Find<Slider>("BackgroundOpacity");
             transparency = Find<Slider>("DesktopTransparency");
@@ -151,11 +151,15 @@ namespace Qige
         private void PickImage()
         {
             var picker = new OpenFileDialog { Title = "选择面板背景", Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp" };
-            if (picker.ShowDialog(window) != true) return;
+            if (picker.ShowDialog(window) == true) ImportImage(picker.FileName);
+        }
+
+        internal void ImportImage(string path)
+        {
             try
             {
                 var next = Settings.Copy();
-                next.BackgroundPng = CustomIcons.Import(picker.FileName, 1920);
+                next.BackgroundPng = CustomIcons.Import(path, 1920);
                 var bitmap = next.Wallpaper();
                 if (bitmap == null) { feedback.Text = "无法读取所选图片。"; return; }
                 Settings = next;

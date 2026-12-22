@@ -28,7 +28,17 @@ namespace Qige
     public sealed class Row : INotifyPropertyChanged
     {
         public AppEntry Entry { get; set; }
-        public bool Saved { get; set; }
+        private bool saved;
+        public bool Saved
+        {
+            get { return saved; }
+            set
+            {
+                if(saved==value) return;
+                saved=value;
+                if(PropertyChanged!=null) PropertyChanged(this,new PropertyChangedEventArgs("Saved"));
+            }
+        }
         public string Name { get { return Entry.Name; } }
         public string Detail { get { return Entry.Detail; } }
         public string IconHint { get { return iconStatus == null ? Detail : iconStatus + Environment.NewLine + Detail; } }
@@ -1660,8 +1670,8 @@ namespace Qige
             });
             ((ContentControl)w.FindName("EntryAlphabet")).Content = alphabet;
             var groupChoice=(ComboBox)w.FindName("DefaultGroup");
-            var modes=(ComboBox)w.FindName("TabStyle");
-            modes.ItemsSource=new[]{"自动（底部分组）","顶部标签","左侧标签","隐藏标签","底部标签"};
+            var modes=(ListBox)w.FindName("TabStyle");
+            modes.ItemsSource=new[]{"自动","顶部","左侧","隐藏","底部"};
             modes.SelectedIndex=Math.Max(0,Math.Min(4,data.Settings.TabMode));
             var showSettingsButton=(CheckBox)w.FindName("ShowSettingsButton");
             showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
@@ -1672,7 +1682,7 @@ namespace Qige
             autoUsbMirror.IsChecked=!data.Settings.DisableAutoUsbMirror;
             var islandCity=(TextBox)w.FindName("IslandCity");
             islandCity.Text=data.Settings.IslandCity ?? "";
-            var widgetChoice=(ComboBox)w.FindName("IslandWidgetChoice");
+            var widgetChoice=(ListBox)w.FindName("IslandWidgetChoice");
             var weatherOptions=(StackPanel)w.FindName("IslandWeatherOptions");
             widgetChoice.ItemsSource=new[]{"天气","待办","新闻","关闭组件"};
             widgetChoice.SelectionChanged+=(sender,args)=>weatherOptions.Visibility=
@@ -1709,18 +1719,16 @@ namespace Qige
             };
             uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
             shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
-            var scope=(ComboBox)w.FindName("DefaultScope");scope.ItemsSource=new[]{"仅已收纳","Everything 全盘搜索"};scope.SelectedIndex=data.Settings.SearchEntireIndex?1:0;
+            var scope=(ListBox)w.FindName("DefaultScope");scope.ItemsSource=new[]{"仅已收纳","全盘搜索"};scope.SelectedIndex=data.Settings.SearchEntireIndex?1:0;
             var instance=(TextBox)w.FindName("Instance");instance.Text=data.Settings.EverythingInstance;
             var connection=(TextBlock)w.FindName("Connection");
             Action indexState=()=>{connection.Text=Everything.IsAvailable(instance.Text.Trim())?"Everything 已连接":"Everything 未连接";};
             var status=(TextBlock)w.FindName("Feedback");
             Action previewImportedPet=null;
-            ((Button)w.FindName("ImportIslandGif")).Click+=(sender,args)=>{
-                var picker=new OpenFileDialog { Title="选择灵动岛动图",Filter="GIF 动图|*.gif" };
-                if(picker.ShowDialog(w)!=true) return;
+            Action<string> importPet=path=>{
                 try
                 {
-                    mascotGif=IslandMascot.ImportGif(picker.FileName);
+                    mascotGif=IslandMascot.ImportGif(path);
                     if(islandMascot.SelectedIndex==IslandMascot.GifChoice)
                     {
                         previewPet();
@@ -1736,6 +1744,15 @@ namespace Qige
                         error is ExternalException || error is OutOfMemoryException)) throw;
                 }
             };
+            ((Button)w.FindName("ImportIslandGif")).Click+=(sender,args)=>{
+                var picker=new OpenFileDialog { Title="选择灵动岛动图",Filter="GIF 动图|*.gif" };
+                if(picker.ShowDialog(w)==true) importPet(picker.FileName);
+            };
+            AttachFileDrops((Border)w.FindName("IslandDrop"),(paths,source)=>{
+                if(paths.Length==1 && String.Equals(Path.GetExtension(paths[0]),".gif",StringComparison.OrdinalIgnoreCase))
+                    importPet(paths[0]);
+                else status.Text="请拖入一张 GIF 动图。";
+            });
             shortcut.PreviewKeyDown+=(sender,args)=>{
                 var pressed = args.Key == Key.System ? args.SystemKey : args.Key;
                 var modifiers = args.KeyboardDevice.Modifiers;
@@ -1771,6 +1788,11 @@ namespace Qige
             var aboutTab=(RadioButton)w.FindName("AboutTab");
             activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder==null ? null : updateReminder.Latest,backgroundUpdate);
             var appearance=new AppearanceEditor(w, data.Settings.Appearance, () => DefaultWallpaper);
+            AttachFileDrops((Border)w.FindName("WallpaperDrop"),(paths,source)=>{
+                if(paths.Length==1 && new[]{".png",".jpg",".jpeg",".bmp"}.Contains(Path.GetExtension(paths[0]),StringComparer.OrdinalIgnoreCase))
+                    appearance.ImportImage(paths[0]);
+                else status.Text="请拖入一张 PNG、JPG 或 BMP 图片。";
+            });
             var pages=new Dictionary<RadioButton,FrameworkElement> {
                 {library, (Grid)w.FindName("LibraryPane")},
                 {options, (ScrollViewer)w.FindName("OptionsPane")},
@@ -1784,7 +1806,13 @@ namespace Qige
                 foreach(var page in pages)
                     page.Value.Visibility=page.Key==selected?Visibility.Visible:Visibility.Collapsed;
                 ((TextBlock)w.FindName("PageTitle")).Text=(string)selected.Content;
-                apply.Visibility=selected==library || selected==aboutTab?Visibility.Collapsed:Visibility.Visible;
+                bool pending=panelEdited || islandEdited || dockEdited || animationsEdited || appearanceEdited ||
+                    shortcutKey!=data.Settings.Key || shortcutModifiers!=data.Settings.Modifiers ||
+                    (autoStart.IsEnabled && (autoStart.IsChecked==true)!=scheduled) ||
+                    (scope.SelectedIndex==1)!=data.Settings.SearchEntireIndex ||
+                    (autoUsbMirror.IsChecked!=true)!=data.Settings.DisableAutoUsbMirror ||
+                    instance.Text.Trim()!=(data.Settings.EverythingInstance ?? "");
+                apply.Visibility=(selected==library || selected==aboutTab) && !pending ? Visibility.Collapsed : Visibility.Visible;
                 if(selected==options)indexState();
                 if(selected==dockTab)dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
                 if(selected!=islandTab && island!=null) island.EndWidgetPreview();

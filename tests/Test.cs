@@ -915,7 +915,7 @@ class Test
                     Assert(toggle.IsChecked==false,"F5 reaches the hidden gear preference");
                     toggle.IsChecked=true;
                     Find<RadioButton>(dialog,"IslandTab").IsChecked=true;
-                    var widgetChoice=Find<ComboBox>(dialog,"IslandWidgetChoice");
+                    var widgetChoice=Find<ListBox>(dialog,"IslandWidgetChoice");
                     Assert(widgetChoice.SelectedIndex==(int)IslandWidget.Weather && widgetChoice.Items.Count==4,"settings offer all four island widgets with weather as default");
                     widgetChoice.SelectedIndex=(int)IslandWidget.Off;
                     Assert(Find<StackPanel>(dialog,"IslandWeatherOptions").Visibility==Visibility.Collapsed &&
@@ -1337,14 +1337,11 @@ class Test
                     await EditDockSettings(launcher,settings=>{
                         Find<Slider>(settings,"DockScale").Value=120;
                         Find<Slider>(settings,"DockOffset").Value=16;
-                        Find<ComboBox>(settings,"DockMaterial").SelectedIndex=(int)DockMaterial.Solid;
-                        Find<ComboBox>(settings,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
+                        Find<ListBox>(settings,"DockMaterial").SelectedIndex=(int)DockMaterial.Solid;
+                        Find<ListBox>(settings,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
                         Find<CheckBox>(settings,"DockMagnify").IsChecked=false;
                         Find<CheckBox>(settings,"DockRunning").IsChecked=false;
-                        var choices=Find<ComboBox>(settings,"DockAvailableApps");
-                        choices.SelectedItem=choices.Items.Cast<AppEntry>().Single(entry=>entry.Target==second.Target);
-                        Click(Find<Button>(settings,"DockAddPin"));
-                        Click(Find<Button>(settings,"DockPinUp"));
+                        CheckDockBoard(settings,launcher,store,first,second);
                         Render(settings,"settings-dock");
                     });
                     window.UpdateLayout();
@@ -1388,7 +1385,7 @@ class Test
             }
             await EditDockSettings(launcher,settings=>{
                 Click(Find<Button>(settings,"DockResetStyle"));
-                Assert(Find<ComboBox>(settings,"DockMaterial").SelectedIndex==(int)DockMaterial.Clear &&
+                Assert(Find<ListBox>(settings,"DockMaterial").SelectedIndex==(int)DockMaterial.Clear &&
                     plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==1 &&
                     plate.BorderBrush==DesktopDock.ClearOutline && backdrop.Handle==IntPtr.Zero && edge.Source==null,
                     "reset immediately previews the outline-only transparent Dock");
@@ -1698,8 +1695,8 @@ class Test
             WithDialog(owner,"启格设置",()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
                 Find<RadioButton>(dialog,"DockTab").IsChecked=true;
                 Find<Slider>(dialog,"DockScale").Value=130;
-                Find<ComboBox>(dialog,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
-                Find<ComboBox>(dialog,"DockMaterial").SelectedIndex=(int)DockMaterial.Clear;
+                Find<ListBox>(dialog,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
+                Find<ListBox>(dialog,"DockMaterial").SelectedIndex=(int)DockMaterial.Clear;
                 dockWindow().UpdateLayout();
                 var preview=Find<Border>(dialog,"DockPreviewPlate");
                 var liveDock=typeof(Launcher).GetField("dock",members).GetValue(launcher);
@@ -1717,7 +1714,7 @@ class Test
                 Find<CheckBox>(dialog,"ShowDock").IsChecked=true;
                 Assert(dockWindow().IsVisible && dockScale()==1.3,"restoring the preview Dock uses its unsaved scale");
                 Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
-                Find<ComboBox>(dialog,"TabStyle").SelectedIndex=2;
+                Find<ListBox>(dialog,"TabStyle").SelectedIndex=2;
                 Find<CheckBox>(dialog,"ShowSettingsButton").IsChecked=false;
                 var groups=Find<ComboBox>(dialog,"DefaultGroup");
                 groups.SelectedItem=groups.Items.Cast<CategoryItem>().Single(item=>item.Key=="测试");
@@ -1731,7 +1728,7 @@ class Test
                 Assert(!islandWindow.IsVisible && !store.Load().Settings.HideIsland,"Island visibility previews immediately");
                 Find<CheckBox>(dialog,"ShowIsland").IsChecked=true;
                 Find<ComboBox>(dialog,"IslandMascotChoice").SelectedIndex=2;
-                Find<ComboBox>(dialog,"IslandWidgetChoice").SelectedIndex=(int)IslandWidget.Todos;
+                Find<ListBox>(dialog,"IslandWidgetChoice").SelectedIndex=(int)IslandWidget.Todos;
                 Assert(islandWindow.IsVisible && !Object.ReferenceEquals(mascot,Find<ContentControl>(islandWindow,"IslandMascot").Content) &&
                     widgets.Mode==IslandWidget.Todos && Find<StackPanel>(islandWindow,"IslandDetails").IsVisible &&
                     store.Load().Settings.IslandWidgetMode==IslandWidget.Off,
@@ -1802,6 +1799,62 @@ class Test
         finally { owner.Hide(); }
     }
 
+    static void CheckDockBoard(Window settings,Launcher launcher,LibraryStore store,AppEntry first,AppEntry second)
+    {
+        settings.UpdateLayout();
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var editor=(DockSettingsEditor)typeof(Launcher).GetField("activeDockEditor",members).GetValue(launcher);
+        var gestures=(DockPinBoard)typeof(DockSettingsEditor).GetField("board",members).GetValue(editor);
+        var board=Find<Grid>(settings,"DockBoard");
+        var search=Find<TextBox>(settings,"DockSearch");
+        var results=Find<ListBox>(settings,"DockAvailableApps");
+        Func<string[]> visiblePaths=()=>results.Items.Cast<Row[]>().SelectMany(line=>line).Select(row=>row.Entry.Target).ToArray();
+        var allApps=visiblePaths();
+        var pins=Find<ListBox>(settings,"DockPinnedApps");
+        var shelf=Find<Border>(settings,"DockShelf");
+        var pool=Find<Border>(settings,"DockLibrary");
+        var segments=Find<ListBox>(settings,"DockAlignment");
+        segments.SelectedIndex=2;
+        Assert(editor.Settings.Alignment==DockAlignment.Right,"a single segment selection updates the Dock alignment");
+        segments.SelectedIndex=1;
+        search.Text="zz-no-match";
+        Assert(results.Items.Count==0 && Find<TextBlock>(settings,"DockNoResults").IsVisible,"Dock search shows a useful empty state");
+        search.Text="测试 portableSTUDIO";
+        settings.UpdateLayout();
+        var app=FindVisual<Button>(results,"PinApp");
+        Assert(app!=null && ((Row)app.DataContext).Entry.Target==second.Target,"Dock search combines group and path, ignoring case");
+        Click(app);
+        Click(app);
+        settings.UpdateLayout();
+        Assert(editor.Pins.SequenceEqual(new[]{first.Target,second.Target}) && ((Row)app.DataContext).Saved &&
+            store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target}),"one click previews a unique Dock pin without saving");
+        Func<int,Button> pinAt=i=>FindVisual<Button>(pins.ItemContainerGenerator.ContainerFromIndex(i),"DragPin");
+        Action<Button,Point> dragTo=(button,point)=>{
+            gestures.Press(button,button.TranslatePoint(new Point(10,10),board));
+            Assert(gestures.Move(point) && gestures.Release(point),"Dock editor drag completes");
+            settings.UpdateLayout();
+        };
+        var left=new Point(6,shelf.ActualHeight/2);
+        dragTo(pinAt(1),left);
+        Assert(editor.Pins.SequenceEqual(new[]{second.Target,first.Target}),"dragging a pin reorders the draft");
+        dragTo(pinAt(0),pool.TranslatePoint(new Point(18,32),board));
+        Assert(editor.Pins.SequenceEqual(new[]{first.Target}) && !((Row)app.DataContext).Saved,"dragging back to the library unpins without deleting");
+        dragTo(app,left);
+        Assert(editor.Pins.SequenceEqual(new[]{second.Target,first.Target}),"a library icon drops into the requested slot");
+        Click(FindVisual<Button>(pins.ItemContainerGenerator.ContainerFromIndex(0),"UnpinApp"));
+        settings.UpdateLayout();
+        Assert(editor.Pins.SequenceEqual(new[]{first.Target}),"the remove badge only unpins");
+        dragTo(app,left);
+        Click(Find<Button>(settings,"ClearDockSearch"));
+        settings.UpdateLayout();
+        Assert(search.Text.Length==0 && visiblePaths().SequenceEqual(allApps),"clearing Dock search restores the entire collected list without changing its order");
+        Find<RadioButton>(settings,"LibraryTab").IsChecked=true;
+        Assert(Find<Button>(settings,"Apply").IsVisible,"a pending Dock draft can be saved from the library page");
+        Find<RadioButton>(settings,"DockTab").IsChecked=true;
+        settings.UpdateLayout();
+        Assert(editor.Pins.SequenceEqual(new[]{second.Target,first.Target}),"switching pages keeps the draft pin order");
+    }
+
     static void CheckSettingsLayout(Window dialog)
     {
         var title=Find<TextBlock>(dialog,"PageTitle");
@@ -1825,6 +1878,8 @@ class Test
         Assert(title.Text=="灵动岛" && Find<ScrollViewer>(dialog,"IslandPane").IsVisible &&
             islandControls.All(control=>control.IsVisible) && !Find<ScrollViewer>(dialog,"OptionsPane").IsVisible &&
             Find<Button>(dialog,"Apply").IsVisible,"the Island page groups display, widgets, weather, pet, music and USB settings");
+        Assert(Find<Border>(dialog,"IslandDrop").AllowDrop && Find<Border>(dialog,"WallpaperDrop").AllowDrop,
+            "the pet and wallpaper previews support dragging in a local image");
         Render(dialog,"settings-island");
 
         foreach(var name in new[]{"Library","Options","Dock","Appearance"})
@@ -1850,7 +1905,7 @@ class Test
         dialog.UpdateLayout();
         var pane=Find<ScrollViewer>(dialog,"OptionsPane");
         Assert(title.Text=="面板与启动" && pane.IsVisible && islandControls.All(control=>!control.IsVisible) &&
-            Find<TextBox>(dialog,"Hotkey").IsVisible && Find<ComboBox>(dialog,"DefaultScope").IsVisible,
+            Find<TextBox>(dialog,"Hotkey").IsVisible && Find<ListBox>(dialog,"DefaultScope").IsVisible,
             "panel and startup keeps shortcuts and search separate from Island controls");
         var save=Find<Button>(dialog,"Apply");
         var position=save.TranslatePoint(new Point(),dialog);
@@ -1912,10 +1967,26 @@ class Test
             foreach(var id in new[]{"ScanFolder","AddFile","ImportMenu","EditEntry","RemoveEntry","Hotkey","DefaultScope","AutoStart"})
                 Assert(settings.FindName(id)!=null,"settings entry "+id);
             Render(settings,"settings-library");
+            Find<RadioButton>(settings,"DockTab").IsChecked=true;
+            settings.UpdateLayout();
+            var editor=(DockSettingsEditor)typeof(Launcher).GetField("activeDockEditor",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
+            var initialPins=editor.Pins;
+            var catalog=Find<ListBox>(settings,"DockAvailableApps").Items.Cast<Row[]>().SelectMany(line=>line).Select(row=>row.Entry).ToList();
+            editor.RefreshEntries(catalog,catalog.Select(entry=>entry.Target));
+            settings.UpdateLayout();
+            var pinned=Find<ListBox>(settings,"DockPinnedApps");
+            var scroll=FindVisual<ScrollViewer>(pinned,"PinScroll");
+            if(catalog.Count>16)
+                Assert(scroll.ScrollableWidth>0 && scroll.ViewportWidth>0,"long pin shelves scroll horizontally without widening the settings page");
+            editor.RefreshEntries(catalog,catalog.Skip(1).Take(6).Select(entry=>entry.Target));
+            settings.UpdateLayout();
+            await Task.Delay(250);
+            Render(settings,"settings-dock-library");
+            editor.RefreshEntries(catalog,initialPins);
             Find<RadioButton>(settings,"OptionsTab").IsChecked=true;
             Assert(!Find<CheckBox>(settings,"AutoStart").IsEnabled,
                 "test launchers cannot read or rewrite the user's Windows login task");
-            Find<ComboBox>(settings,"TabStyle").SelectedIndex=2;
+            Find<ListBox>(settings,"TabStyle").SelectedIndex=2;
             var defaultGroup=Find<ComboBox>(settings,"DefaultGroup");
             defaultGroup.SelectedItem=defaultGroup.Items.Cast<CategoryItem>().Single(item=>item.Key=="新建分组");
             var shortcut=Find<TextBox>(settings,"Hotkey");
@@ -2028,7 +2099,7 @@ class Test
                 "fully opaque wallpaper preview renders the same original color");
             Click(Find<Button>(settings,"ResetAppearance"));
             var slider=Find<Slider>(settings,"BackgroundOpacity");
-            var fit=Find<ComboBox>(settings,"BackgroundFit");
+            var fit=Find<ListBox>(settings,"BackgroundFit");
             var preview=Find<Border>(settings,"ImagePreview");
             Assert(slider.IsEnabled && fit.IsEnabled && slider.Value==32 && ((ImageBrush)preview.Background).Opacity==0.32,
                 "restoring appearance enables controls for the built-in wallpaper at thirty-two percent");

@@ -263,7 +263,7 @@ namespace Qige
                 var groupTabs = Get<ListBox>("Groups");
                 var tab = sourceElement == null ? null : ItemsControl.ContainerFromElement(groupTabs,sourceElement) as ListBoxItem;
                 var destination = tab == null ? null : tab.Content as CategoryItem;
-                ImportFiles(paths, destination == null ? group : destination.Key);
+                ImportFiles(paths, destination == null ? null : destination.Key);
             });
             On("SettingsButton",Settings);
             On("CloseButton",Main.Hide);
@@ -471,7 +471,7 @@ namespace Qige
         private List<CategoryItem> Groups()
         {
             var groups = new List<CategoryItem>();
-            var byName = data.Entries.GroupBy(entry => entry.Category, StringComparer.CurrentCultureIgnoreCase)
+            var byName = data.Entries.Where(entry=>!entry.AllOnly).GroupBy(entry => entry.Category, StringComparer.CurrentCultureIgnoreCase)
                 .ToDictionary(g => g.Key, g => new CategoryItem { Key = g.Key, Name = g.Key == "" ? "未分类" : g.Key, Count = g.Count() },
                     StringComparer.CurrentCultureIgnoreCase);
             if (data.CategoryOrder != null)
@@ -552,13 +552,13 @@ namespace Qige
             if(!Global)
             {
                 var filtered = FilterLibrary(query);
-                if (group != null) filtered = filtered.Where(row => String.Equals(row.Entry.Category, group, StringComparison.CurrentCultureIgnoreCase));
+                if (group != null) filtered = filtered.Where(row => String.Equals(row.Entry.GroupKey, group, StringComparison.CurrentCultureIgnoreCase));
                 var rows = filtered.ToList();
                 ShowRows(rows,rows.Count+" 项");
                 if (searching && rows.Count == 0)
                     Empty("没有找到匹配的软件","换个关键词，或按 F5 管理软件。",null,null);
                 else if (rows.Count == 0 && group != null)
-                    Empty("这个分组还是空的","从桌面或资源管理器拖入软件或快捷方式，即可收纳到此组。",null,null);
+                    Empty("这个分组还是空的","把软件或快捷方式拖到分组标签上，即可收纳到此组。",null,null);
                 else if (rows.Count == 0)
                     Empty("还没有收纳软件","按 F5 打开设置，扫描目录或从开始菜单添加软件。",null,null);
                 return;
@@ -757,13 +757,12 @@ namespace Qige
         }
         private void Import(string folder)
         {
-            Import(folder,group);
+            Import(folder,null);
         }
         private void Import(string folder,string destination)
         {
-            string category = destination ?? (folder == null ? "" : new DirectoryInfo(folder).Name);
-            var dialog = new ImportDialog(Owner,folder,data.Entries,category);
-            if(dialog.Window.ShowDialog()==true) Add(dialog.Chosen);
+            var dialog = new ImportDialog(Owner,folder,data.Entries,destination ?? "");
+            if(dialog.Window.ShowDialog()==true) Collect(dialog.Chosen,destination!="");
         }
         private static void AttachFileDrops(UIElement surface, Action<string[], DependencyObject> import)
         {
@@ -791,7 +790,7 @@ namespace Qige
             try
             {
                 var files=paths.Where(p=>File.Exists(p) && AppEntry.IsLaunchFile(p)).Select(p=>AppEntry.FromFile(p,destination??"")).ToList();
-                if(files.Count>0) Add(files);
+                if(files.Count>0) Collect(files,destination==null);
                 foreach(var folder in paths.Where(Directory.Exists)) Import(folder,destination);
                 if(files.Count==0 && !paths.Any(Directory.Exists)) Notify("请选择程序、快捷方式、安装包或文件夹。");
             }
@@ -799,12 +798,24 @@ namespace Qige
         }
         private void Add(IEnumerable<AppEntry> items)
         {
+            Collect(items,true);
+        }
+        private void Collect(IEnumerable<AppEntry> items,bool defaultToAll)
+        {
             var known=new HashSet<string>(data.Entries.Select(e=>e.Target),StringComparer.OrdinalIgnoreCase);
-            var additions=items.Where(e=>known.Add(e.Target)).ToList();
+            var additions=items.Where(e=>known.Add(e.Target)).Select(e=>e.ForCollection(defaultToAll)).ToList();
             if(additions.Count==0) {Notify("所选软件已在收纳库中。");return;}
-            foreach (var entry in additions) { entry.KeepOnPanel = true; entry.Unverified = false; }
-            if(!Save(ApplicationCopy.Unique(data.Entries.Concat(additions),true),data.Settings)) return;
-            QueueSearch();
+            var entries=ApplicationCopy.Unique(data.Entries.Concat(additions),true);
+            bool showAll=entries.Count>data.Entries.Count && additions.Any(e=>e.AllOnly);
+            if(!SaveLibrary(entries,data.Settings,data.CategoryOrder,showAll ? null : group)) return;
+            if (showAll && !Global)
+            {
+                ResetSearch();
+                var added=new HashSet<string>(additions.Select(e=>e.Target),StringComparer.OrdinalIgnoreCase);
+                int index=matches.FindIndex(row=>added.Contains(row.Entry.Target));
+                if(index>=columns*visibleRows) ScrollTiles(index/columns,index);
+            }
+            else QueueSearch();
         }
         private ComboBox GroupPicker(string current)
         {
@@ -855,12 +866,12 @@ namespace Qige
             if (row == null) { chooser.IsEnabled = false; return; }
             foreach (CategoryItem destination in Get<ListBox>("Groups").Items)
             {
-                bool current = row.Saved && String.Equals(row.Entry.Category, destination.Key, StringComparison.CurrentCultureIgnoreCase);
+                bool current = row.Saved && String.Equals(row.Entry.GroupKey, destination.Key, StringComparison.CurrentCultureIgnoreCase);
                 var option = new MenuItem { Header = destination.Name, IsChecked = current, IsEnabled = !current };
                 option.Click += (s,e) =>
                 {
                     if (row.Saved) AssignGroup(new[] {row.Entry}, destination.Key);
-                    else Add(new[] {row.Entry.InGroup(destination.Key)});
+                    else Collect(new[] {row.Entry.InGroup(destination.Key)},false);
                 };
                 chooser.Items.Add(option);
             }
@@ -930,7 +941,7 @@ namespace Qige
             d.Accept.Click+=(sender,args)=>{
                 if(String.IsNullOrWhiteSpace(name.Text)){d.Status.Text="请输入软件名称。";return;}
                 if(category.Text.Trim().Length>40){d.Status.Text="分组名称最多可包含 40 个字符。";return;}
-                var replacement=entry.InGroup(category.Text.Trim());
+                var replacement=entry.Category==category.Text.Trim() ? entry.Clone() : entry.InGroup(category.Text.Trim());
                 replacement.Name=name.Text.Trim(); replacement.IconPng=icon;
                 if(Save(data.Entries.Select(x=>x==entry?replacement:x).ToList(),data.Settings))d.Window.DialogResult=true;
             };
@@ -954,7 +965,7 @@ namespace Qige
             }
             bool namedGroup = !String.IsNullOrEmpty(prefs.DisplayCategory) && order != null &&
                 order.Contains(prefs.DisplayCategory, StringComparer.CurrentCultureIgnoreCase);
-            if(prefs.DisplayCategory != null && !namedGroup && !entries.Any(entry => String.Equals(entry.Category,prefs.DisplayCategory,StringComparison.CurrentCultureIgnoreCase)))
+            if(prefs.DisplayCategory != null && !namedGroup && !entries.Any(entry => String.Equals(entry.GroupKey,prefs.DisplayCategory,StringComparison.CurrentCultureIgnoreCase)))
             {
                 prefs = prefs.Copy();
                 prefs.DisplayCategory = null;
@@ -976,6 +987,7 @@ namespace Qige
                 var entries = data.Entries.Select(entry =>
                 {
                     string name;
+                    if (entry.AllOnly) return entry;
                     if (!renames.TryGetValue(entry.Category, out name)) name = "";
                     return name == entry.Category ? entry : entry.InGroup(name);
                 }).ToList();
@@ -1022,6 +1034,7 @@ namespace Qige
             {
                 var opened = entry.Clone();
                 opened.LastOpenedUtcTicks = DateTime.UtcNow.Ticks;
+                opened.IsNew = false;
                 Save(data.Entries.Select(item => item == entry ? opened : item).ToList(), data.Settings);
             }
         }
@@ -1286,14 +1299,12 @@ namespace Qige
             var entries=data.Entries;
             if (existing == null)
             {
-                existing=app.Clone();
-                existing.KeepOnPanel=true;
-                existing.Unverified=false;
+                existing=app.ForCollection(true);
                 entries=new List<AppEntry>(entries) { existing };
             }
             if (activeDockEditor != null)
             {
-                if (entries!=data.Entries && !Save(entries,data.Settings)) return;
+                if (entries!=data.Entries && !SaveLibrary(entries,data.Settings,data.CategoryOrder,null)) return;
                 activeDockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
                 activeDockEditor.Pin(existing.Target,index);
                 if (main!=null) QueueSearch();
@@ -1303,7 +1314,7 @@ namespace Qige
             prefs.DockPins=new List<string>(prefs.DockPins ?? Enumerable.Empty<string>());
             if (DockPinIndex(existing.Target) < 0) prefs.DockPins.Insert(Math.Min(index,prefs.DockPins.Count),existing.Target);
             prefs.HideDock=false;
-            if (Save(entries,prefs) && main != null) QueueSearch();
+            if (SaveLibrary(entries,prefs,data.CategoryOrder,entries==data.Entries ? group : null) && main != null) QueueSearch();
         }
 
         private void EditDockPin(string target,int direction)
@@ -1779,7 +1790,7 @@ namespace Qige
             AttachFileDrops((Grid)w.FindName("LibraryPane"), (paths, sourceElement) =>
             {
                 int before = data.Entries.Count;
-                ImportFiles(paths,group);
+                ImportFiles(paths,null);
                 refresh();
                 int added = data.Entries.Count - before;
                 if (added > 0) status.Text = "已收纳 " + added + " 个软件。";

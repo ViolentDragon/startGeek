@@ -180,7 +180,8 @@ namespace Qige
                 recursive.Click += async (s,e) => await Refresh();
                 unverified.Click += async (s,e) => await Refresh();
             }
-            category = Field("收纳到分类（可留空）", group, 40);
+            category = Field("分组（留空则在全部软件中显示）", group, 40);
+            category.Name = "ImportCategory";
             filter = Field("筛选扫描结果", "");
             var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,5,0,5) };
             var all = MakeButton("全选当前结果","ButtonBase");

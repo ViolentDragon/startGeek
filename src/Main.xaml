@@ -383,6 +383,12 @@
                         <Image Source="{Binding Icon}" Margin="5" RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform">
                           <Image.Effect><DropShadowEffect BlurRadius="4" ShadowDepth="1" Opacity="0.12"/></Image.Effect>
                         </Image>
+                        <Border x:Name="NewBadge" Visibility="Collapsed" IsHitTestVisible="False"
+                                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,0,-12,0"
+                                Background="#D42147" BorderBrush="White" BorderThickness="1" CornerRadius="8" Padding="5,0">
+                          <TextBlock Text="NEW" FontFamily="Segoe UI" FontWeight="SemiBold" FontSize="10"
+                                     Foreground="White" LineHeight="14" LineStackingStrategy="BlockLineHeight"/>
+                        </Border>
                       </Grid>
                       <Grid Height="38" Margin="0,2,0,0">
                         <TextBlock x:Name="AppName" Text="{Binding Name}" TextAlignment="Center" FontSize="14"
@@ -404,6 +410,9 @@
                           BorderThickness="1" BorderBrush="White"/>
                 </Grid>
                 <ControlTemplate.Triggers>
+                  <DataTrigger Binding="{Binding Entry.IsNew}" Value="True">
+                    <Setter TargetName="NewBadge" Property="Visibility" Value="Visible"/>
+                  </DataTrigger>
                   <Trigger Property="Tag" Value="InsertBefore"><Setter TargetName="InsertionLine" Property="Visibility" Value="Visible"/></Trigger>
                   <Trigger Property="Tag" Value="InsertAfter">
                     <Setter TargetName="InsertionLine" Property="Visibility" Value="Visible"/>

@@ -385,7 +385,8 @@ class Test
                 Assert(confirmed==true && preview.Chosen.Count==3,"preview and confirm all scan results");
                 var add=typeof(Launcher).GetMethod("Add",BindingFlags.NonPublic|BindingFlags.Instance);
                 add.Invoke(launcher,new object[]{preview.Chosen});
-                Assert(lib.Load().Entries.Count==3,"persist selected applications");
+                Assert(lib.Load().Entries.Count==3 && lib.Load().Entries.All(e=>e.IsNew && e.Category=="下载软件" && !e.AllOnly),
+                    "a confirmed scan keeps its explicit group and saves new badges");
                 var dup=new ImportDialog(w,dir,lib.Load().Entries,"");
                 var later=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(350)};
                 later.Tick+=(s,e)=>{if(!dup.Status.Text.Contains("重复项"))return;later.Stop();dup.Window.Close();};
@@ -411,6 +412,12 @@ class Test
                 w.Width=720;w.Height=510;await Task.Delay(160);Render(w,"compact");
                 search.Text="Marker";list.UpdateLayout();
                 var row=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+                var newBadge=FindVisual<Border>(row,"NewBadge");
+                var iconGrid=(Grid)newBadge.Parent;
+                var badgeOrigin=newBadge.TranslatePoint(new Point(),iconGrid);
+                Assert(newBadge.IsVisible && !newBadge.IsHitTestVisible && ((TextBlock)newBadge.Child).Text=="NEW" &&
+                    badgeOrigin.X>iconGrid.ActualWidth/2 && badgeOrigin.Y<=0,
+                    "NEW sits on the upper right of the icon without intercepting a click");
                 var button=FindLaunch(row);
                 var peer=new ButtonAutomationPeer(button);
                 ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
@@ -418,8 +425,13 @@ class Test
                 Assert(!w.IsVisible,"clicking a launch result hides the panel");
                 var opened=lib.Load().Entries.Single(entry=>entry.LastOpenedUtcTicks>0);
                 Assert(opened.Target==((Row)list.SelectedItem).Entry.Target,"record the launched library entry only after successful activation");
+                Assert(!opened.IsNew && lib.Load().Entries.Count(e=>e.IsNew)==2,
+                    "a successful launch clears only that application's NEW badge");
                 launcher.Show();
                 search.Text="Marker";
+                list.UpdateLayout();
+                Assert(!FindVisual<Border>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"NewBadge").IsVisible,
+                    "the launched app no longer shows NEW when the grid reopens");
                 PressKey(w,Key.Down);
                 PressKey(w,Key.Enter);
                 Assert(!w.IsVisible && lib.Load().Entries.Single(entry=>entry.Target==opened.Target).LastOpenedUtcTicks>opened.LastOpenedUtcTicks,
@@ -507,7 +519,8 @@ class Test
                 var match=list.Items.Cast<Row>().First(r=>!r.Saved);match.Action.Execute(null);
                 Find<RadioButton>(w,"LibraryScope").IsChecked=true;
                 var groups=Find<ListBox>(w,"Groups");
-                Assert(list.Items.Count==1 && lib.Load().Entries.Count==4,"collect directly from Everything result");
+                Assert(list.Items.Count==1 && lib.Load().Entries.Count==4 && ((Row)list.Items[0]).Entry.IsNew &&
+                    ((Row)list.Items[0]).Entry.AllOnly,"collect directly from Everything into all apps with a NEW badge");
                 var catalog=await Discovery.StartMenu(CancellationToken.None);
                 Assert(catalog.Entries.Count>0,"read actual Windows Start Menu");
                 var groupsForPreview=new [] {
@@ -1043,6 +1056,8 @@ class Test
                         moved.Entries.Count(entry=>entry.Target==Assembly.GetExecutingAssembly().Location)==1 &&
                         tiles.Children.OfType<Button>().Count(isFixture)==1 && IsIconic(handle),
                         "dragging a running app left saves a single pin in the chosen slot and moves the divider without launching it");
+                    var newPin=moved.Entries.Single(entry=>entry.Target==Assembly.GetExecutingAssembly().Location);
+                    Assert(newPin.AllOnly && newPin.IsNew,"pinning an uncollected Dock app adds it to all apps with a NEW badge");
                     Click(tile);
                     for (int attempt=0;attempt<20 && IsIconic(handle);attempt++) await Task.Delay(40);
                     Assert(!IsIconic(handle),"clicking a newly pinned Dock icon restores the existing window");
@@ -1712,13 +1727,16 @@ class Test
             hover(wrappedLabel);
             hover(shortLabel);
             hover(wrappedLabel);
-            await Task.Delay(300);
+            // Let WPF finish the selection transition even when the UI thread is busy.
+            for (int frame=0;frame<60 && (firstRing.Opacity!=0 || secondRing.Opacity!=1 || lift.Y!=-2);frame++)
+                await Task.Delay(25);
             var selectedSurface=((SolidColorBrush)secondRing.Background).Color;
             Assert(list.SelectedIndex==1 && firstRing.Opacity==0 && secondRing.Opacity==1 &&
                 secondRing.ActualWidth>=80 && secondRing.ActualWidth<secondTile.ActualWidth &&
                 selectedSurface.A>=224 && selectedSurface.R<64 && ((SolidColorBrush)secondRing.BorderBrush).Color.R>=240 &&
                 secondRing.TranslatePoint(new Point(0,secondRing.ActualHeight),w).Y<=wrappedLabel.TranslatePoint(new Point(),w).Y,
-                "moving across tiles transfers the single dark selection marker to the hovered app");
+                "moving across tiles transfers the single dark selection marker to the hovered app"+
+                " (index "+list.SelectedIndex+", opacity "+firstRing.Opacity+"/"+secondRing.Opacity+", lift "+lift.Y+")");
             Assert(lift.Y==-2 && wrappedLabel.TranslatePoint(new Point(),w)==labelPosition && search.IsKeyboardFocusWithin,
                 "hover lifts the icon without moving its label or taking typing focus");
             search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Left)
@@ -3106,19 +3124,32 @@ class Test
             Assert(FileDrag(tab,DragDrop.PreviewDropEvent,files,DragDropEffects.Copy|DragDropEffects.Link)==DragDropEffects.Link,
                 "group tab accepts an Explorer file drop");
             var imported=store.Load().Entries;
-            Assert(imported.Count==2 && imported.All(e=>e.Category=="其他工具" && File.Exists(e.Target)) &&
+            Assert(imported.Count==2 && imported.All(e=>e.Category=="其他工具" && !e.AllOnly && e.IsNew && File.Exists(e.Target)) &&
                 imported.Any(e=>e.Target==exe) && imported.Any(e=>e.Target==link),"tab drop imports multiple launch files once into the target group");
             WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),settings=>{
                 string desktopLink=Path.Combine(dir,"QigeMarker.lnk");
                 var shortcut=new DataObject(DataFormats.FileDrop,new[]{desktopLink});
                 Assert(FileDrag(Find<TextBox>(settings,"Filter"),DragDrop.PreviewDropEvent,shortcut,DragDropEffects.Copy)==DragDropEffects.Copy &&
-                    store.Load().Entries.Any(e=>e.Target==desktopLink && e.Category=="桌面软件") &&
-                    Find<ListBox>(settings,"Entries").Items.Count==3,"desktop shortcut drop over a settings child control refreshes the current group");
+                    store.Load().Entries.Any(e=>e.Target==desktopLink && e.AllOnly && e.IsNew) &&
+                    Find<ListBox>(settings,"Entries").Items.Count==3,"settings drops default to all apps even with an active group");
             });
+            Assert(tabs.SelectedItem==null && tabs.Items.Count==2 && Find<ListBox>(w,"Results").Items.Count==3 &&
+                store.Load().Settings.DisplayCategory=="桌面软件","adding to all shows the full grid without a new tab or changing the startup group");
+            tabs.SelectedItem=tabs.Items.Cast<CategoryItem>().Single(g=>g.Key=="其他工具");
             var folderDrop=new DataObject(DataFormats.FileDrop,new[]{dir});
             WithDialog(w,"扫描文件夹",()=>FileDrag(w,DragDrop.PreviewDropEvent,folderDrop,DragDropEffects.Copy),
-                dialog=>dialog.DialogResult=false);
+                dialog=>{
+                    Assert(FindVisual<TextBox>(dialog,"ImportCategory").Text=="","folder drops do not prefill the current group or folder name");
+                    dialog.DialogResult=false;
+                });
             Assert(store.Load().Entries.Count==3,"folder drop opens a cancellable scan preview");
+            var plainDrop=new DataObject(DataFormats.FileDrop,new[]{Path.Combine(dir,"PortableStudio.exe")});
+            FileDrag(w,DragDrop.PreviewDropEvent,plainDrop,DragDropEffects.Copy);
+            var collected=store.Load().Entries;
+            Assert(collected.Count==4 && collected.Last().AllOnly && collected.Last().IsNew && tabs.SelectedItem==null &&
+                tabs.Items.Count==2,"dropping on the panel keeps the existing groups and puts new software in all apps");
+            w.UpdateLayout();
+            Render(w,"new-apps");
         }
         finally{launcher.Dispose();launcher.Main.Close();}
     }

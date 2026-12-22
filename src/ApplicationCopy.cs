@@ -90,7 +90,8 @@ namespace Qige
                 // Keep the library label, group, icon and pin when a newer copy replaces its target.
                 result[slot] = keepSettings ? new AppEntry {
                     Target = chosen.Target, Name = current.Name,
-                    Category = String.IsNullOrEmpty(current.Category) ? entry.Category : current.Category,
+                    Category = current.AllOnly || !String.IsNullOrEmpty(current.Category) ? current.Category : entry.Category,
+                    IsNew = current.IsNew, AllOnly = current.AllOnly,
                     IconPng = current.IconPng ?? entry.IconPng, KeepOnPanel = current.KeepOnPanel || entry.KeepOnPanel,
                     LastOpenedUtcTicks = Math.Max(current.LastOpenedUtcTicks, entry.LastOpenedUtcTicks),
                     ScanTarget = chosen.ScanTarget, Unverified = chosen.Unverified

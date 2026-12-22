@@ -16,6 +16,10 @@ namespace Qige
         [DataMember] public string Category { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IconPng { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool KeepOnPanel { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool IsNew { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool AllOnly { get; set; }
+        // Empty string is the existing "未分类" group. Null means no group filter.
+        internal string GroupKey { get { return AllOnly ? null : Category; } }
         [DataMember(Name="Favorite",EmitDefaultValue=false)] private bool legacyFavorite;
         [DataMember(EmitDefaultValue=false)] public long LastOpenedUtcTicks { get; set; }
         [OnDeserialized]
@@ -25,9 +29,19 @@ namespace Qige
             legacyFavorite = false;
         }
         internal AppEntry Clone() { return (AppEntry)MemberwiseClone(); }
+        internal AppEntry ForCollection(bool defaultToAll)
+        {
+            var copy=Clone();
+            copy.KeepOnPanel=true;
+            copy.Unverified=false;
+            copy.IsNew=true;
+            copy.AllOnly=defaultToAll && String.IsNullOrEmpty(copy.Category);
+            return copy;
+        }
         internal AppEntry InGroup(string category)
         {
             var copy = Clone();
+            copy.AllOnly = false;
             copy.Category = category;
             return copy;
         }

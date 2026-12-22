@@ -94,7 +94,10 @@ try {
     $stamp = Get-SourceStamp
     Publish-Changes -OnlyIfChanged
     Assert-That ($state.Releases.Count -eq 2 -and (Get-SourceStamp) -ceq $stamp) 'idle watch does not allocate a version'
-    Publish-Changes
+    $StagedOnly=$true
+    Add-Content -LiteralPath README.md -Value 'Unrelated working change'
+    try { Publish-Changes } finally { $StagedOnly=$false }
+    Assert-That ((Invoke-Git diff --name-only) -ceq 'README.md' -and !(Invoke-Git diff --cached --name-only)) 'staged-only publication preserves unrelated edits'
     Assert-That ($state.Latest -eq 'v3.2.5') 'the next manual publish is v3.2.5'
     Add-Content -LiteralPath README.md -Value 'Fixture edit'
     $state.FailDownload = $true
@@ -138,6 +141,7 @@ try {
     $tool=Join-Path $cache 'download-v3.2.10-Qige-Upgrade.exe'
     Assert-PackageVersion $tool 'v3.2.10'
     Assert-That ((Get-Item -LiteralPath $tool).VersionInfo.ProductName -eq '启格升级助手' -and
+        $state.Releases['v3.2.10'].body.Contains('立即更新') -and
         $state.Releases['v3.2.10'].body.Contains('/releases/latest/download/Qige-Upgrade.exe')) 'releases provide the verified latest assistant entry'
     Assert-That ((Get-Sha256 $tool) -eq (Get-Sha256 $state.Files['v3.2.10-Qige-Upgrade.exe'])) 'downloaded assistant matches the uploaded build'
 } finally {

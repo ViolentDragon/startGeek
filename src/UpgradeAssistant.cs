@@ -1,4 +1,3 @@
-#if QIGE_UPGRADE_ASSISTANT
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -13,14 +12,73 @@ using System.Windows.Controls;
 using System.Windows.Markup;
 using Microsoft.Win32;
 
+#if QIGE_UPGRADE_ASSISTANT
 [assembly: AssemblyTitle("启格升级助手")]
 [assembly: AssemblyProduct("启格升级助手")]
+#endif
 
 namespace Qige
 {
-    // This separate executable runs outside the old launcher's update process.
     internal static class UpgradeAssistant
     {
+        private static Window LoadWindow()
+        {
+            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("UpgradeAssistant.xaml"))
+                return (Window)XamlReader.Load(stream);
+        }
+
+#if !QIGE_UPGRADE_ASSISTANT
+        // The launcher already chose the path and verified the download. The embedded
+        // assistant never searches for another instance, asks again or accesses the network.
+        internal static Window InstallWindow(string target)
+        {
+            var window=LoadWindow();
+            ((TextBlock)window.FindName("Heading")).Text="正在更新启格";
+            ((TextBlock)window.FindName("Installed")).Text="启格 "+AppUpdate.CurrentVersion;
+            ((TextBlock)window.FindName("Location")).Text=target;
+            ((TextBlock)window.FindName("Status")).Text="准备安装，完成后会自动重启启格。";
+            foreach(string name in new[]{"Choose","Cancel","Upgrade"})
+                ((Button)window.FindName(name)).Visibility=Visibility.Collapsed;
+            var bar=(ProgressBar)window.FindName("Progress");
+            bar.Visibility=Visibility.Visible;
+            bar.IsIndeterminate=true;
+            return window;
+        }
+
+        internal static int RunInstall(string[] args,Action<string> reportError=null)
+        {
+            var window=InstallWindow(args.Length>3 ? args[3] : "");
+            var status=(TextBlock)window.FindName("Status");
+            int result=1;
+            bool running=true;
+            window.Closing+=(s,e)=>e.Cancel=running;
+            window.Loaded+=async (s,e)=>{
+                string error=null;
+                var progress=new Progress<string>(step=>{
+                    if(running) status.Text=step+"…\n安装完成后会自动重启启格。";
+                });
+                result=await Task.Run(()=>AppUpdate.Install(args,message=>error=message,progress));
+                running=false;
+                if(result==0 || reportError!=null)
+                {
+                    if(error!=null) reportError(error);
+                    window.Close();
+                    return;
+                }
+                ((TextBlock)window.FindName("Heading")).Text="更新未完成";
+                ((ProgressBar)window.FindName("Progress")).Visibility=Visibility.Collapsed;
+                status.Text=error;
+                var close=(Button)window.FindName("Upgrade");
+                close.Content="关闭";
+                close.IsEnabled=true;
+                close.Visibility=Visibility.Visible;
+                close.Click+=(sender,ev)=>window.Close();
+            };
+            window.ShowDialog();
+            return result;
+        }
+#else
+        // Recovery entry for already shipped launchers whose own installer cannot finish.
         internal static Version Inspect(string file)
         {
             var info=FileVersionInfo.GetVersionInfo(file);
@@ -115,9 +173,7 @@ namespace Qige
         internal static Window CreateWindow(string initialPath=null,Func<CancellationToken,Version,Task<UpdateRelease>> check=null,
             Func<Process> findRunning=null,Action<string> launch=null)
         {
-            Window window;
-            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("UpgradeAssistant.xaml"))
-                window=(Window)XamlReader.Load(stream);
+            var window=LoadWindow();
             var heading=(TextBlock)window.FindName("Heading");
             var installed=(TextBlock)window.FindName("Installed");
             var location=(TextBlock)window.FindName("Location");
@@ -272,6 +328,6 @@ namespace Qige
                 return new Application().Run(CreateWindow());
             }
         }
+#endif
     }
 }
-#endif

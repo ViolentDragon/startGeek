@@ -2,6 +2,7 @@
 param(
     [string]$Message = 'Update Qige launcher',
     [switch]$Watch,
+    [switch]$StagedOnly,
     [ValidateRange(2,3600)][int]$QuietSeconds = 30
 )
 
@@ -135,6 +136,7 @@ function Test-GitAncestor([string]$older, [string]$newer) {
 }
 
 function Publish-Changes([switch]$OnlyIfChanged) {
+    if ($StagedOnly -and $Watch) { throw 'StagedOnly is for a single publish, not watch mode.' }
     if ((Invoke-Git symbolic-ref --short HEAD) -cne 'main') { throw 'Publish from the main branch.' }
     if ((Invoke-Git remote get-url --push origin) -cne $remoteUrl -or (Invoke-Git remote get-url origin) -cne $remoteUrl) {
         throw "Expected origin to be $remoteUrl."
@@ -143,7 +145,7 @@ function Publish-Changes([switch]$OnlyIfChanged) {
     $metadata = Invoke-RestMethod -Uri $api -Headers $headers -TimeoutSec 45
     if (!$metadata.permissions.push) { throw "GitHub account has no push access to $repo." }
     Invoke-GitNetwork fetch --tags origin
-    Invoke-Git add -A -- @paths
+    if (!$StagedOnly) { Invoke-Git add -A -- @paths }
     # Never include an independently staged file outside this project's publication paths.
     $staged = @(Invoke-Git diff --cached --no-renames --name-only)
     foreach ($file in $staged) {
@@ -298,7 +300,7 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $notes = "Windows desktop launcher. Download Qige.exe below.$([Environment]::NewLine)$([Environment]::NewLine)Commit: $commit$([Environment]::NewLine)SHA-256: $localHash"
     if ($includeAssistant) {
         Assert-PackageVersion $assistant $tag
-        $notes="[旧版更新到最新版](https://github.com/$repo/releases/latest/download/$assistantName) · [首次下载](https://github.com/$repo/releases/download/$tag/Qige.exe)`n`n$notes"
+        $notes="已安装启格请在「设置 → 关于」点击「立即更新」。支持内置助手的版本会自动安装并重启。`n`n[首次下载](https://github.com/$repo/releases/download/$tag/Qige.exe) · [旧版更新失败时使用修复助手](https://github.com/$repo/releases/latest/download/$assistantName)`n`n$notes"
     }
     if (!$release) {
         $release = Send-ReleaseJson Post "$api/releases" @{tag_name=$tag;target_commitish=$commit;name="启格 $tag";body=$notes;draft=$true} $headers

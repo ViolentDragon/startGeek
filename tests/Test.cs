@@ -245,6 +245,22 @@ class Test
         byte[] candidate=File.ReadAllBytes(candidateFile);
         var current=AppUpdate.CurrentVersion;
         var next=new Version(current.Major,current.Minor,current.Build+3);
+        var assistant=UpgradeAssistant.InstallWindow(target);
+        assistant.WindowStartupLocation=WindowStartupLocation.Manual;
+        assistant.Left=-5000;
+        assistant.ShowActivated=false;
+        assistant.ShowInTaskbar=false;
+        assistant.Show();
+        try
+        {
+            Assert(Find<TextBlock>(assistant,"Installed").Text.Contains(current.ToString()) &&
+                Find<TextBlock>(assistant,"Location").Text==target &&
+                Find<ProgressBar>(assistant,"Progress").IsIndeterminate &&
+                new[]{"Choose","Cancel","Upgrade"}.All(name=>!Find<Button>(assistant,name).IsVisible),
+                "embedded assistant shows the chosen path without another file picker or install confirmation");
+            Render(assistant,"embedded-upgrade");
+        }
+        finally { assistant.Close(); }
         string hash;
         using(var sha=SHA256.Create()) hash=BitConverter.ToString(sha.ComputeHash(candidate)).Replace("-","").ToLowerInvariant();
         string url=AppUpdate.ProjectUrl+"/releases/download/v"+next+"/Qige.exe";
@@ -269,6 +285,16 @@ class Test
         Assert(mismatch && Directory.GetDirectories(folder,".qige-update-*").Length==0 &&
             AssemblyName.GetAssemblyName(target).Version==Assembly.GetExecutingAssembly().GetName().Version,
             "a mismatched package leaves the running version and update directory intact");
+        using(var deferred=await AppUpdate.Download(release,target,null,CancellationToken.None,new HttpClient(new UpdateResponse(candidate))))
+        {
+            string stage=Directory.GetDirectories(folder,".qige-update-*").Single();
+            File.AppendAllText(Path.Combine(stage,"apply.exe"),"changed");
+            bool blocked=false;
+            try { deferred.Start(); } catch(InvalidDataException) { blocked=true; }
+            Assert(blocked && File.ReadAllBytes(target).SequenceEqual(File.ReadAllBytes(Path.Combine(root,"UpdateBase.exe"))),
+                "a deferred assistant changed after download cannot run or replace the launcher");
+        }
+        Assert(!Directory.EnumerateDirectories(folder,".qige-update-*").Any(),"a refused assistant leaves no update files");
         await CheckBackgroundUpdate(release,folder,target,candidate);
         string patch=Path.Combine(folder,UpdateDelta.AssetName(current));
         UpdateDelta.Create(target,candidateFile,patch);
@@ -313,6 +339,9 @@ class Test
             Assert(transport.Requests.SequenceEqual(new[]{release.Delta.Download}) &&
                 File.ReadAllBytes(Path.Combine(stage,"Qige.exe")).SequenceEqual(candidate) && !File.Exists(Path.Combine(stage,"update.delta")),
                 "the direct patch reconstructs the exact executable without downloading the full package");
+            Assert(File.ReadAllBytes(Path.Combine(stage,"apply.exe")).SequenceEqual(candidate) &&
+                !File.Exists(Path.Combine(stage,"Qige-Upgrade.exe")),
+                "the staged assistant comes from the new version without any separate helper download");
             Assert(File.Exists(Path.Combine(stage,"Qige.exe")) && File.Exists(Path.Combine(stage,"apply.exe")) && percent==100 &&
                 AssemblyName.GetAssemblyName(target).Version==Assembly.GetExecutingAssembly().GetName().Version,
                 "download progress reaches completion and stages a verified replacement without touching the installed file");

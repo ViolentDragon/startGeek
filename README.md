@@ -2,9 +2,11 @@
 
 Windows 软件收纳与快捷启动器。默认按 **Ctrl + Alt + 空格** 呼出，单击图标启动软件，直接打字即可搜索。支持文件夹扫描、分组标签和 Everything 全盘检索。启动面板采用浅色磨砂、大图标与底部分组栏，右键图标可加入分组，也支持批量移动分组。内置「星潮」行星海岸壁纸，软件图标可以从 12 款内置样式中选择，也可以使用自己的图片。
 
-[**旧版更新到最新版**](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige-Upgrade.exe) · [首次下载 Qige.exe](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige.exe) · [所有版本](https://github.com/ViolentDragon/startGeek/releases) · [使用说明](src/README.md)
+[**下载最新版 Qige.exe**](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige.exe) · [所有版本](https://github.com/ViolentDragon/startGeek/releases) · [使用说明](src/README.md)
 
-优先在启格的「设置 → 关于」中点击「立即更新」。旧版提示“访问被拒绝”时，保存设置，打开上方的 [升级助手](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige-Upgrade.exe)。浏览器下载后打开 `Qige-Upgrade.exe`，核对原程序路径并点击「立即更新」。助手会自动下载、校验、原位安装并启动最新正式版，保留原文件名和收纳库。
+已安装启格的用户可在「设置 → 关于」点击「立即更新」。从带有内置升级助手的版本发起更新时，启格会自动打开新版中的助手，原位安装并重启，保留原文件名和收纳库。无需另外下载助手。
+
+早期版本仍由本机旧安装器完成这一次更新。如果遇到“访问被拒绝”，请先确认程序所在文件夹可写。原程序为只读时，可在文件属性中取消只读后重试。仍无法安装时，保存设置，打开 [旧版修复助手](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige-Upgrade.exe)，核对原程序路径并点击「立即更新」。
 
 助手未找到启格时，点击「选择程序」选中原来的启格。如果助手提示旧版仍在运行，请右键托盘图标选择「退出」，安装会自动继续。程序所在的文件夹需要可写。
 

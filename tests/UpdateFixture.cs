@@ -12,7 +12,7 @@ class UpdateFixture
     [STAThread] static int Main(string[] args)
     {
         if(args.Length>0 && args[0]==AppUpdate.InstallArgument)
-            return AppUpdate.Install(args,message=>File.WriteAllText(
+            return UpgradeAssistant.RunInstall(args,message=>File.WriteAllText(
                 Path.Combine(Path.GetDirectoryName(args[3]),"install-error.txt"),message));
         if(args.Length==4 && args[0]=="--update-fixture-parent")
         {

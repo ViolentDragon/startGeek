@@ -18,7 +18,7 @@ namespace Qige
             bool startup=args.Length>0 && args[0]=="--startup";
             try
             {
-                if (args.Length>0 && args[0]==AppUpdate.InstallArgument) { Environment.ExitCode=AppUpdate.Install(args); return; }
+                if (args.Length>0 && args[0]==AppUpdate.InstallArgument) { Environment.ExitCode=UpgradeAssistant.RunInstall(args); return; }
                 if (args.Length == 1 && args[0] == IslandNoticeWorker.Argument) { Environment.ExitCode = IslandNoticeWorker.Serve(); return; }
                 bool first;
                 using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Qige.Launcher.Show.15B62A",out first))

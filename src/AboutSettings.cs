@@ -118,7 +118,7 @@ namespace Qige
                     {
                         if(closed) return;
                         action.Token.ThrowIfCancellationRequested();
-                        status.Text="校验通过，即将重启启格完成更新…";
+                        status.Text="校验通过，正在启动内置升级助手…";
                         cancel.Visibility=Visibility.Collapsed;
                         prepared.Start();
                         restart();

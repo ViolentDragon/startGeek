@@ -272,21 +272,30 @@ namespace Qige
             Directory.CreateDirectory(stage);
             try
             {
-                await DownloadPackage(release,target,Path.Combine(stage,PackageName),progress,token,transport).ConfigureAwait(false);
-                await Task.Run(()=>File.Copy(target,Path.Combine(stage,WorkerName)),token).ConfigureAwait(false);
-                token.ThrowIfCancellationRequested();
-                return new PreparedUpdate(stage,target,release);
+                string package=Path.Combine(stage,PackageName);
+                await DownloadPackage(release,target,package,progress,token,transport).ConfigureAwait(false);
+                // Run the assistant built into the verified NEW version. Keep the install
+                // payload separate so it can be moved while the assistant is running.
+                return await Task.Run(()=>{
+                    File.Copy(package,Path.Combine(stage,WorkerName));
+                    var prepared=new PreparedUpdate(stage,target,release);
+                    token.ThrowIfCancellationRequested();
+                    return prepared;
+                },token).ConfigureAwait(false);
             }
             catch { CleanStage(stage); throw; }
+        }
+
+        private static string FileHash(string file)
+        {
+            using(var algorithm=SHA256.Create())
+            using(var stream=File.OpenRead(file)) return BitConverter.ToString(algorithm.ComputeHash(stream)).Replace("-","");
         }
 
         private static void VerifyHash(string file,string expectedHash)
         {
             if(!IsHash(expectedHash)) throw new InvalidDataException("安装包校验值无效。");
-            string hash;
-            using(var algorithm=SHA256.Create())
-            using(var stream=File.OpenRead(file)) hash=BitConverter.ToString(algorithm.ComputeHash(stream)).Replace("-","");
-            if(!String.Equals(hash,expectedHash,StringComparison.OrdinalIgnoreCase))
+            if(!String.Equals(FileHash(file),expectedHash,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("安装包 SHA-256 校验失败，请重新下载。");
         }
 
@@ -333,24 +342,33 @@ namespace Qige
 
         internal sealed class PreparedUpdate : IDisposable
         {
-            private readonly string stage,target;
+            private readonly string stage,target,originalHash;
             private readonly UpdateRelease release;
             private bool started;
 
             internal PreparedUpdate(string stage,string target,UpdateRelease release)
-            { this.stage=stage;this.target=target;this.release=release; }
+            { this.stage=stage;this.target=target;this.release=release;originalHash=FileHash(target); }
 
             internal void Start()
             {
+                if(started || release.Version<=CurrentVersion) throw new InvalidOperationException("请重新检查更新。");
+                string assistant=Path.Combine(stage,WorkerName);
+                if((File.GetAttributes(stage) & FileAttributes.ReparsePoint)!=0 ||
+                    (File.GetAttributes(assistant) & FileAttributes.ReparsePoint)!=0)
+                    throw new InvalidDataException("升级助手路径无效，请重新下载。");
+                // A background download may have been waiting for the user for a long time.
+                // Hold the file open against writes and replacement until CreateProcess returns.
+                using(File.OpenRead(assistant))
                 using(var parent=Process.GetCurrentProcess())
                 {
+                    VerifyPackage(assistant,release.Version,release.Hash);
                     string arguments=InstallArgument+" "+parent.Id.ToString(CultureInfo.InvariantCulture)+" "+
                         parent.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture)+
-                        " \""+target+"\" v"+release.Version+" "+release.Hash;
-                    using(var worker=Process.Start(new ProcessStartInfo(Path.Combine(stage,WorkerName),arguments)
+                        " \""+target+"\" v"+release.Version+" "+release.Hash+" v"+CurrentVersion+" "+originalHash;
+                    using(var worker=Process.Start(new ProcessStartInfo(assistant,arguments)
                         { UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=Path.GetDirectoryName(target) }))
                     {
-                        if(worker==null) throw new InvalidOperationException("无法启动更新程序。");
+                        if(worker==null) throw new InvalidOperationException("无法启动内置升级助手。");
                         started=true;
                     }
                 }
@@ -431,39 +449,47 @@ namespace Qige
             return "更新未完成，"+step+"失败。\n"+reason+(target==null ? "" : "\n"+target);
         }
 
-        internal static int Install(string[] args,Action<string> reportError=null)
+        internal static int Install(string[] args,Action<string> reportError=null,IProgress<string> progress=null)
         {
             string executable=Assembly.GetExecutingAssembly().Location;
             string stage=Path.GetDirectoryName(executable), target=null, backup=Path.Combine(stage,BackupName);
             string step="检查更新参数", package=Path.Combine(stage,PackageName);
-            bool parentExited=false, replacing=false, installed=false;
+            Action<string> begin=name=>{ step=name; if(progress!=null) progress.Report(name); };
+            bool originalVerified=false, replacing=false, installed=false;
             try
             {
-                int parentId; long startTicks; Version version;
-                if(args.Length!=6 || !IsStageName(Path.GetFileName(stage)) || Path.GetFileName(executable)!=WorkerName ||
+                int parentId; long startTicks; Version version,originalVersion;
+                if(args.Length!=8 || !IsStageName(Path.GetFileName(stage)) || Path.GetFileName(executable)!=WorkerName ||
                     !Int32.TryParse(args[1],out parentId) || parentId<=0 || !Int64.TryParse(args[2],out startTicks) ||
-                    !TryVersion(args[4],out version) || !IsHash(args[5])) throw new InvalidDataException("更新参数无效。");
+                    !TryVersion(args[4],out version) || version!=CurrentVersion || !IsHash(args[5]) ||
+                    !TryVersion(args[6],out originalVersion) || originalVersion>=version || !IsHash(args[7]))
+                    throw new InvalidDataException("更新参数无效。");
                 target=Path.GetFullPath(args[3]);
                 if(!SamePath(Path.GetDirectoryName(target),Path.GetDirectoryName(stage)) ||
-                    !String.Equals(Path.GetExtension(target),".exe",StringComparison.OrdinalIgnoreCase))
+                    !String.Equals(Path.GetExtension(target),".exe",StringComparison.OrdinalIgnoreCase) ||
+                    (File.GetAttributes(stage) & FileAttributes.ReparsePoint)!=0)
                     throw new InvalidDataException("待更新程序位置无效。");
-                step="等待启格退出";
+                begin("等待启格退出");
                 WaitForParent(parentId,startTicks,target);
-                parentExited=true;
-                step="检查原程序";
+                begin("检查原程序");
                 if(FileVersionInfo.GetVersionInfo(target).ProductName!="启格" ||
-                    AssemblyName.GetAssemblyName(target).Version!=Assembly.GetExecutingAssembly().GetName().Version || version<=CurrentVersion)
+                    (File.GetAttributes(target) & FileAttributes.ReparsePoint)!=0 ||
+                    AssemblyName.GetAssemblyName(target).Version!=new Version(originalVersion.Major,originalVersion.Minor,originalVersion.Build,0) ||
+                    !String.Equals(FileHash(target),args[7],StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("当前程序版本已变化，请重新检查更新。");
-                step="校验更新包";
+                originalVerified=true;
+                begin("校验更新包");
+                if((File.GetAttributes(package) & FileAttributes.ReparsePoint)!=0)
+                    throw new InvalidDataException("安装包路径无效。");
                 VerifyPackage(package,version,args[5]);
-                step="替换原程序";
+                begin("替换原程序");
                 if(File.Exists(backup)) throw new IOException("更新备份位置已被占用。");
                 replacing=true;
                 ReplaceWhenUnlocked(package,target,backup);
                 installed=true;
-                step="校验安装结果";
+                begin("校验安装结果");
                 VerifyPackage(target,version,args[5]);
-                step="启动新版启格";
+                begin("启动新版启格");
                 using(var next=Restart(target,stage))
                 {
                     if(next==null || (next.WaitForExit(1800) && next.ExitCode!=0))
@@ -485,7 +511,7 @@ namespace Qige
                     }
                     catch(Exception restoreError) { restored=false;message+="\n恢复旧版本失败，备份位置："+backup+"\n"+restoreError.Message; }
                 }
-                if(parentExited && restored && File.Exists(target))
+                if(originalVerified && restored && File.Exists(target))
                 {
                     // Leave an unexpected pre-existing backup untouched.
                     try { using(var previous=Restart(target,File.Exists(backup) ? null : stage)) {} }
@@ -504,19 +530,32 @@ namespace Qige
                 !Int32.TryParse(args[2],out workerId) || workerId<=0) return;
             string stage=Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location),args[1]);
             ThreadPool.QueueUserWorkItem(_=>{
+                string assistant=Path.Combine(stage,WorkerName);
                 try
+                {
+                    // The assistant can still be showing an error after restoring the old
+                    // launcher. Wait only for the matching process, off the UI thread.
+                    using(var worker=Process.GetProcessById(workerId))
+                        if(!worker.HasExited && SamePath(worker.MainModule.FileName,assistant))
+                            worker.WaitForExit();
+                }
+                catch(ArgumentException) {}
+                catch(System.ComponentModel.Win32Exception) {}
+                catch(InvalidOperationException) {}
+                // A process may exit during MainModule lookup, and Windows can retain
+                // its image lock briefly even after the process handle is signalled.
+                for(int attempt=0;attempt<20 && Directory.Exists(stage);attempt++)
                 {
                     try
                     {
-                        using(var worker=Process.GetProcessById(workerId))
-                            if(!worker.HasExited && SamePath(worker.MainModule.FileName,Path.Combine(stage,WorkerName)) &&
-                                !worker.WaitForExit(30000)) return;
+                        if((File.GetAttributes(stage) & FileAttributes.ReparsePoint)!=0) return;
+                        CleanStage(stage);
+                        if(!File.Exists(assistant)) return;
                     }
-                    catch(ArgumentException) {}
-                    CleanStage(stage);
+                    catch(IOException) { return; }
+                    catch(UnauthorizedAccessException) { return; }
+                    Thread.Sleep(150);
                 }
-                catch(System.ComponentModel.Win32Exception) {}
-                catch(InvalidOperationException) {}
             });
         }
 

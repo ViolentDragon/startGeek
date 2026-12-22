@@ -1194,7 +1194,7 @@ namespace Qige
         }
         private void Settings()
         {
-            OpenSettings(false);
+            OpenSettingsPage(null);
         }
 
         internal void StartIsland()
@@ -1381,7 +1381,7 @@ namespace Qige
             if(updateReminder!=null) updateReminder.SetEnabled(!settings.HideIsland);
             if (island == null && !settings.HideIsland)
             {
-                island = new DesktopIsland(() => { Show(); OpenSettings(true); },(channel,clearedThrough) =>
+                island = new DesktopIsland(() => OpenSettingsPage("IslandTab"),(channel,clearedThrough) =>
                 {
                     var prefs = data.Settings.Copy();
                     prefs.ClearIslandNotices(channel,clearedThrough);
@@ -1542,11 +1542,6 @@ namespace Qige
             combo.SelectedItem = selected;
         }
 
-        private void OpenSettings(bool panelOptions)
-        {
-            OpenSettingsPage(panelOptions ? "OptionsTab" : null);
-        }
-
         private void OpenSettingsPage(string tab)
         {
             if(settingsWindow!=null)
@@ -1596,8 +1591,6 @@ namespace Qige
             string originalGroup=group;
             ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
             ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
-            foreach (var pane in new[] { "OptionsPane", "AppearancePane", "DockPane", "AboutPane" })
-                ((ScrollViewer)w.FindName(pane)).Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var entries=(ListBox)w.FindName("Entries");
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");
@@ -1719,28 +1712,35 @@ namespace Qige
             var apply=(Button)w.FindName("Apply");
             var library=(RadioButton)w.FindName("LibraryTab");
             var options=(RadioButton)w.FindName("OptionsTab");
+            var islandTab=(RadioButton)w.FindName("IslandTab");
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
             var dockTab=(RadioButton)w.FindName("DockTab");
             var aboutTab=(RadioButton)w.FindName("AboutTab");
             activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder==null ? null : updateReminder.Latest);
             var appearance=new AppearanceEditor(w, data.Settings.Appearance, () => DefaultWallpaper);
-            Action showTab=()=>{
-                ((Grid)w.FindName("LibraryPane")).Visibility=library.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
-                ((ScrollViewer)w.FindName("OptionsPane")).Visibility=options.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
-                ((ScrollViewer)w.FindName("AppearancePane")).Visibility=appearanceTab.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
-                ((ScrollViewer)w.FindName("DockPane")).Visibility=dockTab.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
-                ((ScrollViewer)w.FindName("AboutPane")).Visibility=aboutTab.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
-                ((TextBlock)w.FindName("PageTitle")).Text=options.IsChecked==true?"面板与启动":dockTab.IsChecked==true?"Dock":appearanceTab.IsChecked==true?"外观":aboutTab.IsChecked==true?"关于":"软件管理";
-                apply.Visibility=library.IsChecked==true || aboutTab.IsChecked==true?Visibility.Collapsed:Visibility.Visible;
-                if(options.IsChecked==true)indexState();
-                if(dockTab.IsChecked==true)dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
-                if(options.IsChecked!=true && island!=null) island.EndWidgetPreview();
+            var pages=new Dictionary<RadioButton,FrameworkElement> {
+                {library, (Grid)w.FindName("LibraryPane")},
+                {options, (ScrollViewer)w.FindName("OptionsPane")},
+                {islandTab, (ScrollViewer)w.FindName("IslandPane")},
+                {dockTab, (ScrollViewer)w.FindName("DockPane")},
+                {appearanceTab, (ScrollViewer)w.FindName("AppearancePane")},
+                {aboutTab, (ScrollViewer)w.FindName("AboutPane")}
             };
-            library.Checked+=(s,e)=>showTab();
-            options.Checked+=(s,e)=>showTab();
-            appearanceTab.Checked+=(s,e)=>showTab();
-            dockTab.Checked+=(s,e)=>showTab();
-            aboutTab.Checked+=(s,e)=>showTab();
+            RoutedEventHandler showTab=(sender,args)=>{
+                var selected=(RadioButton)sender;
+                foreach(var page in pages)
+                    page.Value.Visibility=page.Key==selected?Visibility.Visible:Visibility.Collapsed;
+                ((TextBlock)w.FindName("PageTitle")).Text=(string)selected.Content;
+                apply.Visibility=selected==library || selected==aboutTab?Visibility.Collapsed:Visibility.Visible;
+                if(selected==options)indexState();
+                if(selected==dockTab)dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
+                if(selected!=islandTab && island!=null) island.EndWidgetPreview();
+            };
+            foreach(var page in pages)
+            {
+                if(page.Value is ScrollViewer) page.Value.Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
+                page.Key.Checked+=showTab;
+            }
             Action fillGroups=()=>{
                 var groups=Groups();
                 groups.Insert(0, new CategoryItem { Key=null, Name="全部收纳", Count=data.Entries.Count });
@@ -1847,7 +1847,7 @@ namespace Qige
                 cityPreview.Stop();
                 islandEdited=true;
                 ApplyIslandDisplay(CurrentVisualSettings);
-                if(expand && options.IsChecked==true && island!=null) island.ShowWidgetPreview();
+                if(expand && islandTab.IsChecked==true && island!=null) island.ShowWidgetPreview();
             };
             previewImportedPet=()=>previewIsland(false);
             cityPreview.Tick+=(s,e)=>previewIsland(true);
@@ -1911,16 +1911,23 @@ namespace Qige
             ((Button)w.FindName("StartIndex")).Click+=(s,e)=>{StartEverything(instance.Text.Trim());indexState();};
             apply.Click+=(s,e)=>{
                 if (islandEdited && islandMascot.SelectedIndex==IslandMascot.GifChoice && String.IsNullOrEmpty(mascotGif))
-                { options.IsChecked=true; status.Text="请先导入 GIF，或选择一个内置桌宠。"; return; }
+                {
+                    islandTab.IsChecked=true;
+                    islandMascot.Focus();
+                    islandMascot.BringIntoView();
+                    status.Text="请先导入 GIF，或选择一个内置桌宠。";
+                    return;
+                }
                 var prefs=CurrentVisualSettings;
                 if(appearanceEdited) prefs.Appearance=appearance.Settings.Copy();
                 prefs.Key=shortcutKey;prefs.Modifiers=shortcutModifiers;prefs.EverythingInstance=instance.Text.Trim();
                 prefs.SearchEntireIndex=scope.SelectedIndex==1;
                 prefs.DisableAutoUsbMirror=autoUsbMirror.IsChecked!=true;
+                bool usbMirrorChanged=prefs.DisableAutoUsbMirror!=data.Settings.DisableAutoUsbMirror;
                 bool desired=autoStart.IsChecked==true;
                 bool optionsChanged=options.IsChecked==true || prefs.Key!=data.Settings.Key || prefs.Modifiers!=data.Settings.Modifiers ||
                     prefs.EverythingInstance!=(data.Settings.EverythingInstance ?? "") ||
-                    prefs.SearchEntireIndex!=data.Settings.SearchEntireIndex || prefs.DisableAutoUsbMirror!=data.Settings.DisableAutoUsbMirror ||
+                    prefs.SearchEntireIndex!=data.Settings.SearchEntireIndex ||
                     (autoStart.IsEnabled && desired!=scheduled);
                 if(optionsChanged && prefs.EverythingInstance.IndexOfAny(new[]{'"','\\'})>=0)
                 {options.IsChecked=true;status.Text="实例名不能包含引号或反斜杠。";return;}
@@ -1939,7 +1946,7 @@ namespace Qige
                     }
                     if(rebind){if(hotkey)UnregisterHotKey(hotkeySource.Handle,keyId);keyId=altId;hotkey=true;rebind=false;}
                     committed=true;
-                    if(optionsChanged) UpdateIsland();
+                    if(usbMirrorChanged) UpdateIsland();
                     if(optionsChanged || groupPreviewed)
                     {
                         group=data.Settings.DisplayCategory;

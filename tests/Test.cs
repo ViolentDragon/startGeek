@@ -627,12 +627,13 @@ class Test
                     Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
                     var toggle=Find<CheckBox>(dialog,"ShowSettingsButton");
                     Assert(toggle.IsChecked==false,"F5 reaches the hidden gear preference");
+                    toggle.IsChecked=true;
+                    Find<RadioButton>(dialog,"IslandTab").IsChecked=true;
                     var widgetChoice=Find<ComboBox>(dialog,"IslandWidgetChoice");
                     Assert(widgetChoice.SelectedIndex==(int)IslandWidget.Weather && widgetChoice.Items.Count==4,"settings offer all four island widgets with weather as default");
                     widgetChoice.SelectedIndex=(int)IslandWidget.Off;
                     Assert(Find<StackPanel>(dialog,"IslandWeatherOptions").Visibility==Visibility.Collapsed &&
                         lib.Load().Settings.IslandWidgetMode==IslandWidget.Weather,"changing the widget only updates the draft until saved");
-                    toggle.IsChecked=true;
                     Click(Find<Button>(dialog,"Apply"));
                 });
                 Assert(settingsButton.IsVisible && !lib.Load().Settings.HideSettingsButton,"F5 can restore the gear and persist the change");
@@ -1311,6 +1312,7 @@ class Test
                     ((CategoryItem)Find<ListBox>(owner,"Groups").SelectedItem).Key=="测试" &&
                     store.Load().Settings.DisplayCategory==null,
                     "panel display settings immediately change real grouping and gear while leaving preferences untouched");
+                Find<RadioButton>(dialog,"IslandTab").IsChecked=true;
                 Find<CheckBox>(dialog,"ShowIsland").IsChecked=false;
                 Assert(!islandWindow.IsVisible && !store.Load().Settings.HideIsland,"Island visibility previews immediately");
                 Find<CheckBox>(dialog,"ShowIsland").IsChecked=true;
@@ -1320,6 +1322,9 @@ class Test
                     widgets.Mode==IslandWidget.Todos && Find<StackPanel>(islandWindow,"IslandDetails").IsVisible &&
                     store.Load().Settings.IslandWidgetMode==IslandWidget.Off,
                     "mascot and expanded widget settings preview on the real Island before saving");
+                Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                Assert(!Find<StackPanel>(islandWindow,"IslandDetails").IsVisible && widgets.Mode==IslandWidget.Todos,
+                    "leaving Island settings closes the expanded preview without losing the widget draft");
                 Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
                 Find<Slider>(dialog,"BackgroundOpacity").Value=70;
                 Find<Slider>(dialog,"DesktopTransparency").Value=30;
@@ -1340,7 +1345,7 @@ class Test
             WithDialog(owner,"启格设置",()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
                 Find<RadioButton>(dialog,"DockTab").IsChecked=true;
                 Find<Slider>(dialog,"DockScale").Value=115;
-                Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                Find<RadioButton>(dialog,"IslandTab").IsChecked=true;
                 Find<ComboBox>(dialog,"IslandMascotChoice").SelectedIndex=3;
                 Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
                 Find<Slider>(dialog,"BackgroundOpacity").Value=55;
@@ -1386,7 +1391,7 @@ class Test
     static void CheckSettingsLayout(Window dialog)
     {
         var title=Find<TextBlock>(dialog,"PageTitle");
-        var tabs=new[]{"LibraryTab","OptionsTab","DockTab","AppearanceTab","AboutTab"}
+        var tabs=new[]{"LibraryTab","OptionsTab","IslandTab","DockTab","AppearanceTab","AboutTab"}
             .Select(id=>Find<RadioButton>(dialog,id)).ToArray();
         double previousBottom=0;
         foreach(var tab in tabs)
@@ -1397,11 +1402,25 @@ class Test
             previousBottom=origin.Y+tab.ActualHeight;
         }
 
+        var islandTab=Find<RadioButton>(dialog,"IslandTab");
+        islandTab.IsChecked=true;
+        dialog.UpdateLayout();
+        var islandControls=new[]{"ShowIsland","IslandWidgetChoice","IslandCity","IslandMascotChoice","ImportIslandGif",
+            "IslandPetPreview","IslandMusicChoice","PickIslandMusic","AutoUsbMirror"}
+            .Select(id=>Find<FrameworkElement>(dialog,id)).ToArray();
+        Assert(title.Text=="灵动岛" && Find<ScrollViewer>(dialog,"IslandPane").IsVisible &&
+            islandControls.All(control=>control.IsVisible) && !Find<ScrollViewer>(dialog,"OptionsPane").IsVisible &&
+            Find<Button>(dialog,"Apply").IsVisible,"the Island page groups display, widgets, weather, pet, music and USB settings");
+        Render(dialog,"settings-island");
+
         dialog.Width=dialog.MinWidth;
         dialog.Height=dialog.MinHeight;
         tabs[1].IsChecked=true;
         dialog.UpdateLayout();
         var pane=Find<ScrollViewer>(dialog,"OptionsPane");
+        Assert(title.Text=="面板与启动" && pane.IsVisible && islandControls.All(control=>!control.IsVisible) &&
+            Find<TextBox>(dialog,"Hotkey").IsVisible && Find<ComboBox>(dialog,"DefaultScope").IsVisible,
+            "panel and startup keeps shortcuts and search separate from Island controls");
         var save=Find<Button>(dialog,"Apply");
         var position=save.TranslatePoint(new Point(),dialog);
         pane.ScrollToEnd();
@@ -1411,6 +1430,19 @@ class Test
             position.Y+save.ActualHeight<=dialog.ActualHeight && tabs.All(tab=>tab.IsVisible),
             "narrow settings scroll the options while navigation and save stay in view");
         Render(dialog,"settings-narrow");
+        islandTab.IsChecked=true;
+        dialog.UpdateLayout();
+        var islandPane=Find<ScrollViewer>(dialog,"IslandPane");
+        islandPane.ScrollToEnd();
+        dialog.UpdateLayout();
+        var usb=Find<CheckBox>(dialog,"AutoUsbMirror");
+        Assert(usb.TranslatePoint(new Point(0,usb.ActualHeight),dialog).Y<=save.TranslatePoint(new Point(),dialog).Y &&
+            islandPane.VerticalOffset>0 && save.IsVisible,"the last Island setting remains reachable at minimum window size");
+        Find<ComboBox>(dialog,"IslandMascotChoice").SelectedIndex=IslandMascot.GifChoice;
+        Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
+        Click(save);
+        Assert(dialog.IsVisible && islandTab.IsChecked==true && Find<TextBlock>(dialog,"Feedback").Text.Contains("GIF"),
+            "saving an incomplete GIF choice from another page returns to Island settings");
     }
 
     static async Task<uint> CheckSettings(Window owner,Launcher launcher,string root)
@@ -2768,8 +2800,10 @@ class Test
                 Click(music);
                 await CheckExternalLaunch(Path.GetDirectoryName(netEase),"Island background NetEase player","--min");
                 launcher.Show();
-                WithDialog(panel,"启格设置",()=>Click(Find<Button>(panel,"SettingsButton")),dialog=>{
-                    Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                var islandSettings=window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"灵动岛设置"));
+                WithDialog(panel,"启格设置",()=>islandSettings.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),dialog=>{
+                    Assert(Find<RadioButton>(dialog,"IslandTab").IsChecked==true && Find<ScrollViewer>(dialog,"IslandPane").IsVisible,
+                        "the Island context menu opens its own settings page");
                     Find<CheckBox>(dialog,"AutoStart").IsEnabled=false;
                     var choice=Find<ComboBox>(dialog,"IslandMusicChoice");
                     Assert((string)choice.SelectedValue=="" && (string)choice.SelectionBoxItem=="网易云音乐（默认）" &&
@@ -2846,8 +2880,9 @@ class Test
             var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(island);
             var desktop=Find<ContentControl>(window,"IslandMascot");
             Action open=()=>Click(Find<Button>(owner,"SettingsButton"));
-            WithDialog(owner,"启格设置",open,dialog=>{
-                Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+            WithDialog(owner,"启格设置",()=>PressF5(window,window),dialog=>{
+                Assert(Find<RadioButton>(dialog,"IslandTab").IsChecked==true && Find<ScrollViewer>(dialog,"IslandPane").IsVisible,
+                    "F5 on the Island opens the Island page");
                 var choice=Find<ComboBox>(dialog,"IslandMascotChoice");
                 var preview=Find<ContentControl>(dialog,"IslandPetPreview");
                 for(int i=0;i<IslandMascot.Names.Length;i++)
@@ -2865,7 +2900,7 @@ class Test
                 Click(Find<Button>(dialog,"Done"));
             });
             WithDialog(owner,"启格设置",open,dialog=>{
-                Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                Find<RadioButton>(dialog,"IslandTab").IsChecked=true;
                 var choice=Find<ComboBox>(dialog,"IslandMascotChoice");
                 Assert(choice.SelectedIndex==0 && desktop.Content is Viewbox &&
                     ((IslandPet)((Viewbox)desktop.Content).Child).Choice==0,"closing the preview restores the saved desktop mascot");

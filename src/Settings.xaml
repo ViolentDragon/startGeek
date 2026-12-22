@@ -73,7 +73,7 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
-    <Style x:Key="DockSwitch" TargetType="CheckBox">
+    <Style x:Key="SettingsSwitch" TargetType="CheckBox">
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="HorizontalAlignment" Value="Stretch"/>
       <Setter Property="Template">
@@ -175,6 +175,7 @@
         <StackPanel Margin="12,10,12,0" KeyboardNavigation.DirectionalNavigation="Cycle">
           <RadioButton x:Name="LibraryTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE8A9;" Content="软件管理" IsChecked="True"/>
           <RadioButton x:Name="OptionsTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE765;" Content="面板与启动"/>
+          <RadioButton x:Name="IslandTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE7F4;" Content="灵动岛"/>
           <RadioButton x:Name="DockTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xECA5;" Content="Dock"/>
           <RadioButton x:Name="AppearanceTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE790;" Content="外观"/>
           <Border Height="1" Background="#D8DEE8" Margin="6,11"/>
@@ -242,41 +243,6 @@
       <CheckBox x:Name="ShowSettingsButton" Content="在面板显示设置齿轮" Margin="0,12,0,0" VerticalContentAlignment="Center"/>
       <TextBlock Text="隐藏齿轮后，可按 F5 或右键面板选择「设置」。" FontSize="12" Foreground="#53657E" Margin="0,4,0,0" TextWrapping="Wrap"/>
       <Border Style="{StaticResource SectionDivider}">
-        <TextBlock Style="{StaticResource SectionTitle}" Text="灵动岛"/>
-      </Border>
-      <CheckBox x:Name="ShowIsland" Content="在主屏幕顶部显示灵动岛" Margin="0,7,0,0" VerticalContentAlignment="Center"/>
-      <CheckBox x:Name="AutoUsbMirror" Content="USB 连接安卓手机时自动投屏" Margin="0,7,0,0" VerticalContentAlignment="Center"/>
-      <Label Content="展开时显示的组件" Target="{Binding ElementName=IslandWidgetChoice}"/>
-      <ComboBox x:Name="IslandWidgetChoice" AutomationProperties.Name="展开时显示的组件"/>
-      <StackPanel x:Name="IslandWeatherOptions">
-        <Label Content="天气城市" Target="{Binding ElementName=IslandCity}"/>
-        <TextBox x:Name="IslandCity" MaxLength="80" MinHeight="34" AutomationProperties.Name="天气城市"/>
-      </StackPanel>
-      <Label Content="灵动岛桌宠" Target="{Binding ElementName=IslandMascotChoice}"/>
-      <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="148"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Border Height="70" Background="#202735" BorderBrush="#46546B" BorderThickness="1" CornerRadius="12">
-          <Grid>
-            <ContentControl x:Name="IslandPetPreview" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            IsHitTestVisible="False" Padding="4" AutomationProperties.Name="桌宠实时预览"/>
-            <TextBlock x:Name="MissingPetGif" Text="请先导入 GIF" FontSize="12" Foreground="#D9E2F2" Visibility="Collapsed"
-                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          </Grid>
-        </Border>
-        <StackPanel Grid.Column="2" VerticalAlignment="Center">
-          <DockPanel>
-            <Button x:Name="ImportIslandGif" Content="导入 GIF" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
-            <ComboBox x:Name="IslandMascotChoice" AutomationProperties.Name="灵动岛桌宠"/>
-          </DockPanel>
-          <TextBlock Text="切换将实时更新桌面的灵动岛。" FontSize="12" Foreground="#53657E" Margin="0,5,0,0" TextWrapping="Wrap"/>
-        </StackPanel>
-      </Grid>
-      <Label Content="音乐播放器" Target="{Binding ElementName=IslandMusicChoice}"/>
-      <DockPanel>
-        <Button x:Name="PickIslandMusic" Content="选择程序" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
-        <ComboBox x:Name="IslandMusicChoice" SelectedValuePath="Tag" AutomationProperties.Name="灵动岛音乐播放器"/>
-      </DockPanel>
-      <Border Style="{StaticResource SectionDivider}">
         <TextBlock Style="{StaticResource SectionTitle}" Text="快捷键与启动"/>
       </Border>
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -305,6 +271,55 @@
       </Grid>
       <TextBlock Text="呼出后直接打字搜索，按 Esc 收起搜索，再按一次隐藏面板。" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#53657E"/>
     </StackPanel></ScrollViewer>
+    <ScrollViewer Grid.Row="1" x:Name="IslandPane" Style="{StaticResource SettingsScroll}">
+      <StackPanel Margin="0,0,14,0">
+        <TextBlock Style="{StaticResource SectionTitle}" Text="显示与组件"/>
+        <CheckBox x:Name="ShowIsland" Content="在主屏幕顶部显示灵动岛" Style="{StaticResource SettingsSwitch}"/>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <StackPanel>
+            <Label Content="展开时显示的组件" Padding="0,0,0,5" Target="{Binding ElementName=IslandWidgetChoice}"/>
+            <ComboBox x:Name="IslandWidgetChoice" AutomationProperties.Name="展开时显示的组件"/>
+          </StackPanel>
+          <StackPanel x:Name="IslandWeatherOptions" Grid.Column="2">
+            <Label Content="天气城市" Padding="0,0,0,5" Target="{Binding ElementName=IslandCity}"/>
+            <TextBox x:Name="IslandCity" MaxLength="80" MinHeight="34" AutomationProperties.Name="天气城市"/>
+          </StackPanel>
+        </Grid>
+        <Border Style="{StaticResource SectionDivider}">
+          <TextBlock Style="{StaticResource SectionTitle}" Text="桌宠"/>
+        </Border>
+        <Grid Margin="0,10,0,0">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="148"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Border Height="70" Background="#202735" BorderBrush="#46546B" BorderThickness="1" CornerRadius="12">
+            <Grid>
+              <ContentControl x:Name="IslandPetPreview" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                              IsHitTestVisible="False" Padding="4" AutomationProperties.Name="桌宠实时预览"/>
+              <TextBlock x:Name="MissingPetGif" Text="请先导入 GIF" FontSize="12" Foreground="#D9E2F2" Visibility="Collapsed"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+          <StackPanel Grid.Column="2" VerticalAlignment="Center">
+            <DockPanel>
+              <Button x:Name="ImportIslandGif" Content="导入 GIF" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
+              <ComboBox x:Name="IslandMascotChoice" AutomationProperties.Name="灵动岛桌宠"/>
+            </DockPanel>
+            <TextBlock Text="切换时实时预览，点击「保存设置」后保留。" FontSize="12" Foreground="#53657E" Margin="0,5,0,0" TextWrapping="Wrap"/>
+          </StackPanel>
+        </Grid>
+        <Border Style="{StaticResource SectionDivider}">
+          <TextBlock Style="{StaticResource SectionTitle}" Text="音乐播放器"/>
+        </Border>
+        <DockPanel Margin="0,10,0,0">
+          <Button x:Name="PickIslandMusic" Content="选择程序" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{DynamicResource Outline}"/>
+          <ComboBox x:Name="IslandMusicChoice" SelectedValuePath="Tag" AutomationProperties.Name="灵动岛音乐播放器"/>
+        </DockPanel>
+        <Border Style="{StaticResource SectionDivider}">
+          <TextBlock Style="{StaticResource SectionTitle}" Text="手机投屏"/>
+        </Border>
+        <CheckBox x:Name="AutoUsbMirror" Content="USB 连接安卓手机时自动投屏" Style="{StaticResource SettingsSwitch}"/>
+      </StackPanel>
+    </ScrollViewer>
     <ScrollViewer Grid.Row="1" x:Name="DockPane" Style="{StaticResource SettingsScroll}">
       <StackPanel Margin="0,0,14,0">
         <CheckBox x:Name="ShowDock" Content="在桌面显示 Dock" MinHeight="28" VerticalContentAlignment="Center"/>
@@ -370,7 +385,7 @@
           <TextBlock Text="动画" Style="{StaticResource SectionTitle}" Margin="0,16,0,8"/>
           <Border Background="#FAFFFFFF" BorderBrush="#D6DEEC" BorderThickness="1" CornerRadius="12" Padding="15,2">
             <StackPanel>
-              <CheckBox x:Name="DockGenie" Style="{StaticResource DockSwitch}" Content="启用神灯动画"
+              <CheckBox x:Name="DockGenie" Style="{StaticResource SettingsSwitch}" Content="启用神灯动画"
                         ToolTip="适用于从桌面、开始菜单、任务栏或启格打开的窗口。动画临时使用窗口画面，仅在内存中处理。无对应图标时从所在屏幕底部展开。"/>
               <StackPanel x:Name="DockAnimationOptions" IsEnabled="{Binding IsChecked,ElementName=DockGenie}">
                 <Grid MinHeight="44">
@@ -388,10 +403,10 @@
                   <TextBlock Grid.Column="3" Text="ms" Foreground="#53657E" VerticalAlignment="Center"/>
                 </Grid>
                 <Border Height="1" Background="#E2E8F2"/>
-                <CheckBox x:Name="DockOpenAnimation" Style="{StaticResource DockSwitch}" Content="应用打开动画"
+                <CheckBox x:Name="DockOpenAnimation" Style="{StaticResource SettingsSwitch}" Content="应用打开动画"
                           ToolTip="打开应用、从任务栏还原窗口或最大化窗口时播放神灯动画。"/>
                 <Border Height="1" Background="#E2E8F2"/>
-                <CheckBox x:Name="DockCloseAnimation" Style="{StaticResource DockSwitch}" Content="窗口关闭动画"/>
+                <CheckBox x:Name="DockCloseAnimation" Style="{StaticResource SettingsSwitch}" Content="窗口关闭动画"/>
               </StackPanel>
             </StackPanel>
           </Border>

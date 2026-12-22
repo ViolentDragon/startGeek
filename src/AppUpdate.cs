@@ -28,6 +28,36 @@ namespace Qige
         internal UpdateAsset Delta;
     }
 
+    internal sealed class UpdateProgress
+    {
+        internal readonly long Received, Total;
+        internal readonly bool IsDelta;
+        internal int Percent { get { return Total>0 ? (int)(Received*100/Total) : 0; } }
+        internal string Kind { get { return IsDelta ? "差量包" : "完整包"; } }
+        internal string Size { get { return FormatBytes(Total); } }
+        internal string Amount { get { return FormatBytes(Received)+" / "+Size; } }
+        internal string Label { get { return Kind+"  "+Amount+"  ·  "+Percent+"%"; } }
+
+        internal UpdateProgress(UpdateAsset asset,long received)
+        {
+            IsDelta=!(asset is UpdateRelease);
+            Received=received;
+            Total=asset.Size;
+        }
+
+        internal static UpdateProgress Initial(UpdateRelease release)
+        {
+            return new UpdateProgress(release.Delta ?? release,0);
+        }
+
+        private static string FormatBytes(long bytes)
+        {
+            if(bytes<1024) return bytes+" B";
+            if(bytes<1024*1024) return (bytes/1024.0).ToString("0.##",CultureInfo.InvariantCulture)+" KB";
+            return (bytes/1048576.0).ToString("0.##",CultureInfo.InvariantCulture)+" MB";
+        }
+    }
+
     internal static class AppUpdate
     {
         internal const string ProjectUrl="https://github.com/ViolentDragon/startGeek";
@@ -140,8 +170,10 @@ namespace Qige
             throw new InvalidDataException("安装包下载地址重定向次数过多。");
         }
 
-        private static async Task Fetch(HttpClient client,UpdateAsset asset,string path,IProgress<int> progress,CancellationToken token)
+        private static async Task Fetch(HttpClient client,UpdateAsset asset,string path,IProgress<UpdateProgress> progress,CancellationToken token)
         {
+            // A failed delta starts a completely new transfer with the full asset's size.
+            if(progress!=null) progress.Report(new UpdateProgress(asset,0));
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token))
             {
                 timeout.CancelAfter(TimeSpan.FromMinutes(10));
@@ -151,7 +183,7 @@ namespace Qige
                 using(var input=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                 using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
                 {
-                    long total=0; int read, previous=-1;
+                    long total=0; int read, previous=0;
                     var buffer=new byte[65536];
                     while((read=await input.ReadAsync(buffer,0,buffer.Length,cancellation).ConfigureAwait(false))!=0)
                     {
@@ -159,7 +191,7 @@ namespace Qige
                         if(total>asset.Size) throw new InvalidDataException("安装包大小与发布信息不符。");
                         await output.WriteAsync(buffer,0,read,cancellation).ConfigureAwait(false);
                         int percent=(int)(total*100/asset.Size);
-                        if(percent!=previous && progress!=null){previous=percent;progress.Report(percent);}
+                        if(percent!=previous && progress!=null){previous=percent;progress.Report(new UpdateProgress(asset,total));}
                     }
                     if(total!=asset.Size) throw new InvalidDataException("安装包下载不完整。");
                 }
@@ -167,7 +199,7 @@ namespace Qige
         }
 
         private static async Task<bool> TryDelta(HttpClient client,UpdateRelease release,string target,string package,
-            IProgress<int> progress,CancellationToken token)
+            IProgress<UpdateProgress> progress,CancellationToken token)
         {
             if(release.Delta==null) return false;
             string patch=Path.Combine(Path.GetDirectoryName(package),PatchName);
@@ -191,28 +223,31 @@ namespace Qige
                     error is DllNotFoundException || error is EntryPointNotFoundException)) throw;
                 // A missing patch, a locally rebuilt executable or a damaged result can still use the full release.
                 File.Delete(package);
-                if(progress!=null) progress.Report(0);
                 return false;
             }
             finally { File.Delete(patch); }
         }
 
-        internal static async Task<PreparedUpdate> Download(UpdateRelease release,string target,IProgress<int> progress,CancellationToken token,HttpClient transport=null)
+        // Both the launcher and the standalone upgrade assistant stage the same verified bytes.
+        internal static async Task DownloadPackage(UpdateRelease release,string target,string package,IProgress<UpdateProgress> progress,
+            CancellationToken token,HttpClient transport=null)
+        {
+            using(var client=transport ?? CreateClient())
+            {
+                if(await TryDelta(client,release,target,package,progress,token).ConfigureAwait(false)) return;
+                await Fetch(client,release,package,progress,token).ConfigureAwait(false);
+                await Task.Run(()=>VerifyPackage(package,release.Version,release.Hash),token).ConfigureAwait(false);
+            }
+        }
+
+        internal static async Task<PreparedUpdate> Download(UpdateRelease release,string target,IProgress<UpdateProgress> progress,CancellationToken token,HttpClient transport=null)
         {
             target=Path.GetFullPath(target);
             string stage=Path.Combine(Path.GetDirectoryName(target),StagePrefix+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(stage);
             try
             {
-                string package=Path.Combine(stage,PackageName);
-                using(var client=transport ?? CreateClient())
-                {
-                    if(!await TryDelta(client,release,target,package,progress,token).ConfigureAwait(false))
-                    {
-                        await Fetch(client,release,package,progress,token).ConfigureAwait(false);
-                        await Task.Run(()=>VerifyPackage(package,release.Version,release.Hash),token).ConfigureAwait(false);
-                    }
-                }
+                await DownloadPackage(release,target,Path.Combine(stage,PackageName),progress,token,transport).ConfigureAwait(false);
                 await Task.Run(()=>File.Copy(target,Path.Combine(stage,WorkerName)),token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 return new PreparedUpdate(stage,target,release);
@@ -251,7 +286,7 @@ namespace Qige
             return String.Equals(Path.GetFullPath(a),Path.GetFullPath(b),StringComparison.OrdinalIgnoreCase);
         }
 
-        private static void CleanStage(string stage)
+        internal static void CleanStage(string stage)
         {
             // Only remove files created for this particular update, never recursively delete a directory.
             foreach(string name in new[]{PackageName,BackupName,WorkerName,PatchName})

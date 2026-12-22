@@ -1,6 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string]$Message = 'Update Qige launcher',
+    [switch]$Upgrade70,
     [switch]$Watch,
     [ValidateRange(2,3600)][int]$QuietSeconds = 30
 )
@@ -124,6 +125,44 @@ function Test-GitAncestor([string]$older, [string]$newer) {
     return ($LASTEXITCODE -eq 0)
 }
 
+function Publish-Upgrade70($headers, $metadata) {
+    # This is an extra, separately named asset. The launcher, patches and tag must stay byte-for-byte unchanged.
+    $tag='v3.2.70'
+    $name='Qige-Upgrade-3.2.70.exe'
+    $release=Find-Release $tag $headers
+    $app=$release.assets | Where-Object { $_.name -ceq 'Qige.exe' }
+    if (!$release -or $release.draft -or $release.immutable -or
+        $app.digest -cne 'sha256:92fb394831314bfb987558509ff56e99cd1b69e1e80535e045d368c939ceb8db') {
+        throw 'Expected the original v3.2.70 release.'
+    }
+    if (!(Test-GitAncestor $tag HEAD) -or !(Test-GitAncestor 'origin/main' HEAD)) { throw 'Update main before publishing the assistant.' }
+    $allowed=@('README.md','publish.ps1','src/README.md','src/AppUpdate.cs','src/Upgrade70.cs','src/Upgrade70.xaml',
+        'src/build-upgrade70.ps1','tests/Upgrade70Tests.cs','tests/test-publish.ps1','src/AboutSettings.cs','tests/Test.cs')
+    $changes=@(Invoke-Git diff --name-only HEAD) + @(Invoke-Git ls-files --others --exclude-standard)
+    foreach($file in $changes) {
+        if($allowed -cnotcontains $file) { throw "Unexpected change during assistant publication: $file" }
+    }
+    $helper=& (Join-Path $root 'src\build-upgrade70.ps1')
+    $hash=Get-Sha256 $helper
+    if(![IO.File]::ReadAllText((Join-Path $root 'README.md')).ToLowerInvariant().Contains($hash)) {
+        throw 'Verify the helper and pin its exact SHA-256 in the upgrade instructions first.'
+    }
+    if($changes.Count) {
+        Invoke-Git add -- @changes
+        Invoke-Git commit -m $Message -m "Qige-Assistant: $tag" | Out-Host
+    }
+    $asset=Send-Asset $release $name $helper $headers
+    if($asset.digest -cne "sha256:$hash") { throw 'Existing upgrade assistant differs from the tested file.' }
+    $verified=Join-Path $cache "download-$name"
+    Receive-Asset $asset $verified $headers $metadata.private
+    Invoke-GitNetwork push origin HEAD:refs/heads/main | Out-Host
+    if(!$release.body.Contains($name)) {
+        $note="[旧版直升 3.2.70](https://github.com/$repo#upgrade70) · [升级助手]($($asset.browser_download_url))"
+        [void](Send-ReleaseJson Patch "$api/releases/$($release.id)" @{body="$note`n`n$($release.body)"} $headers)
+    }
+    Write-Host "Verified: $($asset.browser_download_url)   SHA-256: $hash"
+}
+
 function Publish-Changes([switch]$OnlyIfChanged) {
     if ((Invoke-Git symbolic-ref --short HEAD) -cne 'main') { throw 'Publish from the main branch.' }
     if ((Invoke-Git remote get-url --push origin) -cne $remoteUrl -or (Invoke-Git remote get-url origin) -cne $remoteUrl) {
@@ -133,6 +172,11 @@ function Publish-Changes([switch]$OnlyIfChanged) {
     $metadata = Invoke-RestMethod -Uri $api -Headers $headers -TimeoutSec 45
     if (!$metadata.permissions.push) { throw "GitHub account has no push access to $repo." }
     Invoke-GitNetwork fetch --tags origin
+    if ($Upgrade70) {
+        if ($Watch) { throw 'Publish the upgrade assistant separately from the watcher.' }
+        Publish-Upgrade70 $headers $metadata
+        return
+    }
     Invoke-Git add -A -- @paths
     # Never include an independently staged file outside this project's publication paths.
     $staged = @(Invoke-Git diff --cached --no-renames --name-only)
@@ -172,6 +216,8 @@ function Publish-Changes([switch]$OnlyIfChanged) {
         $resumed = $true
     }
     if (($OnlyIfChanged -or $resumed) -and !$staged.Count -and $head -ceq $latestCommit) { return }
+    if ($OnlyIfChanged -and !$staged.Count -and $latest -and
+        (Invoke-Git log -1 '--format=%(trailers:key=Qige-Assistant,valueonly)') -ceq $latest) { return }
     if (!(Test-GitAncestor 'origin/main' $head)) { throw 'Update your local main branch from origin/main before publishing.' }
 
     Set-ReleaseVersion $next

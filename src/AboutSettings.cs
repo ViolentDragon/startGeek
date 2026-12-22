@@ -65,7 +65,8 @@ namespace Qige
         private void ShowRelease()
         {
             latest.Text="v"+release.Version;
-            status.Text=release.Version>AppUpdate.CurrentVersion ? "发现新版本，点击立即更新。" : "当前已是最新版本。";
+            var file=UpdateProgress.Initial(release);
+            status.Text=release.Version>AppUpdate.CurrentVersion ? "发现新版本，本次下载"+file.Kind+" "+file.Size+"。" : "当前已是最新版本。";
         }
 
         private async void UpdateClick(object sender,RoutedEventArgs args)
@@ -97,12 +98,12 @@ namespace Qige
                 }
                 else
                 {
-                    status.Text=release.Delta==null ? "正在下载完整更新包…" : "正在下载差量更新包…";
-                    var reporting=new Progress<int>(percent=>{
+                    status.Text=UpdateProgress.Initial(release).Label;
+                    var reporting=new Progress<UpdateProgress>(value=>{
                         if(closed || operation!=action) return;
                         progress.IsIndeterminate=false;
-                        progress.Value=percent;
-                        status.Text=percent==100 ? "正在准备并校验更新包…" : "正在下载 " + percent + "%";
+                        progress.Value=value.Percent;
+                        status.Text=value.Label+(value.Percent==100 ? "\n正在校验安装包…" : "");
                     });
                     using(var prepared=await AppUpdate.Download(release,AppUpdate.InstallationPath,reporting,action.Token))
                     {

@@ -29,7 +29,7 @@ function Send-ReleaseJson($method, $uri, $values, $headers) {
     } else {
         $tag = $uri.Split('/')[-1]
         $release = $state.Releases[$tag]
-        $release.draft = $values.draft
+        if ($values.ContainsKey('draft')) { $release.draft = $values.draft }
         $release.body = $values.body
         if ($values.make_latest -eq 'true') { $state.Latest = $tag }
     }
@@ -37,7 +37,7 @@ function Send-ReleaseJson($method, $uri, $values, $headers) {
 }
 function Invoke-RestMethod($method, $uri, $headers, $inFile, $contentType, $timeoutSec) {
     if ($uri -eq $api) { return @{ permissions=@{push=$true}; private=$false } }
-    if ($method -ne 'Post' -or $uri -notmatch '/releases/(v[0-9]+\.[0-9]+\.[0-9]+)/assets\?name=(Qige\.exe|Qige-from-v\d+\.\d+\.\d+\.delta)$') { throw "Unexpected HTTP call: $uri" }
+    if ($method -ne 'Post' -or $uri -notmatch '/releases/(v[0-9]+\.[0-9]+\.[0-9]+)/assets\?name=(Qige\.exe|Qige-from-v\d+\.\d+\.\d+\.delta|Qige-Upgrade-3\.2\.70\.exe)$') { throw "Unexpected HTTP call: $uri" }
     $tag = $Matches[1]
     $name = $Matches[2]
     $id = "$tag-$name"
@@ -130,6 +130,27 @@ try {
         Assert-That ((Get-Item -LiteralPath $patch).Length -lt (Get-Item -LiteralPath (Join-Path $cache 'download-v3.2.10.exe')).Length) "downloaded delta from $previous restores the new version and is smaller than the full program"
     }
     Assert-That ((Invoke-Git tag --list v3.2.3) -and (Invoke-Git tag --list v1.5.0)) 'historical tags remain in place'
+
+    Invoke-Git tag v3.2.70 $localHead
+    Invoke-Git push origin refs/tags/v3.2.70
+    $app=[pscustomobject]@{name='Qige.exe';state='uploaded';digest='sha256:92fb394831314bfb987558509ff56e99cd1b69e1e80535e045d368c939ceb8db'}
+    $state.Releases['v3.2.70']=[pscustomobject]@{id='v3.2.70';draft=$false;assets=@($app);body='Original notes'}
+    $state.Latest='v3.2.70'
+    $Upgrade70=$true
+    $helper=& (Join-Path $root 'src\build-upgrade70.ps1')
+    $hash=Get-Sha256 $helper
+    Add-Content -LiteralPath README.md -Value $hash
+    Publish-Changes
+    $published=Invoke-Git rev-parse HEAD
+    Publish-Changes
+    $Upgrade70=$false
+    Publish-Changes -OnlyIfChanged
+    $release=$state.Releases['v3.2.70']
+    Assert-That ($release.assets.Count -eq 2 -and $release.assets[0] -eq $app -and $release.body.EndsWith('Original notes') -and
+        (Get-Sha256 (Join-Path $cache 'download-Qige-Upgrade-3.2.70.exe')) -ceq $hash) 'the supplemental assistant preserves the original asset and release notes'
+    Assert-That ((Invoke-Git --git-dir $remoteUrl rev-parse refs/tags/v3.2.70) -ceq $localHead -and
+        (Invoke-Git --git-dir $remoteUrl rev-parse main) -ceq $published -and $published -cne $localHead -and
+        $state.Latest -ceq 'v3.2.70' -and !(Invoke-Git tag --list v3.2.71)) 'repeat publication and the watcher do not move the tag or allocate another version'
 } finally {
     Pop-Location
     $resolved = (Resolve-Path -LiteralPath $fixture).Path

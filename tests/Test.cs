@@ -306,7 +306,7 @@ class Test
         }
         var transport=new UpdateResponse(null,delta);
         int percent=0;
-        using(var prepared=await AppUpdate.Download(release,target,new Progress<int>(value=>percent=value),CancellationToken.None,
+        using(var prepared=await AppUpdate.Download(release,target,new Progress<UpdateProgress>(value=>percent=value.Percent),CancellationToken.None,
             new HttpClient(transport)))
         {
             string stage=Directory.GetDirectories(folder,".qige-update-*").Single();

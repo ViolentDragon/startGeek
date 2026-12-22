@@ -18,6 +18,10 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Input;
 using System.Runtime.InteropServices;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
 using Qige;
 
 class Test
@@ -28,6 +32,15 @@ class Test
     static void Assert(bool ok, string msg){if(!ok)throw new Exception(msg);Console.WriteLine("PASS "+msg);}
     [STAThread] static int Main(string[] args)
     {
+        if(args.Length>0 && args[0]==AppUpdate.InstallArgument) return AppUpdate.Install(args);
+        if(args.Length==4 && args[0]=="--update-fixture-parent")
+        {
+            var release=new UpdateRelease { Version=Version.Parse(args[2]), Hash=args[3] };
+            using(var prepared=new AppUpdate.PreparedUpdate(args[1],Assembly.GetExecutingAssembly().Location,release)) prepared.Start();
+            Thread.Sleep(400);
+            return 0;
+        }
+        if(args.Length==3 && args[0]==AppUpdate.CleanupArgument) return 0;
         if (args.Length == 1 && args[0] == "--dock-window")
         {
             var fixture = new Application();
@@ -161,9 +174,80 @@ class Test
             details.Skip(2).SequenceEqual(arguments),source+" preserves the working directory and arguments");
     }
 
+    private sealed class UpdateResponse : HttpMessageHandler
+    {
+        private readonly byte[] bytes;
+        internal UpdateResponse(byte[] bytes) { this.bytes=bytes; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content=new ByteArrayContent(bytes) });
+        }
+    }
+
+    static UpdateRelease ParseUpdate(string json)
+    {
+        using(var stream=new MemoryStream(Encoding.UTF8.GetBytes(json))) return AppUpdate.ReadRelease(stream);
+    }
+
+    static async Task CheckAppUpdate()
+    {
+        string folder=Path.Combine(root,"update-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string target=Path.Combine(folder,"启格 test.exe");
+        File.Copy(Assembly.GetExecutingAssembly().Location,target);
+        byte[] candidate=File.ReadAllBytes(Path.Combine(root,"UpdateCandidate.exe"));
+        string hash;
+        using(var sha=SHA256.Create()) hash=BitConverter.ToString(sha.ComputeHash(candidate)).Replace("-","").ToLowerInvariant();
+        string url=AppUpdate.ProjectUrl+"/releases/download/v65000.0.0/Qige.exe";
+        string json="{\"tag_name\":\"v65000.0.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{"+
+            "\"name\":\"Qige.exe\",\"state\":\"uploaded\",\"size\":"+candidate.Length+",\"digest\":\"sha256:"+hash+
+            "\",\"browser_download_url\":\""+url+"\"}]}";
+        var release=ParseUpdate(json);
+        Assert(release.Version==new Version(65000,0,0) && release.Version>AppUpdate.CurrentVersion &&
+            release.Hash==hash && release.Size==candidate.Length && release.Download.AbsoluteUri==url,
+            "update checks read the official release version, exact package and SHA-256");
+        foreach(var invalid in new[]{json.Replace("\"prerelease\":false","\"prerelease\":true"),
+            json.Replace(url,"https://example.invalid/Qige.exe"),json.Replace("sha256:"+hash,"missing")})
+        {
+            bool rejected=false;
+            try { ParseUpdate(invalid); } catch(InvalidDataException) { rejected=true; }
+            Assert(rejected,"the updater rejects an unofficial or unverified release");
+        }
+        var corrupt=new UpdateRelease { Version=release.Version, Size=release.Size, Download=release.Download, Hash=new string('0',64) };
+        bool mismatch=false;
+        try { using(await AppUpdate.Download(corrupt,target,null,CancellationToken.None,new HttpClient(new UpdateResponse(candidate)))) {} }
+        catch(InvalidDataException) { mismatch=true; }
+        Assert(mismatch && Directory.GetDirectories(folder,".qige-update-*").Length==0 &&
+            AssemblyName.GetAssemblyName(target).Version==Assembly.GetExecutingAssembly().GetName().Version,
+            "a mismatched package leaves the running version and update directory intact");
+        int percent=0;
+        using(var prepared=await AppUpdate.Download(release,target,new Progress<int>(value=>percent=value),CancellationToken.None,
+            new HttpClient(new UpdateResponse(candidate))))
+        {
+            string stage=Directory.GetDirectories(folder,".qige-update-*").Single();
+            Assert(File.Exists(Path.Combine(stage,"Qige.exe")) && File.Exists(Path.Combine(stage,"apply.exe")) && percent==100 &&
+                AssemblyName.GetAssemblyName(target).Version==Assembly.GetExecutingAssembly().GetName().Version,
+                "download progress reaches completion and stages a verified replacement without touching the installed file");
+            using(var parent=Process.Start(new ProcessStartInfo(target,"--update-fixture-parent \""+stage+"\" "+release.Version+" "+release.Hash)
+                { UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=folder }))
+            {
+                bool stopped=await Task.Run(()=>parent.WaitForExit(10000));
+                if(!stopped) parent.Kill();
+                Assert(stopped && parent.ExitCode==0,"the isolated running launcher starts its updater and exits normally");
+            }
+            for(int attempt=0;attempt<200 && (Directory.Exists(stage) || !File.Exists(Path.Combine(folder,"updated.ok")));attempt++)
+                await Task.Delay(50);
+            Assert(File.Exists(Path.Combine(folder,"updated.ok")) && !Directory.Exists(stage) &&
+                AssemblyName.GetAssemblyName(target).Version==new Version(65000,0,0,0),
+                "updater waits for exit, replaces the same executable, relaunches the new version and removes temporary files");
+        }
+    }
+
     static async void Run()
     {
         try{
+            await CheckAppUpdate();
             await CheckPanelLifetime();
             var copies = Path.Combine(root,"copies");
             string latest = Path.Combine(copies,@"current\TwinApp\TwinApp.exe");
@@ -256,6 +340,15 @@ class Test
                     openTraySettings();
                     Assert(dialog.IsVisible && !w.IsVisible && w.OwnedWindows.Count==1,
                         "tray settings opens a single dialog before the launcher is first shown");
+                    Find<RadioButton>(dialog,"AboutTab").IsChecked=true;
+                    dialog.UpdateLayout();
+                    Assert(Find<ScrollViewer>(dialog,"AboutPane").IsVisible &&
+                        Find<TextBlock>(dialog,"PageTitle").Text=="关于" &&
+                        Find<TextBlock>(dialog,"AboutVersion").Text=="v"+AppUpdate.CurrentVersion &&
+                        Find<Button>(dialog,"AboutGitHub").IsVisible && Find<Button>(dialog,"AboutUpdate").IsEnabled &&
+                        Find<Button>(dialog,"Apply").Visibility==Visibility.Collapsed,
+                        "the About settings show the current version, GitHub link and update action in their own tab");
+                    Render(dialog,"settings-about");
                 });
                 w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
                 launcher.Show();await Task.Delay(300);Render(w,"empty");

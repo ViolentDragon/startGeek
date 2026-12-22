@@ -1,0 +1,351 @@
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Reflection;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+
+namespace Qige
+{
+    internal sealed class UpdateRelease
+    {
+        internal Version Version;
+        internal string Hash;
+        internal long Size;
+        internal Uri Download;
+    }
+
+    internal static class AppUpdate
+    {
+        internal const string ProjectUrl="https://github.com/ViolentDragon/startGeek";
+        internal const string InstallArgument="--install-update", CleanupArgument="--updated";
+        private const string StagePrefix=".qige-update-", PackageName="Qige.exe", WorkerName="apply.exe", BackupName="previous.exe";
+        private const long MaxPackageSize=256L*1024*1024;
+
+        internal static Version CurrentVersion
+        {
+            get { var v=Assembly.GetExecutingAssembly().GetName().Version; return new Version(v.Major,v.Minor,v.Build); }
+        }
+
+        private static HttpClient CreateClient()
+        {
+            var client=new HttpClient(new HttpClientHandler { SslProtocols=SslProtocols.Tls12, AllowAutoRedirect=false })
+                { Timeout=TimeSpan.FromSeconds(40), MaxResponseContentBufferSize=1024*1024 };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Qige/"+CurrentVersion);
+            return client;
+        }
+
+        internal static async Task<UpdateRelease> Check(CancellationToken token)
+        {
+            using(var client=CreateClient())
+            {
+                client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+                client.DefaultRequestHeaders.Add("X-GitHub-Api-Version","2022-11-28");
+                using(var response=await client.GetAsync("https://api.github.com/repos/ViolentDragon/startGeek/releases/latest",token).ConfigureAwait(false))
+                {
+                    response.EnsureSuccessStatusCode();
+                    using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false)) return ReadRelease(stream);
+                }
+            }
+        }
+
+        private static bool TryVersion(string tag,out Version version)
+        {
+            version=null;
+            return !String.IsNullOrEmpty(tag) && tag[0]=='v' && Version.TryParse(tag.Substring(1),out version) &&
+                version.Build>=0 && version.Revision<0 && tag=="v"+version.ToString(3);
+        }
+
+        private static bool IsHash(string hash)
+        {
+            return hash!=null && hash.Length==64 && hash.All(c=>(c>='0' && c<='9') || (c>='a' && c<='f') || (c>='A' && c<='F'));
+        }
+
+        internal static UpdateRelease ReadRelease(Stream stream)
+        {
+            var release=(ReleaseInfo)new DataContractJsonSerializer(typeof(ReleaseInfo)).ReadObject(stream);
+            Version version;
+            if(release==null || release.Draft || release.Prerelease || !TryVersion(release.Tag,out version))
+                throw new InvalidDataException("GitHub 未返回有效的正式版本。");
+            var expectedUrl=ProjectUrl+"/releases/download/"+release.Tag+"/"+PackageName;
+            var asset=(release.Assets ?? new AssetInfo[0]).SingleOrDefault(a=>a!=null && a.Name==PackageName);
+            if(asset==null || asset.State!="uploaded" || asset.Size<=0 || asset.Size>MaxPackageSize ||
+                !String.Equals(asset.Url,expectedUrl,StringComparison.OrdinalIgnoreCase) ||
+                asset.Digest==null || !asset.Digest.StartsWith("sha256:",StringComparison.OrdinalIgnoreCase) || !IsHash(asset.Digest.Substring(7)))
+                throw new InvalidDataException("最新版安装包尚未就绪或缺少有效的校验信息。");
+            return new UpdateRelease { Version=version, Size=asset.Size, Hash=asset.Digest.Substring(7), Download=new Uri(expectedUrl) };
+        }
+
+        private static bool AllowedDownload(Uri uri)
+        {
+            return uri.IsAbsoluteUri && uri.Scheme==Uri.UriSchemeHttps && uri.IsDefaultPort && String.IsNullOrEmpty(uri.UserInfo) &&
+                (uri.Host=="github.com" || uri.Host=="release-assets.githubusercontent.com" ||
+                    uri.Host=="objects.githubusercontent.com" || uri.Host=="github-releases.githubusercontent.com");
+        }
+
+        private static async Task<HttpResponseMessage> OpenDownload(HttpClient client,Uri uri,CancellationToken token)
+        {
+            for(int redirects=0;redirects<6;redirects++)
+            {
+                if(!AllowedDownload(uri)) throw new InvalidDataException("安装包下载地址不受信任。");
+                var response=await client.GetAsync(uri,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false);
+                int status=(int)response.StatusCode;
+                if(status>=300 && status<400 && response.Headers.Location!=null)
+                {
+                    uri=new Uri(uri,response.Headers.Location);
+                    response.Dispose();
+                    continue;
+                }
+                try { response.EnsureSuccessStatusCode(); return response; }
+                catch { response.Dispose(); throw; }
+            }
+            throw new InvalidDataException("安装包下载地址重定向次数过多。");
+        }
+
+        internal static async Task<PreparedUpdate> Download(UpdateRelease release,string target,IProgress<int> progress,CancellationToken token,HttpClient transport=null)
+        {
+            target=Path.GetFullPath(target);
+            string stage=Path.Combine(Path.GetDirectoryName(target),StagePrefix+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stage);
+            try
+            {
+                string package=Path.Combine(stage,PackageName);
+                using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token))
+                using(var client=transport ?? CreateClient())
+                {
+                    timeout.CancelAfter(TimeSpan.FromMinutes(10));
+                    var cancellation=timeout.Token;
+                    using(var response=await OpenDownload(client,release.Download,cancellation).ConfigureAwait(false))
+                    using(cancellation.Register(response.Dispose))
+                    using(var input=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    using(var output=new FileStream(package,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
+                    {
+                        long total=0; int read, previous=-1;
+                        var buffer=new byte[65536];
+                        while((read=await input.ReadAsync(buffer,0,buffer.Length,cancellation).ConfigureAwait(false))!=0)
+                        {
+                            total+=read;
+                            if(total>release.Size) throw new InvalidDataException("安装包大小与发布信息不符。");
+                            await output.WriteAsync(buffer,0,read,cancellation).ConfigureAwait(false);
+                            int percent=(int)(total*100/release.Size);
+                            if(percent!=previous && progress!=null){previous=percent;progress.Report(percent);}
+                        }
+                        if(total!=release.Size) throw new InvalidDataException("安装包下载不完整。");
+                    }
+                }
+                token.ThrowIfCancellationRequested();
+                await Task.Run(()=>{
+                    VerifyPackage(package,release.Version,release.Hash);
+                    token.ThrowIfCancellationRequested();
+                    File.Copy(target,Path.Combine(stage,WorkerName));
+                },token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return new PreparedUpdate(stage,target,release);
+            }
+            catch { CleanStage(stage); throw; }
+        }
+
+        internal static void VerifyPackage(string file,Version version,string expectedHash)
+        {
+            if(!IsHash(expectedHash)) throw new InvalidDataException("安装包校验值无效。");
+            string hash;
+            using(var algorithm=SHA256.Create())
+            using(var stream=File.OpenRead(file)) hash=BitConverter.ToString(algorithm.ComputeHash(stream)).Replace("-","");
+            if(!String.Equals(hash,expectedHash,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("安装包 SHA-256 校验失败，请重新下载。");
+            var info=FileVersionInfo.GetVersionInfo(file);
+            if(info.ProductName!="启格" || info.FileMajorPart!=version.Major || info.FileMinorPart!=version.Minor ||
+                info.FileBuildPart!=version.Build || info.FilePrivatePart!=0)
+                throw new InvalidDataException("安装包版本或产品名称与发布信息不符。");
+        }
+
+        private static bool IsStageName(string name)
+        {
+            Guid id;
+            return name!=null && name.StartsWith(StagePrefix,StringComparison.Ordinal) &&
+                Guid.TryParseExact(name.Substring(StagePrefix.Length),"N",out id);
+        }
+
+        private static bool SamePath(string a,string b)
+        {
+            return String.Equals(Path.GetFullPath(a),Path.GetFullPath(b),StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void CleanStage(string stage)
+        {
+            // Only remove the three files created for this particular update, never recursively delete a directory.
+            foreach(string name in new[]{PackageName,BackupName,WorkerName})
+                try { File.Delete(Path.Combine(stage,name)); } catch(IOException){} catch(UnauthorizedAccessException){}
+            try { Directory.Delete(stage); } catch(IOException){} catch(UnauthorizedAccessException){}
+        }
+
+        internal sealed class PreparedUpdate : IDisposable
+        {
+            private readonly string stage,target;
+            private readonly UpdateRelease release;
+            private bool started;
+
+            internal PreparedUpdate(string stage,string target,UpdateRelease release)
+            { this.stage=stage;this.target=target;this.release=release; }
+
+            internal void Start()
+            {
+                using(var parent=Process.GetCurrentProcess())
+                {
+                    string arguments=InstallArgument+" "+parent.Id.ToString(CultureInfo.InvariantCulture)+" "+
+                        parent.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture)+
+                        " \""+target+"\" v"+release.Version+" "+release.Hash;
+                    using(var worker=Process.Start(new ProcessStartInfo(Path.Combine(stage,WorkerName),arguments)
+                        { UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=Path.GetDirectoryName(target) }))
+                    {
+                        if(worker==null) throw new InvalidOperationException("无法启动更新程序。");
+                        started=true;
+                    }
+                }
+            }
+
+            public void Dispose() { if(!started) CleanStage(stage); }
+        }
+
+        private static void WaitForParent(int id,long startTicks,string target)
+        {
+            Process parent;
+            try { parent=Process.GetProcessById(id); }
+            catch(ArgumentException) { return; }
+            using(parent)
+            {
+                try
+                {
+                    if(parent.HasExited || parent.StartTime.ToUniversalTime().Ticks!=startTicks) return;
+                    if(!SamePath(parent.MainModule.FileName,target)) throw new InvalidDataException("待更新程序路径不匹配。");
+                }
+                catch(InvalidOperationException) { if(parent.HasExited) return; throw; }
+                catch(System.ComponentModel.Win32Exception) { if(parent.HasExited) return; throw; }
+                if(!parent.WaitForExit(60000)) throw new IOException("启格未能及时退出，请重新尝试更新。");
+            }
+        }
+
+        private static Process Restart(string target,string stage)
+        {
+            using(var worker=Process.GetCurrentProcess())
+                return Process.Start(new ProcessStartInfo(target,CleanupArgument+" "+Path.GetFileName(stage)+" "+worker.Id)
+                    { UseShellExecute=false, WorkingDirectory=Path.GetDirectoryName(target) });
+        }
+
+        private static void ReplaceWhenUnlocked(string package,string target,string backup)
+        {
+            // A short-lived notification worker or antivirus scan can retain the old executable after the main process exits.
+            for(int attempt=0;;attempt++)
+            {
+                try { File.Replace(package,target,backup); return; }
+                catch(Exception error)
+                {
+                    if(!(error is IOException || error is UnauthorizedAccessException) || attempt==15 ||
+                        File.Exists(backup) || !File.Exists(package) || !File.Exists(target)) throw;
+                    Thread.Sleep(400);
+                }
+            }
+        }
+
+        internal static int Install(string[] args)
+        {
+            string executable=Assembly.GetExecutingAssembly().Location;
+            string stage=Path.GetDirectoryName(executable), target=null, backup=Path.Combine(stage,BackupName);
+            bool parentExited=false, replacing=false;
+            try
+            {
+                int parentId; long startTicks; Version version;
+                if(args.Length!=6 || !IsStageName(Path.GetFileName(stage)) || Path.GetFileName(executable)!=WorkerName ||
+                    !Int32.TryParse(args[1],out parentId) || parentId<=0 || !Int64.TryParse(args[2],out startTicks) ||
+                    !TryVersion(args[4],out version) || !IsHash(args[5])) throw new InvalidDataException("更新参数无效。");
+                target=Path.GetFullPath(args[3]);
+                if(!SamePath(Path.GetDirectoryName(target),Path.GetDirectoryName(stage)) ||
+                    !String.Equals(Path.GetExtension(target),".exe",StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("待更新程序位置无效。");
+                WaitForParent(parentId,startTicks,target);
+                parentExited=true;
+                if(FileVersionInfo.GetVersionInfo(target).ProductName!="启格" ||
+                    AssemblyName.GetAssemblyName(target).Version!=Assembly.GetExecutingAssembly().GetName().Version || version<=CurrentVersion)
+                    throw new InvalidDataException("当前程序版本已变化，请重新检查更新。");
+                string package=Path.Combine(stage,PackageName);
+                VerifyPackage(package,version,args[5]);
+                replacing=true;
+                ReplaceWhenUnlocked(package,target,backup);
+                using(var next=Restart(target,stage))
+                {
+                    if(next==null || (next.WaitForExit(1800) && next.ExitCode!=0))
+                        throw new IOException("更新后的启格未能启动。");
+                }
+                return 0;
+            }
+            catch(Exception error)
+            {
+                string message="更新未完成。"+error.GetBaseException().Message;
+                bool restored=true;
+                if(replacing && File.Exists(backup))
+                {
+                    try
+                    {
+                        if(File.Exists(target)) File.Replace(backup,target,null);
+                        else File.Move(backup,target);
+                    }
+                    catch(Exception restoreError) { restored=false;message+="\n恢复旧版本失败，备份位置："+backup+"\n"+restoreError.Message; }
+                }
+                if(parentExited && restored && File.Exists(target))
+                    try { using(var previous=Restart(target,stage)) {} } catch(Exception restartError) { message+="\n请手动打开启格。"+restartError.Message; }
+                MessageBox.Show(message,"启格更新",MessageBoxButton.OK,MessageBoxImage.Warning);
+                return 1;
+            }
+        }
+
+        internal static void CleanupAfterRestart(string[] args)
+        {
+            int workerId;
+            if(args.Length!=3 || args[0]!=CleanupArgument || !IsStageName(args[1]) ||
+                !Int32.TryParse(args[2],out workerId) || workerId<=0) return;
+            string stage=Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location),args[1]);
+            ThreadPool.QueueUserWorkItem(_=>{
+                try
+                {
+                    try
+                    {
+                        using(var worker=Process.GetProcessById(workerId))
+                            if(!worker.HasExited && SamePath(worker.MainModule.FileName,Path.Combine(stage,WorkerName)) &&
+                                !worker.WaitForExit(30000)) return;
+                    }
+                    catch(ArgumentException) {}
+                    CleanStage(stage);
+                }
+                catch(System.ComponentModel.Win32Exception) {}
+                catch(InvalidOperationException) {}
+            });
+        }
+
+        [DataContract]
+        private sealed class ReleaseInfo
+        {
+            [DataMember(Name="tag_name")] public string Tag { get; set; }
+            [DataMember(Name="draft")] public bool Draft { get; set; }
+            [DataMember(Name="prerelease")] public bool Prerelease { get; set; }
+            [DataMember(Name="assets")] public AssetInfo[] Assets { get; set; }
+        }
+
+        [DataContract]
+        private sealed class AssetInfo
+        {
+            [DataMember(Name="name")] public string Name { get; set; }
+            [DataMember(Name="state")] public string State { get; set; }
+            [DataMember(Name="size")] public long Size { get; set; }
+            [DataMember(Name="digest")] public string Digest { get; set; }
+            [DataMember(Name="browser_download_url")] public string Url { get; set; }
+        }
+    }
+}

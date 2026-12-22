@@ -1511,7 +1511,7 @@ namespace Qige
             string originalGroup=group;
             ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
             ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
-            foreach (var pane in new[] { "OptionsPane", "AppearancePane", "DockPane" })
+            foreach (var pane in new[] { "OptionsPane", "AppearancePane", "DockPane", "AboutPane" })
                 ((ScrollViewer)w.FindName(pane)).Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var entries=(ListBox)w.FindName("Entries");
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
@@ -1630,14 +1630,17 @@ namespace Qige
             var options=(RadioButton)w.FindName("OptionsTab");
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
             var dockTab=(RadioButton)w.FindName("DockTab");
+            var aboutTab=(RadioButton)w.FindName("AboutTab");
+            new AboutSettings(w,ExitLauncher);
             var appearance=new AppearanceEditor(w, data.Settings.Appearance, DefaultWallpaper);
             Action showTab=()=>{
                 ((Grid)w.FindName("LibraryPane")).Visibility=library.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
                 ((ScrollViewer)w.FindName("OptionsPane")).Visibility=options.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
                 ((ScrollViewer)w.FindName("AppearancePane")).Visibility=appearanceTab.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
                 ((ScrollViewer)w.FindName("DockPane")).Visibility=dockTab.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
-                ((TextBlock)w.FindName("PageTitle")).Text=options.IsChecked==true?"面板与启动":dockTab.IsChecked==true?"Dock":appearanceTab.IsChecked==true?"外观":"软件管理";
-                apply.Visibility=library.IsChecked==true?Visibility.Collapsed:Visibility.Visible;
+                ((ScrollViewer)w.FindName("AboutPane")).Visibility=aboutTab.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+                ((TextBlock)w.FindName("PageTitle")).Text=options.IsChecked==true?"面板与启动":dockTab.IsChecked==true?"Dock":appearanceTab.IsChecked==true?"外观":aboutTab.IsChecked==true?"关于":"软件管理";
+                apply.Visibility=library.IsChecked==true || aboutTab.IsChecked==true?Visibility.Collapsed:Visibility.Visible;
                 if(options.IsChecked==true)indexState();
                 if(dockTab.IsChecked==true)dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
                 if(options.IsChecked!=true && island!=null) island.EndWidgetPreview();
@@ -1646,6 +1649,7 @@ namespace Qige
             options.Checked+=(s,e)=>showTab();
             appearanceTab.Checked+=(s,e)=>showTab();
             dockTab.Checked+=(s,e)=>showTab();
+            aboutTab.Checked+=(s,e)=>showTab();
             Action fillGroups=()=>{
                 var groups=Groups();
                 groups.Insert(0, new CategoryItem { Key=null, Name="全部收纳", Count=data.Entries.Count });

@@ -18,6 +18,7 @@ namespace Qige
             bool startup=args.Length>0 && args[0]=="--startup";
             try
             {
+                if (args.Length>0 && args[0]==AppUpdate.InstallArgument) { Environment.ExitCode=AppUpdate.Install(args); return; }
                 if (args.Length == 1 && args[0] == IslandNoticeWorker.Argument) { Environment.ExitCode = IslandNoticeWorker.Serve(); return; }
                 bool first;
                 using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Qige.Launcher.Show.15B62A",out first))
@@ -42,6 +43,7 @@ namespace Qige
                     {
                         launcher.StartIsland();
                         launcher.StartDock();
+                        AppUpdate.CleanupAfterRestart(args);
                         app.Dispatcher.BeginInvoke(new Action(launcher.RepairLoginTask),DispatcherPriority.ApplicationIdle);
                         var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
                             if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(launcher.Show));

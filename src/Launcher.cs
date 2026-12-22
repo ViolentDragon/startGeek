@@ -173,6 +173,8 @@ namespace Qige
         private bool autoShowTabs;
         private Action emptyAction;
         private List<Row> matches = new List<Row>();
+        private List<Row> unfilteredMatches;
+        private string unfilteredSummary;
         private List<Row> libraryRows = new List<Row>();
         private List<Row> panelRows = new List<Row>();
         private List<Row> newRows = new List<Row>();
@@ -242,11 +244,9 @@ namespace Qige
             };
             tileAlphabet = new AlphabetBar((Style)Main.Resources["LetterButton"], initial =>
             {
-                int index = matches.FindIndex(row => row.SortInitial == initial);
-                if (index < 0) return;
-                ScrollTiles(index / columns, index);
+                FilterByInitial(tileAlphabet.FilterInitial == initial ? 0 : initial);
                 tileArea.Focus();
-            }) { Margin = new Thickness(0) };
+            }, filter: true) { Margin = new Thickness(0) };
             Get<ContentControl>("TileAlphabet").Content = tileAlphabet;
             Main.SourceInitialized += (s,e) => HwndSource.FromHwnd(new WindowInteropHelper((Window)s).Handle).AddHook(Messages);
             Main.StateChanged += (s,e) =>
@@ -410,6 +410,7 @@ namespace Qige
             defaultBackdrop = null;
             emptyAction = null;
             libraryRows.Clear(); panelRows.Clear(); newRows.Clear(); matches.Clear();
+            unfilteredMatches = null; unfilteredSummary = null;
         }
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
         private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
@@ -645,7 +646,7 @@ namespace Qige
         }
         private bool CanReorderTiles
         {
-            get { return !searching; }
+            get { return !searching && tileAlphabet.FilterInitial == 0; }
         }
         private void MoveTile(Row sourceRow, Row destination, bool after)
         {
@@ -684,9 +685,20 @@ namespace Qige
         }
         private void ShowRows(List<Row> rows,string summary)
         {
-            matches = rows; topRow = 0; DisplayTiles(0);
+            // Keep the whole group or query available when switching between initials.
+            unfilteredMatches = rows;
+            unfilteredSummary = summary;
             tileAlphabet.SetAvailable(rows.Select(row => row.SortInitial));
-            Get<TextBlock>("ResultSummary").Text=summary; Get<Border>("EmptyView").Visibility=Visibility.Collapsed;
+            FilterByInitial(0);
+            Get<Border>("EmptyView").Visibility=Visibility.Collapsed;
+        }
+        private void FilterByInitial(int initial)
+        {
+            tileAlphabet.SetFilter(initial);
+            matches = initial == 0 ? unfilteredMatches : unfilteredMatches.Where(row => row.SortInitial == initial).ToList();
+            topRow = 0;
+            DisplayTiles(0);
+            Get<TextBlock>("ResultSummary").Text = initial == 0 ? unfilteredSummary : matches.Count + " 项";
         }
         private int LastTopRow { get { return Math.Max(0, (matches.Count + columns - 1) / columns - visibleRows); } }
         private void LayoutTiles()
@@ -740,10 +752,10 @@ namespace Qige
                 tileScroll.IsEnabled = last > 0;
             }
             finally { updatingScroll = false; }
-            // The alphabet also navigates the unfiltered grid. Only search has a scrollbar and footer.
+            // A short filtered list still needs its alphabet to switch or clear the filter.
             var navigation = last > 0 ? Visibility.Visible : searching ? Visibility.Hidden : Visibility.Collapsed;
             tileScroll.Visibility = searching ? navigation : Visibility.Collapsed;
-            Get<Border>("AlphabetFrame").Visibility = navigation;
+            Get<Border>("AlphabetFrame").Visibility = tileAlphabet.FilterInitial != 0 ? Visibility.Visible : navigation;
             int pages = Math.Max(1, (matches.Count + columns * visibleRows - 1) / (columns * visibleRows));
             Get<StackPanel>("Pager").Visibility = searching && last > 0 ? Visibility.Visible : Visibility.Collapsed;
             Get<TextBlock>("PageNumber").Text = (topRow == last ? pages : topRow / visibleRows + 1) + " / " + pages;
@@ -1107,7 +1119,8 @@ namespace Qige
             if(e.Key==Key.Escape)
             {
                 e.Handled=true;
-                if(searching) { ResetSearch(); search.Focus(); } else Main.Hide();
+                if (tileAlphabet.FilterInitial != 0) { FilterByInitial(0); tileArea.Focus(); }
+                else if(searching) { ResetSearch(); search.Focus(); } else Main.Hide();
                 return;
             }
             if (e.KeyboardDevice.Modifiers==ModifierKeys.Control && (e.Key==Key.F || e.Key==Key.O))

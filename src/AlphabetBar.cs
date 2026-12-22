@@ -12,20 +12,27 @@ namespace Qige
     internal sealed class AlphabetBar : UniformGrid
     {
         private readonly Button[] letters = new Button[26];
+        public int FilterInitial { get; private set; }
 
-        public AlphabetBar(Style style, Action<int> jump)
+        public AlphabetBar(Style style, Action<int> select, bool filter = false)
         {
             Columns = 1;
             Width = 24;
             Margin = new Thickness(4, 0, 0, 0);
-            AutomationProperties.SetName(this, "按软件首字母跳转");
+            AutomationProperties.SetName(this, filter ? "按软件首字母筛选" : "按软件首字母跳转");
             for (int index = 0; index < letters.Length; index++)
             {
                 int initial = index + 1;
                 string label = ((char)('A' + index)).ToString();
                 var button = new Button { Style = style, Content = label, FontSize = 11, Padding = new Thickness(0), IsEnabled = false };
-                AutomationProperties.SetName(button, "跳到 " + label);
-                button.Click += (sender, args) => jump(initial);
+                if (filter)
+                {
+                    button.Foreground = FilterColors[index];
+                    button.FontWeight = FontWeights.Bold;
+                    button.FontSize = 12;
+                }
+                AutomationProperties.SetName(button, (filter ? "筛选 " : "跳到 ") + label);
+                button.Click += (sender, args) => select(initial);
                 letters[index] = button;
                 Children.Add(button);
             }
@@ -34,6 +41,35 @@ namespace Qige
                 Columns = ActualHeight >= 390 ? 1 : 2;
                 Width = 24 * Columns;
             };
+        }
+
+        // A fixed color per initial keeps the spectrum stable as letters become unavailable.
+        private static readonly Brush[] FilterColors = Array.ConvertAll(new[] {
+            "#E51B58", "#E6223C", "#DF3618", "#CE5000", "#B76700", "#968000",
+            "#638900", "#328E16", "#039044", "#008D61", "#008878", "#008494",
+            "#007EB4", "#0075D5", "#1464ED", "#3151F5", "#5142F0", "#6937E8",
+            "#852BE0", "#9B23D5", "#B11DC6", "#C416B0", "#D21099", "#DC0F83",
+            "#E01470", "#E51863"
+        }, hex => {
+            var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            brush.Freeze();
+            return (Brush)brush;
+        });
+
+        public void SetFilter(int initial)
+        {
+            if (FilterInitial == initial) return;
+            if (FilterInitial != 0)
+            {
+                var previous = letters[FilterInitial - 1];
+                previous.Tag = null;
+                AutomationProperties.SetItemStatus(previous, "");
+            }
+            FilterInitial = initial;
+            if (initial == 0) return;
+            var current = letters[initial - 1];
+            current.Tag = "Selected";
+            AutomationProperties.SetItemStatus(current, "已筛选，再次点击取消");
         }
 
         public void SetAvailable(IEnumerable<int> initials)

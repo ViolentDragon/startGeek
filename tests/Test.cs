@@ -878,11 +878,20 @@ class Test
                     "scrollbar and alphabet navigation appear when more rows are available");
                 scrollbar.Value=0;
                 var alphabet=(AlphabetBar)Find<ContentControl>(w,"TileAlphabet").Content;
-                var jump=alphabet.Children.Cast<Button>().Last(item=>item.IsEnabled);
-                Click(jump);
-                Assert(alphabet.Children.Count==26 && ((Row)list.SelectedItem).SortInitial==((string)jump.Content)[0]-'A'+1,
-                    "alphabet rail jumps to matching launcher and selects it");
+                var filter=alphabet.Children.Cast<Button>().Last(item=>item.IsEnabled);
+                int chosen=((string)filter.Content)[0]-'A'+1;
+                Click(filter);
+                w.UpdateLayout();
+                Assert(list.Items.Count>0 && list.Items.Cast<Row>().All(item=>item.SortInitial==chosen) &&
+                    Find<TextBlock>(w,"ResultSummary").Text==showcase.Count(item=>AlphabetBar.Initial(item.Name)==chosen)+" 项" &&
+                    alphabet.IsVisible && search.Text==" ",
+                    "filtering the search results updates the count without changing the query");
+                Assert(PressKey(w,Key.Escape) && w.IsVisible && search.Text==" " &&
+                    Find<TextBlock>(w,"ResultSummary").Text==showcase.Count+" 项",
+                    "Escape clears the initial before clearing the search");
+                Click(filter);
                 search.Clear();
+                Assert(alphabet.FilterInitial==0 && ((Row)list.Items[0]).Name==initial,"changing the query clears the initial");
                 Render(w,"compact-grid");
                 var appEntry=lib.Load().Entries.First();
                 string png=CustomIcons.Import(Path.Combine(root,"library.png"));
@@ -2301,6 +2310,10 @@ class Test
                 letter('A').IsEnabled && !letter('B').IsEnabled && letter('W').IsEnabled && letter('Z').IsEnabled,
                 "the quick grid has a slim alphabet with only matching initials enabled");
             var glyph=FindVisual<TextBlock>(letter('W'),"Letter");
+            var colors=letters.Children.Cast<Button>().Select(button=>((SolidColorBrush)FindVisual<TextBlock>(button,"Letter").Foreground).Color).ToList();
+            Assert(colors.Distinct().Count()==26 && colors.Any(c=>c.R>200 && c.G<80) &&
+                colors.Any(c=>c.G>120 && c.R<80) && colors.Any(c=>c.B>200 && c.R<80),
+                "the transparent alphabet spans red, green and blue with a distinct color per initial");
             var scale=(ScaleTransform)glyph.RenderTransform;
             var nextScale=(ScaleTransform)FindVisual<TextBlock>(letter('Z'),"Letter").RenderTransform;
             var slot=letter('W').RenderSize;
@@ -2325,15 +2338,24 @@ class Test
             for(int frame=0;frame<40 && nextScale.ScaleX!=1;frame++) await Task.Delay(20);
             Assert(nextScale.ScaleX==1 && nextScale.ScaleY==1,"leaving the alphabet restores the original size");
             Click(letter('W'));
-            Assert(((Row)list.SelectedItem).Name=="微信" && area.IsKeyboardFocused &&
-                Find<Grid>(w,"SearchBar").Opacity==0 && search.Text=="",
-                "a pinyin initial selects an off-screen tile without starting a search");
+            w.UpdateLayout();
+            Assert(list.Items.Count==1 && ((Row)list.SelectedItem).Name=="微信" && area.IsKeyboardFocused &&
+                Find<Grid>(w,"SearchBar").Opacity==0 && search.Text=="" && rail.IsVisible &&
+                glyph.TextDecorations.Count>0 && letter('Z').IsEnabled && !letter('B').IsEnabled,
+                "a pinyin filter shows only matching apps and keeps the other available initials accessible");
+            Render(w,"alphabet-filter");
             Click(letter('Z'));
-            Assert(((Row)list.SelectedItem).Name=="Zoom" && PressKey(w,Key.Right) && ((Row)list.SelectedItem).Name=="Zotero",
-                "a letter selects its first tile and hands navigation back to the grid");
+            Assert(list.Items.Count==2 && ((Row)list.SelectedItem).Name=="Zoom" &&
+                PressKey(w,Key.Right) && ((Row)list.SelectedItem).Name=="Zotero" && glyph.TextDecorations.Count==0,
+                "switching initials replaces the filter and hands navigation back to the grid");
+            Click(letter('Z'));
+            Assert(list.Items.Count==40 && list.SelectedIndex==0 && ((Row)list.SelectedItem).Name=="App 00",
+                "repeating a letter restores the original grid");
             Click(letter('A'));
-            Assert(list.SelectedIndex==0 && ((Row)list.SelectedItem).Name=="App 00",
-                "the alphabet can return to the first grid row");
+            Assert(PressKey(w,Key.PageDown) && list.Items.Cast<Row>().All(row=>row.SortInitial==1) &&
+                ((Row)list.Items[list.Items.Count-1]).Name=="App 44",
+                "paging through a letter never shows apps from another initial");
+            Click(letter('A'));
             search.Focus();
             search.Text="App 0";
             search.CaretIndex=search.Text.Length;
@@ -2382,8 +2404,10 @@ class Test
                 "a missing launcher displays a generic icon with its unavailable path");
             groups.SelectedIndex=0; w.UpdateLayout();
             Assert(rail.IsVisible && letter('W').IsEnabled,"the current group keeps its own alphabet when it overflows");
+            Click(letter('W'));
+            Assert(groups.SelectedIndex==0 && list.Items.Count==1,"filtering by initial retains the current group");
             groups.SelectedIndex=1; w.UpdateLayout();
-            Assert(!rail.IsVisible && !letter('W').IsEnabled,"an empty group hides and clears the alphabet");
+            Assert(letters.FilterInitial==0 && !rail.IsVisible && !letter('W').IsEnabled,"an empty group hides and clears the alphabet");
             groups.SelectedIndex=0; w.UpdateLayout();
             var tile=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
             var menu=tile.ContextMenu; menu.PlacementTarget=tile; menu.IsOpen=true;

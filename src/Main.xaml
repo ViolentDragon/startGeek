@@ -243,6 +243,10 @@
           <Trigger Property="IsKeyboardFocused" Value="True">
             <Setter TargetName="Letter" Property="TextDecorations" Value="Underline"/>
           </Trigger>
+          <Trigger Property="Tag" Value="Selected">
+            <Setter TargetName="Letter" Property="TextDecorations" Value="Underline"/>
+            <Setter TargetName="Letter" Property="FontSize" Value="14"/>
+          </Trigger>
           <EventTrigger RoutedEvent="Mouse.MouseEnter">
             <BeginStoryboard><Storyboard Storyboard.TargetName="LetterScale">
               <DoubleAnimation Storyboard.TargetProperty="ScaleX" To="1.55" Duration="0:0:0.10" EasingFunction="{StaticResource TileEase}"/>
@@ -469,7 +473,11 @@
           </Grid>
           <ScrollBar x:Name="TileScroll" Grid.Column="1" Style="{StaticResource RailScroll}" Orientation="Vertical" SmallChange="1" Margin="5,0,0,0" AutomationProperties.Name="滚动软件网格"/>
           <Border x:Name="AlphabetFrame" Grid.Column="2" Padding="2,6">
-            <ContentControl x:Name="TileAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+            <ContentControl x:Name="TileAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+              <ContentControl.Effect>
+                <DropShadowEffect Color="White" ShadowDepth="0" BlurRadius="3" Opacity="0.95"/>
+              </ContentControl.Effect>
+            </ContentControl>
           </Border>
         </Grid>
       </DockPanel>

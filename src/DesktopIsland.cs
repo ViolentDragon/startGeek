@@ -39,6 +39,8 @@ namespace Qige
         private readonly RadioButton allNotices;
         private readonly ScaleTransform[] musicBars;
         private readonly IslandMascot mascot;
+        private readonly IslandPetDrag petDrag;
+        private readonly Func<bool,bool> saveManualTuck;
         private readonly IslandNoticePrompt noticePrompt;
         private readonly IslandNoticeHistory noticeHistory;
         private readonly Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice;
@@ -78,9 +80,10 @@ namespace Qige
             Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null,
             Action<string> openUsbFolder = null, Action showPhone = null, string noticeDirectory = null,
             Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null, Func<DateTime> localNow = null,
-            Action openUpdate = null, Action downloadUpdate = null)
+            Action openUpdate = null, Action downloadUpdate = null, Func<bool,bool> saveManualTuck = null)
         {
             this.saveClearedThrough = saveClearedThrough;
+            this.saveManualTuck = saveManualTuck;
             noticeHistory = new IslandNoticeHistory(noticeDirectory);
             taskbarNotices = new IslandTaskbarNotices(noticeHistory.IsRead);
             this.openNotice = openNotice ?? (async (item,token) => (await IslandNoticeWorker.Run(item,true,token)).Opened);
@@ -120,17 +123,23 @@ namespace Qige
             musicBars = new[]{"MusicBarStart","MusicBarLeft","MusicBarCenter","MusicBarRight","MusicBarEnd"}
                 .Select(name => (ScaleTransform)Find<Border>(name).RenderTransform).ToArray();
             mascot = new IslandMascot(Find<ContentControl>("IslandMascot"));
+            petDrag = new IslandPetDrag(window,ToggleManualTuck,ToggleDetails);
             window.MouseEnter += (sender,args) => { collapse.Stop(); SetExpanded(true); };
             window.MouseLeave += (sender,args) => collapse.Start();
             window.Deactivated += (sender,args) => { if (!window.IsMouseOver) collapse.Start(); };
             window.PreviewKeyDown += (sender,args) =>
             {
-                if (args.Key == Key.Escape) { SetExpanded(false); args.Handled = true; }
+                if (args.Key == Key.Escape)
+                {
+                    if (petDrag.Pressed) petDrag.Reset();
+                    else SetExpanded(false);
+                    args.Handled = true;
+                }
                 if (args.Key == Key.F5 && Keyboard.Modifiers==ModifierKeys.None)
                 { args.Handled=true; if(!args.IsRepeat) settings(); }
             };
             window.SizeChanged += (sender,args) => Position();
-            toggle.Click += (sender,args) => SetExpanded(details.Visibility != Visibility.Visible);
+            toggle.Click += (sender,args) => ToggleDetails();
             access.Click += async (sender,args) => await RequestAccess();
             clear.Click += (sender,args) => ClearNotifications();
             music.IsVisibleChanged += (sender,args) => AnimateMusicIcon();
@@ -139,6 +148,7 @@ namespace Qige
             var settingsItem=new MenuItem { Header="灵动岛设置", InputGestureText="F5" };
             settingsItem.Click+=(sender,args)=>{SetExpanded(false);settings();};
             menu.Items.Add(settingsItem);
+            menu.Items.Add(petDrag.Menu);
             var phoneItem = new MenuItem { Header = "手机投屏" };
             phoneItem.Click += (sender,args) => OpenPhone();
             menu.Items.Add(phoneItem);
@@ -152,7 +162,7 @@ namespace Qige
             taskbarNotices.Received += ReadConversations;
             collapse.Tick += (sender,args) => {
                 collapse.Stop();
-                if (!window.IsMouseOver && !menu.IsOpen && !usb.KeepExpanded && !(window.IsActive && widgets.EditingTodo)) SetExpanded(false);
+                if (!window.IsMouseOver && !menu.IsOpen && !petDrag.Pressed && !usb.KeepExpanded && !(window.IsActive && widgets.EditingTodo)) SetExpanded(false);
             };
             SystemParameters.StaticPropertyChanged += WorkAreaChanged;
         }
@@ -192,6 +202,11 @@ namespace Qige
             notificationPreferences = settings;
             musicCard.Apply(settings.IslandMusicTarget);
             mascot.Apply(settings.IslandMascot,settings.IslandMascotGif);
+            if (settings.IslandManualTuck != petDrag.Manual)
+            {
+                petDrag.SetManual(settings.IslandManualTuck);
+                if (window.IsVisible) UpdateForeground();
+            }
             string nextCity = (settings.IslandCity ?? "").Trim();
             if (city != nextCity || widgets.Mode != settings.EffectiveWidget)
             {
@@ -241,9 +256,20 @@ namespace Qige
             window.Top = area.Top + (atEdge ? 0 : 8);
         }
 
+        private void ToggleManualTuck()
+        {
+            bool manual = !petDrag.Manual;
+            if (saveManualTuck != null && !saveManualTuck(manual)) return;
+            petDrag.SetManual(manual);
+            UpdateForeground();
+            // The foreground app may already have tucked the island.
+            if (manual && !usb.KeepExpanded) SetExpanded(false);
+        }
+
         private void UpdateForeground()
         {
-            bool next = shouldTuckForForeground();
+            if (petDrag.Pressed) return;
+            bool next = petDrag.Manual || shouldTuckForForeground();
             if (next == atEdge) return;
             atEdge = next;
             if (atEdge && !usb.KeepExpanded) SetExpanded(false);
@@ -294,8 +320,14 @@ namespace Qige
             UpdateCombinedNotifications();
         }
 
+        private void ToggleDetails()
+        {
+            SetExpanded(details.Visibility != Visibility.Visible);
+        }
+
         private void SetExpanded(bool expanded)
         {
+            if (!expanded) petDrag.Reset();
             if ((details.Visibility == Visibility.Visible) == expanded) return;
             if (!expanded && usb.KeepExpanded) usb.CancelSelection();
             details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
@@ -696,6 +728,7 @@ namespace Qige
             taskbarNotices.Stop();
             collapse.Stop();
             SystemParameters.StaticPropertyChanged -= WorkAreaChanged;
+            petDrag.Reset();
             mascot.Dispose();
             glass.Dispose();
             window.Close();

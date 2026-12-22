@@ -468,6 +468,7 @@ class Test
             CheckCollectedOnly(data.Settings);
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
+            await CheckIslandPetDrag();
             CheckIsland();
             CheckIslandNoticeDay();
             await CheckIslandNoticePrompt();
@@ -2376,6 +2377,132 @@ class Test
         }
         finally {borderless.Close();}
     }
+    static async Task CheckIslandPetDrag()
+    {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var prefs=Preferences.Default();
+        bool fullscreen=false, writable=true;
+        int saves=0;
+        using(var island=new DesktopIsland(()=>{},(channel,cutoff)=>null,null,()=>fullscreen,saveManualTuck:value=>{
+            if(!writable) return false;
+            saves++;
+            prefs.IslandManualTuck=value;
+            return true;
+        }))
+        {
+            island.Apply(prefs);
+            var w=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            var drag=(IslandPetDrag)typeof(DesktopIsland).GetField("petDrag",members).GetValue(island);
+            var update=typeof(DesktopIsland).GetMethod("UpdateForeground",members);
+            var bar=Find<Grid>(w,"IslandBar");
+            var handle=Find<Border>(w,"PetHandle");
+            var bubble=Find<Grid>(w,"PetBubble");
+            var details=Find<StackPanel>(w,"IslandDetails");
+            var actions=Find<StackPanel>(w,"IslandActions");
+            var mark=Find<Border>(w,"ManualTuckMark");
+            var hint=Find<TextBlock>(w,"PetHint");
+            var toggle=Find<Button>(w,"IslandToggle");
+            var edge=Find<Grid>(w,"IslandEdge");
+            Action<UIElement> enter=target=>target.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+            Func<Point> pet=()=>handle.TranslatePoint(new Point(30,20),bar);
+            Func<double,Point> fromScreenLeft=x=>w.TranslatePoint(new Point(x,22),bar);
+            enter(w);
+            w.UpdateLayout();
+            enter(handle);
+            await Task.Delay(375);
+            w.UpdateLayout();
+            Assert(bubble.IsVisible && hint.Text.Contains("右边") && hint.Text.Contains("左边") &&
+                bubble.TranslatePoint(new Point(bubble.ActualWidth,0),w).X<=actions.TranslatePoint(new Point(),w).X &&
+                !toggle.IsHitTestVisible,"hovering the pet explains both directions without covering header actions");
+            Render(w,"island-pet-hint");
+            handle.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseLeaveEvent});
+            Assert(!bubble.IsVisible && toggle.IsHitTestVisible && toggle.Opacity==1,"leaving the pet restores the clock and notification target");
+            var origin=pet();
+            drag.Begin(origin);
+            drag.End(origin);
+            Assert(!details.IsVisible && saves==0,"clicking the pet still folds the island");
+            enter(w);
+            w.UpdateLayout();
+            Action press=()=>handle.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left)
+                {RoutedEvent=UIElement.MouseLeftButtonDownEvent});
+            press();
+            Assert(handle.IsMouseCaptured && drag.Pressed,"pet press captures the pointer independently of the header button");
+            var escape=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Escape)
+                {RoutedEvent=Keyboard.PreviewKeyDownEvent};
+            w.RaiseEvent(escape);
+            Assert(escape.Handled && !handle.IsMouseCaptured && !drag.Pressed && details.IsVisible && saves==0,
+                "Escape releases the pet without folding the island or changing modes");
+            press();
+            handle.ReleaseMouseCapture();
+            Assert(!drag.Pressed && saves==0,"lost mouse capture cancels the pending pet drag");
+            drag.Begin(origin);
+            drag.End(fromScreenLeft(92));
+            Assert(details.IsVisible && !drag.Manual && saves==0,"a short drag does not toggle or save");
+            drag.Begin(origin);
+            drag.Move(fromScreenLeft(285));
+            fullscreen=true;
+            update.Invoke(island,null);
+            w.UpdateLayout();
+            Assert(!edge.IsVisible && details.IsVisible && !actions.IsVisible && Find<TextBlock>(w,"PetFeedback").Text.Contains("松开") &&
+                handle.TranslatePoint(new Point(),w).X>200,"dragging moves the pet and defers automatic tucking until release");
+            Render(w,"island-pet-drag");
+            drag.End(origin);
+            Assert(actions.IsVisible && !drag.Manual && saves==0,"dragging back before release cancels the switch");
+            update.Invoke(island,null);
+            enter(w);
+            w.UpdateLayout();
+            drag.Begin(pet());
+            drag.End(fromScreenLeft(310));
+            fullscreen=false;
+            update.Invoke(island,null);
+            w.UpdateLayout();
+            Assert(prefs.IslandManualTuck && saves==1 && edge.IsVisible && mark.IsVisible && Math.Abs(w.ActualHeight-6)<1 &&
+                Math.Abs(w.Top)<1,"a right drag from fullscreen keeps a marked six-pixel edge after fullscreen ends");
+            Render(w,"island-pet-edge");
+            enter(w);
+            w.UpdateLayout();
+            Assert(handle.TranslatePoint(new Point(),w).X>290 && actions.TranslatePoint(new Point(),w).X<40 && hint.Text.Contains("恢复自动"),
+                "edge hover places the pet on the right and keeps the shortcuts usable on the left");
+            typeof(IslandPetDrag).GetMethod("ShowHint",members).Invoke(drag,null);
+            Render(w,"island-pet-return");
+            drag.Begin(pet());
+            drag.End(fromScreenLeft(440));
+            Assert(drag.Manual && saves==1,"dragging outward does not release the manual tuck");
+            drag.Begin(pet());
+            drag.Move(fromScreenLeft(74));
+            w.UpdateLayout();
+            Assert(Math.Abs(handle.TranslatePoint(new Point(30,20),w).X-74)<2,"the mirrored pet follows the pointer back to the left");
+            Render(w,"island-pet-drag-back");
+            drag.End(fromScreenLeft(74));
+            w.UpdateLayout();
+            Assert(!drag.Manual && saves==2 && !mark.IsVisible && Math.Abs(w.Top-SystemParameters.WorkArea.Top-8)<1 &&
+                handle.TranslatePoint(new Point(),w).X<20,"left drag restores the floating island in normal windows");
+            fullscreen=true;
+            update.Invoke(island,null);
+            Assert(edge.IsVisible && !mark.IsVisible,"automatic fullscreen tucking resumes without the manual mark");
+            fullscreen=false;
+            update.Invoke(island,null);
+            enter(w);
+            w.UpdateLayout();
+            writable=false;
+            drag.Menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(!drag.Manual && !edge.IsVisible && saves==2,"a failed save leaves the previous edge mode intact");
+            writable=true;
+            drag.Begin(pet());
+            drag.Move(fromScreenLeft(300));
+            prefs.HideIsland=true;
+            island.Apply(prefs);
+            Assert(!drag.Pressed && !drag.Manual && !w.IsVisible && saves==2,"disabling the island cancels a pending pet drag");
+        }
+        prefs.HideIsland=false;
+        prefs.IslandManualTuck=true;
+        using(var reopened=new DesktopIsland(()=>{},(channel,cutoff)=>null,null,()=>false))
+        {
+            reopened.Apply(prefs);
+            var w=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(reopened);
+            Assert(Find<Border>(w,"ManualTuckMark").IsVisible,"a saved manual tuck starts at the edge even on an empty desktop");
+        }
+    }
     static void CheckIslandNoticeDay()
     {
         const BindingFlags members = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -3333,6 +3460,13 @@ class Test
                 if(!first.SequenceEqual(current)) break;
             }
             Assert(!first.SequenceEqual(current),"imported multi-frame GIFs advance on the same island surface");
+            var manual=window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"持续贴边隐藏"));
+            manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(store.Load().Settings.IslandManualTuck && Equals(manual.Header,"恢复自动贴边") &&
+                Find<Border>(window,"ManualTuckMark").IsVisible,"the island menu persists manual tucking through the launcher");
+            manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(!store.Load().Settings.IslandManualTuck && store.Load().Settings.IslandMascot==IslandMascot.LuoXiaoheiChoice,
+                "restoring automatic tucking saves without changing the user's pet choice");
         }
         finally { launcher.Dispose(); launcher.Main.Close(); }
     }

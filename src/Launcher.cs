@@ -1444,7 +1444,13 @@ namespace Qige
                     prefs.IslandTodos = todos;
                     return Save(data.Entries,prefs);
                 }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory,
-                    openUpdate: () => OpenSettingsPage("AboutTab"),downloadUpdate: DownloadUpdate);
+                    openUpdate: () => OpenSettingsPage("AboutTab"),downloadUpdate: DownloadUpdate,
+                    saveManualTuck: value =>
+                    {
+                        var prefs = data.Settings.Copy();
+                        prefs.IslandManualTuck = value;
+                        return Save(data.Entries,prefs);
+                    });
             }
             if(island==null) return;
             island.Apply(settings);

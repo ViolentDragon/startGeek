@@ -215,6 +215,8 @@
           Background="Transparent" AutomationProperties.Name="移入展开灵动岛">
       <Border Margin="0,-42,0,0" Height="48" CornerRadius="24" Background="{StaticResource IslandTint}"
               BorderThickness="1" BorderBrush="{StaticResource IslandRim}"/>
+      <Border x:Name="ManualTuckMark" Width="24" Height="2" CornerRadius="1" Visibility="Collapsed"
+              Background="{StaticResource IslandSignal}" AutomationProperties.Name="已开启持续贴边隐藏"/>
       <Border Width="9" Height="3" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="24,1,0,0"
               Background="{StaticResource IslandSignal}" Visibility="{Binding Visibility,ElementName=UsbBadge}" AutomationProperties.Name="U 盘已连接"/>
       <Ellipse x:Name="EdgeNotificationDot" Width="4" Height="4" Fill="#FF605F" Visibility="Hidden"
@@ -228,7 +230,7 @@
             BorderThickness="1" CornerRadius="24" MinWidth="260">
     <StackPanel>
       <StackPanel x:Name="IslandHeader">
-      <Grid Height="46">
+      <Grid x:Name="IslandBar" Height="46">
         <Grid.Style><Style TargetType="Grid"><Style.Triggers>
           <DataTrigger Binding="{Binding Visibility,ElementName=UsbBadge}" Value="Visible"><Setter Property="MinWidth" Value="346"/></DataTrigger>
         </Style.Triggers></Style></Grid.Style>
@@ -236,9 +238,7 @@
               AutomationProperties.Name="展开或收起灵动岛">
         <Button.Resources><SolidColorBrush x:Key="IslandButtonHover" Color="Transparent"/></Button.Resources>
         <Grid>
-          <ContentControl x:Name="IslandMascot" Width="59" Height="32" Margin="7,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
-                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-          <Grid x:Name="IslandClockSlot" Height="42" Width="128" HorizontalAlignment="Center" VerticalAlignment="Center" ClipToBounds="True">
+          <Grid x:Name="IslandClockSlot" FlowDirection="LeftToRight" Height="42" Width="128" HorizontalAlignment="Center" VerticalAlignment="Center" ClipToBounds="True">
             <StackPanel VerticalAlignment="Center" IsHitTestVisible="False">
               <TextBlock x:Name="IslandClock" Foreground="{StaticResource SecondaryText}" FontSize="11" TextAlignment="Center"/>
               <TextBlock x:Name="IslandClockTime" Foreground="White" TextAlignment="Center"
@@ -251,11 +251,11 @@
             <Button x:Name="OpenIslandPrompt" Style="{StaticResource IslandButton}" Padding="0" Visibility="Collapsed"
                     ToolTip="{Binding OpenLabel}" AutomationProperties.Name="{Binding OpenLabel}"/>
           </Grid>
-          <TextBlock x:Name="UsbBadge" Visibility="Collapsed" Foreground="{StaticResource IslandSignal}" VerticalAlignment="Center"
+          <TextBlock x:Name="UsbBadge" FlowDirection="LeftToRight" Visibility="Collapsed" Foreground="{StaticResource IslandSignal}" VerticalAlignment="Center"
                      HorizontalAlignment="Left" Margin="65,0,0,0" MaxWidth="44" TextTrimming="CharacterEllipsis" FontSize="11" FontWeight="SemiBold" ToolTip="拖入文件可复制到 U 盘"/>
         </Grid>
       </Button>
-      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,12,0">
+      <StackPanel x:Name="IslandActions" FlowDirection="LeftToRight" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,12,0">
         <Ellipse x:Name="NotificationDot" Width="6" Height="6" Fill="#FF605F" Visibility="Hidden" VerticalAlignment="Center"
                  Margin="0,0,5,0" AutomationProperties.Name="有新通知"/>
         <Button x:Name="OpenPhone" Width="32" Height="32" Style="{StaticResource IslandIconButton}"
@@ -284,6 +284,29 @@
           </Grid>
         </Button>
       </StackPanel>
+      <Grid x:Name="PetBubble" Visibility="Collapsed" IsHitTestVisible="False" HorizontalAlignment="Left"
+            VerticalAlignment="Center" Margin="65,0,0,0">
+        <Path Data="M0,0 L8,-5 V5 Z" Fill="{StaticResource IslandAccent}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+        <Border Margin="6,0,0,0" Padding="12,4" CornerRadius="12" Background="{StaticResource IslandAccent}">
+          <TextBlock x:Name="PetHint" FlowDirection="LeftToRight" FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight"
+                     Foreground="#1A2226" TextAlignment="Center"/>
+        </Border>
+      </Grid>
+      <Grid x:Name="PetTrack" Visibility="Collapsed" IsHitTestVisible="False">
+        <Border Height="2" Margin="37,0,37,3" VerticalAlignment="Bottom" Background="{StaticResource IslandHairline}" CornerRadius="1">
+          <Border x:Name="PetProgress" Background="{StaticResource IslandSignal}" CornerRadius="1">
+            <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
+          </Border>
+        </Border>
+        <TextBlock x:Name="PetFeedback" FlowDirection="LeftToRight" FontSize="13" FontWeight="SemiBold" Margin="24,0"
+                   Foreground="{StaticResource IslandSignal}" VerticalAlignment="Center"/>
+      </Grid>
+      <Border x:Name="PetHandle" Background="Transparent" Height="40" Margin="8,0" HorizontalAlignment="Left"
+              Cursor="Hand" AutomationProperties.Name="灵动岛桌宠" AutomationProperties.HelpText="{Binding Text,ElementName=PetHint}">
+        <Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
+        <ContentControl x:Name="IslandMascot" FlowDirection="LeftToRight" Width="59" Height="32" VerticalAlignment="Center"
+                        IsHitTestVisible="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+      </Border>
       </Grid>
       <Border x:Name="MusicCard" Width="346" CornerRadius="17" Background="{StaticResource IslandInset}" Padding="12,11" Margin="12,2,12,10"
               Visibility="Collapsed" AutomationProperties.Name="音乐播放卡">

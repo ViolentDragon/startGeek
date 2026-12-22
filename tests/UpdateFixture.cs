@@ -17,7 +17,7 @@ class UpdateFixture
         if(args.Length==4 && args[0]=="--update-fixture-parent")
         {
             var release=new UpdateRelease { Version=Version.Parse(args[2]), Hash=args[3] };
-            using(var background=new BackgroundUpdate((item,token)=>Task.FromResult(
+            using(var background=new BackgroundUpdate((item,progress,token)=>Task.FromResult(
                 new AppUpdate.PreparedUpdate(args[1],AppUpdate.InstallationPath,item))))
             {
                 background.SetRelease(release);

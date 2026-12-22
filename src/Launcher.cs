@@ -1230,7 +1230,7 @@ namespace Qige
         }
 
         internal void StartUpdateChecks(Func<CancellationToken,Task<UpdateRelease>> check = null,Func<DateTimeOffset> now=null,
-            Func<UpdateRelease,CancellationToken,Task<AppUpdate.PreparedUpdate>> download=null)
+            Func<UpdateRelease,IProgress<UpdateProgress>,CancellationToken,Task<AppUpdate.PreparedUpdate>> download=null)
         {
             if(updateReminder!=null) return;
             backgroundUpdate=new BackgroundUpdate(download);
@@ -1245,7 +1245,7 @@ namespace Qige
         private void RefreshUpdate()
         {
             var release=updateReminder.Latest;
-            if(island!=null) island.SetUpdateNotice(release.Version,updateReminder.Arrival,backgroundUpdate.State);
+            if(island!=null) island.SetUpdateNotice(release.Version,updateReminder.Arrival,backgroundUpdate.State,backgroundUpdate.Transfer);
             if(activeAboutEditor!=null) activeAboutEditor.PresentRelease(release);
         }
 
@@ -1455,7 +1455,7 @@ namespace Qige
             if(island==null) return;
             island.Apply(settings);
             if(!settings.HideIsland && updateReminder!=null && updateReminder.Latest!=null)
-                island.SetUpdateNotice(updateReminder.Latest.Version,updateReminder.Arrival,backgroundUpdate.State);
+                island.SetUpdateNotice(updateReminder.Latest.Version,updateReminder.Arrival,backgroundUpdate.State,backgroundUpdate.Transfer);
         }
 
         private AndroidPhoneWindow PhoneWindow()

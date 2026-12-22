@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -9,8 +10,17 @@ using System.Threading.Tasks;
 
 namespace Qige
 {
-    internal sealed class IslandNotice
+    internal sealed class IslandNotice : INotifyPropertyChanged
     {
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        internal void SetTransferSummary(string text)
+        {
+            if(Message==text) return;
+            Message=text;
+            if(PropertyChanged!=null) PropertyChanged(this,new PropertyChangedEventArgs("Summary"));
+        }
+
         public uint Id { get; set; }
         public string AppId { get; set; }
         public string Source { get; set; }

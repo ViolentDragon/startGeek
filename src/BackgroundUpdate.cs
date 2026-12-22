@@ -9,17 +9,18 @@ namespace Qige
     // The launcher owns the verified package, even when the island or About page closes.
     internal sealed class BackgroundUpdate : IDisposable
     {
-        private readonly Func<UpdateRelease,CancellationToken,Task<AppUpdate.PreparedUpdate>> download;
+        private readonly Func<UpdateRelease,IProgress<UpdateProgress>,CancellationToken,Task<AppUpdate.PreparedUpdate>> download;
         private CancellationTokenSource request;
         private AppUpdate.PreparedUpdate prepared;
         private UpdateRelease release;
         internal UpdateState State { get; private set; }
+        internal UpdateProgress Transfer { get; private set; }
         internal string Error { get; private set; }
         internal event Action Changed;
 
-        internal BackgroundUpdate(Func<UpdateRelease,CancellationToken,Task<AppUpdate.PreparedUpdate>> download=null)
+        internal BackgroundUpdate(Func<UpdateRelease,IProgress<UpdateProgress>,CancellationToken,Task<AppUpdate.PreparedUpdate>> download=null)
         {
-            this.download=download ?? ((item,token)=>AppUpdate.Download(item,AppUpdate.InstallationPath,null,token));
+            this.download=download ?? ((item,progress,token)=>AppUpdate.Download(item,AppUpdate.InstallationPath,progress,token));
         }
 
         internal void SetRelease(UpdateRelease next)
@@ -29,6 +30,7 @@ namespace Qige
             if(prepared!=null) prepared.Dispose();
             request=null;
             prepared=null;
+            Transfer=null;
             release=next;
             State=UpdateState.Available;
             Error=null;
@@ -41,11 +43,17 @@ namespace Qige
             {
                 request=cancellation;
                 State=UpdateState.Downloading;
+                Transfer=UpdateProgress.Initial(release);
                 Error=null;
                 if(Changed!=null) Changed();
                 try
                 {
-                    var package=await download(release,cancellation.Token);
+                    var progress=new Progress<UpdateProgress>(value=>{
+                        if(request!=cancellation || State!=UpdateState.Downloading) return;
+                        Transfer=value;
+                        if(Changed!=null) Changed();
+                    });
+                    var package=await download(release,progress,cancellation.Token);
                     if(cancellation.IsCancellationRequested) { package.Dispose(); return false; }
                     prepared=package;
                     State=UpdateState.Ready;

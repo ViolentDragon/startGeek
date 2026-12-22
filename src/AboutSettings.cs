@@ -43,23 +43,34 @@ namespace Qige
         {
             if(closed || operation!=null || detected==null) return;
             release=detected;
-            ShowRelease();
             update.IsEnabled=State!=UpdateState.Downloading;
+            progress.Visibility=State==UpdateState.Downloading ? Visibility.Visible : Visibility.Collapsed;
             if(State==UpdateState.Downloading)
             {
-                status.Text="正在后台下载，校验通过后会提醒你安装。";
+                latest.Text="v"+release.Version;
+                ShowTransfer(background.Transfer,true);
                 update.Content="下载中";
             }
             else if(State==UpdateState.Ready)
             {
+                latest.Text="v"+release.Version;
                 status.Text="更新包已通过校验，安装时会重启启格。";
                 update.Content="立即安装";
             }
             else
             {
+                ShowRelease();
                 if(State==UpdateState.Failed) status.Text="后台更新失败。"+background.Error;
                 update.Content=release.Version>AppUpdate.CurrentVersion ? "立即更新" : "检查更新";
             }
+        }
+
+        private void ShowTransfer(UpdateProgress transfer,bool silent)
+        {
+            progress.IsIndeterminate=false;
+            progress.Value=transfer.Percent;
+            status.Text=transfer.Label+(transfer.Percent==100 ? "\n正在校验安装包…" :
+                silent ? "\n后台下载完成后会提醒你安装。" : "");
         }
 
         private void ShowRelease()
@@ -98,12 +109,10 @@ namespace Qige
                 }
                 else
                 {
-                    status.Text=UpdateProgress.Initial(release).Label;
+                    ShowTransfer(UpdateProgress.Initial(release),false);
                     var reporting=new Progress<UpdateProgress>(value=>{
                         if(closed || operation!=action) return;
-                        progress.IsIndeterminate=false;
-                        progress.Value=value.Percent;
-                        status.Text=value.Label+(value.Percent==100 ? "\n正在校验安装包…" : "");
+                        ShowTransfer(value,false);
                     });
                     using(var prepared=await AppUpdate.Download(release,AppUpdate.InstallationPath,reporting,action.Token))
                     {

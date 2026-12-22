@@ -393,7 +393,8 @@ namespace Qige
             access.Visibility = canRequest ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        internal void SetUpdateNotice(Version version,DateTimeOffset? arrived,UpdateState state=UpdateState.Available)
+        internal void SetUpdateNotice(Version version,DateTimeOffset? arrived,UpdateState state=UpdateState.Available,
+            UpdateProgress transfer=null)
         {
             if(version==null || version<=AppUpdate.CurrentVersion || !arrived.HasValue || arrived.Value.LocalDateTime.Date!=localNow().Date)
             {
@@ -402,13 +403,21 @@ namespace Qige
             }
             else
             {
+                string summary="v"+version;
+                if(state==UpdateState.Downloading && transfer!=null)
+                    summary+="  ·  "+transfer.Amount+"  ·  "+transfer.Percent+"%";
                 if(updateNotice!=null && updateNotice.UpdateVersion==version && updateNotice.Created==arrived.Value &&
-                    updateNotice.UpdateState==state) return;
+                    updateNotice.UpdateState==state)
+                {
+                    // Progress changes only the visible text, never the unread state or the list position.
+                    updateNotice.SetTransferSummary(summary);
+                    return;
+                }
                 string title=state==UpdateState.Downloading ? "启格正在后台下载" :
                     state==UpdateState.Ready ? "启格更新已就绪" :
                     state==UpdateState.Failed ? "启格更新失败" : "启格有更新";
                 updateNotice=new IslandNotice { UpdateVersion=version, UpdateState=state, Source="启格", Title=title,
-                    Message="v"+version, Created=arrived.Value };
+                    Message=summary, Created=arrived.Value };
             }
             UpdateCombinedNotifications();
         }

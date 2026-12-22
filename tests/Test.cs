@@ -400,13 +400,14 @@ class Test
     {
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var pending=new TaskCompletionSource<AppUpdate.PreparedUpdate>();
+        IProgress<UpdateProgress> report=null;
         int attempts=0;
         using(var launcher=new Launcher(Path.Combine(folder,"silent")))
         {
             launcher.StartIsland();
-            launcher.StartUpdateChecks(token=>Task.FromResult(release),download:(item,token)=>{
-                if(++attempts==1) return pending.Task;
-                return AppUpdate.Download(item,target,null,token,new HttpClient(new UpdateResponse(candidate)));
+            launcher.StartUpdateChecks(token=>Task.FromResult(release),download:(item,progress,token)=>{
+                if(++attempts==1) { report=progress; return pending.Task; }
+                return AppUpdate.Download(item,target,progress,token,new HttpClient(new UpdateResponse(candidate)));
             });
             var reminder=(UpdateReminder)typeof(Launcher).GetField("updateReminder",members).GetValue(launcher);
             var background=(BackgroundUpdate)typeof(Launcher).GetField("backgroundUpdate",members).GetValue(launcher);
@@ -423,9 +424,27 @@ class Test
             Assert(background.State==UpdateState.Downloading && attempts==1 && !await background.Prepare() && attempts==1 &&
                 !Find<StackPanel>(window,"IslandDetails").IsVisible && typeof(Launcher).GetField("main",members).GetValue(launcher)==null,
                 "silent download collapses the island, opens no launcher window and rejects duplicate downloads");
+            var itemBefore=notices.Items.Cast<IslandNotice>().Single(n=>n.IsUpdate);
+            report.Report(new UpdateProgress(new UpdateAsset {Size=65536},32768));
+            await Task.Yield();
+            expand();
+            Assert(itemBefore.Summary.Contains("32 KB / 64 KB") && itemBefore.Summary.Contains("50%"),
+                "the silent update shows bytes downloaded, patch size and percentage when the island reopens");
+            report.Report(new UpdateProgress(new UpdateRelease {Size=33554432},12582912));
+            await Task.Yield();
+            window.UpdateLayout();
+            Assert(notices.Items.Cast<IslandNotice>().Single(n=>n.IsUpdate)==itemBefore &&
+                FindVisual<TextBlock>(notices,"NoticeSummary").Text.Contains("12 MB / 32 MB"),
+                "a fallback switches the size in place without replaying the notification");
+            Render(window,"island-update-progress");
             Action showAbout=()=>typeof(Launcher).GetMethod("OpenSettingsPage",members).Invoke(launcher,new object[]{"AboutTab"});
             WithDialog(launcher.Main,"启格设置",showAbout,dialog=>{
                 Assert(!Find<Button>(dialog,"AboutUpdate").IsEnabled,"About prevents a second update while a silent download runs");
+                var bar=Find<ProgressBar>(dialog,"AboutUpdateProgress");
+                Assert(bar.IsVisible && bar.Value==37 && !bar.IsIndeterminate &&
+                    Find<TextBlock>(dialog,"AboutUpdateStatus").Text.Contains("完整包  12 MB / 32 MB"),
+                    "About reopens mid-download with the current asset size and progress");
+                Render(dialog,"about-update-progress");
             });
             pending.SetException(new InvalidDataException("下载不完整"));
             await Task.Yield();
@@ -459,6 +478,7 @@ class Test
                 var action=Find<Button>(dialog,"AboutUpdate");
                 Assert(action.IsEnabled && (string)action.Content=="立即安装" && attempts==2,
                     "reopening About after choosing Later reuses the verified package");
+                Assert(!Find<ProgressBar>(dialog,"AboutUpdateProgress").IsVisible,"verified updates hide the transfer bar");
             });
         }
         Assert(!Directory.EnumerateDirectories(folder,".qige-update-*").Any(),"exiting cleans up a deferred update");
@@ -2739,6 +2759,7 @@ class Test
                 dialog.UpdateLayout();
                 Assert(Find<RadioButton>(dialog,"AboutTab").IsChecked==true && Find<ScrollViewer>(dialog,"AboutPane").IsVisible &&
                     Find<TextBlock>(dialog,"AboutLatestVersion").Text=="v"+next.Version &&
+                    Find<TextBlock>(dialog,"AboutUpdateStatus").Text.Contains("1 KB") &&
                     (string)Find<Button>(dialog,"AboutUpdate").Content=="立即更新" &&
                     !list.Items.Cast<IslandNotice>().Any(item=>item.UpdateVersion!=null),
                     "clicking the Island update notice marks it read and opens About with the verified update ready to install");

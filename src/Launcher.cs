@@ -237,8 +237,10 @@ namespace Qige
             tileAlphabet = new AlphabetBar((Style)Main.Resources["LetterButton"], initial =>
             {
                 int index = matches.FindIndex(row => row.SortInitial == initial);
-                if (index >= 0) ScrollTiles(index / columns, index);
-            });
+                if (index < 0) return;
+                ScrollTiles(index / columns, index);
+                tileArea.Focus();
+            }) { Margin = new Thickness(0) };
             Get<ContentControl>("TileAlphabet").Content = tileAlphabet;
             Main.SourceInitialized += (s,e) => HwndSource.FromHwnd(new WindowInteropHelper((Window)s).Handle).AddHook(Messages);
             Main.StateChanged += (s,e) =>
@@ -294,7 +296,7 @@ namespace Qige
                 if (tile != null && !tile.IsSelected) tile.IsSelected = true;
                 LeaveQueryEditor();
             };
-            results.PreviewMouseWheel += (sender, args) =>
+            Get<Grid>("TileViewport").PreviewMouseWheel += (sender, args) =>
             {
                 if (LastTopRow == 0 || args.Delta == 0) return;
                 int scrollLines = SystemParameters.WheelScrollLines;
@@ -734,8 +736,9 @@ namespace Qige
                 tileScroll.IsEnabled = last > 0;
             }
             finally { updatingScroll = false; }
-            var navigation = !searching ? Visibility.Collapsed : last > 0 ? Visibility.Visible : Visibility.Hidden;
-            tileScroll.Visibility = navigation;
+            // The alphabet also navigates the unfiltered grid. Only search has a scrollbar and footer.
+            var navigation = last > 0 ? Visibility.Visible : searching ? Visibility.Hidden : Visibility.Collapsed;
+            tileScroll.Visibility = searching ? navigation : Visibility.Collapsed;
             Get<Border>("AlphabetFrame").Visibility = navigation;
             int pages = Math.Max(1, (matches.Count + columns * visibleRows - 1) / (columns * visibleRows));
             Get<StackPanel>("Pager").Visibility = searching && last > 0 ? Visibility.Visible : Visibility.Collapsed;

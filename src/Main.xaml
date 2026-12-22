@@ -225,8 +225,16 @@
     </Storyboard>
     <Style x:Key="LetterButton" TargetType="Button" BasedOn="{StaticResource ButtonBase}">
       <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="FontFamily" Value="Segoe UI"/>
       <Style.Triggers>
-        <Trigger Property="IsEnabled" Value="True"><Setter Property="Foreground" Value="{DynamicResource Accent}"/></Trigger>
+        <Trigger Property="IsEnabled" Value="True">
+          <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+          <Setter Property="FontWeight" Value="SemiBold"/>
+        </Trigger>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#ECFFFFFF"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        </Trigger>
       </Style.Triggers>
     </Style>
     <Style x:Key="RailScroll" TargetType="ScrollBar">
@@ -339,8 +347,8 @@
       <DockPanel Grid.Row="1" ContextMenu="{StaticResource PanelMenu}">
         <ListBox x:Name="Groups" Style="{StaticResource GroupTabs}" AutomationProperties.Name="软件分组标签"
                  ItemContainerStyle="{StaticResource CategoryContainer}" ItemTemplate="{StaticResource GroupLabel}"/>
-        <Grid Margin="24,4,24,6">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid x:Name="TileViewport" Margin="24,4,10,6">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto" MinWidth="14"/></Grid.ColumnDefinitions>
           <Grid x:Name="TileArea" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">
             <ListBox x:Name="Results" Tag="6" BorderThickness="0" Background="Transparent" Padding="0"
                      ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="软件启动网格" VerticalContentAlignment="Top">
@@ -439,7 +447,7 @@
             </Border>
           </Grid>
           <ScrollBar x:Name="TileScroll" Grid.Column="1" Style="{StaticResource RailScroll}" Orientation="Vertical" SmallChange="1" Margin="5,0,0,0" AutomationProperties.Name="滚动软件网格"/>
-          <Border x:Name="AlphabetFrame" Grid.Column="2" Background="#91F9FCFF" BorderBrush="#82FFFFFF" BorderThickness="1" CornerRadius="20" Padding="1">
+          <Border x:Name="AlphabetFrame" Grid.Column="2" Background="#D5F9FCFF" BorderBrush="#BEFFFFFF" BorderThickness="1" CornerRadius="14" Padding="1,5">
             <ContentControl x:Name="TileAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
           </Border>
         </Grid>

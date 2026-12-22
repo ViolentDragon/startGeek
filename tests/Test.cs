@@ -2131,6 +2131,9 @@ class Test
             data.Entries.Add(new AppEntry { Name="App "+i.ToString("00"), Category="常用",
                 Target=Path.Combine(folder,i+".exe"), IconPng=i==0 ? null : BuiltInIcon.All[0].Png });
         data.Entries[1].Name = "App 01 PixLab 系列华为打印";
+        data.Entries[45].Name = "微信";
+        data.Entries[46].Name = "Zoom";
+        data.Entries[47].Name = "Zotero";
         store.Save(data);
         var launcher = new Launcher(folder);
         var w = launcher.Main;
@@ -2189,6 +2192,25 @@ class Test
             Assert(list.SelectedIndex==0 && firstRing.Opacity==1 && secondRing.Opacity==0 && lift.Y==0,
                 "arrow navigation starts at the hovered app and a stationary pointer leaves its selection in place");
             var area=Find<Grid>(w,"TileArea");
+            var rail=Find<Border>(w,"AlphabetFrame");
+            var letters=(AlphabetBar)Find<ContentControl>(w,"TileAlphabet").Content;
+            Func<char,Button> letter=key=>(Button)letters.Children[key-'A'];
+            Assert(rail.IsVisible && letters.Columns==1 && letters.Children.Count==26 &&
+                rail.TranslatePoint(new Point(),w).X>=list.TranslatePoint(new Point(list.ActualWidth,0),w).X &&
+                !Find<ScrollBar>(w,"TileScroll").IsVisible && !Find<StackPanel>(w,"Pager").IsVisible &&
+                letter('A').IsEnabled && !letter('B').IsEnabled && letter('W').IsEnabled && letter('Z').IsEnabled,
+                "the quick grid has a slim alphabet with only matching initials enabled");
+            Click(letter('W'));
+            Assert(((Row)list.SelectedItem).Name=="微信" && area.IsKeyboardFocused &&
+                Find<Grid>(w,"SearchBar").Opacity==0 && search.Text=="",
+                "a pinyin initial selects an off-screen tile without starting a search");
+            Click(letter('Z'));
+            Assert(((Row)list.SelectedItem).Name=="Zoom" && PressKey(w,Key.Right) && ((Row)list.SelectedItem).Name=="Zotero",
+                "a letter selects its first tile and hands navigation back to the grid");
+            Click(letter('A'));
+            Assert(list.SelectedIndex==0 && ((Row)list.SelectedItem).Name=="App 00",
+                "the alphabet can return to the first grid row");
+            search.Focus();
             search.Text="App 0";
             search.CaretIndex=search.Text.Length;
             Assert(list.Items.Count>=5 && list.Items.Count<40,"query narrows the grid to several navigable results");
@@ -2234,6 +2256,10 @@ class Test
             for (int i=0; i<40 && !first.IconHint.Contains("原路径不可用"); i++) await Task.Delay(50);
             Assert(first.Icon==null && first.IconHint.Contains("原路径不可用") && first.IconHint.Contains(first.Entry.Target),
                 "a missing launcher displays a generic icon with its unavailable path");
+            groups.SelectedIndex=0; w.UpdateLayout();
+            Assert(rail.IsVisible && letter('W').IsEnabled,"the current group keeps its own alphabet when it overflows");
+            groups.SelectedIndex=1; w.UpdateLayout();
+            Assert(!rail.IsVisible && !letter('W').IsEnabled,"an empty group hides and clears the alphabet");
             groups.SelectedIndex=0; w.UpdateLayout();
             var tile=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
             var menu=tile.ContextMenu; menu.PlacementTarget=tile; menu.IsOpen=true;

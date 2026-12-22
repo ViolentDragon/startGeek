@@ -250,6 +250,13 @@ class Test
                 var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
                 Action openFullView = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
                     .Single(item => item.Text == "完整视图").PerformClick();
+                Action openTraySettings = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
+                    .Single(item => item.Text == "设置").PerformClick();
+                WithDialog(w,"启格设置",openTraySettings,dialog=>{
+                    openTraySettings();
+                    Assert(dialog.IsVisible && !w.IsVisible && w.OwnedWindows.Count==1,
+                        "tray settings opens a single dialog before the launcher is first shown");
+                });
                 w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
                 launcher.Show();await Task.Delay(300);Render(w,"empty");
                 var firstWallpaper=(ImageBrush)Find<Border>(w,"WallpaperLayer").Background;
@@ -564,6 +571,8 @@ class Test
                 w.Closed+=(sender,args)=>exitClosedWindow=true;
                 Click(closeButton);
                 Assert(!w.IsVisible && !exitClosedWindow && tray.Visible,"close hides the panel and keeps its tray icon");
+                WithDialog(w,"启格设置",openTraySettings,dialog=>
+                    Assert(dialog.IsVisible && !w.IsVisible,"tray settings keeps the hidden launcher out of the way"));
                 tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>().Single(item=>item.Text=="打开启格").PerformClick();
                 Assert(w.IsVisible && !Find<StackPanel>(w,"Brand").IsVisible && groups.Visibility==Visibility.Collapsed,
                     "open from the tray menu restores the compact panel and respects the hidden dock preference");
@@ -635,7 +644,7 @@ class Test
             launcher.StartDock();
             var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",members).GetValue(launcher);
             Func<bool> hasExpectedTrayMenu=()=>tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
-                .Select(item=>item.Text).SequenceEqual(new[]{"打开启格","完整视图","退出"});
+                .Select(item=>item.Text).SequenceEqual(new[]{"打开启格","完整视图","设置","退出"});
             Assert(hasExpectedTrayMenu(),"the tray menu has no Dock shortcut while the Dock is visible");
             Assert(store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "the first Dock launch offers existing collected apps in usage order");

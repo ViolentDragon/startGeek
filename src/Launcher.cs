@@ -1138,6 +1138,7 @@ namespace Qige
             var menu=new Forms.ContextMenuStrip();
             menu.Items.Add("打开启格",null,(s,e)=>Show());
             menu.Items.Add("完整视图",null,(s,e)=>ShowPanel(compact: false));
+            menu.Items.Add("设置",null,(s,e)=>Settings());
             menu.Items.Add("退出",null,(s,e)=>ExitLauncher());
             tray.ContextMenuStrip=menu;
             tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) Show();};
@@ -1502,7 +1503,14 @@ namespace Qige
             }
             Window w;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) w=(Window)XamlReader.Load(stream);
-            w.Resources.MergedDictionaries.Add(Main.Resources); w.Owner=Main;
+            w.Resources.MergedDictionaries.Add(Main.Resources);
+            if (!Main.IsVisible)
+            {
+                // The tray can open settings before the launcher has ever been shown.
+                new WindowInteropHelper(Main).EnsureHandle();
+                w.WindowStartupLocation=WindowStartupLocation.CenterScreen;
+            }
+            w.Owner=Main;
             GlassSurface.ConfigureDialog(w);
             settingsWindow=w;
             try
@@ -1519,7 +1527,11 @@ namespace Qige
                 activeDockEditor=null;
                 if(finish!=null) finish();
                 settingsWindow=null;
-                if(!disposed && !exiting && main!=null && main.IsVisible)search.Focus();
+                if(!disposed && !exiting && main!=null)
+                {
+                    if(main.IsVisible) search.Focus();
+                    else releasePanel.Start();
+                }
             }
         }
 

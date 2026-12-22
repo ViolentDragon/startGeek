@@ -39,9 +39,10 @@ namespace Qige
         internal static string Options(DockSettings value)
         {
             if (value.DisableGenie) return null;
-            // The player has separate restore/maximize and launch fields. Both follow the open switch.
-            return String.Format(CultureInfo.InvariantCulture,"C {0} {1} {1} {2}",value.AnimationDuration,
-                value.DisableOpenAnimation ? 0 : 1,value.DisableCloseAnimation ? 0 : 1);
+            // The native player handles minimize separately. Never shrink a destroyed window
+            // into the Dock, even when an older settings file enabled close animations.
+            return String.Format(CultureInfo.InvariantCulture,"C {0} {1} {1} 0",value.AnimationDuration,
+                value.DisableOpenAnimation ? 0 : 1);
         }
 
         internal void Configure(DockSettings value)

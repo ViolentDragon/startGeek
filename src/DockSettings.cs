@@ -26,7 +26,6 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool DisableGenie { get; set; }
         [DataMember(EmitDefaultValue=false)] public int AnimationDuration { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableOpenAnimation { get; set; }
-        [DataMember(EmitDefaultValue=false)] public bool DisableCloseAnimation { get; set; }
 
         internal const int DefaultDuration=400, MinDuration=50, MaxDuration=2000;
         internal static int ClampDuration(int value) { return Math.Max(MinDuration,Math.Min(MaxDuration,value)); }
@@ -49,7 +48,7 @@ namespace Qige
                 BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), Monitor=Monitor ?? "",
                 DisableMagnification=DisableMagnification, HideRunningApps=HideRunningApps,
                 DisableGenie=DisableGenie, AnimationDuration=AnimationDuration==0 ? DefaultDuration : ClampDuration(AnimationDuration),
-                DisableOpenAnimation=DisableOpenAnimation, DisableCloseAnimation=DisableCloseAnimation
+                DisableOpenAnimation=DisableOpenAnimation
             };
         }
 
@@ -59,7 +58,7 @@ namespace Qige
                 BottomOffset == other.BottomOffset && String.Equals(Monitor,other.Monitor,StringComparison.OrdinalIgnoreCase) &&
                 DisableMagnification == other.DisableMagnification && HideRunningApps == other.HideRunningApps &&
                 DisableGenie == other.DisableGenie && AnimationDuration == other.AnimationDuration &&
-                DisableOpenAnimation == other.DisableOpenAnimation && DisableCloseAnimation == other.DisableCloseAnimation;
+                DisableOpenAnimation == other.DisableOpenAnimation;
         }
     }
 
@@ -115,7 +114,7 @@ namespace Qige
     internal sealed class DockSettingsEditor
     {
         private readonly CheckBox show, magnify, running;
-        private readonly CheckBox genie, openAnimation, closeAnimation;
+        private readonly CheckBox genie, openAnimation;
         private readonly Slider duration;
         private readonly TextBox durationText;
         private readonly ComboBox material, alignment, monitor, available;
@@ -147,8 +146,7 @@ namespace Qige
                     Alignment=(DockAlignment)alignment.SelectedIndex, BottomOffset=(int)offset.Value,
                     Monitor=monitor.SelectedValue as string, DisableMagnification=magnify.IsChecked!=true,
                     HideRunningApps=running.IsChecked!=true, DisableGenie=genie.IsChecked!=true,
-                    AnimationDuration=ReadDuration(), DisableOpenAnimation=openAnimation.IsChecked!=true,
-                    DisableCloseAnimation=closeAnimation.IsChecked!=true
+                    AnimationDuration=ReadDuration(), DisableOpenAnimation=openAnimation.IsChecked!=true
                 }.Normalized();
             }
         }
@@ -160,7 +158,6 @@ namespace Qige
             running=(CheckBox)window.FindName("DockRunning");
             genie=(CheckBox)window.FindName("DockGenie");
             openAnimation=(CheckBox)window.FindName("DockOpenAnimation");
-            closeAnimation=(CheckBox)window.FindName("DockCloseAnimation");
             duration=(Slider)window.FindName("DockAnimationDuration");
             durationText=(TextBox)window.FindName("DockDurationText");
             duration.Minimum=DockSettings.MinDuration;
@@ -213,7 +210,7 @@ namespace Qige
                 combo.SelectionChanged+=(s,e)=>UpdatePreview();
             scale.ValueChanged+=(s,e)=>UpdatePreview();
             offset.ValueChanged+=(s,e)=>UpdatePreview();
-            foreach(var check in new[]{ genie,openAnimation,closeAnimation })
+            foreach(var check in new[]{ genie,openAnimation })
             {
                 check.Checked+=(s,e)=>NotifyAnimations();
                 check.Unchecked+=(s,e)=>NotifyAnimations();
@@ -275,7 +272,6 @@ namespace Qige
                 genie.IsChecked=!settings.DisableGenie;
                 SetDuration(settings.AnimationDuration);
                 openAnimation.IsChecked=!settings.DisableOpenAnimation;
-                closeAnimation.IsChecked=!settings.DisableCloseAnimation;
             }
             finally { loading=false; }
             NotifyAnimations();

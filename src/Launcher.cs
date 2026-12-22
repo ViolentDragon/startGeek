@@ -241,7 +241,13 @@ namespace Qige
             });
             Get<ContentControl>("TileAlphabet").Content = tileAlphabet;
             Main.SourceInitialized += (s,e) => HwndSource.FromHwnd(new WindowInteropHelper((Window)s).Handle).AddHook(Messages);
-            Main.Closing += (s,e) => { if (!exiting && !releasingPanel) { e.Cancel = true; ((Window)s).Hide(); } };
+            Main.StateChanged += (s,e) =>
+            {
+                var panel=(Window)s;
+                if (panel.WindowState==WindowState.Minimized && panel.IsVisible) panel.Hide();
+            };
+            // A system close (including Alt+F4) exits too. Idle cleanup only releases the hidden panel.
+            Main.Closed += (s,e) => { if (!exiting && !releasingPanel) ExitLauncher(); };
             Main.IsVisibleChanged += PanelVisibilityChanged;
             Main.Loaded += (s,e) => { search.Focus(); if (store.Warning != null && !warnedAboutLibrary) { warnedAboutLibrary = true; Notify(store.Warning); } };
             Main.PreviewKeyDown += OnKey;
@@ -268,7 +274,8 @@ namespace Qige
                 ImportFiles(paths, destination == null ? null : destination.Key);
             });
             On("SettingsButton",Settings);
-            On("CloseButton",Main.Hide);
+            On("MinimizeButton",Main.Hide);
+            On("CloseButton",ExitLauncher);
             tileArea.SizeChanged += (sender, args) => LayoutTiles();
             Main.MouseLeftButtonDown += (sender, args) =>
             {

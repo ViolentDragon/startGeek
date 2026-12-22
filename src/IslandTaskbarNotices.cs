@@ -34,10 +34,10 @@ namespace Qige
         internal void Start(Window window)
         {
             if (listener != null) return;
-            int message = RegisterWindowMessage("SHELLHOOK");
             var source = PresentationSource.FromVisual(window) as HwndSource;
-            if (message == 0 || source == null || !RegisterShellHookWindow(source.Handle)) return;
-            shellMessage = message;
+            if (source == null) return;
+            shellMessage = DesktopShell.ListenForWindowEvents(source.Handle);
+            if (shellMessage == 0) return;
             listener = source;
             listener.AddHook(Receive);
         }
@@ -45,7 +45,7 @@ namespace Qige
         internal void Stop()
         {
             if (listener == null) return;
-            DeregisterShellHookWindow(listener.Handle);
+            DesktopShell.DeregisterShellHookWindow(listener.Handle);
             listener.RemoveHook(Receive);
             listener = null;
             generation++;
@@ -210,9 +210,6 @@ namespace Qige
             return result.OrderByDescending(item => item.Created).ToList();
         }
 
-        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int RegisterWindowMessage(string name);
-        [DllImport("user32.dll")] private static extern bool RegisterShellHookWindow(IntPtr window);
-        [DllImport("user32.dll")] private static extern bool DeregisterShellHookWindow(IntPtr window);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
         [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
     }

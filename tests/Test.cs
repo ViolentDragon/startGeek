@@ -33,6 +33,25 @@ class Test
     static void Assert(bool ok, string msg){if(!ok)throw new Exception(msg);Console.WriteLine("PASS "+msg);}
     [STAThread] static int Main(string[] args)
     {
+        if (args.Length==3 && args[0]=="--panel-exit")
+        {
+            var session=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+            using(var launcher=new Launcher(args[1]))
+            {
+                bool closed=false;
+                var panel=launcher.Main;
+                panel.Closed+=(s,e)=>closed=true;
+                panel.WindowStartupLocation=WindowStartupLocation.Manual;
+                panel.Left=-4800;
+                launcher.Show();
+                session.Dispatcher.BeginInvoke(new Action(()=>{
+                    if (args[2]=="button") Click(Find<Button>(panel,"CloseButton"));
+                    else PostMessage(new WindowInteropHelper(panel).Handle,0x112,new IntPtr(0xF060),IntPtr.Zero);
+                }));
+                int result=session.Run();
+                return closed ? result : 1;
+            }
+        }
         if (args.Length == 2 && (args[0] == "--dock-window" || args[0]=="--dock-tray"))
         {
             var fixture = new Application();
@@ -104,6 +123,13 @@ class Test
     {
         const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
         string folder = Path.Combine(root, "lifetime-" + Guid.NewGuid().ToString("N"));
+        foreach(var command in new[]{"button","system"})
+        using(var child=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
+            "--panel-exit \""+folder+"\" "+command){ UseShellExecute=false,CreateNoWindow=true }))
+        {
+            if(!child.WaitForExit(8000)) { child.Kill(); throw new Exception("panel close left the app running: "+command); }
+            Assert(child.ExitCode==0,"panel "+command+" close exits the application even with explicit shutdown mode");
+        }
         var store = new LibraryStore(folder);
         var data = store.Load();
         data.Settings.HideIsland = true;
@@ -132,9 +158,12 @@ class Test
             first.WindowStartupLocation = WindowStartupLocation.Manual;
             first.Left = -4800; first.Top = 20; first.Width = 1180; first.Height = 686;
             launcher.Show();
-            first.Hide();
+            PostMessage(new WindowInteropHelper(first).Handle,0x112,new IntPtr(0xF020),IntPtr.Zero);
+            for(int i=0;i<40 && first.IsVisible;i++) await Task.Delay(25);
+            Assert(!first.IsVisible && idleTimer.IsEnabled,"system minimize hides the launcher in the tray");
             launcher.Show();
-            Assert(first.IsVisible && ReferenceEquals(launcher.Main, first), "quick reopening keeps the warm panel");
+            Assert(first.IsVisible && first.WindowState!=WindowState.Minimized && ReferenceEquals(launcher.Main, first),
+                "quick reopening restores the same panel from the tray");
             Assert(!idleTimer.IsEnabled,"showing the panel cancels the pending idle cleanup");
             first.UpdateLayout();
             var initialResults = Find<ListBox>(first, "Results");
@@ -144,7 +173,7 @@ class Test
             var bounds = first.RestoreBounds;
             bool closed = false;
             first.Closed += (sender, args) => closed = true;
-            first.Hide();
+            Click(Find<Button>(first,"MinimizeButton"));
             typeof(Launcher).GetMethod("ReleasePanel", members).Invoke(launcher, null);
             Assert(closed && panelField.GetValue(launcher) == null, "tray idle closes the panel and drops its reference");
 
@@ -581,11 +610,12 @@ class Test
                 Assert(Find<Grid>(w,"SearchBar").Opacity==0,
                     "hotkey opens the collection without a search prompt");
                 var settingsButton=Find<Button>(w,"SettingsButton");
+                var minimizeButton=Find<Button>(w,"MinimizeButton");
                 var closeButton=Find<Button>(w,"CloseButton");
                 Assert(!Find<DockPanel>(w,"SearchStatus").IsVisible && Find<ListBox>(w,"Groups").IsVisible &&
                     !Find<Border>(w,"AlphabetFrame").IsVisible && !Find<ScrollBar>(w,"TileScroll").IsVisible &&
-                    settingsButton.IsVisible && closeButton.IsVisible,
-                    "hotkey shows the compact icon grid with its group dock, settings and close button");
+                    settingsButton.IsVisible && minimizeButton.IsVisible && closeButton.IsVisible,
+                    "hotkey shows the compact icon grid with separate minimize and exit buttons");
                 var settingsPosition=settingsButton.TranslatePoint(new Point(),w);
                 var closePosition=closeButton.TranslatePoint(new Point(),w);
                 Assert(w.ActualWidth-settingsPosition.X-settingsButton.ActualWidth < 24 && w.ActualHeight-settingsPosition.Y-settingsButton.ActualHeight < 24,
@@ -595,11 +625,16 @@ class Test
                     badge.ActualWidth==badge.ActualHeight && badge.ActualWidth<closeButton.ActualWidth &&
                     System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(closeButton),
                     "close badge has a larger clickable target in the top right caption");
-                Click(closeButton);
-                Assert(!w.IsVisible && !w.Dispatcher.HasShutdownStarted,"close hides the quick launcher without ending the session");
+                var minimizePosition=minimizeButton.TranslatePoint(new Point(),w);
+                Assert(minimizePosition.Y==closePosition.Y && minimizePosition.X+minimizeButton.ActualWidth<=closePosition.X &&
+                    System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(minimizeButton) &&
+                    AutomationProperties.GetName(minimizeButton)=="最小化到系统托盘" && AutomationProperties.GetName(closeButton)=="退出启格",
+                    "minimize and exit have distinct caption hit targets and accessible names");
+                Click(minimizeButton);
+                Assert(!w.IsVisible && !w.Dispatcher.HasShutdownStarted,"minimize hides the quick launcher without ending the session");
                 PostMessage(hwnd,0x0312,new IntPtr(7270),IntPtr.Zero);
                 await Task.Delay(160);
-                Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0,"hotkey reopens the quick launcher after close");
+                Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0,"hotkey reopens the quick launcher after minimize");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Down){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(Find<Grid>(w,"SearchBar").Opacity==0,"arrow navigation keeps the grid in quick mode");
                 var markerTile = list.Items.Cast<Row>().Single(item => item.Entry.Matches("Marker"));
@@ -821,8 +856,8 @@ class Test
                 Assert(!w.IsVisible,"hide from settings closes the dialog and hides the launcher");
                 launcher.Show();
                 w.Closed+=(sender,args)=>exitClosedWindow=true;
-                Click(closeButton);
-                Assert(!w.IsVisible && !exitClosedWindow && tray.Visible,"close hides the panel and keeps its tray icon");
+                Click(minimizeButton);
+                Assert(!w.IsVisible && !exitClosedWindow && tray.Visible,"minimize hides the panel and keeps its tray icon");
                 WithDialog(w,"启格设置",openTraySettings,dialog=>
                     Assert(dialog.IsVisible && !w.IsVisible,"tray settings keeps the hidden launcher out of the way"));
                 openFromTray();
@@ -1286,7 +1321,7 @@ class Test
                 int wakes=0;
                 using(var animations=new DockWindowAnimations())
                 using(var dock=new DesktopDock((entry,notice)=>{
-                    if (notice==null) { wakes++; ShowWindowAsync(handle,9); }
+                    if (notice==null) { wakes++; if (!fixture.HasExited) ShowWindowAsync(handle,9); }
                     else IslandNoticeActions.Open(notice);
                 },(entry,index)=>{},order=>{},animations))
                 {
@@ -1318,6 +1353,26 @@ class Test
                             !DockWindows.Read().Any(item=>item.Handles.Contains(handle)) && DockWindows.TrayOrigin.Find(path)!=null,
                             "the second click returns the live client to the tray without a taskbar window, cycle "+cycle);
                     }
+                    Func<Button> pin=()=>items.Children.OfType<Button>().Single();
+                    Func<bool> running=()=>((Grid)pin().Content).Children.OfType<System.Windows.Shapes.Ellipse>().Any();
+                    Click(pin());
+                    for(int i=0;i<80 && (IsIconic(handle) || !running());i++) await Task.Delay(25);
+                    Assert(!IsIconic(handle) && running() && wakes==3,"a minimized window restores without relaunching");
+                    PostMessage(handle,0x112,new IntPtr(0xF020),IntPtr.Zero); // SC_MINIMIZE
+                    for(int i=0;i<80 && !IsIconic(handle);i++) await Task.Delay(25);
+                    Assert(IsIconic(handle) && running(),"the application's own minimize keeps the running indicator");
+                    Click(pin());
+                    for(int i=0;i<80 && IsIconic(handle);i++) await Task.Delay(25);
+                    Assert(!IsIconic(handle) && wakes==3,"Dock restores the same application after title-bar minimize");
+                    // A close should reach the Dock independently of its periodic refresh.
+                    ((DispatcherTimer)typeof(DesktopDock).GetField("timer",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(dock)).Stop();
+                    PostMessage(handle,0x112,new IntPtr(0xF060),IntPtr.Zero); // SC_CLOSE
+                    for(int i=0;i<100 && (!fixture.HasExited || running());i++) await Task.Delay(25);
+                    Assert(fixture.HasExited && !running() && wakes==3,
+                        "title-bar close exits the app and clears its Dock indicator without a minimize or relaunch");
+                    Click(pin());
+                    for(int i=0;i<80 && wakes==3;i++) await Task.Delay(25);
+                    Assert(wakes==4,"the next pin click requests a fresh launch after exit");
                 }
             }
             finally
@@ -1418,7 +1473,7 @@ class Test
                 Assert(Find<TextBox>(settings,"DockDurationText").Text=="420" &&
                     Find<CheckBox>(settings,"DockOpenAnimation").IsChecked==false,"Appearance restores custom window animations");
                 Click(Find<Button>(settings,"ResetAppearance"));
-                Assert(DockWindowAnimations.Options(live())=="C 400 1 1 1" && live().Scale==120 &&
+                Assert(DockWindowAnimations.Options(live())=="C 400 1 1 0" && live().Scale==120 &&
                     live().Material==DockMaterial.Solid,"resetting Appearance restores animations without changing Dock style");
                 Click(Find<Button>(settings,"Done"));
             });
@@ -1432,7 +1487,7 @@ class Test
                 Click(Find<Button>(settings,"ResetAppearance"));
                 Click(Find<Button>(settings,"Apply"));
             });
-            Assert(DockWindowAnimations.Options(store.Load().Settings.Dock)=="C 400 1 1 1",
+            Assert(DockWindowAnimations.Options(store.Load().Settings.Dock)=="C 400 1 1 0",
                 "the default animation duration and switches persist after saving Appearance");
         }
     }
@@ -1444,49 +1499,49 @@ class Test
         var slider=Find<Slider>(settings,"DockAnimationDuration");
         var input=Find<TextBox>(settings,"DockDurationText");
         var open=Find<CheckBox>(settings,"DockOpenAnimation");
-        var close=Find<CheckBox>(settings,"DockCloseAnimation");
+        Assert(settings.FindName("DockCloseAnimation")==null,"closing an app cannot be configured to look like minimize");
         Assert(settings.FindName("DockRestoreAnimation")==null,"the Dock has no separate restore/maximize switch");
         Assert(master.IsChecked==true && slider.Value==400 && input.Text=="400" &&
-            open.IsChecked==true && close.IsChecked==true,"unset durations default to 400 ms and all Dock transitions");
+            open.IsChecked==true,"unset durations default to 400 ms with opening animations enabled");
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
-        using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"AnimationDuration\":260,\"DisableRestoreAnimation\":true}")))
+        using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"AnimationDuration\":260,\"DisableRestoreAnimation\":true,\"DisableCloseAnimation\":false}")))
         using(var saved=new MemoryStream())
         {
             var migrated=((DockSettings)serializer.ReadObject(legacy)).Normalized();
-            Assert(DockWindowAnimations.Options(migrated)=="C 260 1 1 1",
-                "an old disabled restore flag cannot override enabled opening animations");
+            Assert(DockWindowAnimations.Options(migrated)=="C 260 1 1 0",
+                "old preferences retain the duration and opening effects but never animate close");
             serializer.WriteObject(saved,migrated);
-            Assert(!System.Text.Encoding.UTF8.GetString(saved.ToArray()).Contains("DisableRestoreAnimation"),
-                "saving the settings discards the obsolete restore flag");
+            var json=System.Text.Encoding.UTF8.GetString(saved.ToArray());
+            Assert(!json.Contains("DisableRestoreAnimation") && !json.Contains("DisableCloseAnimation"),
+                "saving the settings discards the obsolete restore and close flags");
         }
         using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"DisableOpenAnimation\":true,\"DisableRestoreAnimation\":false}")))
-            Assert(DockWindowAnimations.Options(((DockSettings)serializer.ReadObject(legacy)).Normalized())=="C 400 0 0 1",
-                "an old disabled open switch also disables restore/maximize while preserving close");
+            Assert(DockWindowAnimations.Options(((DockSettings)serializer.ReadObject(legacy)).Normalized())=="C 400 0 0 0",
+                "an old disabled open switch keeps only the minimize effect");
         Assert(new DockSettings { AnimationDuration=-5 }.Normalized().AnimationDuration==50 &&
             new DockSettings { AnimationDuration=9999 }.Normalized().AnimationDuration==2000,
             "invalid animation durations are bounded");
         var pane=Find<ScrollViewer>(settings,"AppearancePane");
         pane.ScrollToEnd();
         settings.UpdateLayout();
-        Assert(pane.IsVisible && master.IsVisible && input.IsVisible && open.IsVisible && close.IsVisible &&
+        Assert(pane.IsVisible && master.IsVisible && input.IsVisible && open.IsVisible &&
             !Find<ScrollViewer>(settings,"DockPane").IsVisible,"Appearance contains the complete window animation section");
         Render(settings,"appearance-animation");
         master.IsChecked=false;
-        Assert(!slider.IsEnabled && !input.IsEnabled && !open.IsEnabled && !close.IsEnabled,
+        Assert(!slider.IsEnabled && !input.IsEnabled && !open.IsEnabled,
             "turning off the genie effect disables its dependent controls");
         master.IsChecked=true;
         slider.Value=360;
         Assert(input.Text=="360" && open.IsEnabled && open.IsChecked==true,"duration slider updates the value and toggles retain their state");
         input.Text="420";
-        open.IsChecked=close.IsChecked=false;
+        open.IsChecked=false;
         var disabled=new DockSettings { DisableGenie=true }.Normalized();
-        var minimizeOnly=new DockSettings { DisableOpenAnimation=true,DisableCloseAnimation=true }.Normalized();
+        var minimizeOnly=new DockSettings { DisableOpenAnimation=true }.Normalized();
         Assert(!defaults.Matches(disabled) && !defaults.Matches(minimizeOnly),"animation changes invalidate the previous Dock settings");
-        Assert(DockWindowAnimations.Options(defaults)=="C 400 1 1 1" && DockWindowAnimations.Options(disabled)==null &&
+        Assert(DockWindowAnimations.Options(defaults)=="C 400 1 1 0" && DockWindowAnimations.Options(disabled)==null &&
             DockWindowAnimations.Options(minimizeOnly)=="C 400 0 0 0" &&
-            DockWindowAnimations.Options(new DockSettings { AnimationDuration=520, DisableOpenAnimation=true }.Normalized())=="C 520 0 0 1" &&
-            DockWindowAnimations.Options(new DockSettings { DisableCloseAnimation=true }.Normalized())=="C 400 1 1 0",
-            "the native player receives duration, restore, open and close options in order");
+            DockWindowAnimations.Options(new DockSettings { AnimationDuration=520, DisableOpenAnimation=true }.Normalized())=="C 520 0 0 0",
+            "the native player receives duration, restore and open options with close disabled");
     }
 
     static void CheckLiveSettingsPreview()
@@ -1712,9 +1767,9 @@ class Test
         var appearancePane=Find<ScrollViewer>(dialog,"AppearancePane");
         appearancePane.ScrollToEnd();
         dialog.UpdateLayout();
-        var closeAnimation=Find<CheckBox>(dialog,"DockCloseAnimation");
+        var animationOptions=Find<StackPanel>(dialog,"DockAnimationOptions");
         Assert(appearancePane.VerticalOffset>0 && Find<CheckBox>(dialog,"DockGenie").TranslatePoint(new Point(),appearancePane).Y>=0 &&
-            closeAnimation.TranslatePoint(new Point(0,closeAnimation.ActualHeight),dialog).Y<=save.TranslatePoint(new Point(),dialog).Y &&
+            animationOptions.TranslatePoint(new Point(0,animationOptions.ActualHeight),dialog).Y<=save.TranslatePoint(new Point(),dialog).Y &&
             save.IsVisible,"window animation controls stay above Save at minimum size");
         Render(dialog,"appearance-animation-narrow");
         islandTab.IsChecked=true;
@@ -3131,11 +3186,12 @@ class Test
             new AppEntry { Target=netEase,Name="自定义的云音乐",KeepOnPanel=true },
             new AppEntry { Target=alternate,Name="QQ 音乐",KeepOnPanel=true }
         }});
-        using(var launcher=new Launcher(folder))
+        Window panel=null;
+        try
         {
-            var panel=launcher.Main;
-            try
+            using(var launcher=new Launcher(folder))
             {
+                panel=launcher.Main;
                 launcher.StartIsland();
                 const BindingFlags PrivateInstance=BindingFlags.NonPublic|BindingFlags.Instance;
                 var island=(DesktopIsland)typeof(Launcher).GetField("island",PrivateInstance).GetValue(launcher);
@@ -3161,8 +3217,8 @@ class Test
                 await CheckExternalLaunch(Path.GetDirectoryName(alternate),"Island replacement player");
                 Assert((string)music.ToolTip=="收起音乐卡片","the music card remains open after starting the replacement player");
             }
-            finally {panel.Close();}
         }
+        finally { if(panel!=null) panel.Close(); }
     }
     static void CheckNetEaseHistory()
     {

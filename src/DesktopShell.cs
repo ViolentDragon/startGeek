@@ -12,6 +12,16 @@ namespace Qige
         private static readonly Guid ShellWindows = new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
         private const int DesktopWindow = 8, NeedDispatch = 1;
 
+        internal static int ListenForWindowEvents(IntPtr window)
+        {
+            int message=RegisterWindowMessage("SHELLHOOK");
+            return message!=0 && RegisterShellHookWindow(window) ? message : 0;
+        }
+
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int RegisterWindowMessage(string name);
+        [DllImport("user32.dll")] private static extern bool RegisterShellHookWindow(IntPtr window);
+        [DllImport("user32.dll")] internal static extern bool DeregisterShellHookWindow(IntPtr window);
+
         internal static void Open(string target, string arguments = "", string directory = "",
             ProcessWindowStyle style = ProcessWindowStyle.Normal)
         {

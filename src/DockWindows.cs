@@ -64,6 +64,7 @@ namespace Qige
 
             internal void OnRefresh()
             {
+                if (recent!=null && !IsWindowVisible(recent.TargetWindow)) recent=null;
                 if (raised!=null && (GetForegroundWindow()!=raised.TargetWindow || IsIconic(raised.TargetWindow))) raised=null;
             }
 
@@ -299,7 +300,7 @@ namespace Qige
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
         [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
-        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
         [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr window);

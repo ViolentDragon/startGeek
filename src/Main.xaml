@@ -287,14 +287,14 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <ItemsPanelTemplate x:Key="HorizontalTabs"><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-    <Style x:Key="CloseBadge" TargetType="Button" BasedOn="{StaticResource WindowButton}">
+    <Style x:Key="CaptionBadge" TargetType="Button" BasedOn="{StaticResource WindowButton}">
       <Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/>
+      <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
         <Grid Background="Transparent">
           <Border x:Name="Badge" Width="22" Height="22" CornerRadius="11" Background="#DEF8FAFF"
                   BorderBrush="#A8A9B6C9" BorderThickness="1">
-            <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{StaticResource Ink}" StrokeThickness="1.5"
-                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
         </Grid>
         <ControlTemplate.Triggers>
@@ -460,9 +460,16 @@
       <Button x:Name="SettingsButton" Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,14,12"
               FontSize="16" Content="&#xE713;" Style="{StaticResource CornerButton}" ToolTip="设置（F5）"
               AutomationProperties.Name="设置" AutomationProperties.AcceleratorKey="F5"/>
-      <Button x:Name="CloseButton" Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,7,0"
-              Style="{StaticResource CloseBadge}" shell:WindowChrome.IsHitTestVisibleInChrome="True"
-              ToolTip="收起到系统托盘" AutomationProperties.Name="收起到系统托盘"/>
+      <StackPanel Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,7,0" Orientation="Horizontal">
+        <Button x:Name="MinimizeButton" Style="{StaticResource CaptionBadge}"
+                ToolTip="最小化到系统托盘" AutomationProperties.Name="最小化到系统托盘">
+          <Path Data="M1,1 L9,1" Stroke="{StaticResource Ink}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+        </Button>
+        <Button x:Name="CloseButton" Style="{StaticResource CaptionBadge}"
+                ToolTip="退出启格" AutomationProperties.Name="退出启格">
+          <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{StaticResource Ink}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+        </Button>
+      </StackPanel>
 
     </Grid>
   </Border>

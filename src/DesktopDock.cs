@@ -75,6 +75,8 @@ namespace Qige
         private double grabOffset;
         private readonly DispatcherTimer dragTimer=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(25) };
         private IntPtr handle;
+        private int shellMessage;
+        private bool closeRefreshQueued;
         private DockSettings settings = new DockSettings().Normalized();
         private Rect workArea;
         private bool dragging, dirty, disposed, positioningBackdrop;
@@ -157,6 +159,7 @@ namespace Qige
                 handle=new WindowInteropHelper(window).Handle;
                 DockWindows.SetDesktopStyle(handle);
                 HwndSource.FromHwnd(handle).AddHook(DesktopWindowMessage);
+                shellMessage=DesktopShell.ListenForWindowEvents(handle);
             };
             window.SizeChanged += (sender,args) => Position();
             window.LocationChanged += (sender,args) => QueueBackdropPosition();
@@ -198,6 +201,7 @@ namespace Qige
             window.Closed += (sender,args) =>
             {
                 disposed=true;
+                if (shellMessage!=0) DesktopShell.DeregisterShellHookWindow(handle);
                 timer.Stop();
                 desktopTimer.Stop();
                 dragTimer.Stop();
@@ -240,6 +244,19 @@ namespace Qige
 
         private IntPtr DesktopWindowMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
         {
+            const int shellWindowDestroyed=2;
+            if (shellMessage!=0 && message==shellMessage && wParam.ToInt64()==shellWindowDestroyed &&
+                !disposed && !closeRefreshQueued && running.Any(app=>app.Handles.Contains(lParam)))
+            {
+                // The app owns the close decision. Refresh after Explorer removes a window,
+                // coalescing multi-window exits and waiting out any pre-close snapshot.
+                closeRefreshQueued=true;
+                this.window.Dispatcher.BeginInvoke(new Action(async ()=>{
+                    if (refreshTask!=null) await refreshTask;
+                    closeRefreshQueued=false;
+                    if (!disposed) await Refresh();
+                }));
+            }
             return DockWindows.DesktopWindowMessage(window,backdrop.Handle,message,lParam,ref handled);
         }
 
@@ -398,7 +415,7 @@ namespace Qige
                     }
                 }
                 if (windowToggle.TryReturn(target)) return;
-                windowAnimations.Activate(path,target.TargetWindow);
+                if (DockWindows.IsIconic(target.TargetWindow)) windowAnimations.Activate(path,target.TargetWindow);
             }
             openApp(entry,target);
         }

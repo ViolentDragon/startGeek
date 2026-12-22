@@ -734,8 +734,8 @@
                   <Border Style="{StaticResource Rule}" Margin="0,5"/>
                   <CheckBox x:Name="DockOpenAnimation" Style="{StaticResource SettingsSwitch}" Content="应用打开动画"
                             ToolTip="打开应用、从任务栏还原窗口或最大化窗口时播放神灯动画。"/>
-                  <Border Style="{StaticResource Rule}" Margin="0,5"/>
-                  <CheckBox x:Name="DockCloseAnimation" Style="{StaticResource SettingsSwitch}" Content="窗口关闭动画"/>
+                  <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,4,0,0"
+                             Text="最小化时播放收起动画。点击 × 时，由应用自行处理关闭。"/>
                 </StackPanel>
               </StackPanel>
             </Border>

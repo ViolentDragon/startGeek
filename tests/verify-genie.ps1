@@ -97,6 +97,8 @@ $verify=@'
         Check(dock_animation::Find(target,GetCurrentProcessId(),result) && EqualRect(&result.rect,&anchor),
               "Qige: visible program icon owns the destination");
         if (QigeOnly) {
+            settings.close=false;
+            Check(runtime.Configure(settings),"Qige disables the close effect independently of minimize");
             play(0,"Qige minimize to physical icon");
             play(5,"Qige restore from physical icon");
             play(10,"Qige maximize");
@@ -116,9 +118,13 @@ $verify=@'
                   SUCCEEDED(DwmGetWindowAttribute(launch,DWMWA_CLOAKED,&finalCloak,sizeof(finalCloak))) &&
                   !finalCloak && Read(shared->launched)==opens+1,"Qige single launch and handoff");
             SendMessageW(target,Action,11,0);
-            play(8,"Qige close without icon");
-            Check(Read(shared->dockClosed)==1 && Read(shared->dockZoomed)>=2 && !Read(shared->failed),
-                  "Qige close/zoom/launch completed without a fallback");
+            const auto beforeExit=Read(shared->dockFrames), beforeMinimize=Read(shared->minimized);
+            Check(PostMessageW(target,WM_SYSCOMMAND,SC_CLOSE,0) &&
+                  Until([&]{return !IsWindow(target) && !ActiveWorkers(*shared);}),
+                  "Qige leaves title-bar close to the fixture");
+            Check(!Read(shared->dockClosed) && Read(shared->dockFrames)==beforeExit &&
+                  Read(shared->minimized)==beforeMinimize && Read(shared->dockZoomed)>=2 && !Read(shared->failed),
+                  "Qige exits without a close animation or minimize command");
             UnmapViewOfFile(shared); CloseHandle(mapping);
             Check(runtime.Stop(),"stop fixture host");
             DestroyWindow(icon); CloseHandle(pi.hProcess);

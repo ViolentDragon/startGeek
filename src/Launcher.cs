@@ -254,7 +254,7 @@ namespace Qige
                 var panel=(Window)s;
                 if (panel.WindowState==WindowState.Minimized && panel.IsVisible) panel.Hide();
             };
-            // A system close (including Alt+F4) exits too. Idle cleanup only releases the hidden panel.
+            // System close (Alt+F4) exits. The panel's × only hides it, and idle cleanup releases it later.
             Main.Closed += (s,e) => { if (!exiting && !releasingPanel) ExitLauncher(); };
             Main.IsVisibleChanged += PanelVisibilityChanged;
             Main.Loaded += (s,e) => { search.Focus(); if (store.Warning != null && !warnedAboutLibrary) { warnedAboutLibrary = true; Notify(store.Warning); } };
@@ -282,8 +282,7 @@ namespace Qige
                 ImportFiles(paths, destination == null ? null : destination.Key);
             });
             On("SettingsButton",Settings);
-            On("MinimizeButton",Main.Hide);
-            On("CloseButton",ExitLauncher);
+            On("CloseButton",Main.Hide);
             tileArea.SizeChanged += (sender, args) => LayoutTiles();
             Main.MouseLeftButtonDown += (sender, args) =>
             {

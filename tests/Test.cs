@@ -45,7 +45,11 @@ class Test
                 panel.Left=-4800;
                 launcher.Show();
                 session.Dispatcher.BeginInvoke(new Action(()=>{
-                    if (args[2]=="button") Click(Find<Button>(panel,"CloseButton"));
+                    if (args[2]=="tray")
+                    {
+                        var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
+                        tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>().Single(item=>item.Text=="退出").PerformClick();
+                    }
                     else PostMessage(new WindowInteropHelper(panel).Handle,0x112,new IntPtr(0xF060),IntPtr.Zero);
                 }));
                 int result=session.Run();
@@ -123,12 +127,12 @@ class Test
     {
         const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
         string folder = Path.Combine(root, "lifetime-" + Guid.NewGuid().ToString("N"));
-        foreach(var command in new[]{"button","system"})
+        foreach(var command in new[]{"tray","system"})
         using(var child=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
             "--panel-exit \""+folder+"\" "+command){ UseShellExecute=false,CreateNoWindow=true }))
         {
             if(!child.WaitForExit(8000)) { child.Kill(); throw new Exception("panel close left the app running: "+command); }
-            Assert(child.ExitCode==0,"panel "+command+" close exits the application even with explicit shutdown mode");
+            Assert(child.ExitCode==0,command+" exit ends the application even with explicit shutdown mode");
         }
         var store = new LibraryStore(folder);
         var data = store.Load();
@@ -173,7 +177,8 @@ class Test
             var bounds = first.RestoreBounds;
             bool closed = false;
             first.Closed += (sender, args) => closed = true;
-            Click(Find<Button>(first,"MinimizeButton"));
+            Click(Find<Button>(first,"CloseButton"));
+            Assert(!first.IsVisible && !closed && idleTimer.IsEnabled,"the close badge hides the panel and schedules normal tray cleanup");
             typeof(Launcher).GetMethod("ReleasePanel", members).Invoke(launcher, null);
             Assert(closed && panelField.GetValue(launcher) == null, "tray idle closes the panel and drops its reference");
 
@@ -727,12 +732,11 @@ class Test
                 Assert(Find<Grid>(w,"SearchBar").Opacity==0,
                     "hotkey opens the collection without a search prompt");
                 var settingsButton=Find<Button>(w,"SettingsButton");
-                var minimizeButton=Find<Button>(w,"MinimizeButton");
                 var closeButton=Find<Button>(w,"CloseButton");
                 Assert(!Find<DockPanel>(w,"SearchStatus").IsVisible && Find<ListBox>(w,"Groups").IsVisible &&
                     !Find<Border>(w,"AlphabetFrame").IsVisible && !Find<ScrollBar>(w,"TileScroll").IsVisible &&
-                    settingsButton.IsVisible && minimizeButton.IsVisible && closeButton.IsVisible,
-                    "hotkey shows the compact icon grid with separate minimize and exit buttons");
+                    settingsButton.IsVisible && w.FindName("MinimizeButton")==null && closeButton.IsVisible,
+                    "the compact grid has a single close badge without a separate minimize button");
                 var settingsPosition=settingsButton.TranslatePoint(new Point(),w);
                 var closePosition=closeButton.TranslatePoint(new Point(),w);
                 Assert(w.ActualWidth-settingsPosition.X-settingsButton.ActualWidth < 24 && w.ActualHeight-settingsPosition.Y-settingsButton.ActualHeight < 24,
@@ -742,13 +746,10 @@ class Test
                     badge.ActualWidth==badge.ActualHeight && badge.ActualWidth<closeButton.ActualWidth &&
                     System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(closeButton),
                     "close badge has a larger clickable target in the top right caption");
-                var minimizePosition=minimizeButton.TranslatePoint(new Point(),w);
-                Assert(minimizePosition.Y==closePosition.Y && minimizePosition.X+minimizeButton.ActualWidth<=closePosition.X &&
-                    System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(minimizeButton) &&
-                    AutomationProperties.GetName(minimizeButton)=="最小化到系统托盘" && AutomationProperties.GetName(closeButton)=="退出启格",
-                    "minimize and exit have distinct caption hit targets and accessible names");
-                Click(minimizeButton);
-                Assert(!w.IsVisible && !w.Dispatcher.HasShutdownStarted,"minimize hides the quick launcher without ending the session");
+                Assert(AutomationProperties.GetName(closeButton)=="最小化到系统托盘" && (string)closeButton.ToolTip=="最小化到系统托盘",
+                    "the close badge tooltip and accessible name describe minimizing to the tray");
+                Click(closeButton);
+                Assert(!w.IsVisible && !w.Dispatcher.HasShutdownStarted,"the close badge hides the quick launcher without ending the session");
                 PostMessage(hwnd,0x0312,new IntPtr(7270),IntPtr.Zero);
                 await Task.Delay(160);
                 Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0,"hotkey reopens the quick launcher after minimize");
@@ -980,8 +981,8 @@ class Test
                 Assert(!w.IsVisible,"hide from settings closes the dialog and hides the launcher");
                 launcher.Show();
                 w.Closed+=(sender,args)=>exitClosedWindow=true;
-                Click(minimizeButton);
-                Assert(!w.IsVisible && !exitClosedWindow && tray.Visible,"minimize hides the panel and keeps its tray icon");
+                Click(closeButton);
+                Assert(!w.IsVisible && !exitClosedWindow && tray.Visible,"the close badge hides the panel and keeps its tray icon");
                 WithDialog(w,"启格设置",openTraySettings,dialog=>
                     Assert(dialog.IsVisible && !w.IsVisible,"tray settings keeps the hidden launcher out of the way"));
                 openFromTray();
@@ -1695,6 +1696,11 @@ class Test
             };
             var island=(DesktopIsland)typeof(Launcher).GetField("island",members).GetValue(launcher);
             var islandWindow=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            var originalDock=dockWindow();
+            Click(Find<Button>(owner,"CloseButton"));
+            Assert(!owner.IsVisible && originalDock.IsVisible && originalDock==dockWindow() && islandWindow.IsVisible,
+                "the close badge hides only the launcher, keeping the Dock and Island visible");
+            launcher.Show();
             var mascot=Find<ContentControl>(islandWindow,"IslandMascot").Content;
             var widgets=(IslandWidgets)typeof(DesktopIsland).GetField("widgets",members).GetValue(island);
             Func<double> dockScale=()=> {

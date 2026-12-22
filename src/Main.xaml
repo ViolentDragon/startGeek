@@ -349,7 +349,7 @@
     <Border CornerRadius="22" BorderThickness="1">
     <Grid Margin="1" ClipToBounds="True">
       <Grid.RowDefinitions><RowDefinition x:Name="ToolbarRow" Height="48"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <Grid x:Name="SearchBar" Opacity="0" IsHitTestVisible="False" Margin="24,0,102,0" MaxWidth="685" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+      <Grid x:Name="SearchBar" Opacity="0" IsHitTestVisible="False" Margin="24,0,70,0" MaxWidth="685" shell:WindowChrome.IsHitTestVisibleInChrome="True">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Border x:Name="SearchFrame" Grid.Column="1" Background="#E8F9FBFF" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="16"
                 Height="38" HorizontalAlignment="Stretch" Margin="0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
@@ -497,16 +497,10 @@
       <Button x:Name="SettingsButton" Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,14,12"
               FontSize="16" Content="&#xE713;" Style="{StaticResource CornerButton}" ToolTip="设置（F5）"
               AutomationProperties.Name="设置" AutomationProperties.AcceleratorKey="F5"/>
-      <StackPanel Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,7,0" Orientation="Horizontal">
-        <Button x:Name="MinimizeButton" Style="{StaticResource CaptionBadge}"
-                ToolTip="最小化到系统托盘" AutomationProperties.Name="最小化到系统托盘">
-          <Path Data="M1,1 L9,1" Stroke="{StaticResource Ink}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-        </Button>
-        <Button x:Name="CloseButton" Style="{StaticResource CaptionBadge}"
-                ToolTip="退出启格" AutomationProperties.Name="退出启格">
-          <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{StaticResource Ink}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-        </Button>
-      </StackPanel>
+      <Button x:Name="CloseButton" Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,7,0"
+              Style="{StaticResource CaptionBadge}" ToolTip="最小化到系统托盘" AutomationProperties.Name="最小化到系统托盘">
+        <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{StaticResource Ink}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+      </Button>
 
     </Grid>
   </Border>

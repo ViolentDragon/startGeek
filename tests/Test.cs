@@ -428,6 +428,9 @@ class Test
                 Assert(!opened.IsNew && lib.Load().Entries.Count(e=>e.IsNew)==2,
                     "a successful launch clears only that application's NEW badge");
                 launcher.Show();
+                Assert(list.Items.Cast<Row>().Take(2).All(item=>item.Entry.IsNew) &&
+                    list.Items.Cast<Row>().Last().Entry.Target==opened.Target,
+                    "after a real launch only unopened apps stay at the front of all apps");
                 search.Text="Marker";
                 list.UpdateLayout();
                 Assert(!FindVisual<Border>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"NewBadge").IsVisible,
@@ -1709,6 +1712,31 @@ class Test
             w.WindowStartupLocation=WindowStartupLocation.Manual; w.Left=-4800; launcher.Show(); w.UpdateLayout();
             Assert(String.Concat(Find<ListBox>(w,"Results").Items.Cast<Row>().Select(r=>r.Name))=="CABED",
                 "software order survives a fresh launcher instance");
+        }
+        finally {launcher.Dispose(); w.Close();}
+
+        data=store.Load();
+        foreach(var entry in data.Entries) entry.IsNew=entry.Name=="B" || entry.Name=="E";
+        store.Save(data);
+        launcher=new Launcher(folder); w=launcher.Main;
+        try
+        {
+            w.WindowStartupLocation=WindowStartupLocation.Manual; w.Left=-4800; launcher.Show(); w.UpdateLayout();
+            var list=Find<ListBox>(w,"Results");
+            Func<string> names=()=>String.Concat(list.Items.Cast<Row>().Select(r=>r.Name));
+            Assert(names()=="EBCAD","all apps promotes the newest entries first after restart");
+            var groups=Find<ListBox>(w,"Groups");
+            groups.SelectedIndex=0;
+            Assert(names()=="CAE","a group keeps its custom order even with new apps");
+            var flags=BindingFlags.NonPublic|BindingFlags.Instance;
+            typeof(Launcher).GetMethod("ClearGroupFilter",flags).Invoke(launcher,null);
+            typeof(Launcher).GetMethod("MoveTile",flags).Invoke(launcher,new object[]{list.Items[4],list.Items[2],false});
+            Assert(names()=="EBDCA" && String.Concat(store.Load().Entries.Select(e=>e.Name))=="DCBEA",
+                "reordering regular tiles does not save the temporary new app positions");
+            var opened=(Row)list.Items[0];
+            typeof(Launcher).GetMethod("RecordLaunch",flags).Invoke(launcher,new object[]{opened.Entry,true});
+            launcher.Show();
+            Assert(names()=="BDCEA","the opened app returns to its custom slot while the other new app stays first");
         }
         finally {launcher.Dispose(); w.Close();}
     }
@@ -3183,6 +3211,8 @@ class Test
             var collected=store.Load().Entries;
             Assert(collected.Count==4 && collected.Last().AllOnly && collected.Last().IsNew && tabs.SelectedItem==null &&
                 tabs.Items.Count==2,"dropping on the panel keeps the existing groups and puts new software in all apps");
+            Assert(((Row)Find<ListBox>(w,"Results").Items[0]).Entry.Target==collected.Last().Target,
+                "a new drop immediately takes the first tile ahead of other new apps");
             w.UpdateLayout();
             Render(w,"new-apps");
         }

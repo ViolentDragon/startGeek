@@ -165,6 +165,7 @@ namespace Qige
         private List<Row> matches = new List<Row>();
         private List<Row> libraryRows = new List<Row>();
         private List<Row> panelRows = new List<Row>();
+        private List<Row> newRows = new List<Row>();
         private readonly ObservableCollection<Row> visibleTiles = new ObservableCollection<Row>();
         private int columns = 6, visibleRows = 4, topRow;
         private bool updatingScroll;
@@ -394,7 +395,7 @@ namespace Qige
             panelMenu = null; tileScroll = null; tileAlphabet = null;
             defaultBackdrop = null;
             emptyAction = null;
-            libraryRows.Clear(); panelRows.Clear(); matches.Clear();
+            libraryRows.Clear(); panelRows.Clear(); newRows.Clear(); matches.Clear();
         }
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
         private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
@@ -553,6 +554,8 @@ namespace Qige
             {
                 var filtered = FilterLibrary(query);
                 if (group != null) filtered = filtered.Where(row => String.Equals(row.Entry.GroupKey, group, StringComparison.CurrentCultureIgnoreCase));
+                else if (query.Length == 0 && newRows.Count > 0)
+                    filtered = newRows.Concat(filtered.Where(row => !row.Entry.IsNew));
                 var rows = filtered.ToList();
                 ShowRows(rows,rows.Count+" 项");
                 if (searching && rows.Count == 0)
@@ -623,6 +626,8 @@ namespace Qige
             }).ToList();
             libraryRows = SortRows(rows);
             panelRows = data.Settings.CustomTileOrder ? rows : libraryRows;
+            // Collection appends entries. Show the latest first without changing their normal slots.
+            newRows = rows.Where(row => row.Entry.IsNew).Reverse().ToList();
         }
         private bool CanReorderTiles
         {
@@ -631,15 +636,19 @@ namespace Qige
         private void MoveTile(Row sourceRow, Row destination, bool after)
         {
             if (!CanReorderTiles || sourceRow == destination) return;
-            var reordered = new List<Row>(matches);
+            var movingNew = group == null && sourceRow.Entry.IsNew;
+            var sortable = group != null || newRows.Count == 0 ? matches :
+                movingNew ? newRows : matches.Where(row => !row.Entry.IsNew).ToList();
+            var reordered = new List<Row>(sortable);
             if (!reordered.Remove(sourceRow)) return;
             int target = reordered.IndexOf(destination);
             if (target < 0) return;
             reordered.Insert(after ? target + 1 : target, sourceRow);
-            if (reordered.SequenceEqual(matches)) return;
+            if (reordered.SequenceEqual(sortable)) return;
 
-            // Replace only the active group's slots in the full desktop order.
-            var members = new HashSet<Row>(matches);
+            // Keep temporary promotions out of the saved order when rearranging other icons.
+            if (movingNew) reordered.Reverse();
+            var members = new HashSet<Row>(sortable);
             var queue = new Queue<Row>(reordered);
             var entries = panelRows.Select(row => (members.Contains(row) ? queue.Dequeue() : row).Entry).ToList();
             var prefs = data.Settings.Copy();
@@ -808,13 +817,7 @@ namespace Qige
             var entries=ApplicationCopy.Unique(data.Entries.Concat(additions),true);
             bool showAll=entries.Count>data.Entries.Count && additions.Any(e=>e.AllOnly);
             if(!SaveLibrary(entries,data.Settings,data.CategoryOrder,showAll ? null : group)) return;
-            if (showAll && !Global)
-            {
-                ResetSearch();
-                var added=new HashSet<string>(additions.Select(e=>e.Target),StringComparer.OrdinalIgnoreCase);
-                int index=matches.FindIndex(row=>added.Contains(row.Entry.Target));
-                if(index>=columns*visibleRows) ScrollTiles(index/columns,index);
-            }
+            if (showAll && !Global) ResetSearch();
             else QueueSearch();
         }
         private ComboBox GroupPicker(string current)

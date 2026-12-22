@@ -109,6 +109,8 @@ class Test
             launcher.StartIsland();
             Assert(panelField.GetValue(launcher) == null && typeof(Launcher).GetField("island", members).GetValue(launcher) == null,
                 "tray startup defers both windows when the desktop island is disabled");
+            var idleTimer=(DispatcherTimer)typeof(Launcher).GetField("releasePanel",members).GetValue(launcher);
+            Assert(idleTimer.IsEnabled,"startup schedules idle cleanup without creating a hidden launcher");
             var watcherField = typeof(Launcher).GetField("usbPhoneWatcher", members);
             var watcher = (AndroidPhoneUsbWatcher)watcherField.GetValue(launcher);
             Assert(watcher != null && (IntPtr)typeof(AndroidPhoneUsbWatcher).GetField("registration", members).GetValue(watcher) != IntPtr.Zero,
@@ -124,6 +126,7 @@ class Test
             first.Hide();
             launcher.Show();
             Assert(first.IsVisible && ReferenceEquals(launcher.Main, first), "quick reopening keeps the warm panel");
+            Assert(!idleTimer.IsEnabled,"showing the panel cancels the pending idle cleanup");
             first.UpdateLayout();
             var initialResults = Find<ListBox>(first, "Results");
             int expectedColumns = (int)initialResults.Tag;
@@ -629,6 +632,14 @@ class Test
                 var image=(ImageBrush)Find<Border>(w,"WallpaperLayer").Background;
                 Assert(image.Stretch==Stretch.Uniform && image.Opacity==0.45 && lib.Load().Settings.Appearance.BackgroundPng!=null,
                     "custom background is embedded, persisted and applied with fit and opacity");
+                var previewCopy=extraPrefs.Settings.Appearance.Copy();
+                Assert(ReferenceEquals(image.ImageSource,previewCopy.Wallpaper()) &&
+                    previewCopy.BackgroundPng==lib.Load().Settings.Appearance.BackgroundPng,
+                    "panel and preview share the decoded wallpaper and round-trip the original PNG");
+                previewCopy.BackgroundPng="invalid-image!";
+                Assert(previewCopy.Wallpaper()==null && previewCopy.BackgroundPng=="invalid-image!" &&
+                    ReferenceEquals(image.ImageSource,extraPrefs.Settings.Appearance.Wallpaper()),
+                    "editing an invalid wallpaper preserves its data without invalidating the saved background");
                 Task manageCheck=null;
                 var manageDriver=w.Dispatcher.BeginInvoke(new Action(()=>manageCheck=CheckLibraryActions(w,lib)));
                 Click(Find<Button>(w,"SettingsButton"));
@@ -747,6 +758,26 @@ class Test
                 store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "the desktop Dock displays and persists its pins independently from the launcher panel");
             var dock=(DesktopDock)typeof(Launcher).GetField("dock",members).GetValue(launcher);
+            Assert(dock.CanTrimWorkingSet(window)==(!window.IsMouseOver && !window.IsKeyboardFocusWithin && !window.IsMouseCaptureWithin),
+                "a passive desktop Dock permits idle cleanup");
+            var dragField=typeof(DesktopDock).GetField("dragSource",members);
+            dragField.SetValue(dock,0);
+            Assert(!dock.CanTrimWorkingSet(window),"an in-progress Dock interaction prevents a working set trim");
+            dragField.SetValue(dock,-1);
+            using (var process=Process.GetCurrentProcess())
+            {
+                var lookup=typeof(DockWindows).GetMethod("ReadEntry",BindingFlags.NonPublic|BindingFlags.Static);
+                object[] lookupArgs={(uint)process.Id,null,null};
+                var entry=(AppEntry)lookup.Invoke(null,lookupArgs);
+                var previous=new DockApplication { Entry=entry, Window=new IslandNotice {
+                    TargetProcess=(uint)process.Id, TargetProcessStarted=(DateTime)lookupArgs[2] } };
+                lookupArgs[1]=new List<DockApplication>{previous};
+                Assert(entry!=null && String.Equals(entry.Target,process.MainModule.FileName,StringComparison.OrdinalIgnoreCase) &&
+                    previous.Window.TargetProcessStarted==process.StartTime && ReferenceEquals(entry,lookup.Invoke(null,lookupArgs)),
+                    "Dock refresh reuses metadata for the same running executable");
+                previous.Window.TargetProcessStarted=process.StartTime.AddSeconds(-1);
+                Assert(!ReferenceEquals(entry,lookup.Invoke(null,lookupArgs)),"Dock refresh rejects stale data when a process ID is reused");
+            }
             var layout=(Grid)window.Content;
             var firstButton=(Button)tiles.Children[0];
             var secondButton=(Button)tiles.Children[1];
@@ -2327,6 +2358,16 @@ class Test
             settings.IslandMascotGif=IslandMascot.ImportGif(gif);
             settings.IslandMascot=IslandMascot.GifChoice; island.Apply(settings);
             Assert(mascot.Content is Image && ((Image)mascot.Content).Source!=null,"a local GIF can replace the built-in mascot");
+            var gifSource=(WriteableBitmap)((Image)mascot.Content).Source;
+            var pixel=new byte[4];
+            gifSource.CopyPixels(pixel,4,0);
+            byte beforeFrame=pixel[0];
+            const BindingFlags gifMembers=BindingFlags.NonPublic|BindingFlags.Instance;
+            var animator=typeof(DesktopIsland).GetField("mascot",gifMembers).GetValue(island);
+            typeof(IslandMascot).GetMethod("DrawGifFrame",gifMembers).Invoke(animator,null);
+            gifSource.CopyPixels(pixel,4,0);
+            Assert(ReferenceEquals(gifSource,((Image)mascot.Content).Source) && pixel[0]!=beforeFrame,
+                "the next animated GIF frame updates the same surface with new pixels");
             settings.HideIsland=true;
             island.Apply(settings);
             Assert(!window.IsVisible,"turning the island off hides its window");

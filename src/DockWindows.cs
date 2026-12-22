@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Qige
 {
@@ -83,11 +84,45 @@ namespace Qige
             return name.ToString() == "WorkerW" ? foreground : shell;
         }
 
-        internal static List<DockApplication> Read()
+        private static AppEntry ReadEntry(uint id,List<DockApplication> previous,out DateTime started)
+        {
+            started=default(DateTime);
+            const uint QueryLimitedInformation=0x1000;
+            using (var process=OpenProcess(QueryLimitedInformation,false,id))
+            {
+                long created,exit,kernel,user;
+                if (process.IsInvalid || !GetProcessTimes(process,out created,out exit,out kernel,out user)) return null;
+                started=DateTime.FromFileTime(created);
+                // Reuse only the last snapshot, and only for the same process lifetime.
+                // Window handles and running indicators are always enumerated afresh.
+                if (previous!=null)
+                    foreach (var app in previous)
+                        if (app.Window.TargetProcess==id && app.Window.TargetProcessStarted==started) return app.Entry;
+
+                int size=512;
+                var path=new StringBuilder(size);
+                if (!QueryFullProcessImageName(process,0,path,ref size))
+                {
+                    if (Marshal.GetLastWin32Error()!=122) return null;
+                    size=32768;
+                    path=new StringBuilder(size);
+                    if (!QueryFullProcessImageName(process,0,path,ref size)) return null;
+                }
+                string file=path.ToString();
+                string name=System.IO.Path.GetFileNameWithoutExtension(file);
+                if (String.Equals(name,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(name,"ShellExperienceHost",StringComparison.OrdinalIgnoreCase)) return null;
+                return AppEntry.FromFile(file,"");
+            }
+        }
+
+        internal static List<DockApplication> Read(List<DockApplication> previous=null)
         {
             var apps = new Dictionary<string,DockApplication>(StringComparer.OrdinalIgnoreCase);
             using (var me = Process.GetCurrentProcess())
             {
+                uint session;
+                if (!ProcessIdToSessionId((uint)me.Id,out session)) return new List<DockApplication>();
                 var visited = new Dictionary<uint,DockApplication>();
                 EnumWindows((window,state) =>
                 {
@@ -104,28 +139,26 @@ namespace Qige
                     visited.Add(pid,null);
                     try
                     {
-                        using (var process = Process.GetProcessById((int)pid))
+                        uint ownerSession;
+                        if (!ProcessIdToSessionId(pid,out ownerSession) || session!=ownerSession) return true;
+                        DateTime started;
+                        var entry=ReadEntry(pid,previous,out started);
+                        if (entry==null) return true;
+                        if (!apps.TryGetValue(entry.Target,out app))
                         {
-                            if (process.SessionId != me.SessionId) return true;
-                            string path = process.MainModule.FileName;
-                            if (String.Equals(process.ProcessName,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase) ||
-                                String.Equals(process.ProcessName,"ShellExperienceHost",StringComparison.OrdinalIgnoreCase)) return true;
-                            if (!apps.TryGetValue(path,out app))
+                            app=new DockApplication
                             {
-                                app=new DockApplication
+                                Entry = entry,
+                                Window = new IslandNotice
                                 {
-                                    Entry = AppEntry.FromFile(path,""),
-                                    Window = new IslandNotice
-                                    {
-                                        TargetWindow = window, TargetProcess = pid,
-                                        TargetProcessName = process.ProcessName, TargetProcessStarted = process.StartTime
-                                    }
-                                };
-                                apps.Add(path,app);
-                            }
-                            visited[pid]=app;
-                            app.Handles.Add(window);
+                                    TargetWindow = window, TargetProcess = pid, TargetProcessStarted = started,
+                                    TargetProcessName = System.IO.Path.GetFileNameWithoutExtension(entry.Target)
+                                }
+                            };
+                            apps.Add(entry.Target,app);
                         }
+                        visited[pid]=app;
+                        app.Handles.Add(window);
                     }
                     catch (Win32Exception) { }
                     catch (InvalidOperationException) { }
@@ -163,6 +196,11 @@ namespace Qige
             public int X,Y,Width,Height;
             public uint Flags;
         }
+        [DllImport("kernel32.dll")] private static extern bool ProcessIdToSessionId(uint process,out uint session);
+        [DllImport("kernel32.dll")] private static extern SafeProcessHandle OpenProcess(uint access,bool inherit,uint process);
+        [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(SafeProcessHandle process,out long created,out long exit,out long kernel,out long user);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+        private static extern bool QueryFullProcessImageName(SafeProcessHandle process,uint flags,StringBuilder path,ref int size);
         [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit,IntPtr state);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();

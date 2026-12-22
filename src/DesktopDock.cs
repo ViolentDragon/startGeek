@@ -293,6 +293,12 @@ namespace Qige
             Rebuild();
         }
 
+        internal bool CanTrimWorkingSet(Window candidate)
+        {
+            return window == candidate && !window.IsMouseOver && !window.IsMouseCaptureWithin &&
+                !window.IsKeyboardFocusWithin && !animating && !dragging && dragSource < 0;
+        }
+
         internal void BeginLaunch(AppEntry entry)
         {
             windowAnimations.Activate(entry.ComparisonTarget,IntPtr.Zero);
@@ -304,7 +310,8 @@ namespace Qige
             busy=true;
             try
             {
-                var next=await Task.Run(()=>DockWindows.Read());
+                var previous=running;
+                var next=await Task.Run(()=>DockWindows.Read(previous));
                 if (disposed) return;
                 dirty |= !running.Select(app => app.Entry.Target).SequenceEqual(next.Select(app => app.Entry.Target),Paths);
                 running=next;

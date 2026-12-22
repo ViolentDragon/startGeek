@@ -334,17 +334,53 @@ namespace Qige
             if (!exiting && !releasingPanel) releasePanel.Start();
         }
 
+        private bool DesktopIdle()
+        {
+            if (disposed || exiting || main != null || settingsWindow != null || Mouse.Captured != null) return false;
+            foreach (Window window in Application.Current.Windows)
+            {
+                if (!window.IsVisible) continue;
+                if (island != null && island.CanTrimWorkingSet(window)) continue;
+                if (dock != null && dock.CanTrimWorkingSet(window)) continue;
+                return false;
+            }
+            return true;
+        }
+
         private async void ReleasePanel()
         {
             releasePanel.Stop();
-            if (main == null || main.IsVisible) return;
-            if (settingsWindow != null || main.OwnedWindows.Cast<Window>().Any(child => child.IsVisible))
-            { releasePanel.Start(); return; }
+            if (disposed || exiting || (main != null && main.IsVisible)) return;
+            if (main != null)
+            {
+                if (settingsWindow != null || main.OwnedWindows.Cast<Window>().Any(child => child.IsVisible))
+                { releasePanel.Start(); return; }
+                CloseHiddenPanel();
+            }
+            // Let WPF dismantle the visual tree before collecting its native image buffers.
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (!DesktopIdle()) { RetryWhenIdle(); return; }
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false);
+            await Task.Delay(350);
+            if (!DesktopIdle()) { RetryWhenIdle(); return; }
+            // One trim per idle transition, never on an animation or polling timer.
+            K32EmptyWorkingSet(GetCurrentProcess());
+        }
+
+        private void RetryWhenIdle()
+        {
+            if (!disposed && !exiting && main == null) releasePanel.Start();
+        }
+
+        private void CloseHiddenPanel()
+        {
             panelBounds = main.RestoreBounds;
             revision++;
             debounce.Stop();
             if (everything != null) { everything.Dispose(); everything = null; }
             panelMenu.IsOpen = false;
+            panelMenu.PlacementTarget = null;
+            Get<Border>("WallpaperLayer").Background = null;
             results.ItemsSource = null;
             visibleTiles.Clear();
             if (ReferenceEquals(Application.Current.MainWindow, main)) Application.Current.MainWindow = null;
@@ -357,16 +393,6 @@ namespace Qige
             defaultBackdrop = null;
             emptyAction = null;
             libraryRows.Clear(); panelRows.Clear(); matches.Clear();
-            await Task.Yield();
-            if (disposed || main != null) return;
-            // Release WPF's unmanaged image buffers even if the tray stays idle without further allocations.
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false);
-            await Task.Delay(350);
-            if (disposed || main != null) return;
-            foreach (Window window in Application.Current.Windows)
-                if (window.IsVisible && (island == null || !island.CanTrimWorkingSet(window))) return;
-            // Return inactive pages to Windows once per idle transition.
-            K32EmptyWorkingSet(GetCurrentProcess());
         }
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
         private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
@@ -965,7 +991,7 @@ namespace Qige
         private void ApplyAppearance()
         {
             var appearance = CurrentVisualSettings.Appearance ?? AppearanceSettings.Default();
-            var image = appearance.Opacity > 0 ? CustomIcons.Read(appearance.BackgroundPng) ?? DefaultWallpaper : null;
+            var image = appearance.Opacity > 0 ? appearance.Wallpaper() ?? DefaultWallpaper : null;
             ApplyPanelAppearance(appearance,image);
         }
 
@@ -989,6 +1015,7 @@ namespace Qige
         private void RecordLaunch(AppEntry entry, bool saved)
         {
             if (main != null) main.Hide();
+            else releasePanel.Start();
             if (saved)
             {
                 var opened = entry.Clone();
@@ -1145,6 +1172,8 @@ namespace Qige
         {
             islandStarted = true;
             UpdateIsland();
+            // --startup never creates a launcher window, so no Hide event will fire.
+            if (main == null) releasePanel.Start();
         }
 
         internal void StartDock()
@@ -1632,7 +1661,7 @@ namespace Qige
             var dockTab=(RadioButton)w.FindName("DockTab");
             var aboutTab=(RadioButton)w.FindName("AboutTab");
             new AboutSettings(w,ExitLauncher);
-            var appearance=new AppearanceEditor(w, data.Settings.Appearance, DefaultWallpaper);
+            var appearance=new AppearanceEditor(w, data.Settings.Appearance, () => DefaultWallpaper);
             Action showTab=()=>{
                 ((Grid)w.FindName("LibraryPane")).Visibility=library.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
                 ((ScrollViewer)w.FindName("OptionsPane")).Visibility=options.IsChecked==true?Visibility.Visible:Visibility.Collapsed;

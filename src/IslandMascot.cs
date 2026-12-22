@@ -25,6 +25,9 @@ namespace Qige
         private string gifData;
         private MemoryStream gifStream;
         private Drawing.Image gif;
+        private Drawing.Bitmap frameBuffer;
+        private Drawing.Graphics painter;
+        private WriteableBitmap gifFrame;
         private Image animatedImage;
         private byte[] frameDelays;
         private readonly Stopwatch motion = new Stopwatch();
@@ -114,25 +117,25 @@ namespace Qige
             if (gif == null) return;
             int frame = nextFrame;
             gif.SelectActiveFrame(Imaging.FrameDimension.Time,frame);
-            double scale = Math.Min(1,144.0 / Math.Max(gif.Width,gif.Height));
-            int width = (int)Math.Ceiling(gif.Width * scale), height = (int)Math.Ceiling(gif.Height * scale);
-            using (var bitmap = new Drawing.Bitmap(width,height,Imaging.PixelFormat.Format32bppPArgb))
+            if (frameBuffer == null)
             {
-                using (var graphics = Drawing.Graphics.FromImage(bitmap))
-                {
-                    graphics.Clear(Drawing.Color.Transparent);
-                    graphics.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                    graphics.DrawImage(gif,0,0,width,height);
-                }
-                var bits = bitmap.LockBits(new Drawing.Rectangle(0,0,width,height),Imaging.ImageLockMode.ReadOnly,bitmap.PixelFormat);
-                try
-                {
-                    var source = BitmapSource.Create(width,height,96,96,PixelFormats.Pbgra32,null,bits.Scan0,bits.Stride*height,bits.Stride);
-                    source.Freeze();
-                    animatedImage.Source = source;
-                }
-                finally { bitmap.UnlockBits(bits); }
+                double scale = Math.Min(1,144.0 / Math.Max(gif.Width,gif.Height));
+                int width = (int)Math.Ceiling(gif.Width * scale), height = (int)Math.Ceiling(gif.Height * scale);
+                frameBuffer=new Drawing.Bitmap(width,height,Imaging.PixelFormat.Format32bppPArgb);
+                painter=Drawing.Graphics.FromImage(frameBuffer);
+                painter.InterpolationMode=Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                gifFrame=new WriteableBitmap(width,height,96,96,PixelFormats.Pbgra32,null);
+                animatedImage.Source=gifFrame;
             }
+            var bounds=new Drawing.Rectangle(0,0,frameBuffer.Width,frameBuffer.Height);
+            painter.Clear(Drawing.Color.Transparent);
+            painter.DrawImage(gif,bounds);
+            var bits=frameBuffer.LockBits(bounds,Imaging.ImageLockMode.ReadOnly,frameBuffer.PixelFormat);
+            try
+            {
+                gifFrame.WritePixels(new Int32Rect(0,0,bits.Width,bits.Height),bits.Scan0,bits.Stride*bits.Height,bits.Stride);
+            }
+            finally { frameBuffer.UnlockBits(bits); }
             nextFrame = (nextFrame+1) % frameCount;
             int delay = frameDelays != null && frameDelays.Length >= (frame+1)*4 ? BitConverter.ToInt32(frameDelays,frame*4) : 10;
             timer.Interval = TimeSpan.FromMilliseconds(Math.Max(4,Math.Min(200,delay))*10);
@@ -153,6 +156,10 @@ namespace Qige
         private void ReleaseGif()
         {
             timer.Stop();
+            if (painter != null) { painter.Dispose(); painter=null; }
+            if (frameBuffer != null) { frameBuffer.Dispose(); frameBuffer=null; }
+            if (animatedImage != null) animatedImage.Source=null;
+            gifFrame=null;
             if (gif != null) { gif.Dispose(); gif=null; }
             if (gifStream != null) { gifStream.Dispose(); gifStream=null; }
             animatedImage=null;

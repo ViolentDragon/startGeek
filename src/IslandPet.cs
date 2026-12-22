@@ -8,10 +8,16 @@ namespace Qige
     internal sealed class IslandPet : FrameworkElement
     {
         internal readonly int Choice;
-        private readonly Drawing body, head, eyes, tail, frontLeg, backLeg, companion;
+        private readonly Drawing body, head, eyes, tail, frontLeg, backLeg;
+        private readonly DrawingGroup companion;
         private readonly Brush shadow;
         private readonly string coat, shade, light, ink;
-        private double seconds;
+        private readonly TranslateTransform travelOffset=new TranslateTransform(), jump=new TranslateTransform();
+        private readonly ScaleTransform facing=new ScaleTransform(), eyelids=new ScaleTransform();
+        private readonly RotateTransform tailAngle=new RotateTransform(0,17,32), nod=new RotateTransform(0,42,29);
+        private readonly RotateTransform step=new RotateTransform(), opposite=new RotateTransform(), paw=new RotateTransform();
+        private readonly TranslateTransform companionOffset=new TranslateTransform();
+        private readonly EllipseGeometry footprint=new EllipseGeometry(new Point(31,49),18,1.7);
 
         public IslandPet(int choice)
         {
@@ -30,12 +36,18 @@ namespace Qige
             shadow=Paint(xiaohei ? "#66222222" : "#66414E68");
             body=Draw(Body); head=Draw(Head); eyes=Draw(Eyes); tail=Draw(Tail);
             frontLeg=Draw(d=>Leg(d,false)); backLeg=Draw(d=>Leg(d,true));
-            if(xiaohei) companion=Draw(XiaoheiCompanion);
+            if(xiaohei)
+            {
+                companion=new DrawingGroup { Transform=companionOffset };
+                companion.Children.Add(Draw(XiaoheiCompanion));
+            }
+            facing.CenterX=xiaohei ? 34.5 : 32;
+            eyelids.CenterY=xiaohei ? 23 : 20.5;
+            Pose(0);
         }
 
-        internal void Pose(double elapsed) { seconds=elapsed; InvalidateVisual(); }
-
-        protected override void OnRender(DrawingContext d)
+        // WPF retains the drawing commands. Animate their transforms in place.
+        internal void Pose(double seconds)
         {
             const double halfCycle=4.4;
             double phase=seconds%(halfCycle*2), beat=phase%halfCycle;
@@ -48,36 +60,50 @@ namespace Qige
             double hop=Choice==2 || Choice==1 ? 5.8*play : 1.6*play;
             double lift=Math.Abs(stride)*(Choice==2 ? 2.7 : 1.6)+hop;
             double x=(xiaohei ? 5 : 4)+(xiaohei ? 32 : 43)*(left ? 1-travel : travel);
-            d.PushTransform(new TranslateTransform(x,0));
-            d.DrawEllipse(shadow,null,new Point(31,49),18-hop,1.7);
-            d.PushTransform(new ScaleTransform(left ? -1 : 1,1,xiaohei ? 34.5 : 32,0));
-            d.PushTransform(new TranslateTransform(0,-lift));
+            travelOffset.X=x;
+            footprint.RadiusX=18-hop;
+            facing.ScaleX=left ? -1 : 1;
+            jump.Y=-lift;
             double swing=(Choice==3 ? 37 : 29)*stride;
-            DrawLeg(d,22,38,-swing,backLeg);
-            DrawLeg(d,43,38,swing,backLeg);
-            d.PushTransform(new RotateTransform(7*Math.Sin(seconds*4.7)+(Choice==3 ? -14 : 17)*play,17,32));
-            d.DrawDrawing(tail); d.Pop();
-            if(companion!=null && play>0.04)
+            step.Angle=swing;
+            opposite.Angle=-swing;
+            paw.Angle=-swing-(Choice==0 || Choice==4 || xiaohei ? 56*play : 0);
+            tailAngle.Angle=7*Math.Sin(seconds*4.7)+(Choice==3 ? -14 : 17)*play;
+            if(companion!=null)
             {
-                d.PushOpacity(Math.Min(1,play*5));
-                d.PushTransform(new TranslateTransform(-2*play,-5*play));
-                d.DrawDrawing(companion); d.Pop(); d.Pop();
+                companion.Opacity=play>0.04 ? Math.Min(1,play*5) : 0;
+                companionOffset.X=-2*play;
+                companionOffset.Y=-5*play;
             }
+            nod.Angle=2.7*stride+(Choice==3 ? -17 : xiaohei ? 4 : 8)*play;
+            eyelids.ScaleY=Math.Min(1,0.10+Math.Abs(beat-3.53)*10);
+        }
+
+        protected override void OnRender(DrawingContext d)
+        {
+            d.PushTransform(travelOffset);
+            d.DrawGeometry(shadow,null,footprint);
+            d.PushTransform(facing);
+            d.PushTransform(jump);
+            DrawLeg(d,22,38,opposite,backLeg);
+            DrawLeg(d,43,38,step,backLeg);
+            d.PushTransform(tailAngle);
+            d.DrawDrawing(tail); d.Pop();
+            if(companion!=null) d.DrawDrawing(companion);
             d.DrawDrawing(body);
-            DrawLeg(d,19,37,swing,frontLeg);
-            DrawLeg(d,39,37,-swing-(Choice==0 || Choice==4 || xiaohei ? 56*play : 0),frontLeg);
-            d.PushTransform(new RotateTransform(2.7*stride+(Choice==3 ? -17 : xiaohei ? 4 : 8)*play,42,29));
+            DrawLeg(d,19,37,step,frontLeg);
+            DrawLeg(d,39,37,paw,frontLeg);
+            d.PushTransform(nod);
             d.DrawDrawing(head);
-            double blink=Math.Abs(beat-3.53);
-            d.PushTransform(new ScaleTransform(1,Math.Min(1,0.10+blink*10),0,xiaohei ? 23 : 20.5));
+            d.PushTransform(eyelids);
             d.DrawDrawing(eyes);
             d.Pop(); d.Pop(); d.Pop(); d.Pop(); d.Pop();
         }
 
-        private static void DrawLeg(DrawingContext d,double x,double y,double angle,Drawing part)
+        private static void DrawLeg(DrawingContext d,double x,double y,RotateTransform angle,Drawing part)
         {
             d.PushTransform(new TranslateTransform(x,y));
-            d.PushTransform(new RotateTransform(angle)); d.DrawDrawing(part);
+            d.PushTransform(angle); d.DrawDrawing(part);
             d.Pop(); d.Pop();
         }
 

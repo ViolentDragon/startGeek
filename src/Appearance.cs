@@ -4,6 +4,7 @@ using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
 namespace Qige
@@ -11,7 +12,35 @@ namespace Qige
     [DataContract]
     public sealed class AppearanceSettings
     {
-        [DataMember(EmitDefaultValue=false)] public string BackgroundPng { get; set; }
+        // Keep the PNG in its compact form while the launcher lives in the tray.
+        // The on-disk JSON still uses the original Base64 field.
+        private byte[] background;
+        private string unreadableBackground;
+        private WeakReference<BitmapSource> decoded;
+        [DataMember(EmitDefaultValue=false)]
+        public string BackgroundPng
+        {
+            get { return background == null ? unreadableBackground : Convert.ToBase64String(background); }
+            set
+            {
+                decoded = null;
+                background = null;
+                unreadableBackground = null;
+                if (value == null) return;
+                try { background = Convert.FromBase64String(value); }
+                catch (FormatException) { unreadableBackground = value; }
+            }
+        }
+
+        internal BitmapSource Wallpaper()
+        {
+            if (background == null || background.Length == 0) return null;
+            BitmapSource image;
+            if (decoded != null && decoded.TryGetTarget(out image)) return image;
+            image = CustomIcons.ReadBytes(background);
+            if (image != null) decoded = new WeakReference<BitmapSource>(image);
+            return image;
+        }
         [DataMember(EmitDefaultValue=false)] public string BackgroundColor { get; set; }
         [DataMember(EmitDefaultValue=false)] public string AccentColor { get; set; }
         [DataMember] public int Fit { get; set; }
@@ -53,7 +82,7 @@ namespace Qige
     internal sealed class AppearanceEditor
     {
         private readonly Window window;
-        private readonly ImageSource defaultWallpaper;
+        private readonly Func<ImageSource> defaultWallpaper;
         private readonly Border backdrop, imagePreview, accentPreview;
         private readonly ComboBox fit;
         private readonly Slider opacity;
@@ -63,10 +92,10 @@ namespace Qige
         private ImageSource image;
         private bool loading;
         public AppearanceSettings Settings { get; private set; }
-        internal ImageSource Wallpaper { get { return image ?? defaultWallpaper; } }
+        internal ImageSource Wallpaper { get { return image ?? defaultWallpaper(); } }
         internal event Action Changed;
 
-        public AppearanceEditor(Window window, AppearanceSettings loaded, ImageSource defaultWallpaper)
+        public AppearanceEditor(Window window, AppearanceSettings loaded, Func<ImageSource> defaultWallpaper)
         {
             this.window = window;
             this.defaultWallpaper = defaultWallpaper;
@@ -101,7 +130,7 @@ namespace Qige
         private void Load(AppearanceSettings settings)
         {
             Settings = settings == null ? AppearanceSettings.Default() : settings.Copy();
-            image = CustomIcons.Read(Settings.BackgroundPng);
+            image = Settings.Wallpaper();
             int fitIndex = Math.Max(0, Math.Min(2, Settings.Fit));
             int imageOpacity = Math.Max(0, Math.Min(100, Settings.Opacity));
             loading=true;
@@ -121,10 +150,11 @@ namespace Qige
             if (picker.ShowDialog(window) != true) return;
             try
             {
-                string encoded = CustomIcons.Import(picker.FileName, 1920);
-                var bitmap = CustomIcons.Read(encoded);
+                var next = Settings.Copy();
+                next.BackgroundPng = CustomIcons.Import(picker.FileName, 1920);
+                var bitmap = next.Wallpaper();
                 if (bitmap == null) { feedback.Text = "无法读取所选图片。"; return; }
-                Settings.BackgroundPng = encoded;
+                Settings = next;
                 image = bitmap;
                 feedback.Text = "";
                 Update();

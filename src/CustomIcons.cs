@@ -26,15 +26,21 @@ namespace Qige
             using (var encoded = new MemoryStream())
             {
                 encoder.Save(encoded);
-                return Convert.ToBase64String(encoded.ToArray());
+                return Convert.ToBase64String(encoded.GetBuffer(),0,(int)encoded.Length);
             }
         }
         public static BitmapSource Read(string png)
         {
             if(String.IsNullOrEmpty(png))return null;
+            try { return ReadBytes(Convert.FromBase64String(png)); }
+            catch(FormatException){return null;}
+        }
+
+        internal static BitmapSource ReadBytes(byte[] bytes)
+        {
             try
             {
-                using(var stream=new MemoryStream(Convert.FromBase64String(png)))
+                using(var stream=new MemoryStream(bytes,false))
                 {
                     var image=new BitmapImage();
                     image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;image.StreamSource=stream;image.EndInit();

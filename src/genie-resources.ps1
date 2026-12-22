@@ -55,6 +55,7 @@ if (!(Test-Path -LiteralPath $zip) -or !(Test-Path -LiteralPath $receipt) -or
     $animation=Join-Path $source 'native-rebuild/platform/windows/minimize_animation/minimize_animation_hook.cpp'
     Add-GenieFirstPaintCheck $animation
     Add-GenieLaunchRules $animation
+    Add-GenieHostRecovery (Join-Path (Split-Path $animation) 'minimize_animation_host.cpp')
     [IO.File]::WriteAllText("$source\GeniePlayer.cpp",(Get-GeniePlayerSource),$utf8)
     Copy-Item "$PSScriptRoot\genie-build.ps1" "$source\genie-build.ps1"
     Copy-Item "$source\LICENSE" "$dist\LICENSE"
@@ -68,7 +69,9 @@ Added GeniePlayer.cpp, the build script and an external Dock destination adapter
 dock_animation_targets.h for Qige icons and the bottom center of each monitor.
 minimize_animation_hook.cpp checks for blank client areas and accepts opening a main
 window without a Dock click, including frameless applications and tray reopens.
-The upstream D3D11 renderer, animation runtime, event handling and timing are unmodified.
+minimize_animation_host.cpp and qige_animation_cache.h recover a verified animation module
+path per architecture and pace frames if DwmFlush returns early. The D3D11 renderer,
+window events and transition durations are unmodified.
 "@
     [IO.File]::WriteAllText("$dist\README.txt",$notice,$utf8)
     & "$source\genie-build.ps1" -ToolsRoot $cache -OutDir $dist

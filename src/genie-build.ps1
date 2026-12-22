@@ -26,13 +26,13 @@ try {
         $target=if ($bits -eq 64) {'x86_64'} else {'i686'}
         $compiler=Join-Path $tools "bin\$target-w64-mingw32-clang++.exe"
         if ($TestFixture) {
-            & $compiler @flags -municode "$code\tests\unit\minimize_animation_runtime_test.cpp" 'minimize_animation_runtime.cpp' $core '-luser32' '-ldwmapi' '-lpsapi' '-lgdi32' '-o' "$OutDir\fixture$bits.exe" | Out-Host
+            & $compiler @flags -municode "$code\tests\unit\minimize_animation_runtime_test.cpp" 'minimize_animation_runtime.cpp' $core '-luser32' '-ladvapi32' '-ldwmapi' '-lpsapi' '-lgdi32' '-o' "$OutDir\fixture$bits.exe" | Out-Host
             if ($LASTEXITCODE) { throw "Fixture $bits build failed" }
             continue
         }
         & $compiler @flags '-shared' 'minimize_animation_hook.cpp' 'minimize_animation_hook.def' $core '-luser32' '-lgdi32' '-ldwmapi' '-ld2d1' '-lshell32' '-ladvapi32' '-lole32' '-loleaut32' '-luuid' '-o' "$OutDir\LumeMinimizeHook$bits.dll" | Out-Host
         if ($LASTEXITCODE) { throw "Animation library $bits build failed" }
-        & $compiler @flags '-municode' '-mwindows' 'minimize_animation_host.cpp' 'dock_genie_renderer.cpp' $core '-luser32' '-ld3d11' '-ldxgi' '-ldcomp' '-ld3dcompiler' '-ldwmapi' '-o' "$OutDir\LumeMinimizeHost$bits.exe" | Out-Host
+        & $compiler @flags '-municode' '-mwindows' 'minimize_animation_host.cpp' 'dock_genie_renderer.cpp' $core '-luser32' '-ladvapi32' '-ld3d11' '-ldxgi' '-ldcomp' '-ld3dcompiler' '-ldwmapi' '-o' "$OutDir\LumeMinimizeHost$bits.exe" | Out-Host
         if ($LASTEXITCODE) { throw "Renderer $bits build failed" }
         if ($bits -eq 64) {
             & $compiler @flags -municode "$PSScriptRoot\GeniePlayer.cpp" 'minimize_animation_runtime.cpp' $core '-luser32' '-ldwmapi' '-lpsapi' '-lgdi32' '-o' "$OutDir\GeniePlayer.exe" | Out-Host

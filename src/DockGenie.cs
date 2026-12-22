@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -166,16 +167,26 @@ namespace Qige
                 string directory=InstallationDirectory(root);
                 using (var zip=new ZipArchive(stream,ZipArchiveMode.Read))
                 {
+                    var retained=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     if (Directory.Exists(directory))
                     {
                         if (Matches(zip,directory)) return directory;
                         if ((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)
                             throw new IOException("Unexpected animation directory link.");
-                        // Leave a running installation alone, including on a rapid restart.
+                        // A desktop app may still hold a mapped animation library after
+                        // the player exits. Retain only exact matches at the original path.
                         foreach (string file in Directory.GetFiles(directory))
+                        {
+                            if (file.EndsWith(".dll",StringComparison.OrdinalIgnoreCase) &&
+                                MatchesFile(zip.GetEntry(Path.GetFileName(file)),file))
+                            {
+                                retained.Add(Path.GetFileName(file));
+                                continue;
+                            }
                             if (file.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) ||
                                 file.EndsWith(".dll",StringComparison.OrdinalIgnoreCase))
                                 using (File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None)) {}
+                        }
                     }
                     var stage=directory+".tmp-"+Guid.NewGuid().ToString("N");
                     foreach (var entry in zip.Entries)
@@ -188,6 +199,11 @@ namespace Qige
                     }
                     if (!Matches(zip,stage)) throw new InvalidDataException("Incomplete animation package.");
                     string backup=directory+".previous-"+Guid.NewGuid().ToString("N");
+                    if (retained.Count!=0)
+                    {
+                        ReplaceAroundLibraries(zip,directory,stage,backup,retained);
+                        return directory;
+                    }
                     if (Directory.Exists(directory)) Directory.Move(directory,backup);
                     try { Directory.Move(stage,directory); }
                     catch
@@ -197,6 +213,35 @@ namespace Qige
                     }
                     return directory;
                 }
+            }
+        }
+
+        private static void ReplaceAroundLibraries(ZipArchive zip,string directory,string stage,string backup,
+            HashSet<string> retained)
+        {
+            Directory.CreateDirectory(backup);
+            var undo=new Stack<Action>();
+            Action<string,string> move=(from,folder)=>{
+                string to=Path.Combine(folder,Path.GetFileName(from));
+                Action<string,string> rename=Directory.Exists(from) ?
+                    (Action<string,string>)Directory.Move : File.Move;
+                rename(from,to);
+                undo.Push(()=>rename(to,from));
+            };
+            try
+            {
+                foreach (string item in Directory.GetFileSystemEntries(directory))
+                    if (!retained.Contains(Path.GetFileName(item))) move(item,backup);
+                // The new copies of the unchanged DLLs complete the previous package.
+                foreach (string item in Directory.GetFileSystemEntries(stage))
+                    move(item,retained.Contains(Path.GetFileName(item)) ? backup : directory);
+                if (!Matches(zip,directory)) throw new InvalidDataException("Animation update verification failed.");
+                Directory.Delete(stage);
+            }
+            catch
+            {
+                while (undo.Count!=0) undo.Pop()();
+                throw;
             }
         }
 
@@ -214,15 +259,18 @@ namespace Qige
                 Directory.GetFiles(directory).Length!=zip.Entries.Count(e=>e.FullName.IndexOfAny(new[]{'/','\\'})<0))
                 return false;
             foreach (var entry in zip.Entries)
-            {
-                string path=EntryPath(directory,entry);
-                var file=new FileInfo(path);
-                if (!file.Exists || file.Length!=entry.Length || (file.Attributes&FileAttributes.ReparsePoint)!=0) return false;
-                using (var cached=File.OpenRead(path))
-                using (var original=entry.Open())
-                    if (Hash(cached)!=Hash(original)) return false;
-            }
+                if (!MatchesFile(entry,EntryPath(directory,entry))) return false;
             return true;
+        }
+
+        private static bool MatchesFile(ZipArchiveEntry entry,string path)
+        {
+            var file=new FileInfo(path);
+            if (entry==null || !file.Exists || file.Length!=entry.Length ||
+                (file.Attributes&FileAttributes.ReparsePoint)!=0) return false;
+            using (var cached=File.OpenRead(path))
+            using (var original=entry.Open())
+                return Hash(cached)==Hash(original);
         }
     }
 }

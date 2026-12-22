@@ -14,6 +14,24 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $source=Join-Path $Work 'source'
 $fixture=Join-Path $source 'native-rebuild\tests\unit\minimize_animation_runtime_test.cpp'
 $test=[IO.File]::ReadAllText($fixture)
+$cacheChecks=@'
+        if (QigeOnly) {
+            using namespace qige_animation;
+            // Test only files beside the isolated fixture, never the desktop registry or cache.
+            const auto dir=executable.parent_path();
+            const auto record=dir/("fixture-cache-"+std::to_string(NativeBits)+".txt");
+            const auto login=LoginId();
+            Check(!login.empty(),"retrieve session identity");
+            Remember(record,login,dir);
+            Check(Previous(record,login)==dir && Previous(record,login+"-old").empty(),
+                  "only accept paths for the same logon");
+            const auto dll=dir/(L"LumeMinimizeHook"+std::to_wstring(NativeBits)+L".dll");
+            const auto other=dir/(NativeBits==32 ? L"LumeMinimizeHook64.dll" : L"LumeMinimizeHook32.dll");
+            VerifiedCopy copy;
+            Check(copy.Matches(dll,dll) && !copy.Matches(dll,other) && !copy.Matches(dll,record),
+                  "only accept byte-identical animation modules of the correct architecture");
+        }
+'@
 # A terminal or fullscreen runner may cover the simulated desktop tile. Keep only
 # our own fixture on top for this assertion. Preserve the actual hit test.
 $test=$test.Replace('SetForegroundWindow(target);'+[char]10+'        table.slots[0]', 'SetWindowPos(target,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE); SetForegroundWindow(target); DwmFlush();'+[char]10+'        table.slots[0]')
@@ -99,17 +117,38 @@ $verify=@'
         if (QigeOnly) {
             settings.close=false;
             Check(runtime.Configure(settings),"Qige disables the close effect independently of minimize");
-            play(0,"Qige minimize to physical icon");
-            play(5,"Qige restore from physical icon");
+            auto roundTrip=[&](const char* outgoing, const char* incoming, bool maximized=false) {
+                RECT start{}, end{};
+                const auto minimized=Read(shared->minimized),restored=Read(shared->restored);
+                const auto done=Read(shared->dockCompleted);
+                Check(GetWindowRect(target,&start) && !IsIconic(target) && !!IsZoomed(target)==maximized,
+                      "expected source window state");
+                play(0,outgoing);
+                Check(IsIconic(target) && Read(shared->minimized)==minimized+1 &&
+                      Read(shared->dockCompleted)==done+1,"one minimize animation");
+                play(5,incoming);
+                DWORD cloak=1;
+                Check(!IsIconic(target) && !!IsZoomed(target)==maximized && GetWindowRect(target,&end) &&
+                      EqualRect(&start,&end) && Read(shared->restored)==restored+1 &&
+                      Read(shared->dockCompleted)==done+2 && IsWindowEnabled(target) &&
+                      SUCCEEDED(DwmGetWindowAttribute(target,DWMWA_CLOAKED,&cloak,sizeof(cloak))) && !cloak &&
+                      SendMessageTimeoutW(target,WM_NULL,0,0,SMTO_ABORTIFHUNG,500,nullptr),
+                      "one restore, same bounds and responsive window");
+            };
+            roundTrip("Qige minimize to physical icon","Qige restore from physical icon");
             play(10,"Qige maximize");
+            settings.durationMs=260;
+            Check(runtime.Configure(settings),"change animation duration while running");
+            roundTrip("Qige minimize maximized","Qige restore maximized",true);
+            settings.durationMs=400;
+            Check(runtime.Configure(settings),"reset animation duration while running");
             play(5,"Qige unmaximize");
             std::stringstream off("0");
             layout.Update(off);
             Check(dock_animation::Find(target,GetCurrentProcessId(),result) && result.rect.bottom==info.rcWork.bottom &&
                   result.rect.left==info.rcWork.left+(info.rcWork.right-info.rcWork.left)/2-22,
                   "Qige: hidden Dock or unpinned app uses this monitor");
-            play(0,"Qige minimize without icon");
-            play(5,"Qige restore without icon");
+            roundTrip("Qige minimize without icon","Qige restore without icon");
             const auto opens=Read(shared->launched);
             play(9,"Qige external app first content");
             auto launch=FindWindowW(L"LumeMinimizeFixture",(title+L" launch").c_str());
@@ -138,20 +177,24 @@ $verify=@'
         layout.screens.clear();
         publisher.Publish(monitor,table);
 '@
-$test=$test.Replace('const auto beforeFocus = Read(shared->dockCompleted);',$verify+[char]10+'        const auto beforeFocus = Read(shared->dockCompleted);')
+$verify=$cacheChecks+[char]10+$verify
+$marker='const auto beforeFocus = Read(shared->dockCompleted);'
+if (!$test.Contains($marker)) { throw 'Unexpected animation fixture layout' }
+$test=$test.Replace($marker,$verify+[char]10+'        '+$marker)
 if ($DesktopClicks) {
     # Sample the incoming shape on the actual desktop too. Counters alone cannot
     # detect a ghost that was rendered underneath the real window.
     $test=$test.Replace('const bool sample=action==1;', 'const bool sample=action==1 || action==7;')
 } else {
     $test=$test.Replace('case 16: {',$actions+[char]10+'            case 16: {')
-    $test=$test.Replace('play(0,"Qige minimize without icon");',$openings+[char]10+'            play(0,"Qige minimize without icon");')
+    $withoutIcon='roundTrip("Qige minimize without icon","Qige restore without icon");'
+    $test=$test.Replace($withoutIcon,$openings+[char]10+'            '+$withoutIcon)
     # A captioned window with a delayed first paint models a launch outside the Dock.
     $test=$test.Replace('l ? WS_POPUP : WS_OVERLAPPEDWINDOW','WS_OVERLAPPEDWINDOW')
 }
 $test=$test.Replace('if (QigeOnly)',('if ('+(!$DesktopClicks).ToString().ToLowerInvariant()+')'))
 $driver=[IO.File]::ReadAllText("$source\GeniePlayer.cpp")
-$test=$driver.Substring(0,$driver.IndexOf('int wmain()'))+[char]10+$test
+$test='#include "platform/windows/minimize_animation/qige_animation_cache.h"'+[char]10+$driver.Substring(0,$driver.IndexOf('int wmain()'))+[char]10+$test
 [IO.File]::WriteAllText($fixture,$test,[Text.UTF8Encoding]::new($false))
 & "$source\genie-build.ps1" -ToolsRoot $cache -OutDir $Work -TestFixture
 if (!$BuildOnly) {

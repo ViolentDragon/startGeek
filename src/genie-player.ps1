@@ -202,3 +202,166 @@ function Add-GenieLaunchRules([string]$Source) {
     $text=$text.Replace($rule,'clickOnly=!openingApp && (!caption || seen.count(target)!=0 || seen.size()>=4096);')
     [IO.File]::WriteAllText($Source,$text,[Text.UTF8Encoding]::new($false))
 }
+
+# A Windows desktop can reject a new animation module path with error 126
+# even though the file loaded correctly. Keep the normal player and renderer,
+# and retry only a byte-identical, previously working copy for this login.
+function Add-GenieHostRecovery([string]$Source) {
+    $helpers=@'
+// Qige, 2026-12-22. One last successful directory per login and architecture.
+#pragma once
+#include <windows.h>
+#include <filesystem>
+#include <fstream>
+#include <array>
+#include <cstring>
+namespace qige_animation {
+namespace fs=std::filesystem;
+std::string LoginId() {
+    TOKEN_STATISTICS stats{};
+    DWORD size=0;
+    if (!GetTokenInformation(GetCurrentProcessToken(),TokenStatistics,&stats,sizeof(stats),&size))
+        return {};
+    return std::to_string(stats.AuthenticationId.HighPart)+"-"+std::to_string(stats.AuthenticationId.LowPart);
+}
+fs::path Previous(const fs::path& record,const std::string& login) {
+    std::error_code ec;
+    const auto flags=GetFileAttributesW(record.c_str());
+    if (login.empty() || flags==INVALID_FILE_ATTRIBUTES || (flags&FILE_ATTRIBUTE_REPARSE_POINT) ||
+        fs::file_size(record,ec)>4096 || ec) return {};
+    std::ifstream in(record,std::ios::binary);
+    std::string id,dir;
+    if (!std::getline(in,id) || id!=login || !std::getline(in,dir) ||
+        dir.size()<3 || dir[1]!=':' || dir[2]!='\\' || dir.find('\0')!=std::string::npos) return {};
+    auto path=fs::u8path(dir);
+    return path.is_absolute() && GetDriveTypeW(path.root_path().c_str())==DRIVE_FIXED ? path : fs::path{};
+}
+void Remember(const fs::path& record,const std::string& login,const fs::path& dir) {
+    if (login.empty() || Previous(record,login)==dir) return;
+    const auto data=login+"\n"+dir.u8string()+"\n";
+    const auto temp=record.wstring()+L"."+std::to_wstring(GetCurrentProcessId());
+    HANDLE file=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (file==INVALID_HANDLE_VALUE) return;
+    DWORD written=0;
+    const auto ok=WriteFile(file,data.data(),static_cast<DWORD>(data.size()),&written,nullptr);
+    CloseHandle(file);
+    if (!ok || written!=data.size() || !MoveFileExW(temp.c_str(),record.c_str(),MOVEFILE_REPLACE_EXISTING))
+        DeleteFileW(temp.c_str());
+}
+struct VerifiedCopy {
+    HANDLE file=INVALID_HANDLE_VALUE;
+    ~VerifiedCopy() { if (file!=INVALID_HANDLE_VALUE) CloseHandle(file); }
+    bool Matches(const fs::path& original,const fs::path& copy) {
+        if (file!=INVALID_HANDLE_VALUE) { CloseHandle(file); file=INVALID_HANDLE_VALUE; }
+        // Never trust a saved path. Exclude links and retain the read-only
+        // share until the host stops, including while Windows uses this DLL.
+        file=CreateFileW(copy.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if (file==INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(file,&info) || (info.dwFileAttributes&
+                (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))) return false;
+        std::wstring finalPath(32768,L'\0');
+        auto length=GetFinalPathNameByHandleW(file,finalPath.data(),static_cast<DWORD>(finalPath.size()),0);
+        if (!length || length>=finalPath.size() || _wcsicmp(finalPath.c_str(),(L"\\\\?\\"+copy.wstring()).c_str())) return false;
+        std::ifstream source(original,std::ios::binary);
+        std::array<char,16384> a,b;
+        DWORD count=0;
+        while (source) {
+            source.read(a.data(),a.size());
+            if (!ReadFile(file,b.data(),static_cast<DWORD>(b.size()),&count,nullptr) ||
+                source.gcount()!=count || std::memcmp(a.data(),b.data(),count)!=0) return false;
+        }
+        return source.eof() && !source.bad();
+    }
+};
+}
+'@
+    $start='        hookModule=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);'
+    $end='        } else error=GetLastError();'
+    $recovery=@'
+        };
+        const fs::path primary(path);
+        auto active=primary.parent_path();
+        const auto root=active.parent_path();
+        const auto record=root/("last-"+std::to_string(NativeBits)+".txt");
+        install(primary);
+        try {
+            const auto login=LoginId();
+            if (error==ERROR_MOD_NOT_FOUND && hookModule && !cbt && !shown) {
+                auto retry=[&](const fs::path& dir) {
+                    if (dir.empty() || dir==active || !previous.Matches(primary,dir/primary.filename())) return;
+                    active=dir;
+                    FreeLibrary(hookModule);
+                    install(dir/primary.filename());
+                };
+                retry(Previous(record,login));
+                // Releases predating the per-architecture records used 24 hex
+                // digits for their installations. Look only inside this cache.
+                if (error==ERROR_MOD_NOT_FOUND && !state->targetThread) {
+                    unsigned tried=0;
+                    for (const auto& item:fs::directory_iterator(root)) {
+                        if (error!=ERROR_MOD_NOT_FOUND || !hookModule || cbt || shown || tried>=4) break;
+                        const auto name=item.path().filename().wstring();
+                        if (name.size()!=24 || name.find_first_not_of(L"0123456789ABCDEF")!=std::wstring::npos ||
+                            item.path()==primary.parent_path() || (GetFileAttributesW(item.path().c_str())&FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+                        ++tried;
+                        retry(item.path());
+                    }
+                }
+            }
+            // Scoped fixtures never change the desktop's recovery record.
+            if (!error && !state->targetThread) Remember(record,login,active);
+        } catch (const std::exception&) { /* A missing cache cannot disable a working renderer. */ }
+'@
+    $pacing=@'
+// Qige, 2026-12-22. Some drivers return from DwmFlush immediately. Keep
+// the renderer on its normal clock, with a delay only for early returns.
+#include <chrono>
+struct FramePacer {
+    using Clock=std::chrono::steady_clock;
+    HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+    Clock::time_point last{};
+    long long period=166666;
+    ~FramePacer() { if (timer) CloseHandle(timer); }
+    void Wait(Clock::time_point start) {
+        if (start-last>std::chrono::milliseconds(100)) {
+            DWM_TIMING_INFO timing{sizeof(timing)};
+            const auto& rate=timing.rateRefresh;
+            if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr,&timing)) && rate.uiNumerator && rate.uiDenominator) {
+                const auto interval=10000000LL*rate.uiDenominator/rate.uiNumerator;
+                if (interval>=16000 && interval<=420000) period=interval;
+            }
+        }
+        last=start;
+        DwmFlush();
+        const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count()/100;
+        if (elapsed*4>=period*3) return;
+        LARGE_INTEGER due{};
+        due.QuadPart=elapsed-period;
+        if (timer && SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))
+            WaitForSingleObject(timer,50);
+        else Sleep(static_cast<DWORD>((period-elapsed+9999)/10000));
+    }
+};
+'@
+    $frame='if (renderer->Playing() && FAILED(DwmFlush())) Sleep(8);'
+    $text=[IO.File]::ReadAllText($Source)
+    $first=$text.IndexOf($start)
+    if ($first -lt 0 -or !$text.Contains('    HMODULE hookModule=nullptr;')) { throw 'Unexpected Lume host startup' }
+    $last=$text.IndexOf($end,$first)+$end.Length
+    if ($last -le $first) { throw 'Unexpected Lume host error handling' }
+    $install=$text.Substring($first,$last-$first).Replace('path.c_str()','module.c_str()') -replace '(?m)^','    '
+    # The packaged animation DLL is statically linked except for Windows libraries.
+    $install=$install.Replace('LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32','LOAD_LIBRARY_SEARCH_SYSTEM32')
+    $text=$text.Substring(0,$first)+"        auto install=[&](const fs::path& module) {"+[char]10+$install+[char]10+$recovery+$text.Substring($last)
+    $text=$text.Replace('    HMODULE hookModule=nullptr;', '    VerifiedCopy previous;'+[char]10+'    HMODULE hookModule=nullptr;')
+    $text=$text.Replace('#include <filesystem>', '#include "qige_animation_cache.h"'+[char]10+'using namespace qige_animation;')
+    if (!$text.Contains($frame) -or !$text.Contains('renderer->Frame();')) { throw 'Unexpected Lume frame loop' }
+    $text=$text.Replace('int WINAPI wWinMain(', $pacing+[char]10+'int WINAPI wWinMain(')
+    $text=$text.Replace('        HANDLE waits[]={stop,owner};','        FramePacer pacer;'+[char]10+'        HANDLE waits[]={stop,owner};')
+    $text=$text.Replace('renderer->Frame();','const auto start=FramePacer::Clock::now();'+[char]10+'                renderer->Frame();')
+    $text=$text.Replace($frame,'if (renderer->Playing()) pacer.Wait(start);')
+    [IO.File]::WriteAllText((Join-Path (Split-Path $Source) 'qige_animation_cache.h'),$helpers,[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($Source,$text,[Text.UTF8Encoding]::new($false))
+}

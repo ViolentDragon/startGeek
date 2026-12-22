@@ -25,6 +25,7 @@ namespace Qige
         private readonly Window window;
         private AndroidPhoneWindow phone;
         private readonly Action showPhone;
+        private readonly Action openUpdate;
         private readonly StackPanel details;
         private readonly IslandGlass glass;
         private readonly Button toggle, access, clear, music;
@@ -56,6 +57,7 @@ namespace Qige
         private List<IslandNotice> noticeSnapshot = new List<IslandNotice>();
         private List<IslandNotice> current = new List<IslandNotice>();
         private List<IslandNotice> visible = new List<IslandNotice>();
+        private IslandNotice updateNotice;
         private IslandNotifications feed;
         private bool reading, requesting, disposed, atEdge;
         private bool widgetPreviewOpened;
@@ -74,13 +76,15 @@ namespace Qige
             Func<string,Task<bool>> playWithoutSession = null,Func<List<IslandTodo>,bool> saveTodos = null,
             Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null,
             Action<string> openUsbFolder = null, Action showPhone = null, string noticeDirectory = null,
-            Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null, Func<DateTime> localNow = null)
+            Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null, Func<DateTime> localNow = null,
+            Action openUpdate = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             noticeHistory = new IslandNoticeHistory(noticeDirectory);
             taskbarNotices = new IslandTaskbarNotices(noticeHistory.IsRead);
             this.openNotice = openNotice ?? (async (item,token) => (await IslandNoticeWorker.Run(item,true,token)).Opened);
             this.showPhone = showPhone;
+            this.openUpdate = openUpdate;
             this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
             this.localNow = localNow ?? (() => DateTime.Now);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
@@ -355,17 +359,36 @@ namespace Qige
             access.Visibility = canRequest ? Visibility.Visible : Visibility.Collapsed;
         }
 
+        internal void SetUpdateNotice(Version version,DateTimeOffset? arrived)
+        {
+            if(version==null || !arrived.HasValue || arrived.Value.LocalDateTime.Date!=localNow().Date)
+            {
+                if(updateNotice==null) return;
+                updateNotice=null;
+            }
+            else
+            {
+                if(updateNotice!=null && updateNotice.UpdateVersion==version && updateNotice.Created==arrived.Value) return;
+                updateNotice=new IslandNotice { UpdateVersion=version, Source="启格", Title="发现新版本 v"+version,
+                    Message="点击进入更新页面", Created=arrived.Value };
+            }
+            UpdateCombinedNotifications();
+        }
+
         private void UpdateCombinedNotifications()
         {
             var today = localNow().Date;
             windowsNotices.RemoveAll(notice => notice.LocalDay != today);
+            if(updateNotice!=null && updateNotice.LocalDay!=today) updateNotice=null;
             taskbarNotices.RetainDay(today);
             if (pendingChatAlert != null && pendingChatAlert.LocalDay != today)
             {
                 pendingChatAlert = null;
                 if (chatRead != null) chatRead.Cancel();
             }
-            UpdateNotifications(taskbarNotices.Merge(windowsNotices));
+            var combined=taskbarNotices.Merge(windowsNotices);
+            if(updateNotice!=null) combined=combined.Concat(new[]{updateNotice}).OrderByDescending(notice=>notice.Created).ToList();
+            UpdateNotifications(combined);
         }
 
         private void ReadConversations(IslandNotice alert)
@@ -408,6 +431,15 @@ namespace Qige
             CancelNoticeWork();
             SetExpanded(false);
             noticeOpenStatus.Visibility = Visibility.Collapsed;
+            if(item.UpdateVersion!=null)
+            {
+                var updated=saveClearedThrough(item.SourceKey,item.Created.UtcDateTime.Ticks);
+                if(updated!=null) notificationPreferences=updated;
+                updateNotice=null;
+                UpdateCombinedNotifications();
+                if(openUpdate!=null) openUpdate();
+                return;
+            }
             using (var request = new CancellationTokenSource())
             {
                 noticeOpen = request;

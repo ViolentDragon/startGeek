@@ -18,6 +18,7 @@ namespace Qige
         public string Message { get; set; }
         public DateTimeOffset Created { get; set; }
         internal string TaskbarSourceKey { get; set; }
+        internal Version UpdateVersion { get; set; }
         internal IntPtr TargetWindow { get; set; }
         internal uint TargetProcess { get; set; }
         internal string TargetProcessName { get; set; }
@@ -25,11 +26,13 @@ namespace Qige
         internal IslandConversation Conversation { get; set; }
         internal List<IslandNotice> ConversationNotices { get; set; }
         private string groupedSourceKey;
-        internal ulong NoticeKey { get { return (TaskbarSourceKey == null ? 0UL : 1UL << 32) | Id; } }
+        internal ulong NoticeKey { get { return UpdateVersion!=null ? (1UL<<63) | ((ulong)UpdateVersion.Major<<32) |
+            ((ulong)UpdateVersion.Minor<<16) | (uint)UpdateVersion.Build : (TaskbarSourceKey == null ? 0UL : 1UL << 32) | Id; } }
         public string SourceKey
         {
             get
             {
+                if(UpdateVersion!=null) return "qige:update";
                 return groupedSourceKey ?? TaskbarSourceKey ?? (!String.IsNullOrWhiteSpace(AppId)
                     ? "app:" + AppId.ToUpperInvariant() : "name:" + (Source ?? "").ToUpperInvariant());
             }
@@ -40,8 +43,8 @@ namespace Qige
         public string PreviewTitle { get { return Conversation == null ? Title :
             "收到「" + Conversation.Name + "」的 " + Conversation.Count + " 条消息"; } }
         public bool HasTitle { get { return !String.IsNullOrWhiteSpace(PreviewTitle); } }
-        public bool CanOpen { get { return TargetWindow != IntPtr.Zero || IslandNoticeActions.IsRegisteredAppId(AppId); } }
-        public string OpenLabel { get { return Conversation == null ? "打开 " + Source : "打开 " + Source + " 中「" + Conversation.Name + "」的会话"; } }
+        public bool CanOpen { get { return UpdateVersion!=null || TargetWindow != IntPtr.Zero || IslandNoticeActions.IsRegisteredAppId(AppId); } }
+        public string OpenLabel { get { return UpdateVersion!=null ? "查看启格更新" : Conversation == null ? "打开 " + Source : "打开 " + Source + " 中「" + Conversation.Name + "」的会话"; } }
 
         internal IslandNotice WithConversation(uint id,IslandConversation conversation,DateTimeOffset arrived)
         {
@@ -88,6 +91,7 @@ namespace Qige
 
         internal bool IsRead(IslandNotice item)
         {
+            if(item.UpdateVersion!=null) return false;
             return item.TaskbarSourceKey != null ? alerts.Contains(item.NoticeKey) :
                 toasts.Count != 0 && toasts.Contains(ToastKey(item));
         }

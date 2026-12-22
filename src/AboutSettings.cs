@@ -16,7 +16,7 @@ namespace Qige
         private UpdateRelease release;
         private bool closed;
 
-        internal AboutSettings(Window window,Action restart)
+        internal AboutSettings(Window window,Action restart,UpdateRelease cached=null)
         {
             this.restart=restart;
             ((TextBlock)window.FindName("AboutVersion")).Text="v"+AppUpdate.CurrentVersion;
@@ -32,6 +32,21 @@ namespace Qige
             update.Click+=UpdateClick;
             cancel.Click+=(sender,args)=>{ if(operation!=null)operation.Cancel(); };
             window.Closed+=(sender,args)=>{closed=true;if(operation!=null)operation.Cancel();};
+            PresentRelease(cached);
+        }
+
+        internal void PresentRelease(UpdateRelease detected)
+        {
+            if(closed || operation!=null || detected==null) return;
+            release=detected;
+            ShowRelease();
+            update.Content=release.Version>AppUpdate.CurrentVersion ? "立即更新" : "检查更新";
+        }
+
+        private void ShowRelease()
+        {
+            latest.Text="v"+release.Version;
+            status.Text=release.Version>AppUpdate.CurrentVersion ? "发现新版本，点击立即更新。" : "当前已是最新版本。";
         }
 
         private async void UpdateClick(object sender,RoutedEventArgs args)
@@ -53,8 +68,7 @@ namespace Qige
                     release=await AppUpdate.Check(action.Token);
                     if(closed) return;
                     action.Token.ThrowIfCancellationRequested();
-                    latest.Text="v"+release.Version;
-                    status.Text=release.Version>AppUpdate.CurrentVersion ? "发现新版本，点击立即更新。" : "当前已是最新版本。";
+                    ShowRelease();
                 }
                 else
                 {

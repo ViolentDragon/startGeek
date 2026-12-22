@@ -132,6 +132,8 @@ namespace Qige
         private ImageSource defaultBackdrop;
         private ImageSource DefaultWallpaper { get { return defaultBackdrop ?? (defaultBackdrop = DefaultBackdrop.Load()); } }
         private Window settingsWindow;
+        private AboutSettings activeAboutEditor;
+        private UpdateReminder updateReminder;
         private Func<Preferences> visualSettings;
         private Action finishVisualPreview;
         private DockSettingsEditor activeDockEditor;
@@ -1176,6 +1178,16 @@ namespace Qige
             if (main == null) releasePanel.Start();
         }
 
+        internal void StartUpdateChecks(Func<CancellationToken,Task<UpdateRelease>> check = null,Func<DateTimeOffset> now=null)
+        {
+            if(updateReminder!=null) return;
+            updateReminder=new UpdateReminder(dataDirectory,check ?? AppUpdate.Check,(release,arrived)=>{
+                if(island!=null) island.SetUpdateNotice(release.Version,arrived);
+                if(activeAboutEditor!=null) activeAboutEditor.PresentRelease(release);
+            },now);
+            updateReminder.SetEnabled(!CurrentVisualSettings.HideIsland);
+        }
+
         internal void StartDock()
         {
             dockStarted=true;
@@ -1334,20 +1346,26 @@ namespace Qige
         private void ApplyIslandDisplay(Preferences settings)
         {
             if (!islandStarted) return;
-            if (island != null) { island.Apply(settings); return; }
-            if (settings.HideIsland) return;
-            island = new DesktopIsland(() => { Show(); OpenSettings(true); },(channel,clearedThrough) =>
+            if(updateReminder!=null) updateReminder.SetEnabled(!settings.HideIsland);
+            if (island == null && !settings.HideIsland)
             {
-                var prefs = data.Settings.Copy();
-                prefs.ClearIslandNotices(channel,clearedThrough);
-                return Save(data.Entries,prefs) ? data.Settings : null;
-            },OpenIslandMusic,saveTodos: todos =>
-            {
-                var prefs = data.Settings.Copy();
-                prefs.IslandTodos = todos;
-                return Save(data.Entries,prefs);
-            }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory);
+                island = new DesktopIsland(() => { Show(); OpenSettings(true); },(channel,clearedThrough) =>
+                {
+                    var prefs = data.Settings.Copy();
+                    prefs.ClearIslandNotices(channel,clearedThrough);
+                    return Save(data.Entries,prefs) ? data.Settings : null;
+                },OpenIslandMusic,saveTodos: todos =>
+                {
+                    var prefs = data.Settings.Copy();
+                    prefs.IslandTodos = todos;
+                    return Save(data.Entries,prefs);
+                }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory,
+                    openUpdate: () => OpenSettingsPage("AboutTab"));
+            }
+            if(island==null) return;
             island.Apply(settings);
+            if(!settings.HideIsland && updateReminder!=null && updateReminder.Latest!=null)
+                island.SetUpdateNotice(updateReminder.Latest.Version,updateReminder.Arrival);
         }
 
         private AndroidPhoneWindow PhoneWindow()
@@ -1494,9 +1512,14 @@ namespace Qige
 
         private void OpenSettings(bool panelOptions)
         {
+            OpenSettingsPage(panelOptions ? "OptionsTab" : null);
+        }
+
+        private void OpenSettingsPage(string tab)
+        {
             if(settingsWindow!=null)
             {
-                if(panelOptions) ((RadioButton)settingsWindow.FindName("OptionsTab")).IsChecked = true;
+                if(tab!=null) ((RadioButton)settingsWindow.FindName(tab)).IsChecked = true;
                 settingsWindow.Activate();return;
             }
             Window w;
@@ -1514,7 +1537,7 @@ namespace Qige
             try
             {
                 ConfigureSettings(w);
-                if(panelOptions) ((RadioButton)w.FindName("OptionsTab")).IsChecked = true;
+                if(tab!=null) ((RadioButton)w.FindName(tab)).IsChecked = true;
                 w.ShowDialog();
             }
             finally
@@ -1523,6 +1546,7 @@ namespace Qige
                 finishVisualPreview=null;
                 visualSettings=null;
                 activeDockEditor=null;
+                activeAboutEditor=null;
                 if(finish!=null) finish();
                 settingsWindow=null;
                 if(!disposed && !exiting && main!=null)
@@ -1660,7 +1684,7 @@ namespace Qige
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
             var dockTab=(RadioButton)w.FindName("DockTab");
             var aboutTab=(RadioButton)w.FindName("AboutTab");
-            new AboutSettings(w,ExitLauncher);
+            activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder==null ? null : updateReminder.Latest);
             var appearance=new AppearanceEditor(w, data.Settings.Appearance, () => DefaultWallpaper);
             Action showTab=()=>{
                 ((Grid)w.FindName("LibraryPane")).Visibility=library.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
@@ -1923,6 +1947,7 @@ namespace Qige
         public void Dispose()
         {
             disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();releasePanel.Stop();
+            if(updateReminder!=null) updateReminder.Dispose();
             if(island != null) island.Dispose();
             if(dock != null) dock.Dispose();
             dockAnimations.Dispose();

@@ -69,6 +69,14 @@ namespace Qige
             return hash!=null && hash.Length==64 && hash.All(c=>(c>='0' && c<='9') || (c>='a' && c<='f') || (c>='A' && c<='F'));
         }
 
+        internal static UpdateRelease FromMetadata(Version version,long size,string hash)
+        {
+            if(version==null || version.Build<0 || version.Revision>=0 || version.Major>65534 || version.Minor>65534 ||
+                version.Build>65534 || size<=0 || size>MaxPackageSize || !IsHash(hash)) return null;
+            return new UpdateRelease { Version=version, Size=size, Hash=hash,
+                Download=new Uri(ProjectUrl+"/releases/download/v"+version+"/"+PackageName) };
+        }
+
         internal static UpdateRelease ReadRelease(Stream stream)
         {
             var release=(ReleaseInfo)new DataContractJsonSerializer(typeof(ReleaseInfo)).ReadObject(stream);
@@ -77,11 +85,13 @@ namespace Qige
                 throw new InvalidDataException("GitHub 未返回有效的正式版本。");
             var expectedUrl=ProjectUrl+"/releases/download/"+release.Tag+"/"+PackageName;
             var asset=(release.Assets ?? new AssetInfo[0]).SingleOrDefault(a=>a!=null && a.Name==PackageName);
-            if(asset==null || asset.State!="uploaded" || asset.Size<=0 || asset.Size>MaxPackageSize ||
+            if(asset==null || asset.State!="uploaded" ||
                 !String.Equals(asset.Url,expectedUrl,StringComparison.OrdinalIgnoreCase) ||
-                asset.Digest==null || !asset.Digest.StartsWith("sha256:",StringComparison.OrdinalIgnoreCase) || !IsHash(asset.Digest.Substring(7)))
+                asset.Digest==null || !asset.Digest.StartsWith("sha256:",StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("最新版安装包尚未就绪或缺少有效的校验信息。");
-            return new UpdateRelease { Version=version, Size=asset.Size, Hash=asset.Digest.Substring(7), Download=new Uri(expectedUrl) };
+            var result=FromMetadata(version,asset.Size,asset.Digest.Substring(7));
+            if(result==null) throw new InvalidDataException("最新版安装包尚未就绪或缺少有效的校验信息。");
+            return result;
         }
 
         private static bool AllowedDownload(Uri uri)

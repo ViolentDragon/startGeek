@@ -318,6 +318,7 @@ class Test
             CheckIsland();
             CheckIslandNoticeDay();
             await CheckIslandNoticePrompt();
+            await CheckUpdateReminder();
             await CheckIslandReadNotices();
             CheckIslandBrowserNotices();
             CheckIslandTaskbarNotices();
@@ -1830,6 +1831,9 @@ class Test
             taskbar.Record("DingTalk",new DateTimeOffset(now));
             Assert(list.Items.Count==2 && list.Items.Contains(beforeMidnight) && !list.Items.Contains(yesterday) && prompt.IsVisible,
                 "the island skips earlier local dates and shows the last second of the current day");
+            island.SetUpdateNotice(new Version(65000,0,0),new DateTimeOffset(now));
+            Assert(list.Items.Count==3 && list.Items.Cast<IslandNotice>().Any(item=>item.UpdateVersion!=null),
+                "the update reminder is included in the current day's notifications independently of Windows toasts");
 
             now = midnight;
             tick.Invoke(island,null);
@@ -1902,8 +1906,84 @@ class Test
                 "the flip animation returns automatically to the clock");
             banner.Observe(new[]{another,toast});
             Assert(!prompt.IsVisible,"the next notification poll does not replay the greeting");
+            var update=new IslandNotice { Source="启格", UpdateVersion=new Version(65000,0,0), Created=DateTimeOffset.UtcNow };
+            var mail=new IslandNotice { Id=9, Source="邮件", Created=update.Created.AddMilliseconds(1) };
+            banner.Observe(new[]{mail,update});
+            Assert(prompt.Text=="叮！有新版本啦" && action.IsVisible && action.DataContext==update &&
+                timer.Interval>TimeSpan.FromSeconds(3.2),"a new update has its own clickable greeting and takes priority over an ordinary notification");
         }
         finally { banner.Stop(); window.Close(); }
+    }
+
+    static async Task CheckUpdateReminder()
+    {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var next=AppUpdate.FromMetadata(new Version(65000,0,0),1024,new string('a',64));
+        var folder=Path.Combine(root,"update-reminder-"+Guid.NewGuid().ToString("N"));
+        int calls=0;
+        Func<CancellationToken,Task<UpdateRelease>> check=token=>{calls++;return Task.FromResult(next);};
+        DateTimeOffset? arrival;
+        using(var launcher=new Launcher(folder))
+        {
+            launcher.StartIsland();
+            launcher.StartUpdateChecks(check);
+            var reminder=(UpdateReminder)typeof(Launcher).GetField("updateReminder",members).GetValue(launcher);
+            var island=(DesktopIsland)typeof(Launcher).GetField("island",members).GetValue(launcher);
+            var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            var timer=(DispatcherTimer)typeof(UpdateReminder).GetField("timer",members).GetValue(reminder);
+            Assert(timer.IsEnabled && timer.Interval<=TimeSpan.FromSeconds(3),"a background update check is scheduled shortly after launch");
+            await reminder.CheckNow();
+            arrival=reminder.Arrival;
+            var list=Find<ItemsControl>(window,"IslandNotices");
+            var notice=list.Items.Cast<IslandNotice>().Single(item=>item.UpdateVersion!=null);
+            Assert(calls==1 && arrival.HasValue && notice.UpdateVersion==next.Version && notice.CanOpen && reminder.Latest==next,
+                "a successful daily check creates a real Island update notification with cached verified release metadata");
+            await reminder.CheckNow();
+            Assert(calls==1 && list.Items.Cast<IslandNotice>().Single(item=>item.UpdateVersion!=null)==notice,
+                "repeated checks on the same calendar day do not contact GitHub or replay the reminder");
+            typeof(DesktopIsland).GetMethod("SetExpanded",members).Invoke(island,new object[]{true});
+            typeof(DesktopIsland).GetMethod("FilterNotifications",members).Invoke(island,new object[]{notice.SourceKey});
+            window.UpdateLayout();
+            var row=FindVisual<Button>(list,"OpenNotice");
+            WithDialog(launcher.Main,"启格设置",()=>Click(row),dialog=>{
+                dialog.UpdateLayout();
+                Assert(Find<RadioButton>(dialog,"AboutTab").IsChecked==true && Find<ScrollViewer>(dialog,"AboutPane").IsVisible &&
+                    Find<TextBlock>(dialog,"AboutLatestVersion").Text=="v"+next.Version &&
+                    (string)Find<Button>(dialog,"AboutUpdate").Content=="立即更新" &&
+                    !list.Items.Cast<IslandNotice>().Any(item=>item.UpdateVersion!=null),
+                    "clicking the Island update notice marks it read and opens About with the verified update ready to install");
+            });
+        }
+        using(var reopened=new Launcher(folder))
+        {
+            reopened.StartIsland();
+            reopened.StartUpdateChecks(check);
+            var reminder=(UpdateReminder)typeof(Launcher).GetField("updateReminder",members).GetValue(reopened);
+            var island=(DesktopIsland)typeof(Launcher).GetField("island",members).GetValue(reopened);
+            var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            await reminder.CheckNow();
+            Assert(calls==1 && reminder.Latest.Version==next.Version && reminder.Arrival==arrival &&
+                !Find<ItemsControl>(window,"IslandNotices").Items.Cast<IslandNotice>().Any(item=>item.UpdateVersion!=null),
+                "restarting on the same day restores the cached release without checking again or reopening a read update notice");
+        }
+        var local=DateTimeOffset.Now;
+        int daily=0;
+        var later=next;
+        using(var reminder=new UpdateReminder(Path.Combine(root,"update-daily-"+Guid.NewGuid().ToString("N")),
+            token=>{daily++;return Task.FromResult(later);},(release,time)=>{},()=>local))
+        {
+            reminder.SetEnabled(true);
+            await reminder.CheckNow();
+            var first=reminder.Arrival;
+            local=local.AddDays(1);
+            await reminder.CheckNow();
+            Assert(daily==2 && reminder.Arrival==first,"the next calendar day checks once without reannouncing the same version");
+            local=local.AddDays(1);
+            later=AppUpdate.FromMetadata(new Version(65000,0,1),1024,new string('b',64));
+            await reminder.CheckNow();
+            Assert(daily==3 && reminder.Arrival==local && reminder.Latest.Version==later.Version,
+                "a later version produces a fresh update reminder on the next daily check");
+        }
     }
 
     static async Task CheckIslandReadNotices()

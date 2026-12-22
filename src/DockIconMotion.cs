@@ -37,7 +37,8 @@ namespace Qige
     {
         internal readonly Button Button;
         internal readonly FrameworkElement Artwork;
-        internal readonly string Path;
+        internal readonly AppEntry Entry;
+        internal string Path { get { return Entry.Target; } }
         internal readonly ScaleTransform Scale=new ScaleTransform(1,1);
         private readonly TranslateTransform offset=new TranslateTransform();
         private readonly TranslateTransform position=new TranslateTransform();
@@ -46,12 +47,12 @@ namespace Qige
         private readonly Grid content;
         private double targetZoom=1, targetX, targetY;
 
-        internal DockIconMotion(Button button,Grid content,FrameworkElement artwork,string path)
+        internal DockIconMotion(Button button,Grid content,FrameworkElement artwork,AppEntry entry)
         {
             Button=button;
             this.content=content;
             Artwork=artwork;
-            Path=path;
+            Entry=entry;
             button.RenderTransform=position;
             // Include the spacing and lifted part of the icon in the button's hit area.
             // Only the plate and actual artwork supply pixels to the layered window.

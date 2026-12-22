@@ -1221,7 +1221,7 @@ namespace Qige
                 dockAnimations.Configure((settings.Dock ?? new DockSettings()).Normalized());
                 return;
             }
-            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDock,ReorderDock,dockAnimations);
+            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDockAt,ReorderDock,dockAnimations);
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
@@ -1249,6 +1249,11 @@ namespace Qige
 
         private void PinDock(AppEntry app)
         {
+            PinDockAt(app,int.MaxValue);
+        }
+
+        private void PinDockAt(AppEntry app,int index)
+        {
             var existing=data.Entries.FirstOrDefault(entry=>String.Equals(entry.Target,app.Target,StringComparison.OrdinalIgnoreCase))
                 ?? data.Entries.FirstOrDefault(entry=>String.Equals(entry.ComparisonTarget,app.ComparisonTarget,StringComparison.OrdinalIgnoreCase));
             var entries=data.Entries;
@@ -1263,13 +1268,13 @@ namespace Qige
             {
                 if (entries!=data.Entries && !Save(entries,data.Settings)) return;
                 activeDockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
-                activeDockEditor.Pin(existing.Target);
+                activeDockEditor.Pin(existing.Target,index);
                 if (main!=null) QueueSearch();
                 return;
             }
             var prefs=data.Settings.Copy();
             prefs.DockPins=new List<string>(prefs.DockPins ?? Enumerable.Empty<string>());
-            if (DockPinIndex(existing.Target) < 0) prefs.DockPins.Add(existing.Target);
+            if (DockPinIndex(existing.Target) < 0) prefs.DockPins.Insert(Math.Min(index,prefs.DockPins.Count),existing.Target);
             prefs.HideDock=false;
             if (Save(entries,prefs) && main != null) QueueSearch();
         }

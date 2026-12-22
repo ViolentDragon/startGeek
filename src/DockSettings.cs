@@ -94,26 +94,19 @@ namespace Qige
         internal static List<AppEntry> Arrange(List<AppEntry> pins,List<AppEntry> running,List<string> saved)
         {
             if (saved.Count==0) return pins.Concat(running).ToList();
-            // Settings can change the pin order independently of the running applications.
-            var fixedPaths=new HashSet<string>(pins.Select(entry=>entry.Target),Paths);
+            // Older versions saved a mixed order. Only use its relative order
+            // for running apps so it cannot split the pinned group.
             var available=running.ToDictionary(entry=>entry.Target,Paths);
-            var result=new List<AppEntry>();
-            int nextPin=0, afterPins=0;
+            var result=new List<AppEntry>(pins);
             foreach (string path in saved)
             {
                 AppEntry app;
-                if (fixedPaths.Contains(path))
-                {
-                    result.Add(pins[nextPin++]);
-                    afterPins=result.Count;
-                }
-                else if (available.TryGetValue(path,out app))
+                if (available.TryGetValue(path,out app))
                 {
                     result.Add(app);
                     available.Remove(path);
                 }
             }
-            result.InsertRange(afterPins,pins.Skip(nextPin));
             result.AddRange(running.Where(entry=>available.ContainsKey(entry.Target)));
             return result;
         }
@@ -295,10 +288,10 @@ namespace Qige
             if(entry!=null) EditPin(entry.Target,direction);
         }
 
-        internal void Pin(string target)
+        internal void Pin(string target,int index=int.MaxValue)
         {
             if(paths.Contains(target,StringComparer.OrdinalIgnoreCase)) return;
-            paths.Add(target);
+            paths.Insert(Math.Min(index,paths.Count),target);
             UpdateLists(target);
         }
 

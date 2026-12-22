@@ -255,7 +255,7 @@ namespace Qige
                 || String.Equals(notice.TargetProcessName,"WeChat",StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool OwnsWindow(IslandNotice notice)
+        internal static bool OwnsWindow(IslandNotice notice)
         {
             return OwnsWindow(notice,notice.TargetWindow);
         }

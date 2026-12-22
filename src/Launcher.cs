@@ -749,7 +749,7 @@ namespace Qige
         {
             var dialog=new OpenFileDialog{Title="添加软件",Multiselect=true,DereferenceLinks=false,
                 Filter="程序、快捷方式及安装包|"+String.Join(";",AppEntry.FileExtensions.Split(';').Select(ext=>"*."+ext))};
-            if(dialog.ShowDialog(Owner)==true) ImportFiles(dialog.FileNames,group);
+            if(Dialog.ShowAddFiles(Owner,dialog)) ImportFiles(dialog.FileNames,null);
         }
         private void ChooseFolder()
         {
@@ -1079,8 +1079,14 @@ namespace Qige
                 if(searching) { ResetSearch(); search.Focus(); } else Main.Hide();
                 return;
             }
-            if(e.Key==Key.O && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;PickFiles();return;}
-            if(e.Key==Key.F && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;RevealSearch(); QueueSearch(); search.Focus();search.SelectAll();return;}
+            if (e.KeyboardDevice.Modifiers==ModifierKeys.Control && (e.Key==Key.F || e.Key==Key.O))
+            {
+                e.Handled=true;
+                if (e.IsRepeat) return;
+                if (e.Key==Key.O) PickFiles();
+                else ToggleSearch();
+                return;
+            }
             if(e.Key==Key.Enter && (browsing || search.IsKeyboardFocusWithin || (results.IsKeyboardFocusWithin && !(Keyboard.FocusedElement is Button))))
             {e.Handled=true;Launch(results.SelectedItem as Row);return;}
             if ((e.Key == Key.Up || e.Key == Key.Down) && e.KeyboardDevice.Modifiers == ModifierKeys.None && LeaveQueryEditor())
@@ -1100,6 +1106,13 @@ namespace Qige
             if (searching && search.Text.Length > 0) tileArea.Focus();
             else search.Focus();
         }
+        private void ToggleSearch()
+        {
+            if (searching) ResetSearch();
+            else { RevealSearch(); QueueSearch(); }
+            search.Focus();
+        }
+
         private static bool StartsTextEntry(Key key, ModifierKeys modifiers)
         {
             if (key == Key.ImeProcessed || key == Key.DeadCharProcessed) return true;
@@ -1110,6 +1123,20 @@ namespace Qige
             return (key >= Key.A && key <= Key.Z) || (key >= Key.D0 && key <= Key.D9) ||
                 (key >= Key.NumPad0 && key <= Key.Divide) || (key >= Key.Oem1 && key <= Key.Oem102);
         }
+        internal void TogglePanel(bool fromShell=false)
+        {
+            if (settingsWindow!=null)
+            {
+                settingsWindow.Activate();
+                return;
+            }
+            // A tray or desktop shortcut click transfers focus to Explorer first.
+            if (main!=null && main.IsVisible && main.IsEnabled && main.WindowState!=WindowState.Minimized &&
+                (fromShell || main.IsActive) && !main.OwnedWindows.Cast<Window>().Any(child=>child.IsVisible))
+                main.Hide();
+            else Show();
+        }
+
         public void Show()
         {
             if (main != null && !main.IsEnabled)
@@ -1139,7 +1166,7 @@ namespace Qige
             menu.Items.Add("设置",null,(s,e)=>Settings());
             menu.Items.Add("退出",null,(s,e)=>ExitLauncher());
             tray.ContextMenuStrip=menu;
-            tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) Show();};
+            tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) TogglePanel(true);};
         }
         private IntPtr Messages(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled)
         {
@@ -1153,7 +1180,7 @@ namespace Qige
                 return IntPtr.Zero;
             }
             if(message==0x312 && w.ToInt32()==keyId)
-            {handled=true;if(main != null && main.IsVisible && main.IsActive && main.IsEnabled) main.Hide();else Show();}
+            {handled=true;TogglePanel();}
             return IntPtr.Zero;
         }
         private bool BindHotkey(int id, Preferences prefs)
@@ -1628,6 +1655,12 @@ namespace Qige
             w.Closed+=(sender,args)=>petPreview.Dispose();
             previewPet();
             var shortcut=(TextBox)w.FindName("Hotkey");
+            w.PreviewKeyDown+=(sender,args)=>{
+                if (args.Key!=Key.F5 || args.KeyboardDevice.Modifiers!=ModifierKeys.None ||
+                    args.OriginalSource==shortcut || shortcut.IsKeyboardFocusWithin) return;
+                args.Handled=true;
+                if (!args.IsRepeat) w.Close();
+            };
             uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
             shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
             var scope=(ComboBox)w.FindName("DefaultScope");scope.ItemsSource=new[]{"仅已收纳","Everything 全盘搜索"};scope.SelectedIndex=data.Settings.SearchEntireIndex?1:0;

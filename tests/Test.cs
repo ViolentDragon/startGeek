@@ -41,11 +41,15 @@ class Test
             return 0;
         }
         if(args.Length==3 && args[0]==AppUpdate.CleanupArgument) return 0;
-        if (args.Length == 1 && args[0] == "--dock-window")
+        if (args.Length == 2 && args[0] == "--dock-window")
         {
             var fixture = new Application();
-            return fixture.Run(new Window { Title="Dock window fixture", Width=320, Height=220,
-                ShowActivated=false, WindowState=WindowState.Minimized });
+            var target=new Window { Title="Dock window fixture", Width=320, Height=220,
+                ShowActivated=false, WindowState=WindowState.Minimized };
+            // Synthetic WPF clicks do not give the driver the foreground rights of a real mouse click.
+            int driver=Int32.Parse(args[1]);
+            target.Activated+=(s,e)=>AllowSetForegroundWindow(driver);
+            return fixture.Run(target);
         }
         if (args.Length == 1 && args[0] == IslandNoticeWorker.Argument)
         {
@@ -478,11 +482,15 @@ class Test
                 var status=Find<DockPanel>(w,"SearchStatus");
                 Assert(status.TranslatePoint(new Point(status.ActualWidth,0),w).X <= settingsButton.TranslatePoint(new Point(),w).X,
                     "the search footer reserves space for the visible gear");
-                WithDialog(w,"启格设置",()=>PressF5(w,search),dialog=>Click(Find<Button>(dialog,"Done")));
+                WithDialog(w,"启格设置",()=>PressF5(w,search),dialog=>{
+                    PressF5(dialog,Find<TextBox>(dialog,"Filter"));
+                    Assert(!dialog.IsVisible,"F5 closes the open settings dialog from a child control");
+                });
                 Assert(search.Text=="marker" && list.SelectedItem==markerTile,"F5 opens settings during search and closing preserves the query");
                 search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});
                 Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0 && !Find<Border>(w,"AlphabetFrame").IsVisible && search.Text=="",
                     "escape restores the quick grid after a search");
+                CheckPanelShortcuts(w);
                 w.Hide();
                 PostMessage(hwnd,0x0312,new IntPtr(7270),IntPtr.Zero);
                 foreach (char letter in "marker") PostMessage(hwnd,0x0102,new IntPtr(letter),IntPtr.Zero);
@@ -534,8 +542,12 @@ class Test
                 var hotkeyDock = groups.TranslatePoint(new Point(),w);
                 var hotkeyGrid = list.RenderSize;
                 w.Hide();
-                typeof(System.Windows.Forms.NotifyIcon).GetMethod("OnMouseClick",BindingFlags.NonPublic|BindingFlags.Instance)
+                Action trayClick=()=>typeof(System.Windows.Forms.NotifyIcon).GetMethod("OnMouseClick",BindingFlags.NonPublic|BindingFlags.Instance)
                     .Invoke(tray, new object[] {new System.Windows.Forms.MouseEventArgs(System.Windows.Forms.MouseButtons.Left,1,0,0,0)});
+                trayClick();
+                trayClick();
+                Assert(!w.IsVisible,"a second click on the tray shortcut hides the panel");
+                trayClick();
                 w.UpdateLayout();
                 Assert(w.IsVisible && Find<Grid>(w,"SearchBar").Opacity==0 &&
                     groups.TranslatePoint(new Point(),w)==hotkeyDock && list.RenderSize==hotkeyGrid,
@@ -687,6 +699,7 @@ class Test
     }
 
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int process);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
@@ -970,17 +983,21 @@ class Test
                 store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target}),
                 "an empty pinned group accepts its first icon on the left of the divider");
             showRunning(originalRunning);
-            using (var fixture=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--dock-window")
+            using (var fixture=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--dock-window "+Process.GetCurrentProcess().Id)
                 { UseShellExecute=false, CreateNoWindow=true }))
             {
                 try
                 {
                     string label=AppEntry.FromFile(Assembly.GetExecutingAssembly().Location,"").Name;
+                    Func<Button,bool> isFixture=button=>{
+                        var image=FindVisual<Grid>((Grid)button.Content,"DockArtwork").Children.OfType<Image>().Single();
+                        return ((AppEntry)image.Tag).Target==Assembly.GetExecutingAssembly().Location;
+                    };
                     Button tile=null;
                     for (int attempt=0;attempt<70 && tile==null;attempt++)
                     {
                         await Task.Delay(60);
-                        tile=tiles.Children.OfType<Button>().FirstOrDefault(item=>AutomationProperties.GetName(item)==label);
+                        tile=tiles.Children.OfType<Button>().FirstOrDefault(isFixture);
                     }
                     fixture.Refresh();
                     var handle=fixture.MainWindowHandle;
@@ -1009,6 +1026,12 @@ class Test
                     Assert(drag(destination) && Math.Abs(tile.TranslatePoint(new Point(tile.ActualWidth/2,28),layout).X-destination.X)<1 &&
                         drop(new Point(destination.X,-20)) && store.Load().Settings.DockOrder.SequenceEqual(beforeDrag) && IsIconic(handle),
                         "dragging a running icon tracks the cursor and releasing outside cancels without activating the app");
+                    Func<Button> runningButton=()=>tiles.Children.OfType<Button>().Single(isFixture);
+                    await CheckRunningToggle(runningButton,handle);
+                    tile=runningButton();
+                    window.UpdateLayout();
+                    start=center(tile);
+                    destination=center((Button)tiles.Children[0]);
                     press(tile,start);
                     Assert(drag(destination) && drop(destination),"a running icon can be dragged across the pin separator");
                     window.UpdateLayout();
@@ -1017,11 +1040,14 @@ class Test
                     Assert(AutomationProperties.GetName(tile)==label && tiles.Children[2]==divider && line.IsVisible &&
                         moved.Settings.DockPins.SequenceEqual(new[]{Assembly.GetExecutingAssembly().Location,first.Target}) &&
                         moved.Entries.Count(entry=>entry.Target==Assembly.GetExecutingAssembly().Location)==1 &&
-                        tiles.Children.OfType<Button>().Count(button=>AutomationProperties.GetName(button)==label)==1 && IsIconic(handle),
+                        tiles.Children.OfType<Button>().Count(isFixture)==1 && IsIconic(handle),
                         "dragging a running app left saves a single pin in the chosen slot and moves the divider without launching it");
                     Click(tile);
                     for (int attempt=0;attempt<20 && IsIconic(handle);attempt++) await Task.Delay(40);
-                    Assert(!IsIconic(handle),"clicking a running Dock icon restores the existing window");
+                    Assert(!IsIconic(handle),"clicking a newly pinned Dock icon restores the existing window");
+                    Click(tiles.Children.OfType<Button>().First());
+                    await Task.Delay(120);
+                    Assert(!IsIconic(handle),"clicking the pinned icon again never minimizes the window");
                     editPin.Invoke(launcher,new object[]{Assembly.GetExecutingAssembly().Location,0});
                     await EditDockSettings(launcher,settings=>{
                         CheckDockAnimationOptions(settings);
@@ -1051,7 +1077,7 @@ class Test
                         Math.Abs(window.Left-SystemParameters.WorkArea.Left)<1 && plate.Visibility==Visibility.Visible,
                         "saving Dock settings updates the live Dock without adding settings controls or unpinned running software");
                     pin.Invoke(launcher,new object[]{AppEntry.FromFile(Assembly.GetExecutingAssembly().Location,"")});
-                    var pinnedFixture=tiles.Children.OfType<Button>().Single(item=>AutomationProperties.GetName(item)==label);
+                    var pinnedFixture=tiles.Children.OfType<Button>().Single(isFixture);
                     ShowWindowAsync(handle,7); // SW_SHOWMINNOACTIVE
                     for (int attempt=0;attempt<25 && !IsIconic(handle);attempt++) await Task.Delay(40);
                     Assert(IsIconic(handle),"the fixed application fixture has a minimized window");
@@ -1104,6 +1130,39 @@ class Test
             typeof(Launcher).GetMethod("OpenDockApp",members).Invoke(launcher,new object[]{profile,null});
             await CheckExternalLaunch(Path.Combine(dir,"工具"),"Dock shortcut","--workspace","test");
         }
+    }
+
+    static async Task CheckRunningToggle(Func<Button> tile,IntPtr handle)
+    {
+        var previous=new Window { Title="Dock previous window", Width=260, Height=160 };
+        previous.Show();
+        try
+        {
+            var owner=new WindowInteropHelper(previous).Handle;
+            previous.Activate();
+            Click(tile());
+            for(int i=0;i<40 && (IsIconic(handle) || GetForegroundWindow()!=handle);i++) await Task.Delay(25);
+            Assert(!IsIconic(handle) && GetForegroundWindow()==handle,"the running section restores and activates the minimized window");
+            Click(tile());
+            for(int i=0;i<40 && !IsIconic(handle);i++) await Task.Delay(25);
+            Assert(IsIconic(handle),"a second running-icon click minimizes the very same window without closing it");
+
+            ShowWindowAsync(handle,9); // SW_RESTORE
+            for(int i=0;i<40 && (IsIconic(handle) || GetForegroundWindow()!=handle);i++) await Task.Delay(25);
+            for(int i=0;i<40 && GetForegroundWindow()!=owner;i++) { previous.Activate(); await Task.Delay(25); }
+            Assert(!IsIconic(handle) && GetForegroundWindow()==owner,"the running fixture is open behind another window");
+            Click(tile());
+            for(int i=0;i<40 && GetForegroundWindow()!=handle;i++) await Task.Delay(25);
+            Assert(GetForegroundWindow()==handle,"clicking a background app brings it forward");
+            await Task.Delay(80);
+            Click(tile());
+            for(int i=0;i<40 && GetForegroundWindow()!=owner;i++) await Task.Delay(25);
+            Assert(GetForegroundWindow()==owner && !IsIconic(handle) && IsAbove(owner,handle),
+                "a second click returns to the previous foreground window and leaves the background app open");
+            ShowWindowAsync(handle,7);
+            for(int i=0;i<40 && !IsIconic(handle);i++) await Task.Delay(25);
+        }
+        finally { previous.Close(); }
     }
 
     static void CheckDockDestinations(Window dock,IntPtr handle,Image icon)
@@ -3146,6 +3205,58 @@ class Test
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
         Assert(await driver.Task,message);
     }
+    [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetFocus();
+    [DllImport("user32.dll")] static extern bool GetKeyboardState(byte[] state);
+    [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] state);
+
+    static void CheckPanelShortcuts(Window window)
+    {
+        var search=Find<TextBox>(window,"Search");
+        var bar=Find<Grid>(window,"SearchBar");
+        var owner=new WindowInteropHelper(window).Handle;
+        var original=new byte[256];
+        GetKeyboardState(original);
+        var control=new byte[256];
+        control[0x11]=control[0xA2]=128;
+        Action<Key> press=key=>{
+            SetKeyboardState(control); // just the test UI thread, no system-wide key injection
+            search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(window),0,key)
+                {RoutedEvent=Keyboard.PreviewKeyDownEvent});
+        };
+        try
+        {
+            press(Key.F);
+            Assert(bar.Opacity==1,"Ctrl+F reveals search");
+            search.Text="marker";
+            press(Key.F);
+            Assert(bar.Opacity==0 && search.Text.Length==0 && window.IsVisible,"Ctrl+F again clears the filter and closes search");
+            using (var timer=new System.Windows.Forms.Timer {Interval=100})
+            {
+                int ticks=0;
+                bool sent=false,timeout=false;
+                timer.Tick+=(s,e)=>{
+                    var picker=GetActiveWindow();
+                    if (picker==IntPtr.Zero || GetWindow(picker,4)!=owner) return;
+                    if (++ticks==2)
+                    {
+                        SetKeyboardState(control);
+                        sent=PostMessage(GetFocus(),0x100,new IntPtr('O'),new IntPtr(1));
+                    }
+                    if (ticks>25)
+                    {
+                        timeout=true;
+                        PostMessage(picker,0x10,IntPtr.Zero,IntPtr.Zero);
+                    }
+                };
+                timer.Start();
+                press(Key.O);
+                Assert(sent && !timeout && window.IsVisible,"Ctrl+O again cancels the native add-software picker");
+            }
+        }
+        finally { SetKeyboardState(original); }
+    }
+
     static void PressF5(Window window,UIElement target)
     {
         target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(window),0,Key.F5)

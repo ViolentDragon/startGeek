@@ -5,6 +5,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -60,6 +61,45 @@ namespace Qige
                 Foreground = Window.Foreground, BorderBrush = (Brush)Window.Resources["Stroke"], CaretBrush = Window.Foreground };
             AutomationProperties.SetName(box,label); Fields.Children.Add(box); return box;
         }
+
+        // The system file picker runs its own modal loop, outside WPF's PreviewKeyDown.
+        // Route Ctrl+O only while this thread is showing the directly owned picker.
+        internal static bool ShowAddFiles(Window owner,Microsoft.Win32.OpenFileDialog dialog)
+        {
+            const int modalFilter=-1, dialogMessage=0, keyDown=0x100, close=0x10;
+            var parent=new WindowInteropHelper(owner).EnsureHandle();
+            MessageFilter filter=(code,param,data)=>{
+                if (code==dialogMessage && Marshal.ReadInt32(data,IntPtr.Size)==keyDown)
+                {
+                    var message=(MSG)Marshal.PtrToStructure(data,typeof(MSG));
+                    var picker=GetActiveWindow();
+                    if (message.wParam.ToInt32()=='O' && Forms.Control.ModifierKeys==Forms.Keys.Control &&
+                        picker!=IntPtr.Zero && GetWindow(picker,4)==parent)
+                    {
+                        if ((message.lParam.ToInt64() & (1L<<30))==0)
+                            PostMessage(picker,close,IntPtr.Zero,IntPtr.Zero);
+                        return new IntPtr(1);
+                    }
+                }
+                return CallNextHookEx(IntPtr.Zero,code,param,data);
+            };
+            var hook=SetWindowsHookEx(modalFilter,filter,IntPtr.Zero,GetCurrentThreadId());
+            try { return dialog.ShowDialog(owner)==true; }
+            finally
+            {
+                if (hook!=IntPtr.Zero) UnhookWindowsHookEx(hook);
+                GC.KeepAlive(filter);
+            }
+        }
+
+        private delegate IntPtr MessageFilter(int code,IntPtr param,IntPtr data);
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] private static extern IntPtr GetActiveWindow();
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
+        [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window,int message,IntPtr w,IntPtr l);
+        [DllImport("user32.dll")] private static extern IntPtr SetWindowsHookEx(int hook,MessageFilter filter,IntPtr module,uint thread);
+        [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook,int code,IntPtr param,IntPtr data);
 
         public static string PickFolder(Window owner)
         {

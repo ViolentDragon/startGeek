@@ -47,11 +47,11 @@ namespace Qige
                         AppUpdate.CleanupAfterRestart(args);
                         app.Dispatcher.BeginInvoke(new Action(launcher.RepairLoginTask),DispatcherPriority.ApplicationIdle);
                         var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
-                            if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(launcher.Show));
+                            if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(()=>launcher.TogglePanel(true)));
                         },null,Timeout.Infinite,false);
                         try
                         {
-                            if(early!=null) early.Activate=launcher.Show;
+                            if(early!=null) early.Activate=()=>launcher.TogglePanel();
                             if(!startup) launcher.Show();
                             else if(early.Queued) launcher.Show();
                             app.Run();

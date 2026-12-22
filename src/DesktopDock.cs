@@ -45,6 +45,7 @@ namespace Qige
         private readonly TranslateTransform dividerOffset = new TranslateTransform();
         private readonly ScrollViewer scroll;
         private readonly DockWindowAnimations windowAnimations;
+        private readonly DockWindows.WindowToggle windowToggle=new DockWindows.WindowToggle();
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1250) };
         private readonly DispatcherTimer desktopTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
         private readonly Action<AppEntry, IslandNotice> openApp;
@@ -295,6 +296,7 @@ namespace Qige
             if(stopHover) SetHover(null);
             if(!rebuild) return;
             pins=next;
+            if (settings.HideRunningApps) windowToggle.Clear();
             order=nextOrder;
             accent=new SolidColorBrush(color);
             dropMarker.Background=accent;
@@ -325,6 +327,7 @@ namespace Qige
                 if (disposed) return;
                 dirty |= !running.Select(app => app.Entry.Target).SequenceEqual(next.Select(app => app.Entry.Target),Paths);
                 running=next;
+                windowToggle.OnRefresh();
                 Rebuild();
                 windowAnimations.Sync(running);
             }
@@ -405,6 +408,8 @@ namespace Qige
             Action open = () =>
             {
                 var app=running.FirstOrDefault(value=>Paths.Equals(value.Entry.Target,entry.ComparisonTarget));
+                if (index<pins.Count) windowToggle.Clear();
+                else if (windowToggle.TryReturn(app==null ? null : app.Window)) return;
                 if (app!=null) windowAnimations.Activate(entry.ComparisonTarget,app.Window.TargetWindow);
                 openApp(entry,app == null ? null : app.Window);
             };

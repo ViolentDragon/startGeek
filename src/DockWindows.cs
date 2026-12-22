@@ -21,6 +21,85 @@ namespace Qige
         private const int ExtendedStyle=-20, Topmost=0x8, ToolWindow=0x80, NoActivate=0x08000000;
         private const uint PreviousWindow=3, NoZOrder=0x4;
 
+        // Only a visible background window needs a return destination. A minimized
+        // window can use the normal Windows minimize/restore cycle, including maximized apps.
+        internal sealed class WindowToggle
+        {
+            private struct WindowRef
+            {
+                internal readonly IntPtr Handle;
+                private readonly uint process,thread;
+
+                internal WindowRef(IntPtr handle)
+                {
+                    Handle=handle;
+                    thread=GetWindowThreadProcessId(handle,out process);
+                }
+
+                internal bool Available
+                {
+                    get
+                    {
+                        uint pid;
+                        return thread!=0 && GetWindowThreadProcessId(Handle,out pid)==thread && pid==process &&
+                            IsWindowVisible(Handle) && !IsIconic(Handle) && IsWindowEnabled(Handle);
+                    }
+                }
+            }
+
+            private IslandNotice raised;
+            private WindowRef previous,above;
+
+            internal void Clear() { raised=null; }
+
+            internal void OnRefresh()
+            {
+                if (raised!=null && (GetForegroundWindow()!=raised.TargetWindow || IsIconic(raised.TargetWindow))) Clear();
+            }
+
+            internal bool TryReturn(IslandNotice app)
+            {
+                var last=raised;
+                Clear();
+                // A stale running tile must not restart a closed program. Leave modal
+                // dialogs to the existing activation path instead of hiding their owner.
+                if (app==null || !IslandNoticeActions.OwnsWindow(app)) return true;
+                var window=app.TargetWindow;
+                if (!IsWindowVisible(window) || IsIconic(window) || IslandNoticeActions.InputWindow(app)!=window) return false;
+                var foreground=GetForegroundWindow();
+                if (foreground!=window)
+                {
+                    // The foreground can be an owned dialog, or temporarily cloaked
+                    // by the open animation. It need not qualify for its own Dock tile.
+                    if (foreground!=IntPtr.Zero && foreground!=DesktopSurface() &&
+                        (GetWindowLong(foreground,ExtendedStyle)&NoActivate)==0)
+                    {
+                        previous=new WindowRef(foreground);
+                        above=new WindowRef(GetWindow(window,PreviousWindow));
+                        raised=app;
+                    }
+                    return false;
+                }
+
+                if (last!=null && last.TargetWindow==window && last.TargetProcess==app.TargetProcess &&
+                    last.TargetProcessStarted==app.TargetProcessStarted && previous.Available &&
+                    SetForegroundWindow(previous.Handle))
+                {
+                    // Return behind intervening windows as well, without moving,
+                    // resizing or changing the always-on-top status of either window.
+                    const uint keepBoundsAndFocus=0x1|0x2|0x10|0x200|0x4000;
+                    if (above.Handle!=previous.Handle && above.Available &&
+                        ((GetWindowLong(window,ExtendedStyle)^GetWindowLong(above.Handle,ExtendedStyle)) & Topmost)==0)
+                        SetWindowPos(window,above.Handle,0,0,0,0,keepBoundsAndFocus);
+                    return true;
+                }
+
+                const int minimize=6;
+                ShowWindowAsync(window,minimize);
+                return true;
+            }
+        }
+
         internal static void SetDesktopStyle(IntPtr window)
         {
             SetWindowLong(window,ExtendedStyle,GetWindowLong(window,ExtendedStyle) | ToolWindow | NoActivate);
@@ -203,6 +282,10 @@ namespace Qige
         private static extern bool QueryFullProcessImageName(SafeProcessHandle process,uint flags,StringBuilder path,ref int size);
         [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit,IntPtr state);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
         [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);

@@ -454,6 +454,7 @@ namespace Qige
                         if (result == IslandNoticeOpen.Conversation || item.Conversation == null) return;
                     }
                     noticeOpenStatus.Text = result == IslandNoticeOpen.Application ? "已打开" + item.Source + "，请在应用中选择会话。" :
+                        result == IslandNoticeOpen.TrayRequired ? "微信尚未恢复，请双击系统托盘中的微信图标。" :
                         result == IslandNoticeOpen.ForegroundDenied ? "请点击任务栏中的" + item.Source + "继续。" :
                         result == IslandNoticeOpen.TimedOut ? item.Source + "暂未响应，请从任务栏打开。" : "无法打开" + item.Source + "。";
                     noticeOpenStatus.Visibility = Visibility.Visible;

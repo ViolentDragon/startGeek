@@ -112,7 +112,7 @@ namespace Qige
                         response.Write(false);
                         response.Write((byte)IslandNoticeOpen.Application);
                         response.Flush();
-                    });
+                    },IslandNoticeActions.WakeWeChat);
                     response.Write(true);
                     response.Write((byte)opened);
                 }

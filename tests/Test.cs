@@ -322,6 +322,7 @@ class Test
             await CheckIslandReadNotices();
             CheckIslandBrowserNotices();
             CheckIslandTaskbarNotices();
+            await CheckTrayActivation();
             await CheckIslandNoticeOpen();
             await CheckIslandWidgets();
             await CheckIslandUsb();
@@ -2047,12 +2048,18 @@ class Test
             var first=source.WithConversation(10,new IslandConversation("甲","1","row1"),now);
             var second=source.WithConversation(11,new IslandConversation("乙","2","row2"),now);
             refresh(new[]{first,second});
-            result=Task.FromResult(IslandNoticeOpen.Conversation);
             Click(Find<Button>(window,"IslandToggle"));
             window.UpdateLayout();
             Assert(first.IconRow!=null && first.IconRow==second.IconRow && !Find<FrameworkElement>(window,"NoticeFilters").IsVisible &&
                 FindVisual<FrameworkElement>(list,"NoticeChevron").IsVisible,
                 "two conversations share one local application icon and a single source needs no filter bar");
+            result=Task.FromResult(IslandNoticeOpen.TrayRequired);
+            Click(FindVisual<Button>(list,"OpenNotice"));
+            Assert(list.Items.Count==2 && list.Items[0]==first && Find<TextBlock>(window,"NoticeOpenStatus").Text.Contains("系统托盘"),
+                "a failed WeChat wake keeps the reminder unread and shows the tray recovery action");
+            result=Task.FromResult(IslandNoticeOpen.Conversation);
+            Click(Find<Button>(window,"IslandToggle"));
+            window.UpdateLayout();
             Click(FindVisual<Button>(list,"OpenNotice"));
             refresh(new[]{first.WithToastSource(older),second});
             Assert(opened.Last()==first && list.Items.Count==1 && list.Items[0]==second,
@@ -2157,6 +2164,51 @@ class Test
         Assert(refreshed.Length==2 && !history.IsRead(refreshed[0]) && refreshed[0].Created==nextFlash.Created &&
             refreshed[1].NoticeKey==summarized[1].NoticeKey,
             "a new message with the same badge count reopens only the previously read conversation");
+    }
+
+    static async Task CheckTrayActivation()
+    {
+        // A tray flash can refer to a hidden callback window, separate from the
+        // interactive window the application shows in response to its URI.
+        var callback=new Window { ShowInTaskbar=false };
+        var editor=new TextBox();
+        var action=new Button { Content="查看" };
+        var panel=new StackPanel();
+        panel.Children.Add(action);
+        panel.Children.Add(editor);
+        var main=new Window { Content=panel, Width=220,Height=120,Left=-4100,Top=60,
+            WindowStartupLocation=WindowStartupLocation.Manual,ShowInTaskbar=false };
+        var clicked=false;
+        action.Click+=(s,e)=>{clicked=true;editor.Focus();};
+        try
+        {
+            using(var process=Process.GetCurrentProcess())
+            {
+                var notice=new IslandNotice { TargetWindow=new WindowInteropHelper(callback).EnsureHandle(),
+                    TargetProcess=(uint)process.Id,TargetProcessName=process.ProcessName,TargetProcessStarted=process.StartTime };
+                var handle=new WindowInteropHelper(main).EnsureHandle();
+                Assert(IslandNoticeActions.NeedsWeChatWake(notice.TargetWindow) &&
+                    IslandNoticeActions.RestoreWeChat(notice,()=>false,()=>handle)==IslandNoticeOpen.TrayRequired && !callback.IsVisible,
+                    "a missing tray protocol never forces a hidden callback window on screen");
+                // Model the foreground handoff without requiring Windows to let an
+                // off-screen test take focus from whichever program the user is in.
+                int polls=0;
+                var ready=await Task.Run(()=>IslandNoticeActions.RestoreWeChat(notice,()=>{
+                    main.Dispatcher.Invoke(()=>{main.Show();main.Activate();editor.Focus();});
+                    return true;
+                },()=>++polls==1 ? notice.TargetWindow : handle));
+                Assert(ready==IslandNoticeOpen.Application && !callback.IsVisible && !IslandNoticeActions.NeedsWeChatWake(handle) &&
+                    polls>=3 && editor.IsKeyboardFocused,
+                    "tray activation waits for the original process to present a responsive, focused main window");
+                Click(action);
+                PostMessage(handle,0x0102,new IntPtr('7'),IntPtr.Zero);
+                await main.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                Assert(clicked && editor.Text=="7","the restored fixture handles button clicks and keyboard input");
+                main.WindowState=WindowState.Minimized;
+                Assert(IslandNoticeActions.NeedsWeChatWake(handle),"a minimized chat must be restored before accessing its conversations");
+            }
+        }
+        finally {main.Close();callback.Close();}
     }
 
     static async Task CheckIslandNoticeOpen()

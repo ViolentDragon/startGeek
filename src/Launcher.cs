@@ -41,6 +41,13 @@ namespace Qige
         }
         public string Name { get { return Entry.Name; } }
         public string Detail { get { return Entry.Detail; } }
+        // Keep the filename visible when the library column has to elide a long directory.
+        private int FileStart
+        {
+            get { return Entry.IsShellApp ? Detail.Length : Math.Max(Detail.LastIndexOf('\\'), Detail.LastIndexOf('/')) + 1; }
+        }
+        public string FileLeaf { get { return Detail.Substring(FileStart); } }
+        public string LocationPrefix { get { return Detail.Substring(0, FileStart); } }
         public string IconHint { get { return iconStatus == null ? Detail : iconStatus + Environment.NewLine + Detail; } }
         internal int SortInitial { get; set; }
         internal string SearchText { get; set; }
@@ -586,11 +593,11 @@ namespace Qige
                 var rows = filtered.ToList();
                 ShowRows(rows,rows.Count+" 项");
                 if (searching && rows.Count == 0)
-                    Empty("没有找到匹配的软件","换个关键词，或按 F5 管理软件。",null,null);
+                    Empty("没有找到匹配的软件","试试更短的名称，或清除搜索查看原来的列表。","清除搜索",()=>{search.Clear();search.Focus();});
                 else if (rows.Count == 0 && group != null)
-                    Empty("这个分组还是空的","把软件或快捷方式拖到分组标签上，即可收纳到此组。",null,null);
+                    Empty("这个分组还是空的","把软件或快捷方式拖到分组标签上，即可收纳到此组。","查看全部软件",ClearGroupFilter);
                 else if (rows.Count == 0)
-                    Empty("还没有收纳软件","按 F5 打开设置，扫描目录或从开始菜单添加软件。",null,null);
+                    Empty("还没有收纳软件","可以扫描文件夹，也可以从开始菜单添加软件。","打开软件管理",Settings);
                 return;
             }
             UpdateIndex();
@@ -1699,6 +1706,21 @@ namespace Qige
             var entries=(ListBox)w.FindName("Entries");
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");
+            ((Button)w.FindName("ClearFilter")).Click+=(s,e)=>{filter.Clear();filter.Focus();};
+            w.PreviewKeyDown+=(s,e)=>{
+                if(!filter.IsVisible) return;
+                if(e.Key==Key.F && Keyboard.Modifiers==ModifierKeys.Control)
+                {
+                    filter.Focus();
+                    filter.SelectAll();
+                    e.Handled=true;
+                }
+                else if(e.Key==Key.Escape && filter.IsKeyboardFocused && filter.Text.Length>0)
+                {
+                    filter.Clear();
+                    e.Handled=true;
+                }
+            };
             var edit=(Button)w.FindName("EditEntry");
             var move=(Button)w.FindName("MoveEntries");
             var remove=(Button)w.FindName("RemoveEntry");

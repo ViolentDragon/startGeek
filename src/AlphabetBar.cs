@@ -38,7 +38,8 @@ namespace Qige
             }
             SizeChanged += (sender, args) =>
             {
-                Columns = ActualHeight >= 390 ? 1 : 2;
+                // Short management lists need room for 26 letters, including the hover enlargement.
+                Columns = !filter && ActualHeight < 240 ? 3 : ActualHeight >= 390 ? 1 : 2;
                 Width = 24 * Columns;
             };
         }

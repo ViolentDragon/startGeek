@@ -635,6 +635,8 @@ class Test
                 });
                 w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.Top=0;w.ShowInTaskbar=false;
                 launcher.Show();await Task.Delay(300);Render(w,"empty");
+                Assert(Find<Button>(w,"EmptyAction").IsVisible && (string)Find<Button>(w,"EmptyAction").Content=="打开软件管理",
+                    "the empty launcher offers a direct action to start collecting apps");
                 OpenContextMenuAt(w,new Point(w.ActualWidth-100,w.ActualHeight-32));
                 Assert(!(Mouse.Captured is ContextMenu),"right-clicking empty space beside the group bar leaves the panel clear");
                 var firstWallpaper=(ImageBrush)Find<Border>(w,"WallpaperLayer").Background;
@@ -773,6 +775,11 @@ class Test
                 Assert(search.Text=="marker" && list.Items.Count==1 && list.SelectedItem==markerTile && markerContainer!=null &&
                     markerContainer==list.ItemContainerGenerator.ContainerFromItem(markerTile), "rapid input preserves every character and reuses the matching tile");
                 var status=Find<DockPanel>(w,"SearchStatus");
+                w.UpdateLayout();
+                var searchBar=Find<Grid>(w,"SearchBar");
+                Assert(Math.Abs(searchBar.TranslatePoint(new Point(searchBar.ActualWidth/2,0),w).X-w.ActualWidth/2)<2 &&
+                    Find<Button>(w,"ClearButton").ActualWidth>=32,"active search is centered with an accessible clear target");
+                Render(w,"search-active");
                 Assert(status.TranslatePoint(new Point(status.ActualWidth,0),w).X <= settingsButton.TranslatePoint(new Point(),w).X,
                     "the search footer reserves space for the visible gear");
                 WithDialog(w,"启格设置",()=>PressF5(w,search),dialog=>{
@@ -1828,6 +1835,7 @@ class Test
         var gestures=(DockPinBoard)typeof(DockSettingsEditor).GetField("board",members).GetValue(editor);
         var board=Find<Grid>(settings,"DockBoard");
         var search=Find<TextBox>(settings,"DockSearch");
+        double searchLeft=search.TranslatePoint(new Point(),settings).X;
         var results=Find<ListBox>(settings,"DockAvailableApps");
         Func<string[]> visiblePaths=()=>results.Items.Cast<Row[]>().SelectMany(line=>line).Select(row=>row.Entry.Target).ToArray();
         var allApps=visiblePaths();
@@ -1839,6 +1847,9 @@ class Test
         Assert(editor.Settings.Alignment==DockAlignment.Right,"a single segment selection updates the Dock alignment");
         segments.SelectedIndex=1;
         search.Text="zz-no-match";
+        settings.UpdateLayout();
+        Assert(Find<Button>(settings,"ClearDockSearch").IsVisible && searchLeft==search.TranslatePoint(new Point(),settings).X,
+            "changing the Dock result count keeps the search field in place");
         Assert(results.Items.Count==0 && Find<TextBlock>(settings,"DockNoResults").IsVisible,"Dock search shows a useful empty state");
         search.Text="测试 portableSTUDIO";
         settings.UpdateLayout();
@@ -1902,6 +1913,21 @@ class Test
         Assert(Find<Border>(dialog,"IslandDrop").AllowDrop && Find<Border>(dialog,"WallpaperDrop").AllowDrop,
             "the pet and wallpaper previews support dragging in a local image");
         Render(dialog,"settings-island");
+        tabs[0].IsChecked=true;
+        dialog.UpdateLayout();
+        var filter=Find<TextBox>(dialog,"Filter");
+        var clear=Find<Button>(dialog,"ClearFilter");
+        filter.Text="no-match";
+        dialog.UpdateLayout();
+        Assert(clear.IsVisible && clear.ActualWidth>=32,"library search exposes a clear action while filtering");
+        Render(dialog,"settings-no-results");
+        Click(clear);
+        dialog.UpdateLayout();
+        Assert(filter.IsKeyboardFocused && filter.Text=="" && !clear.IsVisible,
+            "clearing the library query returns focus to search and hides its reset action");
+        filter.Text="second search";
+        Assert(PressKey(dialog,Key.Escape) && filter.Text=="" && dialog.IsVisible,
+            "Escape clears the focused library search before dismissing settings");
 
         foreach(var name in new[]{"Library","Options","Dock","Appearance"})
         {
@@ -1937,7 +1963,7 @@ class Test
             position.Y+save.ActualHeight<=dialog.ActualHeight && tabs.All(tab=>tab.IsVisible),
             "narrow settings scroll the options while navigation and save stay in view");
         Render(dialog,"settings-narrow");
-        foreach(var name in new[]{"Library","About","Appearance","Dock"})
+        foreach(var name in new[]{"Library","Island","About","Appearance","Dock"})
         {
             Find<RadioButton>(dialog,name+"Tab").IsChecked=true;
             dialog.UpdateLayout();
@@ -1988,6 +2014,24 @@ class Test
             foreach(var id in new[]{"ScanFolder","AddFile","ImportMenu","EditEntry","RemoveEntry","Hotkey","DefaultScope","AutoStart"})
                 Assert(settings.FindName(id)!=null,"settings entry "+id);
             Render(settings,"settings-library");
+            double previousWidth=settings.Width,previousHeight=settings.Height;
+            settings.Width=settings.MinWidth;
+            settings.Height=settings.MinHeight;
+            settings.UpdateLayout();
+            var entries=Find<ListBox>(settings,"Entries");
+            entries.SelectAll();
+            settings.UpdateLayout();
+            var letters=(AlphabetBar)Find<ContentControl>(settings,"EntryAlphabet").Content;
+            var lastLetter=(Button)letters.Children[25];
+            var lastAction=Find<Button>(settings,"RemoveEntry");
+            Assert(lastLetter.ActualHeight>=18 && lastLetter.TranslatePoint(new Point(0,lastLetter.ActualHeight),settings).Y<=
+                lastAction.TranslatePoint(new Point(),settings).Y && lastAction.TranslatePoint(new Point(lastAction.ActualWidth,0),settings).X<=settings.ActualWidth,
+                "short library gives letters space and keeps the final selection action in view");
+            Render(settings,"settings-library-compact");
+            entries.UnselectAll();
+            settings.Width=previousWidth;
+            settings.Height=previousHeight;
+            settings.UpdateLayout();
             Find<RadioButton>(settings,"DockTab").IsChecked=true;
             settings.UpdateLayout();
             var editor=(DockSettingsEditor)typeof(Launcher).GetField("activeDockEditor",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
@@ -2058,6 +2102,13 @@ class Test
             Func<AppEntry> reload=()=>lib.Load().Entries.Single(e=>e.Target==example.Entry.Target);
             Action selectExample=()=>entries.SelectedItem=entries.Items.Cast<Row>().Single(r=>r.Entry.Target==example.Entry.Target);
             selectExample();
+            settings.UpdateLayout();
+            var selectedRow=(ListBoxItem)entries.ItemContainerGenerator.ContainerFromItem(entries.SelectedItem);
+            Assert(FindVisual<Border>(selectedRow,"SelectionCheck").IsVisible &&
+                FindVisual<TextBlock>(selectedRow,"FileLeaf").Text==Path.GetFileName(example.Entry.Target) &&
+                example.LocationPrefix+example.FileLeaf==example.Detail,
+                "a selected library row shows its check and preserves the filename separately from the directory");
+            Render(settings,"settings-library-selected");
             await EditIcon(settings, dialog=>{
                 var palette=FindVisual<UniformGrid>(dialog,"IconPalette");
                 Assert(palette.Children.Count==12 && BuiltInIcon.All.Select(i=>i.Png).Distinct().Count()==12,

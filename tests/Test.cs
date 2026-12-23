@@ -585,6 +585,7 @@ class Test
             lib.Save(data);Assert(lib.Load().Entries.Count==0,"empty library persistence");
             CheckGroupDrops(data.Settings);
             CheckCollectedOnly(data.Settings);
+            CheckMissingShortcut();
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
             await CheckIslandPetDrag();
@@ -3919,6 +3920,42 @@ class Test
         }
         finally {launcher.Dispose();window.Close();}
     }
+    static void CheckMissingShortcut()
+    {
+        string folder=Path.Combine(root,"missing-link-"+Guid.NewGuid().ToString("N"));
+        string file=Path.Combine(folder,"library.json");
+        string missing=Path.Combine(folder,"removed-link.lnk");
+        string valid=Path.Combine(dir,"QigeCLI.exe");
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        data.Entries.Add(new AppEntry { Target=valid, Name="常用工具", Category="工具" });
+        store.Save(data);
+        data.Entries.Add(new AppEntry { Target=missing, Name="我的快捷方式", Category="工具", KeepOnPanel=true });
+        data.CategoryOrder=new List<string>{"工具"};
+        data.Settings.Modifiers=0;
+        data.Settings.Key=0x73;
+        data.Settings.DockPins=new List<string>{valid,missing};
+        data.Settings.HideSettingsButton=true;
+        store.Save(data);
+        string original=File.ReadAllText(file), backup=File.ReadAllText(file+".bak");
+        var loaded=store.Load();
+        Assert(store.Warning==null && loaded.Entries.Count==2 && loaded.Entries[1].ComparisonTarget==missing &&
+            loaded.Entries[1].Matches("removed-link") && loaded.Entries[1].Matches("我的快捷方式") &&
+            loaded.Entries[0].Target==valid && loaded.CategoryOrder.Single()=="工具",
+            "a deleted shortcut keeps its name and group without falling back to a stale library");
+        Assert(loaded.Settings.Modifiers==0 && loaded.Settings.Key==0x73 && loaded.Settings.HideSettingsButton &&
+            loaded.Settings.DockPins.SequenceEqual(new[]{valid,missing}) && File.ReadAllText(file)==original &&
+            File.ReadAllText(file+".bak")==backup,"a missing shortcut preserves hotkeys, Dock pins and both files on load");
+        Assert(LauncherFiles.ReadShortcut(missing,true)==null && LauncherFiles.ReadShortcut(missing,false)==null,
+            "shortcut resolution tolerates missing files during scans and library indexing");
+        store.Save(loaded);
+        File.WriteAllText(file,"{");
+        var recovered=new LibraryStore(folder).Load();
+        Assert(recovered.Entries.Count==2 && recovered.Settings.Key==0x73 && recovered.Entries[1].Target==missing &&
+            File.ReadAllText(file)=="{" && File.ReadAllText(file+".bak")==original,
+            "a valid backup with a deleted shortcut is still usable when the primary file is damaged");
+    }
+
     static void CheckCollectedOnly(Preferences settings)
     {
         string folder=Path.Combine(root,"collection-"+Guid.NewGuid().ToString("N"));

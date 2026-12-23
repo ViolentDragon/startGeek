@@ -322,43 +322,57 @@ namespace Qige
 
         public LibraryData Load()
         {
-            if (File.Exists(file) || File.Exists(file + ".bak"))
+            Warning = null;
+            recovered = false;
+            var current = ReadLibrary();
+            if (current == null) return new LibraryData { Entries = new List<AppEntry>(), Settings = Preferences.Default() };
+
+            // Comparing installed applications touches files outside the library.
+            // An inaccessible installation must never select an older or empty library.
+            int previousCount = current.Entries.Count;
+            try
             {
-                try
+                current.Entries = ApplicationCopy.Unique(current.Entries, true);
+            }
+            catch (Exception error)
+            {
+                if (!CanRecover(error)) throw;
+                Warning += "部分软件无法检查，已保留全部收纳项。";
+                return current;
+            }
+            if (!recovered && (current.CollectionVersion == 0 || current.Entries.Count < previousCount))
+            {
+                try { Save(current); }
+                catch (Exception error)
                 {
-                    var current = Read(file);
-                    int previousCount = current.Entries.Count;
-                    current.Entries = ApplicationCopy.Unique(current.Entries, true);
-                    if (current.CollectionVersion == 0 || current.Entries.Count < previousCount)
-                    {
-                        try { Save(current); }
-                        catch (Exception error)
-                        {
-                            if (!CanRecover(error)) throw;
-                            Warning = "已读取收纳项，保存整理后的收纳库时遇到问题。" + error.Message;
-                        }
-                    }
-                    return current;
-                }
-                catch (Exception ex)
-                {
-                    if (!CanRecover(ex)) throw;
-                    recovered = true;
-                    try
-                    {
-                        var backup = Read(file + ".bak");
-                        backup.Entries = ApplicationCopy.Unique(backup.Entries, true);
-                        Warning = "主收纳库无法读取，已打开上一次备份。";
-                        return backup;
-                    }
-                    catch (Exception backupError)
-                    {
-                        if (!CanRecover(backupError)) throw;
-                        Warning = "收纳库和备份都无法读取。首次保存时会另存原文件。";
-                    }
+                    if (!CanRecover(error)) throw;
+                    Warning = "已读取收纳项，保存整理后的收纳库时遇到问题。" + error.Message;
                 }
             }
-            return new LibraryData { Entries = new List<AppEntry>(), Settings = Preferences.Default() };
+            return current;
+        }
+
+        private LibraryData ReadLibrary()
+        {
+            if (!File.Exists(file) && !File.Exists(file + ".bak")) return null;
+            try { return Read(file); }
+            catch (Exception error)
+            {
+                if (!CanRecover(error)) throw;
+                recovered = true;
+            }
+            try
+            {
+                var backup = Read(file + ".bak");
+                Warning = "主收纳库无法读取，已打开上一次备份。";
+                return backup;
+            }
+            catch (Exception error)
+            {
+                if (!CanRecover(error)) throw;
+                Warning = "收纳库和备份都无法读取。首次保存时会另存原文件。";
+                return null;
+            }
         }
 
         private static bool CanRecover(Exception error)

@@ -141,10 +141,10 @@ namespace Qige
 
         internal static Shortcut ReadShortcut(string path, bool checkTarget)
         {
-            if (Maintenance.IsMatch(Path.GetFileNameWithoutExtension(path))) return null;
             var link = (IShellLinkW)new ShellLink();
             try
             {
+                if (Maintenance.IsMatch(Path.GetFileNameWithoutExtension(path))) return null;
                 ((IPersistFile)link).Load(path, 0);
                 var target = new StringBuilder(32768);
                 link.GetPath(target, target.Capacity, IntPtr.Zero, 0);
@@ -167,6 +167,10 @@ namespace Qige
                 return new Shortcut { Path = path, Target = file, Arguments = args,
                     WorkingDirectory = String.Equals(working, Path.GetDirectoryName(file), StringComparison.OrdinalIgnoreCase) ? "" : working };
             }
+            // IPersistFile can surface a missing or locked .lnk as a managed I/O
+            // error. Keep the saved path even when its target cannot be resolved.
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
             catch (COMException) { return null; }
             catch (ArgumentException) { return null; }
             finally { Marshal.FinalReleaseComObject(link); }

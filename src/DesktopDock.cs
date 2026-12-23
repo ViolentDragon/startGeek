@@ -387,7 +387,6 @@ namespace Qige
             if (disposed) return;
             running=next;
             backgroundApps=background;
-            windowToggle.OnRefresh();
             if (trayOrigins.Count>0)
             {
                 foreach (var pid in trayOrigins.Keys.ToArray())
@@ -469,7 +468,7 @@ namespace Qige
                         return;
                     }
                 }
-                if (windowToggle.TryReturn(target)) return;
+                if (windowToggle.TryMinimize(target)) return;
                 if (DockWindows.IsIconic(target.TargetWindow)) windowAnimations.Activate(path,target.TargetWindow);
             }
             openApp(entry,target);

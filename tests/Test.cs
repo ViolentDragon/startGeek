@@ -1572,11 +1572,17 @@ class Test
             Assert(GetForegroundWindow()==handle,"clicking a background app brings it forward");
             await Task.Delay(80);
             Click(tile());
-            for(int i=0;i<40 && GetForegroundWindow()!=owner;i++) await Task.Delay(25);
-            Assert(GetForegroundWindow()==owner && !IsIconic(handle) && IsAbove(owner,handle),
-                section+" icon returns to the previous foreground window on a second click and leaves the background app open");
-            ShowWindowAsync(handle,7);
             for(int i=0;i<40 && !IsIconic(handle);i++) await Task.Delay(25);
+            Assert(IsIconic(handle) && DockWindows.IsWindowVisible(handle) &&
+                AutomationProperties.GetItemStatus(tile())=="已固定，运行中",
+                section+" second click minimizes the raised app and keeps its green dot");
+            Click(tile());
+            for(int i=0;i<40 && (IsIconic(handle) || GetForegroundWindow()!=handle);i++) await Task.Delay(25);
+            Assert(!IsIconic(handle) && GetForegroundWindow()==handle,
+                section+" third click brings back the same window without restarting the app");
+            Click(tile());
+            for(int i=0;i<40 && !IsIconic(handle);i++) await Task.Delay(25);
+            Assert(IsIconic(handle),section+" repeated clicks alternate between restore and minimize");
         }
         finally { previous.Close(); }
     }

@@ -28,91 +28,36 @@ namespace Qige
         private const int ExtendedStyle=-20, Topmost=0x8, ToolWindow=0x80, NoActivate=0x08000000;
         private const uint PreviousWindow=3, NoZOrder=0x4;
 
-        // Only a visible background window needs a return destination. A minimized
-        // window can use the normal Windows minimize/restore cycle, including maximized apps.
+        // Track only the last target during the restore animation. Each click
+        // uses the live foreground window, including after a taskbar or Alt+Tab switch.
         internal sealed class WindowToggle
         {
-            private struct WindowRef
-            {
-                internal readonly IntPtr Handle;
-                private readonly uint process,thread;
-
-                internal WindowRef(IntPtr handle)
-                {
-                    Handle=handle;
-                    thread=GetWindowThreadProcessId(handle,out process);
-                }
-
-                internal bool Available
-                {
-                    get
-                    {
-                        uint pid;
-                        return thread!=0 && GetWindowThreadProcessId(Handle,out pid)==thread && pid==process &&
-                            IsWindowVisible(Handle) && !IsIconic(Handle) && IsWindowEnabled(Handle);
-                    }
-                }
-            }
-
-            private IslandNotice raised,recent;
+            private IslandNotice recent;
             private int clickedAt;
-            private WindowRef previous,above;
 
-            internal void Clear() { raised=recent=null; }
+            internal void Clear() { recent=null; }
 
             internal IslandNotice Recent
             {
                 get
                 {
-                    if (unchecked((uint)(Environment.TickCount-clickedAt))>DockSettings.MaxDuration) recent=null;
+                    if (unchecked((uint)(Environment.TickCount-clickedAt))>DockSettings.MaxDuration ||
+                        (recent!=null && !IsWindowVisible(recent.TargetWindow))) recent=null;
                     return recent;
                 }
             }
 
-            internal void OnRefresh()
+            internal bool TryMinimize(IslandNotice app)
             {
-                if (recent!=null && !IsWindowVisible(recent.TargetWindow)) recent=null;
-                if (raised!=null && (GetForegroundWindow()!=raised.TargetWindow || IsIconic(raised.TargetWindow))) raised=null;
-            }
-
-            internal bool TryReturn(IslandNotice app)
-            {
-                var last=raised;
-                raised=null;
                 recent=app;
                 clickedAt=Environment.TickCount;
-                // Leave modal dialogs to the activation path instead of hiding their owner.
                 var window=app.TargetWindow;
-                if (!IsWindowVisible(window) || IsIconic(window) || IslandNoticeActions.InputWindow(app)!=window) return false;
-                var foreground=GetForegroundWindow();
-                if (foreground!=window)
-                {
-                    // The foreground can be an owned dialog, or temporarily cloaked
-                    // by the open animation. It need not qualify for its own Dock tile.
-                    if (foreground!=IntPtr.Zero && foreground!=DesktopSurface() &&
-                        (GetWindowLong(foreground,ExtendedStyle)&NoActivate)==0)
-                    {
-                        previous=new WindowRef(foreground);
-                        above=new WindowRef(GetWindow(window,PreviousWindow));
-                        raised=app;
-                    }
-                    return false;
-                }
+                // A background window needs activation. A modal dialog must keep
+                // its owner on screen until the user has responded to it.
+                if (GetForegroundWindow()!=window || !IsWindowVisible(window) || IsIconic(window) ||
+                    IslandNoticeActions.InputWindow(app)!=window) return false;
 
-                if (last!=null && last.TargetWindow==window && last.TargetProcess==app.TargetProcess &&
-                    last.TargetProcessStarted==app.TargetProcessStarted && previous.Available &&
-                    SetForegroundWindow(previous.Handle))
-                {
-                    // Return behind intervening windows as well, without moving,
-                    // resizing or changing the always-on-top status of either window.
-                    const uint keepBoundsAndFocus=0x1|0x2|0x10|0x200|0x4000;
-                    if (above.Handle!=previous.Handle && above.Available &&
-                        ((GetWindowLong(window,ExtendedStyle)^GetWindowLong(above.Handle,ExtendedStyle)) & Topmost)==0)
-                        SetWindowPos(window,above.Handle,0,0,0,0,keepBoundsAndFocus);
-                    return true;
-                }
-
-                const int minimize=6;
+                const int minimize=6; // SW_MINIMIZE, never send a close request.
                 ShowWindowAsync(window,minimize);
                 return true;
             }
@@ -341,8 +286,6 @@ namespace Qige
         private static extern bool QueryFullProcessImageName(SafeProcessHandle process,uint flags,StringBuilder path,ref int size);
         [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit,IntPtr state);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
-        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
         [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
         [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();

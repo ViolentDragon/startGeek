@@ -127,6 +127,7 @@ namespace Qige
         public string Key { get; set; }
         public string Name { get; set; }
         public int Count { get; set; }
+        public bool VerticalText { get { return Name != null && Name.Any(c => c >= '\u2E80' && c <= '\u9FFF'); } }
         public override string ToString() { return Name; }
     }
 
@@ -339,7 +340,6 @@ namespace Qige
             var tabs = Get<ListBox>("Groups");
             tabs.PreviewMouseWheel += (s,e) =>
             {
-                if (DockPanel.GetDock(tabs) != Dock.Bottom) return;
                 var scroll = tabs.Template.FindName("GroupScroll", tabs) as ScrollViewer;
                 if (scroll == null || scroll.ScrollableWidth <= 0) return;
                 scroll.ScrollToHorizontalOffset(scroll.HorizontalOffset - e.Delta);
@@ -550,30 +550,26 @@ namespace Qige
             var settings=CurrentVisualSettings;
             int mode = settings.TabMode;
             bool side = mode == 2;
-            bool bottom = mode == 0 || mode == 4;
+            bool top = mode == 1;
             bool show = tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
-            // The bottom tabs and the corner controls share the same edge strip.
-            Grid.SetRowSpan(Get<DockPanel>("PanelContent"), bottom && show ? 2 : 1);
+            // All three rails live in the existing 44-DIP edge insets, outside the icon grid.
+            Grid.SetRow(Get<DockPanel>("PanelContent"), top ? 0 : side ? 1 : 2);
             var gear = Get<Button>("SettingsButton");
             gear.Visibility = settings.HideSettingsButton ? Visibility.Collapsed : Visibility.Visible;
             Get<DockPanel>("SearchStatus").Margin = new Thickness(14,0,settings.HideSettingsButton ? 14 : 54,0);
+            // Keep the top tabs accessible during search. Reserve room for the count and pager.
+            var bar = Get<Grid>("SearchBar");
+            bool searchBelow = top && tabs.HasItems;
+            Grid.SetRow(bar,searchBelow ? 2 : 0);
+            double pagerInset = settings.HideSettingsButton ? 150 : 194;
+            bar.Margin = searchBelow ? new Thickness(96,0,pagerInset,0) : new Thickness(52,0,52,0);
             tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            DockPanel.SetDock(tabs,side ? Dock.Left : bottom ? Dock.Bottom : Dock.Top);
-            tabs.Tag = side ? "Side" : bottom ? "Bottom" : "Top";
-            tabs.Width = side ? 166 : Double.NaN;
-            const double railHeight = 36;
-            tabs.Height = bottom ? railHeight : Double.NaN;
-            tabs.MaxHeight = side ? Double.PositiveInfinity : 72;
-            tabs.HorizontalAlignment = side ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
-            tabs.VerticalAlignment = side ? VerticalAlignment.Top : VerticalAlignment.Stretch;
-            double inset = searching ? (settings.HideSettingsButton ? 150 : 194) : 48;
-            double edge = Get<RowDefinition>("ToolbarRow").Height.Value;
-            tabs.Margin = side ? new Thickness(14,0,0,0) : bottom ?
-                new Thickness(inset,edge-railHeight,inset,0) : new Thickness(16,0,16,8);
-            tabs.ItemsPanel = (ItemsPanelTemplate)Main.Resources[side ? "VerticalTabs" : "HorizontalTabs"];
-            ScrollViewer.SetHorizontalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Disabled :
-                bottom ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto);
-            ScrollViewer.SetVerticalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
+            DockPanel.SetDock(tabs,side ? Dock.Left : top ? Dock.Top : Dock.Bottom);
+            tabs.Tag = side ? "Side" : top ? "Top" : "Bottom";
+            tabs.HorizontalAlignment = side ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+            tabs.VerticalAlignment = side ? VerticalAlignment.Center : top ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+            double inset = side ? 0 : searching && !top ? pagerInset : 48;
+            tabs.Margin = new Thickness(inset,0,inset,0);
         }
         private bool UpdateIndex()
         {

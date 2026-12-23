@@ -181,39 +181,42 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="GroupTabs" TargetType="ListBox">
-      <Setter Property="Padding" Value="5" />
+      <Setter Property="Height" Value="36"/>
+      <Setter Property="Padding" Value="4,2,4,3"/>
       <Setter Property="Background" Value="#DFF9FBFF" />
       <Setter Property="BorderBrush" Value="#E6FFFFFF" />
-      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderThickness" Value="1,1,1,0"/>
+      <Setter Property="ItemsPanel"><Setter.Value>
+        <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+      </Setter.Value></Setter>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBox">
             <Border x:Name="GroupRail" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="24" Padding="{TemplateBinding Padding}">
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="14,14,0,0" Padding="{TemplateBinding Padding}">
               <DockPanel>
-                <TextBlock x:Name="GroupsCaption" DockPanel.Dock="Top" Text="分组" Foreground="{StaticResource Muted}" FontSize="12" Margin="10,8,0,8"/>
-                <RepeatButton x:Name="Earlier" DockPanel.Dock="Left" Visibility="Collapsed" Style="{StaticResource GroupScrollButton}"
+                <RepeatButton x:Name="Earlier" DockPanel.Dock="Left" Style="{StaticResource GroupScrollButton}"
                               Content="&#xE76B;" AutomationProperties.Name="向左滚动分组"
                               Command="ScrollBar.PageLeftCommand" CommandTarget="{Binding ElementName=GroupScroll}"/>
-                <RepeatButton x:Name="Later" DockPanel.Dock="Right" Visibility="Collapsed" Style="{StaticResource GroupScrollButton}"
+                <RepeatButton x:Name="Later" DockPanel.Dock="Right" Style="{StaticResource GroupScrollButton}"
                               Content="&#xE76C;" AutomationProperties.Name="向右滚动分组"
                               Command="ScrollBar.PageRightCommand" CommandTarget="{Binding ElementName=GroupScroll}"/>
                 <ScrollViewer x:Name="GroupScroll" Focusable="False" CanContentScroll="False"
-                            HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
-                            VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}">
+                            HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
                   <ItemsPresenter/>
                 </ScrollViewer>
               </DockPanel>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="Tag" Value="Top"><Setter TargetName="GroupsCaption" Property="Visibility" Value="Collapsed"/></Trigger>
-              <Trigger Property="Tag" Value="Bottom">
-                <Setter TargetName="GroupsCaption" Property="Visibility" Value="Collapsed"/>
-                <Setter TargetName="GroupRail" Property="CornerRadius" Value="14,14,0,0"/>
-                <Setter TargetName="GroupRail" Property="BorderThickness" Value="1,1,1,0"/>
-                <Setter TargetName="GroupRail" Property="Padding" Value="4,2,4,3"/>
-                <Setter TargetName="Earlier" Property="Visibility" Value="Visible"/>
-                <Setter TargetName="Later" Property="Visibility" Value="Visible"/>
+              <Trigger Property="Tag" Value="Top">
+                <Setter TargetName="GroupRail" Property="CornerRadius" Value="0,0,14,14"/>
+                <Setter TargetName="GroupRail" Property="BorderThickness" Value="1,0,1,1"/>
+                <Setter TargetName="GroupRail" Property="Padding" Value="4,3,4,2"/>
+              </Trigger>
+              <Trigger Property="Tag" Value="Side">
+                <Setter Property="LayoutTransform"><Setter.Value><RotateTransform Angle="90"/></Setter.Value></Setter>
+                <Setter TargetName="Earlier" Property="AutomationProperties.Name" Value="向上滚动分组"/>
+                <Setter TargetName="Later" Property="AutomationProperties.Name" Value="向下滚动分组"/>
               </Trigger>
               <Trigger SourceName="GroupScroll" Property="ScrollableWidth" Value="0">
                 <Setter TargetName="Earlier" Property="Visibility" Value="Collapsed"/>
@@ -226,22 +229,18 @@
     </Style>
     <Style x:Key="CategoryContainer" TargetType="ListBoxItem">
       <Setter Property="ToolTip" Value="{Binding Name}"/>
-      <Setter Property="MinHeight" Value="37"/>
+      <Setter Property="MinHeight" Value="28"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Margin" Value="1"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Foreground" Value="{StaticResource Ink}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-        <Border x:Name="CategorySurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="18">
+        <Border x:Name="CategorySurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10">
           <Grid>
             <ContentPresenter Margin="10,0" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
           </Grid>
         </Border>
         <ControlTemplate.Triggers>
-          <DataTrigger Binding="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" Value="Bottom">
-            <Setter Property="MinHeight" Value="28"/>
-            <Setter TargetName="CategorySurface" Property="CornerRadius" Value="10"/>
-          </DataTrigger>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CategorySurface" Property="Background" Value="#8CFFFFFF"/></Trigger>
           <Trigger Property="IsSelected" Value="True">
             <Setter TargetName="CategorySurface" Property="Background" Value="#F5F0F6FF"/>
@@ -320,6 +319,7 @@
         <ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter TargetName="PART_Track" Property="Opacity" Value="0"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <RotateTransform x:Key="Upright" Angle="-90"/>
     <DataTemplate x:Key="GroupLabel">
       <DockPanel>
         <Path x:Name="CategoryIcon" DockPanel.Dock="Left" Data="M1,5 V3 H6 L8,5 H15 V12 H1 Z" Stretch="Uniform" Width="14" Height="14"
@@ -329,9 +329,26 @@
           <TextBlock x:Name="GroupCount" Text="{Binding Count}" FontFamily="Segoe UI" Typography.NumeralAlignment="Tabular"
                      FontSize="12" Foreground="#405672" TextAlignment="Center"/>
         </Border>
-        <TextBlock Text="{Binding Name}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        <TextBlock x:Name="GroupName" Text="{Binding Name}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
       </DockPanel>
       <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" Value="Side">
+          <Setter TargetName="CategoryIcon" Property="LayoutTransform" Value="{StaticResource Upright}"/>
+          <Setter TargetName="CountBadge" Property="LayoutTransform" Value="{StaticResource Upright}"/>
+          <Setter TargetName="CountBadge" Property="Padding" Value="2,1"/>
+        </DataTrigger>
+        <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+            <Condition Binding="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" Value="Side"/>
+            <Condition Binding="{Binding VerticalText}" Value="True"/>
+          </MultiDataTrigger.Conditions>
+          <Setter TargetName="GroupName" Property="LayoutTransform" Value="{StaticResource Upright}"/>
+          <Setter TargetName="GroupName" Property="Width" Value="18"/>
+          <Setter TargetName="GroupName" Property="TextTrimming" Value="None"/>
+          <Setter TargetName="GroupName" Property="TextAlignment" Value="Center"/>
+          <Setter TargetName="GroupName" Property="TextWrapping" Value="Wrap"/>
+          <Setter TargetName="GroupName" Property="LineHeight" Value="16"/>
+        </MultiDataTrigger>
         <DataTrigger Binding="{Binding IsSelected,RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
           <Setter TargetName="CategoryIcon" Property="Fill" Value="#355380ED"/>
           <Setter TargetName="CountBadge" Property="Background" Value="#D3E6FF"/>
@@ -355,7 +372,6 @@
       <Setter Property="Height" Value="32"/><Setter Property="Width" Value="34"/><Setter Property="Padding" Value="0"/>
       <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="Foreground" Value="{StaticResource Muted}"/>
     </Style>
-    <ItemsPanelTemplate x:Key="HorizontalTabs"><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
     <Style x:Key="CaptionBadge" TargetType="Button" BasedOn="{StaticResource WindowButton}">
       <Setter Property="Width" Value="40"/><Setter Property="Height" Value="40"/>
       <Setter Property="Foreground" Value="{StaticResource Ink}"/>
@@ -374,7 +390,6 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
-    <ItemsPanelTemplate x:Key="VerticalTabs"><StackPanel Orientation="Vertical"/></ItemsPanelTemplate>
   </Window.Resources>
   <Grid>
     <Border CornerRadius="22" Background="#01000000"/>
@@ -411,10 +426,12 @@
               </StackPanel>
             </Border>
       </Grid>
-      <DockPanel x:Name="PanelContent" Grid.Row="1">
+      <DockPanel x:Name="PanelContent" Grid.Row="1" LastChildFill="False">
         <ListBox x:Name="Groups" Style="{StaticResource GroupTabs}" AutomationProperties.Name="软件分组标签"
+                 shell:WindowChrome.IsHitTestVisibleInChrome="True"
                  ItemContainerStyle="{StaticResource CategoryContainer}" ItemTemplate="{StaticResource GroupLabel}"/>
-        <Grid x:Name="TileViewport">
+      </DockPanel>
+        <Grid x:Name="TileViewport" Grid.Row="1">
           <!-- Reserve the same inset on all sides, even when the alphabet disappears. -->
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="{Binding Height,ElementName=ToolbarRow}"/>
@@ -534,7 +551,6 @@
             </Border>
           </Grid>
         </Grid>
-      </DockPanel>
       <DockPanel x:Name="SearchStatus" Grid.Row="2" VerticalAlignment="Center" MinHeight="26" LastChildFill="False" Visibility="Collapsed">
         <Border Background="#EFF9FBFF" CornerRadius="9" Padding="10,5" VerticalAlignment="Center">
           <Border.Style><Style TargetType="Border"><Style.Triggers>

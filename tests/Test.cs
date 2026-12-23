@@ -2543,7 +2543,11 @@ class Test
         data.Settings=settings.Copy();
         data.Settings.TabMode=4;
         data.CategoryOrder=Enumerable.Range(1,12).Select(i=>"软件分组 "+i).ToList();
-        data.Entries.Add(new AppEntry {Name="Sample",Category=data.CategoryOrder[0],Target=Path.Combine(folder,"sample.exe")});
+        data.CategoryOrder[0]="常用软件";
+        data.CategoryOrder[1]="BinaryCode";
+        for(int i=0;i<44;i++)
+            data.Entries.Add(new AppEntry {Name="Sample "+i,Category=data.CategoryOrder[i%3],
+                IconPng=BuiltInIcon.All[i%5].Png,Target=Path.Combine(folder,i+".exe")});
         store.Save(data);
         var launcher=new Launcher(folder);
         var w=launcher.Main;
@@ -2567,6 +2571,51 @@ class Test
             await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
             Assert(scroll.HorizontalOffset>offset,"the forward arrow reveals more groups");
             Render(w,"edge-tabs");
+            var save=typeof(Launcher).GetMethod("Save",BindingFlags.NonPublic|BindingFlags.Instance);
+            Func<FrameworkElement,Rect> bounds=v=>v.TransformToAncestor(w).TransformBounds(new Rect(v.RenderSize));
+            var grid=bounds(list);
+            var search=Find<TextBox>(w,"Search");
+            foreach(int mode in new[]{1,2,4})
+            {
+                var prefs=data.Settings.Copy();
+                prefs.TabMode=mode;
+                save.Invoke(launcher,new object[]{data.Entries,prefs});
+                scroll.ScrollToLeftEnd();
+                await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                var area=bounds(groups);
+                bool left=mode==2, top=mode==1;
+                var gap=left ? area.Left : top ? area.Top : w.ActualHeight-area.Bottom;
+                var center=left ? area.Top+area.Height/2-w.ActualHeight/2 : area.Left+area.Width/2-w.ActualWidth/2;
+                var edge=left ? "left" : top ? "top" : "bottom";
+                Render(w,"rail-"+edge);
+                Assert(gap>=0 && gap<=3 && Math.Abs(center)<1.6 && Math.Abs((left ? area.Width : area.Height)-36)<1.6 &&
+                    grid==bounds(list) && !area.IntersectsWith(grid) && !area.IntersectsWith(bounds(Find<Button>(w,"CloseButton"))),
+                    edge+" rail stays flush and centered without displacing the icon grid or covering close");
+                var first=(ListBoxItem)groups.ItemContainerGenerator.ContainerFromIndex(0);
+                if(left)
+                {
+                    var title=bounds(FindVisual<TextBlock>(first,"GroupName"));
+                    var count=bounds(FindVisual<Border>(first,"CountBadge"));
+                    Assert(title.Width<=20 && title.Height>=60 && title.Bottom<=count.Top,
+                        "left rail shows all four Chinese characters upright above the count");
+                }
+                var point=first.TranslatePoint(new Point(first.ActualWidth/2,first.ActualHeight/2),w);
+                Assert(ItemsControl.ContainerFromElement(groups,w.InputHitTest(point) as DependencyObject)==first &&
+                    System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(groups),
+                    edge+" rail is clickable inside the window chrome");
+                var next=new MouseWheelEventArgs(Mouse.PrimaryDevice,0,-120){RoutedEvent=Mouse.PreviewMouseWheelEvent};
+                groups.RaiseEvent(next);
+                await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                Assert(next.Handled && scroll.HorizontalOffset>0 && later.IsVisible,edge+" overflow supports both wheel and arrow navigation");
+                search.Text="Sample";
+                await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                var editor=bounds(Find<Grid>(w,"SearchBar"));
+                Render(w,"rail-search-"+edge);
+                Assert(!editor.IntersectsWith(bounds(groups)) && !editor.IntersectsWith(bounds(Find<StackPanel>(w,"Pager"))) &&
+                    !editor.IntersectsWith(bounds(Find<TextBlock>(w,"ResultSummary"))) && grid==bounds(list),
+                    edge+" groups, search, paging and result count fit simultaneously");
+                search.Clear();
+            }
         }
         finally {launcher.Dispose(); w.Close();}
     }

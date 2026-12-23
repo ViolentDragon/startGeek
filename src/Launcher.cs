@@ -162,7 +162,7 @@ namespace Qige
         private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(6) };
         private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
         private readonly HwndSource hotkeySource;
-        private readonly LoginTask loginTask;
+        private readonly ILoginTask loginTask;
         private int keyId = 7270, revision;
         private bool hotkey, searching, composing, exiting, available, disposed;
         private bool resettingSearch, hasIndexQuery;
@@ -182,7 +182,7 @@ namespace Qige
         private int columns = 6, visibleRows = 4, topRow;
         private bool updatingScroll;
         private Point? pointerAtLastKey;
-        public Launcher(string directory, EarlyHotkey early = null, LoginTask loginTask = null)
+        public Launcher(string directory, EarlyHotkey early = null, ILoginTask loginTask = null)
         {
             this.loginTask = loginTask;
             dataDirectory = directory;
@@ -1792,9 +1792,17 @@ namespace Qige
             };
             var autoStart=(CheckBox)w.FindName("AutoStart");
             bool scheduled=false;
-            try{autoStart.IsEnabled=loginTask!=null;scheduled=autoStart.IsEnabled && loginTask.IsEnabled();autoStart.IsChecked=scheduled;}
-            catch(Exception ex){autoStart.IsEnabled=false;((TextBlock)w.FindName("StartState")).Text="无法读取登录任务。 "+ex.Message;}
-            if(autoStart.IsEnabled)((TextBlock)w.FindName("StartState")).Text="登录任务无延迟，后台先注册快捷键。";
+            try
+            {
+                autoStart.IsEnabled=loginTask!=null;
+                scheduled=autoStart.IsEnabled && loginTask.IsEnabled();
+            }
+            catch(Exception ex)
+            {
+                autoStart.IsEnabled=false;
+                ((TextBlock)w.FindName("StartState")).Text="无法读取登录任务。 "+ex.Message;
+            }
+            autoStart.IsChecked=scheduled;
             if(!hotkey)status.Text="快捷键被占用，可在「面板与启动」中更换。";
             var apply=(Button)w.FindName("Apply");
             var library=(RadioButton)w.FindName("LibraryTab");

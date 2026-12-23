@@ -586,6 +586,7 @@ class Test
             CheckGroupDrops(data.Settings);
             CheckCollectedOnly(data.Settings);
             CheckMissingShortcut();
+            CheckAutoStart(data.Settings);
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
             await CheckIslandPetDrag();
@@ -3920,6 +3921,66 @@ class Test
         }
         finally {launcher.Dispose();window.Close();}
     }
+    // Exercise the real settings dialog without touching the Windows login task.
+    sealed class TestLoginTask : ILoginTask
+    {
+        public bool Enabled;
+        public int Changes;
+        public bool IsEnabled() { return Enabled; }
+        public void Configure(bool enabled,Preferences prefs) { Enabled=enabled;Changes++; }
+        public void Repair(Preferences prefs) { }
+    }
+
+    static void CheckAutoStart(Preferences settings)
+    {
+        string folder=Path.Combine(root,"login-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        store.Save(new LibraryData { Entries=new List<AppEntry>(),Settings=settings.Copy() });
+        var task=new TestLoginTask();
+        var launcher=new Launcher(folder,loginTask:task);
+        var owner=launcher.Main;
+        try
+        {
+            owner.WindowStartupLocation=WindowStartupLocation.Manual;
+            owner.Left=-4800;
+            launcher.Show();
+            Action<Action<Window,CheckBox>> options=check=>WithDialog(owner,"启格设置",
+                ()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
+                    Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                    dialog.UpdateLayout();
+                    check(dialog,Find<CheckBox>(dialog,"AutoStart"));
+                });
+            Action<CheckBox> toggle=box=>((IToggleProvider)new CheckBoxAutomationPeer(box)
+                .GetPattern(PatternInterface.Toggle)).Toggle();
+            options((dialog,box)=>{
+                Assert(box.IsVisible && box.IsEnabled && box.IsChecked==false && Equals(box.Content,"开机自启") &&
+                    Find<TextBlock>(dialog,"StartState").Text.Contains("手动"),"the named auto-start switch reflects a disabled login task");
+                Render(dialog,"startup-off");
+                toggle(box);
+                dialog.UpdateLayout();
+                Assert(Find<TextBlock>(dialog,"StartState").Text.Contains("后台启动") && task.Changes==0,
+                    "toggling auto-start previews background login without changing the scheduled task");
+                Render(dialog,"startup-on");
+                Click(Find<Button>(dialog,"Done"));
+            });
+            options((dialog,box)=>{
+                Assert(box.IsChecked==false && task.Changes==0,"closing without saving preserves the login task");
+                toggle(box);
+                Find<RadioButton>(dialog,"LibraryTab").IsChecked=true;
+                Assert(Find<Button>(dialog,"Apply").IsVisible,"pending auto-start changes can be saved after switching tabs");
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            options((dialog,box)=>{
+                Assert(box.IsChecked==true && task.Enabled && task.Changes==1,"saving enables auto-start and reopening shows the saved state");
+                toggle(box);
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            Assert(!task.Enabled && task.Changes==2 && owner.IsVisible && store.Load().Settings.Key==settings.Key,
+                "disabling auto-start keeps the current launcher and shortcut intact");
+        }
+        finally { launcher.Dispose();owner.Close(); }
+    }
+
     static void CheckMissingShortcut()
     {
         string folder=Path.Combine(root,"missing-link-"+Guid.NewGuid().ToString("N"));

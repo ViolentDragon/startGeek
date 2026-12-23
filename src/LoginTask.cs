@@ -7,7 +7,14 @@ using System.Windows.Forms;
 
 namespace Qige
 {
-    internal sealed class LoginTask
+    internal interface ILoginTask
+    {
+        bool IsEnabled();
+        void Configure(bool enabled, Preferences prefs);
+        void Repair(Preferences prefs);
+    }
+
+    internal sealed class LoginTask : ILoginTask
     {
         private const string Source = "Qige.Launcher";
         private const int RestartCount = 2;
@@ -57,7 +64,7 @@ namespace Qige
             finally{Marshal.ReleaseComObject(service);}
         }
 
-        internal void Repair(Preferences prefs)
+        public void Repair(Preferences prefs)
         {
             string sid=Sid,name="QigeLauncher_"+sid;
             dynamic service=Connect();

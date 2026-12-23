@@ -510,9 +510,21 @@
                     <TextBlock Text="在框内按下新的组合键" Style="{StaticResource Hint}" Margin="0,5,0,0"/>
                   </StackPanel>
                   <StackPanel Grid.Column="2">
-                    <Label Content="开机自启" Target="{Binding ElementName=AutoStart}"/>
-                    <CheckBox x:Name="AutoStart" Content="登录时在后台启动" Style="{StaticResource SettingsSwitch}" MinHeight="34"/>
-                    <TextBlock x:Name="StartState" Style="{StaticResource Hint}" Margin="0,5,0,0"/>
+                    <CheckBox x:Name="AutoStart" Content="开机自启" Style="{StaticResource SettingsSwitch}"
+                              HorizontalAlignment="Left" Margin="0,3,0,0"
+                              AutomationProperties.HelpText="{Binding Text,ElementName=StartState}"/>
+                    <TextBlock x:Name="StartState" Margin="0,5,0,0">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+                          <Setter Property="Text" Value="登录 Windows 后需手动打开启格。"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsChecked,ElementName=AutoStart}" Value="True">
+                              <Setter Property="Text" Value="登录 Windows 后在后台启动，不弹出面板。"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
                   </StackPanel>
                 </Grid>
               </StackPanel>

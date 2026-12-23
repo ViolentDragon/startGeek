@@ -32,7 +32,16 @@ namespace Qige
             }
         }
 
+        // Missing in older libraries. Keep the last imported picture when switching to a preset.
+        [DataMember(EmitDefaultValue=false)] public string WallpaperId { get; set; }
+
         internal BitmapSource Wallpaper()
+        {
+            var preset = DefaultBackdrop.Find(WallpaperId);
+            return preset == null ? CustomWallpaper() : preset.Image;
+        }
+
+        internal BitmapSource CustomWallpaper()
         {
             if (background == null || background.Length == 0) return null;
             BitmapSource image;
@@ -87,7 +96,7 @@ namespace Qige
         private readonly ListBox fit;
         private readonly Slider opacity;
         private readonly Slider transparency;
-        private readonly Button clear;
+        private readonly ListBox gallery;
         private readonly TextBlock feedback;
         private ImageSource image;
         private bool loading;
@@ -110,18 +119,30 @@ namespace Qige
             fit.ItemsSource = new[] { "铺满并裁切", "完整显示", "拉伸填充" };
             opacity = Find<Slider>("BackgroundOpacity");
             transparency = Find<Slider>("DesktopTransparency");
-            clear = Find<Button>("ClearBackground");
+            gallery = Find<ListBox>("WallpaperGallery");
             feedback = Find<TextBlock>("Feedback");
             Load(loaded);
+            gallery.IsVisibleChanged += (sender, args) =>
+            {
+                if (gallery.IsVisible && gallery.ItemsSource == null) FillGallery();
+            };
 
             fit.SelectionChanged += (sender, args) => { Settings.Fit = fit.SelectedIndex; Update(); };
             opacity.ValueChanged += (sender, args) => { Settings.Opacity = (int)opacity.Value; Update(); };
             transparency.ValueChanged += (sender, args) => { Settings.DesktopTransparency = (int)transparency.Value; Update(); };
             Find<Button>("PickBackground").Click += (sender, args) => PickImage();
-            clear.Click += (sender, args) =>
+            gallery.SelectionChanged += (sender, args) =>
             {
-                Settings.BackgroundPng = null;
-                image = null;
+                if (loading) return;
+                var selected = gallery.SelectedItem as WallpaperChoice;
+                if (selected == null)
+                {
+                    if (args.RemovedItems.Count > 0) gallery.SelectedItem = args.RemovedItems[0];
+                    return;
+                }
+                Settings.WallpaperId = selected.Id;
+                image = selected.Image;
+                feedback.Text = "";
                 Update();
             };
             Find<Button>("PickBackgroundColor").Click += (sender, args) => PickColor(true);
@@ -130,6 +151,21 @@ namespace Qige
         }
 
         private T Find<T>(string name) where T : class { return (T)window.FindName(name); }
+
+        private void FillGallery()
+        {
+            var options = new System.Collections.Generic.List<WallpaperChoice>(DefaultBackdrop.Presets);
+            var custom = Settings.CustomWallpaper();
+            if (custom != null) options.Add(new WallpaperChoice(custom));
+            loading = true;
+            try
+            {
+                gallery.ItemsSource = options;
+                gallery.SelectedItem = DefaultBackdrop.Find(Settings.WallpaperId) ??
+                    (custom == null ? DefaultBackdrop.StarTide : options[options.Count - 1]);
+            }
+            finally { loading = false; }
+        }
 
         private void Load(AppearanceSettings settings)
         {
@@ -145,6 +181,7 @@ namespace Qige
                 transparency.Value = Math.Max(0, Math.Min(100, Settings.DesktopTransparency));
             }
             finally { loading=false; }
+            if (gallery.IsVisible) FillGallery();
             Update();
         }
 
@@ -159,13 +196,11 @@ namespace Qige
             try
             {
                 var next = Settings.Copy();
+                next.WallpaperId = null;
                 next.BackgroundPng = CustomIcons.Import(path, 1920);
-                var bitmap = next.Wallpaper();
-                if (bitmap == null) { feedback.Text = "无法读取所选图片。"; return; }
-                Settings = next;
-                image = bitmap;
+                if (next.CustomWallpaper() == null) { feedback.Text = "无法读取所选图片。"; return; }
                 feedback.Text = "";
-                Update();
+                Load(next);
             }
             catch (Exception error) { feedback.Text = "无法读取背景图片。 " + error.Message; }
         }
@@ -190,7 +225,6 @@ namespace Qige
             Find<Border>("GlassSwatch").Background = new SolidColorBrush(Settings.BaseColor);
             Find<TextBlock>("GlassHex").Text = "#" + Settings.BaseColor.ToString().Substring(3);
             Find<TextBlock>("AccentHex").Text = "#" + Settings.Accent.ToString().Substring(3);
-            clear.IsEnabled = image != null;
             if(Changed!=null) Changed();
         }
     }

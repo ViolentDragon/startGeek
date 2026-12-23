@@ -955,7 +955,7 @@
         </ScrollViewer>
         <ScrollViewer Grid.Row="1" x:Name="AppearancePane" Style="{StaticResource SettingsScroll}">
           <StackPanel Margin="0,0,14,0">
-            <Border x:Name="WallpaperDrop" Height="174" Background="{DynamicResource ScenicBackdrop}" CornerRadius="15">
+            <Border x:Name="WallpaperDrop" Height="152" Background="{DynamicResource ScenicBackdrop}" CornerRadius="15">
               <Grid IsHitTestVisible="False">
                 <Border Background="#40243255" CornerRadius="15"/>
                 <Border MaxWidth="440" Margin="28,16" CornerRadius="12" BorderThickness="1" BorderBrush="#C6FFFFFF">
@@ -991,10 +991,49 @@
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>
                 <DockPanel>
-                  <Button x:Name="PickBackground" Content="选择图片" Tag="&#xE8B9;" Style="{StaticResource Action}" DockPanel.Dock="Right"/>
-                  <Button x:Name="ClearBackground" Content="内置壁纸" Style="{StaticResource Action}" Margin="0,0,8,0" DockPanel.Dock="Right"/>
+                  <Button x:Name="PickBackground" Content="本地图片" Tag="&#xE8B9;" Style="{StaticResource Action}" DockPanel.Dock="Right"/>
                   <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE91B;" Content="壁纸与透明度"/>
                 </DockPanel>
+                <ListBox x:Name="WallpaperGallery" Margin="-4,10,-4,0" AutomationProperties.Name="选择面板壁纸"
+                         KeyboardNavigation.DirectionalNavigation="Contained">
+                  <ListBox.Template><ControlTemplate TargetType="ListBox"><ItemsPresenter/></ControlTemplate></ListBox.Template>
+                  <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="5"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                  <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                      <Setter Property="Cursor" Value="Hand"/>
+                      <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                      <Setter Property="Foreground" Value="#405876"/>
+                      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                        <StackPanel Margin="2,0,2,4" Background="Transparent">
+                          <Border x:Name="Outline" BorderThickness="2" Padding="2" CornerRadius="11" Height="72" BorderBrush="Transparent">
+                            <Border CornerRadius="7">
+                              <Border.Background>
+                                <ImageBrush ImageSource="{Binding Thumbnail}" AlignmentX="{Binding Anchor}" Stretch="UniformToFill"/>
+                              </Border.Background>
+                              <Border x:Name="Check" Visibility="Collapsed" Width="18" Height="18" CornerRadius="9" Margin="4"
+                                      HorizontalAlignment="Right" VerticalAlignment="Top" Background="{StaticResource SettingsAccent}"
+                                      BorderBrush="White" BorderThickness="1">
+                                <Path Data="M0,4 L3,7 L9,1" Stroke="White" StrokeThickness="1.6" HorizontalAlignment="Center"
+                                      VerticalAlignment="Center" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                              </Border>
+                            </Border>
+                          </Border>
+                          <TextBlock Margin="0,2,0,0" Text="{Binding Name}" TextAlignment="Center" FontSize="12"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Outline" Property="BorderBrush" Value="#9BBFF4"/></Trigger>
+                          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Outline" Property="BorderBrush" Value="{StaticResource SettingsAccent}"/></Trigger>
+                          <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Outline" Property="BorderBrush" Value="{StaticResource SettingsAccent}"/>
+                            <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+                            <Setter Property="Foreground" Value="{StaticResource SettingsAccent}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                          </Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate></Setter.Value></Setter>
+                    </Style>
+                  </ListBox.ItemContainerStyle>
+                </ListBox>
                 <DockPanel Margin="0,14,0,15">
                   <Label Content="图片显示" Padding="0" VerticalAlignment="Center" Width="90" Target="{Binding ElementName=BackgroundFit}"/>
                   <ListBox x:Name="BackgroundFit" Style="{StaticResource Segments}" AutomationProperties.Name="图片显示方式"/>

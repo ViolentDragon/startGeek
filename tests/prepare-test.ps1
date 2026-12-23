@@ -52,6 +52,9 @@ $refs = @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFram
 $arguments=@('/nologo','/target:exe','/main:Test','/codepage:65001',"/out:$testing\Test.exe","/resource:$source\Main.xaml,Main.xaml","/resource:$source\Settings.xaml,Settings.xaml","/win32icon:$source\Qige.ico","/win32manifest:$source\app.manifest")
 foreach($ref in $refs){$arguments += '/r:'+(Join-Path $framework $ref)}
 $arguments += (Get-ChildItem -LiteralPath $source -Filter '*.cs').FullName
+foreach ($photo in Get-ChildItem -Path "$source\Wallpaper*" -Include '*.jpg','*.png' -File) {
+    $arguments += "/resource:$($photo.FullName),$($photo.Name)"
+}
 $arguments += (Join-Path $PSScriptRoot 'Test.cs')
 $arguments += "/resource:$source\StarTide.jpg,StarTide.jpg"
 $arguments += '/r:'+(Join-Path $framework 'System.Runtime.WindowsRuntime.dll')

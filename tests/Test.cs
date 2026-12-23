@@ -612,6 +612,7 @@ class Test
             CheckTileOrder(data.Settings);
             await CheckDenseGrid(data.Settings);
             await CheckEdgeTabs(data.Settings);
+            CheckWallpaperGallery();
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
@@ -2034,6 +2035,80 @@ class Test
         Click(save);
         Assert(dialog.IsVisible && islandTab.IsChecked==true && Find<TextBlock>(dialog,"Feedback").Text.Contains("GIF"),
             "saving an incomplete GIF choice from another page returns to Island settings");
+    }
+
+    static void CheckWallpaperGallery()
+    {
+        var folder=Path.Combine(root,"wallpaper-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        var original=BuiltInIcon.All[0].Png;
+        data.Settings.Appearance=new AppearanceSettings {BackgroundPng=original,Opacity=61,DesktopTransparency=17,Fit=1};
+        store.Save(data);
+        var launcher=new Launcher(folder);
+        var w=launcher.Main;
+        try
+        {
+            w.WindowStartupLocation=WindowStartupLocation.Manual; w.Left=-4800;
+            launcher.Show();
+            Action<Action<Window>> edit=inspect=>WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),dialog=>{
+                Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
+                dialog.UpdateLayout();
+                inspect(dialog);
+            });
+            Func<ImageSource> panel=()=>((ImageBrush)Find<Border>(w,"WallpaperLayer").Background).ImageSource;
+            var before=panel();
+            edit(dialog=>{
+                var gallery=Find<ListBox>(dialog,"WallpaperGallery");
+                Assert(gallery.Items.Count==10 && gallery.SelectedIndex==9 && ((WallpaperChoice)gallery.SelectedItem).Id==null,
+                    "an imported wallpaper from an older library stays selected alongside nine bundled options");
+                foreach(var preset in DefaultBackdrop.Presets)
+                {
+                    gallery.SelectedItem=preset;
+                    var preview=(ImageBrush)Find<Border>(dialog,"ImagePreview").Background;
+                    int minimumWidth=preset==DefaultBackdrop.StarTide ? 1200 : 1600;
+                    Assert(preset.Thumbnail.PixelWidth==240 && preset.Image.PixelWidth>=minimumWidth && preset.Image.IsFrozen &&
+                        preview.ImageSource==panel() && preview.ImageSource==preset.Image && preview.Opacity==0.61 &&
+                        preview.Stretch==Stretch.Uniform && Find<Slider>(dialog,"DesktopTransparency").Value==17,
+                        "bundled wallpaper "+preset.Id+" uses a small thumbnail and previews on the panel with existing settings");
+                }
+                Assert(store.Load().Settings.Appearance.WallpaperId==null,"previewing the gallery does not save a choice");
+                Click(Find<Button>(dialog,"Done"));
+            });
+            Assert(panel()==before,"canceling the wallpaper gallery restores the original image");
+            edit(dialog=>{
+                var gallery=Find<ListBox>(dialog,"WallpaperGallery");
+                gallery.SelectedIndex=0;
+                Render(dialog,"wallpaper-gallery");
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            var saved=store.Load().Settings.Appearance;
+            Assert(saved.WallpaperId=="WallpaperLantern.jpg" && saved.BackgroundPng==original && saved.Wallpaper()==panel(),
+                "saving a preset stores its id and retains the last imported picture");
+            edit(dialog=>{
+                var gallery=Find<ListBox>(dialog,"WallpaperGallery");
+                Assert(gallery.SelectedIndex==0,"the saved wallpaper is marked on reopen");
+                dialog.Width=dialog.MinWidth; dialog.Height=dialog.MinHeight; dialog.UpdateLayout();
+                var last=(ListBoxItem)gallery.ItemContainerGenerator.ContainerFromIndex(9);
+                Assert(last.ActualWidth>=40 && last.TranslatePoint(new Point(last.ActualWidth,0),gallery).X<=gallery.ActualWidth+1,
+                    "all wallpaper choices fit the minimum settings width");
+                Render(dialog,"wallpaper-small");
+                gallery.SelectedIndex=9;
+                Assert(panel()==before,"the saved custom wallpaper can be reselected without the original file");
+                Click(Find<Button>(dialog,"ResetAppearance"));
+                Assert(gallery.SelectedItem==DefaultBackdrop.StarTide && gallery.Items.Count==9 && panel()==DefaultBackdrop.Load(),
+                    "reset returns to Star Tide even with a custom image");
+                gallery.SelectedIndex=1;
+                var imported=Path.Combine(folder,"new.png");
+                File.WriteAllBytes(imported,Convert.FromBase64String(BuiltInIcon.All[1].Png));
+                var drop=new DataObject(DataFormats.FileDrop,new[]{imported});
+                FileDrag(Find<Border>(dialog,"WallpaperDrop"),DragDrop.PreviewDropEvent,drop,DragDropEffects.Copy);
+                Assert(gallery.SelectedIndex==9 && ((WallpaperChoice)gallery.SelectedItem).Image==panel(),
+                    "dropping a picture after a preset switches the preview back to the custom slot");
+                Click(Find<Button>(dialog,"Done"));
+            });
+        }
+        finally {launcher.Dispose();w.Close();}
     }
 
     static async Task<uint> CheckSettings(Window owner,Launcher launcher,string root)

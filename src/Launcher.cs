@@ -146,6 +146,7 @@ namespace Qige
         private ScrollBar tileScroll;
         private AlphabetBar tileAlphabet;
         private ImageSource defaultBackdrop;
+        private LabelContrast labelContrast;
         private ImageSource DefaultWallpaper { get { return defaultBackdrop ?? (defaultBackdrop = DefaultBackdrop.Load()); } }
         private Window settingsWindow;
         private AboutSettings activeAboutEditor;
@@ -211,6 +212,7 @@ namespace Qige
                 main = (Window)XamlReader.Load(stream);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("QigeLogo.xaml"))
                 main.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(stream));
+            labelContrast = new LabelContrast(Get<ListBox>("Results"), Get<Grid>("PanelBackdrop"), main);
             ApplyAppearance();
             if (panelBounds.IsEmpty)
             {
@@ -423,6 +425,7 @@ namespace Qige
             try { main.Close(); }
             finally { releasingPanel = false; }
             main = null;
+            labelContrast = null;
             search = null; results = null; tileArea = null; tileReorder = null;
             tileScroll = null; tileAlphabet = null;
             defaultBackdrop = null;
@@ -1073,6 +1076,18 @@ namespace Qige
             Get<Border>("Frame").Background = appearance.GlassTint();
             Get<Border>("WallpaperLayer").Background = appearance.ImageBrush(image);
             Get<Grid>("PanelBackdrop").Opacity = appearance.BackdropOpacity;
+            double size = appearance.LabelFontSize;
+            if (!Main.Resources.Contains("AppLabelSize") || (double)Main.Resources["AppLabelSize"] != size)
+            {
+                double line = size + 4;
+                Main.Resources["AppLabelSize"] = size;
+                Main.Resources["AppLabelLine"] = line;
+                Main.Resources["AppLabelHeight"] = line * 2;
+                Main.Resources["AppLabelSlot"] = line * 2 + 2;
+                Main.Resources["TileRowHeight"] = Math.Max(108, 70 + line * 2);
+                if (results != null) LayoutTiles();
+            }
+            labelContrast.Apply(appearance.FixedLabelColor);
             Main.Resources["Accent"] = new SolidColorBrush(appearance.Accent);
             if (search != null && search.IsKeyboardFocusWithin)
                 Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];

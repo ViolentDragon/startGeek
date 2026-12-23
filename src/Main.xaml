@@ -430,7 +430,7 @@
                              Rows="{Binding Parent.Tag,RelativeSource={RelativeSource AncestorType=ListBox}}"/>
               </ItemsPanelTemplate></ListBox.ItemsPanel>
               <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem">
-                <Setter Property="MinHeight" Value="{StaticResource TileRowHeight}"/>
+                <Setter Property="MinHeight" Value="{DynamicResource TileRowHeight}"/>
                 <Setter Property="Margin" Value="2,0"/>
                 <Setter Property="Foreground" Value="{StaticResource Ink}"/>
                 <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
@@ -479,12 +479,12 @@
                           </Border>
                         </Grid>
                       </Grid>
-                      <Grid Height="38">
-                        <TextBlock x:Name="AppName" Text="{Binding Name}" TextAlignment="Center" FontSize="14"
-                                   FontFamily="Microsoft YaHei UI, Segoe UI" FontWeight="Normal" Foreground="#000000"
+                      <Grid Height="{DynamicResource AppLabelSlot}">
+                        <TextBlock x:Name="AppName" Text="{Binding Name}" TextAlignment="Center" FontSize="{DynamicResource AppLabelSize}"
+                                   FontFamily="Microsoft YaHei UI, Segoe UI" FontWeight="Normal"
                                    HorizontalAlignment="Center" VerticalAlignment="Top" Margin="5,1"
                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineStackingStrategy="BlockLineHeight"
-                                   LineHeight="18" MaxHeight="36" ClipToBounds="True"/>
+                                   LineHeight="{DynamicResource AppLabelLine}" MaxHeight="{DynamicResource AppLabelHeight}" ClipToBounds="True"/>
                       </Grid>
                     </StackPanel>
                   </Button>

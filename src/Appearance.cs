@@ -52,6 +52,18 @@ namespace Qige
         }
         [DataMember(EmitDefaultValue=false)] public string BackgroundColor { get; set; }
         [DataMember(EmitDefaultValue=false)] public string AccentColor { get; set; }
+        [DataMember(EmitDefaultValue=false)] public string LabelColor { get; set; }
+        [DataMember(EmitDefaultValue=false)] public int LabelSize { get; set; }
+        public const int DefaultLabelSize = 14;
+        public int LabelFontSize { get { return LabelSize >= 10 && LabelSize <= 20 ? LabelSize : DefaultLabelSize; } }
+        internal Color? FixedLabelColor
+        {
+            get
+            {
+                var color = ReadColor(LabelColor, Colors.Transparent);
+                return color.A == 0 ? (Color?)null : color;
+            }
+        }
         [DataMember] public int Fit { get; set; }
         [DataMember] public int Opacity { get; set; }
         [DataMember(EmitDefaultValue=false)] public int DesktopTransparency { get; set; }
@@ -97,6 +109,9 @@ namespace Qige
         private readonly Slider opacity;
         private readonly Slider transparency;
         private readonly ListBox gallery;
+        private readonly ListBox labelMode;
+        private readonly Slider labelSize;
+        private readonly LabelContrast sampleLabels;
         private readonly TextBlock feedback;
         private ImageSource image;
         private bool loading;
@@ -120,6 +135,10 @@ namespace Qige
             opacity = Find<Slider>("BackgroundOpacity");
             transparency = Find<Slider>("DesktopTransparency");
             gallery = Find<ListBox>("WallpaperGallery");
+            labelMode = Find<ListBox>("LabelMode");
+            labelMode.ItemsSource = new[] { "自动", "黑色", "白色" };
+            labelSize = Find<Slider>("LabelSize");
+            sampleLabels = new LabelContrast(Find<ItemsControl>("SampleIcons"), Find<Grid>("PreviewScene"));
             feedback = Find<TextBlock>("Feedback");
             Load(loaded);
             gallery.IsVisibleChanged += (sender, args) =>
@@ -147,6 +166,32 @@ namespace Qige
             };
             Find<Button>("PickBackgroundColor").Click += (sender, args) => PickColor(true);
             Find<Button>("PickAccentColor").Click += (sender, args) => PickColor(false);
+            labelSize.ValueChanged += (s,e) =>
+            {
+                if (loading) return;
+                Settings.LabelSize = (int)e.NewValue == AppearanceSettings.DefaultLabelSize ? 0 : (int)e.NewValue;
+                Update();
+            };
+            labelMode.SelectionChanged += (s,e) =>
+            {
+                if (loading) return;
+                if (labelMode.SelectedIndex < 0) { LoadLabelOptions(); return; }
+                Settings.LabelColor = labelMode.SelectedIndex == 1 ? "#000000" : labelMode.SelectedIndex == 2 ? "#FFFFFF" : null;
+                Update();
+            };
+            Find<Button>("PickLabelColor").Click += (s,e) =>
+            {
+                var color = Dialog.PickColor(window, Settings.FixedLabelColor ?? Colors.Black);
+                if (!color.HasValue) return;
+                Settings.LabelColor = color.Value.ToString().Remove(1,2);
+                LoadLabelOptions();
+            };
+            Find<Button>("ResetLabels").Click += (s,e) =>
+            {
+                Settings.LabelColor = null;
+                Settings.LabelSize = 0;
+                LoadLabelOptions();
+            };
             Find<Button>("ResetAppearance").Click += (sender, args) => { feedback.Text = ""; Load(null); };
         }
 
@@ -182,6 +227,19 @@ namespace Qige
             }
             finally { loading=false; }
             if (gallery.IsVisible) FillGallery();
+            LoadLabelOptions();
+        }
+
+        private void LoadLabelOptions()
+        {
+            loading = true;
+            try
+            {
+                labelSize.Value = Settings.LabelFontSize;
+                var color = Settings.FixedLabelColor;
+                labelMode.SelectedIndex = !color.HasValue ? 0 : color == Colors.Black ? 1 : color == Colors.White ? 2 : -1;
+            }
+            finally { loading = false; }
             Update();
         }
 
@@ -225,6 +283,11 @@ namespace Qige
             Find<Border>("GlassSwatch").Background = new SolidColorBrush(Settings.BaseColor);
             Find<TextBlock>("GlassHex").Text = "#" + Settings.BaseColor.ToString().Substring(3);
             Find<TextBlock>("AccentHex").Text = "#" + Settings.Accent.ToString().Substring(3);
+            bool custom = labelMode.SelectedIndex < 0;
+            Find<Border>("LabelSwatch").Background = new SolidColorBrush(Settings.FixedLabelColor ?? Settings.Accent);
+            Find<TextBlock>("LabelHex").Text = custom ? Settings.LabelColor : "自选颜色";
+            window.Resources["AppLabelSize"] = (double)Settings.LabelFontSize;
+            sampleLabels.Apply(Settings.FixedLabelColor);
             if(Changed!=null) Changed();
         }
     }

@@ -613,6 +613,7 @@ class Test
             await CheckDenseGrid(data.Settings);
             await CheckEdgeTabs(data.Settings);
             CheckWallpaperGallery();
+            await CheckLabelContrast();
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
@@ -2064,6 +2065,96 @@ class Test
             "saving an incomplete GIF choice from another page returns to Island settings");
     }
 
+    static async Task CheckLabelContrast()
+    {
+        var folder=Path.Combine(root,"labels-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        var pixels=Enumerable.Range(0,6000).Select(i=>i%100<50 ? unchecked((int)0xFF101010) : -1).ToArray();
+        var split=BitmapSource.Create(100,60,96,96,PixelFormats.Bgra32,null,pixels,400);
+        var original=CustomIcons.Encode(split);
+        data.Settings.Appearance=new AppearanceSettings { BackgroundPng=original,Opacity=100,Fit=2 };
+        for (int i=0;i<48;i++)
+            data.Entries.Add(new AppEntry {Name=i==0 ? "App 00 软件名称换行" : "App "+i.ToString("00"),
+                Target=Path.Combine(folder,i+".exe"),IconPng=BuiltInIcon.All[i%5].Png});
+        store.Save(data);
+        var launcher=new Launcher(folder);
+        var w=launcher.Main;
+        try
+        {
+            w.WindowStartupLocation=WindowStartupLocation.Manual; w.Left=-4800; w.Width=1180; w.Height=686;
+            launcher.Show();
+            await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+            var list=Find<ListBox>(w,"Results");
+            Func<int,TextBlock> name=i=>FindVisual<TextBlock>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(i),"AppName");
+            Func<int,Color> ink=i=>((SolidColorBrush)name(i).Foreground).Color;
+            Assert(name(0).FontSize==14 && ink(0)==Colors.White && ink(7)==Colors.Black,
+                "old settings use 14 and independently pick white and black on one wallpaper");
+            Render(w,"label-split");
+            var search=Find<TextBox>(w,"Search");
+            search.Text="App 07";
+            await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+            Assert(list.Items.Count==1 && name(0).Text=="App 07" && ink(0)==Colors.White,
+                "searching moves the name to the dark area and recomputes its contrast");
+            search.Clear();
+            await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+            Action settle=()=>w.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+            Action<Action<Window>> edit=inspect=>WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),dialog=>{
+                Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
+                settle();
+                inspect(dialog);
+            });
+            edit(dialog=>{
+                var mode=Find<ListBox>(dialog,"LabelMode");
+                var size=Find<Slider>(dialog,"LabelSize");
+                var sample=Find<ItemsControl>(dialog,"SampleIcons");
+                var preview=FindVisual<TextBlock>(sample,"AppName");
+                Assert(mode.SelectedIndex==0 && size.Value==14 && ((SolidColorBrush)preview.Foreground).Color==Colors.White,
+                    "appearance preview defaults to local contrast at 14");
+                Render(dialog,"label-options");
+                Find<Slider>(dialog,"BackgroundOpacity").Value=0;
+                settle();
+                Assert(ink(0)==Colors.Black,"hiding the dark wallpaper reveals a light glass background");
+                Find<Slider>(dialog,"BackgroundOpacity").Value=100;
+                size.Value=20;
+                mode.SelectedIndex=1;
+                settle();
+                Assert(name(0).FontSize==20 && name(0).ActualHeight>=46 && ink(0)==Colors.Black &&
+                    preview.FontSize==20 && ((SolidColorBrush)preview.Foreground).Color==Colors.Black,
+                    "a two-line title and the preview both follow a larger fixed black font");
+                mode.SelectedIndex=2;
+                settle();
+                Assert(ink(7)==Colors.White && store.Load().Settings.Appearance.LabelColor==null,
+                    "fixed white previews before saving");
+                Click(Find<Button>(dialog,"Done"));
+            });
+            settle();
+            Assert(name(0).FontSize==14 && ink(0)==Colors.White && ink(7)==Colors.Black,
+                "cancel restores automatic captions and the original size");
+            edit(dialog=>{
+                Find<ListBox>(dialog,"LabelMode").SelectedIndex=2;
+                Find<Slider>(dialog,"LabelSize").Value=10;
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            var saved=store.Load().Settings.Appearance;
+            Assert(saved.LabelFontSize==10 && saved.FixedLabelColor==Colors.White,"saved caption choices survive reloading");
+            edit(dialog=>{
+                Click(Find<Button>(dialog,"ResetLabels"));
+                settle();
+                Assert(ink(0)==Colors.White && ink(7)==Colors.Black && name(0).FontSize==14,
+                    "resetting just the captions previews the original automatic contrast");
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            saved=store.Load().Settings.Appearance;
+            Assert(saved.LabelColor==null && saved.LabelFontSize==14 && saved.BackgroundPng==original && saved.Opacity==100 && saved.Fit==2,
+                "caption reset preserves wallpaper and fit");
+            Assert(new AppearanceSettings {LabelColor="#13579B"}.FixedLabelColor==Color.FromRgb(19,87,155) &&
+                new AppearanceSettings {LabelColor="invalid",LabelSize=999}.FixedLabelColor==null &&
+                new AppearanceSettings {LabelSize=999}.LabelFontSize==14,"custom RGB and invalid caption preferences are handled");
+        }
+        finally {launcher.Dispose();w.Close();}
+    }
+
     static void CheckWallpaperGallery()
     {
         var folder=Path.Combine(root,"wallpaper-"+Guid.NewGuid().ToString("N"));
@@ -2502,6 +2593,7 @@ class Test
             w.WindowStartupLocation=WindowStartupLocation.Manual; w.Left=-4800; w.Width=1180; w.Height=686;
             launcher.Show();
             w.UpdateLayout();
+            await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
             var list = Find<ListBox>(w,"Results");
             var groups = Find<ListBox>(w,"Groups");
             var last = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(list.Items.Count-1);

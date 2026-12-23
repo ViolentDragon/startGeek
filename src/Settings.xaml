@@ -957,24 +957,28 @@
         </ScrollViewer>
         <ScrollViewer Grid.Row="1" x:Name="AppearancePane" Style="{StaticResource SettingsScroll}">
           <StackPanel Margin="0,0,14,0">
-            <Border x:Name="WallpaperDrop" Height="152" Background="{DynamicResource ScenicBackdrop}" CornerRadius="15">
+            <Border x:Name="WallpaperDrop" Height="152" Background="Transparent" CornerRadius="15">
               <Grid IsHitTestVisible="False">
-                <Border Background="#40243255" CornerRadius="15"/>
-                <Border MaxWidth="440" Margin="28,16" CornerRadius="12" BorderThickness="1" BorderBrush="#C6FFFFFF">
-                  <Grid>
+                <Grid x:Name="PreviewScene">
+                  <Border Background="{DynamicResource ScenicBackdrop}" CornerRadius="15"/>
+                  <Border Background="#40243255" CornerRadius="15"/>
+                  <Border MaxWidth="440" Margin="28,16" CornerRadius="12" BorderThickness="1" BorderBrush="#C6FFFFFF">
                     <Grid x:Name="PreviewLayers">
                       <Border x:Name="BackdropPreview" CornerRadius="11"/>
                       <Border CornerRadius="11" Background="{DynamicResource GlassSheen}"/>
                       <Border x:Name="ImagePreview" CornerRadius="11"/>
                     </Grid>
-                    <StackPanel VerticalAlignment="Center">
+                  </Border>
+                </Grid>
+                <StackPanel VerticalAlignment="Center" MaxWidth="438" Margin="29,0">
                       <ItemsControl x:Name="SampleIcons" Margin="14,0" AutomationProperties.Name="软件图标预览">
                         <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                           <DataTemplate>
                             <StackPanel HorizontalAlignment="Center">
                               <Image Source="{Binding Image}" Width="36" Height="36"/>
-                              <TextBlock Text="{Binding Name}" Foreground="#101322" FontSize="12" TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" Margin="4,4,4,0"/>
+                              <TextBlock x:Name="AppName" Text="{Binding Name}" FontSize="{DynamicResource AppLabelSize}"
+                                         TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" Margin="2,4,2,0"/>
                             </StackPanel>
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -985,10 +989,35 @@
                           <TextBlock Text="启格" Foreground="#24314A" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0,0,0"/>
                         </StackPanel>
                       </Border>
-                    </StackPanel>
-                  </Grid>
-                </Border>
+                </StackPanel>
               </Grid>
+            </Border>
+            <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
+              <StackPanel>
+                <DockPanel>
+                  <Button x:Name="ResetLabels" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="恢复默认"
+                          ToolTip="恢复 14 号字和自动颜色" AutomationProperties.Name="恢复软件名称的默认字号和颜色"/>
+                  <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE8D2;" Content="软件名称"/>
+                </DockPanel>
+                <DockPanel Margin="0,8,0,10">
+                  <Label Content="字号" Target="{Binding ElementName=LabelSize}" VerticalAlignment="Center" Padding="0" Width="90"/>
+                  <TextBlock DockPanel.Dock="Right" Style="{StaticResource Readout}" Text="{Binding Value,ElementName=LabelSize,StringFormat='{}{0:0}'}"/>
+                  <Slider x:Name="LabelSize" Minimum="10" Maximum="20" TickFrequency="1" IsSnapToTickEnabled="True"
+                          SmallChange="1" LargeChange="1" AutomationProperties.Name="软件名称字号"/>
+                </DockPanel>
+                <DockPanel>
+                  <Label Content="文字颜色" Target="{Binding ElementName=LabelMode}" VerticalAlignment="Center" Padding="0" Width="90"/>
+                  <Button x:Name="PickLabelColor" DockPanel.Dock="Right" Style="{StaticResource Action}" Margin="10,0,0,0"
+                          MinWidth="107" Padding="8,4" AutomationProperties.Name="自选软件名称颜色">
+                    <StackPanel Orientation="Horizontal">
+                      <Border x:Name="LabelSwatch" Width="16" Height="16" CornerRadius="5" BorderBrush="#38000000" BorderThickness="1"/>
+                      <TextBlock x:Name="LabelHex" Margin="6,0,0,0" FontSize="13" VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </Button>
+                  <ListBox x:Name="LabelMode" Style="{StaticResource Segments}" AutomationProperties.Name="软件名称文字颜色"
+                           ToolTip="自动根据每个名称下方的背景切换黑字或白字"/>
+                </DockPanel>
+              </StackPanel>
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>

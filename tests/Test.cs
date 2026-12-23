@@ -1324,6 +1324,25 @@ class Test
                         positions.Skip(1).Zip(positions.Skip(2),(left,right)=>right-left).All(gap=>Math.Abs(gap-pitch)<1),
                         "the Dock reserves a high-contrast separator gap between groups and keeps icons aligned within each group");
                     Render(window,"dock-groups");
+                    var mark=FindVisual<System.Windows.Shapes.Ellipse>(tile,"DockRunningMark");
+                    Assert(mark!=null && mark.Stroke!=null && mark.ActualHeight>=6 && !mark.IsHitTestVisible &&
+                        AutomationProperties.GetItemStatus(tile)=="运行中" && line.ActualHeight>=runningArtwork.ActualHeight,
+                        "running dots have a contrast edge and the Dock divider spans the icon");
+                    var dotFill=((SolidColorBrush)mark.Fill).Color;
+                    var dotEdge=((SolidColorBrush)mark.Stroke).Color;
+                    Assert(Math.Abs(dotFill.G-dotEdge.G)>90,"the running dot rim contrasts with the default accent");
+                    var background=window.Background;
+                    try
+                    {
+                        window.Background=new SolidColorBrush(Color.FromRgb(237,242,251));
+                        Render(window,"dock-light");
+                        window.Background=new SolidColorBrush(Color.FromRgb(19,33,53));
+                        Render(window,"dock-dark");
+                    }
+                    finally
+                    {
+                        window.Background=background;
+                    }
                     start=tile.TranslatePoint(new Point(tile.ActualWidth/2,28),layout);
                     destination=iconSlots[0].TranslatePoint(new Point(iconSlots[0].ActualWidth/2,28),layout);
                     var beforeDrag=store.Load().Settings.DockOrder;
@@ -1387,6 +1406,11 @@ class Test
                     double normalWidth=viewport.MaxWidth;
                     viewport.MaxWidth=105;
                     window.UpdateLayout();
+                    var thumb=FindVisual<Border>(viewport,"DockScrollThumb");
+                    Assert(viewport.ScrollableWidth>0 && thumb!=null && thumb.IsVisible &&
+                        thumb.TranslatePoint(new Point(),plate).Y>=plate.ActualHeight &&
+                        Math.Abs(plate.ActualHeight-60)<1,"overflow scrolls on its own rail below the Dock");
+                    Render(window,"dock-overflow");
                     var leading=tiles.Children.OfType<Button>().First();
                     start=leading.TranslatePoint(new Point(leading.ActualWidth/2,28),layout);
                     destination=viewport.TranslatePoint(new Point(viewport.ViewportWidth-8,50),layout);
@@ -2590,6 +2614,10 @@ class Test
             FindVisual<CheckBox>(items,"").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Assert(store.Load().Settings.IslandTodos.Single().Done && ((IslandTodo)items.Items[0]).Text=="核对清单" && input.Text=="",
                 "adding and checking a todo persists its trimmed title and completion");
+            w.UpdateLayout();
+            Assert(FindVisual<FrameworkElement>(items,"Check").IsVisible && input.ActualHeight>=32,
+                "the checked todo has a visible tick and the input keeps a stable target");
+            Render(w,"island-todos-done");
             prefs.IslandWidgetMode=IslandWidget.Off;
             island.Apply(prefs);
             Assert(!Find<Border>(w,"IslandWidgetSlot").IsVisible && Find<Button>(w,"SystemNotifications").IsVisible && reads==0,
@@ -3605,7 +3633,18 @@ class Test
                 musicBar.HasAnimatedProperties==SystemParameters.ClientAreaAnimation,
                 "island actions use labeled icons and the music animation respects system preferences");
             Render(window,"desktop-island");
+            var dayLabel=Find<TextBlock>(window,"IslandDate");
+            var weatherLabel=Find<TextBlock>(window,"WeatherLine");
+            Assert(Math.Abs(dayLabel.TranslatePoint(new Point(0,dayLabel.ActualHeight/2),window).Y-
+                weatherLabel.TranslatePoint(new Point(0,weatherLabel.ActualHeight/2),window).Y)<2 &&
+                dayLabel.TranslatePoint(new Point(dayLabel.ActualWidth,0),window).X<weatherLabel.TranslatePoint(new Point(),window).X,
+                "the unconfigured weather hint shares a line with the weekday without overlapping it");
             var notices=Find<ItemsControl>(window,"IslandNotices");
+            var noticeCount=Find<TextBlock>(window,"NoticeCount");
+            Assert(noticeCount.Text=="3" && noticeCount.IsVisible &&
+                !FindVisual<Border>(notices.ItemContainerGenerator.ContainerFromIndex(0),"NoticeRule").IsVisible &&
+                FindVisual<Border>(notices.ItemContainerGenerator.ContainerFromIndex(1),"NoticeRule").IsVisible,
+                "the grouped notification list counts current items and separates adjacent rows only");
             Assert(FindVisual<TextBlock>(notices,"NoticeHeading").Text=="新邮件" &&
                 FindVisual<TextBlock>(notices,"NoticeSummary").Text=="Outlook · 用于验证动态分类" &&
                 FindVisual<Border>(notices,"NoticeFallback").IsVisible && outlook.Initial=="O" &&
@@ -3616,6 +3655,10 @@ class Test
             var calendarFilter=categories.Children.Cast<RadioButton>().Single(button=>(string)button.ToolTip=="Calendar");
             calendarFilter.IsChecked=true;
             update.Invoke(island,new object[]{new List<IslandNotice>{browser,outlook,calendar,codex,oldCodex}});
+            window.UpdateLayout();
+            Assert(noticeCount.Text=="1" && !FindVisual<Border>(notices,"NoticeRule").IsVisible,
+                "a filtered single notification has an updated count and no divider");
+            Render(window,"island-filtered");
             Assert(notices.Items.Count==1 && notices.Items[0]==calendar && clear.IsEnabled && calendarFilter.IsChecked==true &&
                 categories.Children.Contains(calendarFilter),"refresh preserves the selected source and offers its own clear action");
             Click(clear);
@@ -3628,6 +3671,10 @@ class Test
             Click(clear);
             update.Invoke(island,new object[]{new List<IslandNotice>{outlook,renamedCalendar,codex,oldCodex}});
             Assert(notices.Items.Count==0 && !filters.IsVisible && !clear.IsEnabled,"one-click clear suppresses older items from all sources");
+            window.UpdateLayout();
+            Assert(!noticeCount.IsVisible && !Find<Border>(window,"NoticeListSurface").IsVisible,
+                "clearing all notices removes the count and empty list background");
+            Render(window,"island-empty");
             var updateFullscreen=typeof(DesktopIsland).GetMethod("UpdateForeground",BindingFlags.NonPublic|BindingFlags.Instance);
             fullscreen=true;
             updateFullscreen.Invoke(island,null);
@@ -3685,7 +3732,21 @@ class Test
                 Math.Abs(firstTime.TranslatePoint(new Point(firstTime.ActualWidth,0),notices).X-
                     secondTime.TranslatePoint(new Point(secondTime.ActualWidth,0),notices).X)<1,
                 "long summaries fit two lines and time stays aligned with or without a launch arrow");
+            Render(window,"island-long");
+            var many=Enumerable.Range(1,20).Select(i=>new IslandNotice { Id=(uint)(150+i), Source="邮件",
+                Title="通知 "+i,Message="用于检查滚动和筛选",Created=fresh.Created }).ToList();
+            many.Add(fresh);
+            update.Invoke(island,new object[]{many});
+            window.UpdateLayout();
+            var noticeScroll=Find<ScrollViewer>(window,"NoticeScroll");
+            noticeScroll.ScrollToEnd();
+            window.UpdateLayout();
+            Assert(noticeCount.Text=="21" && noticeCount.ToolTip!=null && notices.Items.Count==16 && noticeScroll.VerticalOffset>0,
+                "the notification total includes items beyond the sixteen visible previews");
+            Render(window,"island-scroll");
             categories.Children.Cast<RadioButton>().Single(button=>(string)button.ToolTip==fresh.Source).IsChecked=true;
+            window.UpdateLayout();
+            Assert(noticeScroll.VerticalOffset==0 && noticeCount.Text=="1","changing source returns to the first matching message");
             update.Invoke(island,new object[]{new List<IslandNotice>{fresh,renamedCalendar,codex}});
             Assert(!filters.IsVisible && Find<RadioButton>(window,"AllNotices").IsChecked==true && notices.Items.Count==1,
                 "when only the selected source remains the hidden filter reverts to all notifications");

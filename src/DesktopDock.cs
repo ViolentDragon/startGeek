@@ -22,24 +22,26 @@ namespace Qige
     {
         private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
         private const int TileWidth = 55, TileHeight = 63, HoverSpace = 23, PlateRadius = 30;
-        private const double DividerWidth = 16;
+        private const double DividerWidth = 20, IconSize = 41;
         private readonly Window window;
         private readonly Grid layout = new Grid();
         private readonly Canvas plateLayer = new Canvas();
         private readonly Border surface;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly DockGlassEdge glassEdge = new DockGlassEdge();
-        internal const double ClearOutlineWidth=1.35;
+        internal const double ClearOutlineWidth=1.5;
         internal static readonly Brush ClearOutline=CreateClearOutline();
         // Lume dock_window.cpp (a0435a714804): retain the lowest nonzero
         // alpha inside the bar. Windows passes zero-alpha pixels to the desktop.
         private static readonly Brush clearHitSurface=new SolidColorBrush(Color.FromArgb(1,255,255,255));
-        private static readonly Brush solidPlate = GlassBrush(Color.FromRgb(69,81,102),Color.FromRgb(29,37,53));
+        private static readonly Brush keyline=new SolidColorBrush(Color.FromArgb(145,14,26,44));
+        private static readonly Brush lightKeyline=new SolidColorBrush(Color.FromArgb(211,239,248,255));
+        private static readonly Brush solidPlate = GlassBrush(Color.FromRgb(47,67,93),Color.FromRgb(19,31,49));
         private static readonly Brush previewGlass = GlassBrush(Color.FromArgb(190,229,242,255),Color.FromArgb(203,110,135,172));
-        private readonly Brush glassPlate = GlassBrush(Color.FromArgb(130,62,70,84),Color.FromArgb(157,19,25,39));
+        private readonly Brush glassPlate = GlassBrush(Color.FromArgb(116,55,76,106),Color.FromArgb(154,16,30,47));
         private readonly Brush solidEdge = new SolidColorBrush(Color.FromArgb(130,202,219,241));
         private readonly System.Windows.Media.Effects.DropShadowEffect plateShadow = new System.Windows.Media.Effects.DropShadowEffect
-            { Color=Colors.Black, BlurRadius=16, ShadowDepth=4, Opacity=0.40 };
+            { Color=Color.FromRgb(9,17,33), BlurRadius=14, ShadowDepth=3, Opacity=0.32 };
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
         private readonly Grid divider = new Grid { Name="DockDivider", Width=DividerWidth, Height=TileHeight, IsHitTestVisible=false };
         private readonly TranslateTransform dividerOffset = new TranslateTransform();
@@ -54,7 +56,8 @@ namespace Qige
         private readonly Action<List<string>> reorder;
         private readonly ControlTemplate tileTemplate;
         private readonly ControlTemplate nameTipTemplate;
-        private readonly Border dropMarker = new Border { Width=3, Height=34, CornerRadius=new CornerRadius(2),
+        private readonly Border dropMarker = new Border { Width=5, Height=40, CornerRadius=new CornerRadius(2.5),
+            BorderBrush=keyline, BorderThickness=new Thickness(1),
             IsHitTestVisible=false, Visibility=Visibility.Collapsed };
         private List<AppEntry> pins = new List<AppEntry>();
         private List<string> order = new List<string>();
@@ -62,6 +65,7 @@ namespace Qige
         private readonly HashSet<string> checkingPins=new HashSet<string>(Paths);
         private Task refreshTask;
         private SolidColorBrush accent = Brushes.SkyBlue;
+        private Brush markerEdge=keyline;
         private readonly List<DockIconMotion> iconMotion = new List<DockIconMotion>();
         private double pointerX=Double.NaN, hoverX=Double.NaN;
         private double hoverPadding, expansionRatio;
@@ -94,6 +98,9 @@ namespace Qige
                         <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property=""IsPressed"" Value=""True"">
+                            <Setter TargetName=""Surface"" Property=""Opacity"" Value=""0.72""/>
+                        </Trigger>
                         <Trigger Property=""IsKeyboardFocused"" Value=""True"">
                             <Setter TargetName=""Surface"" Property=""BorderBrush"" Value=""#AFC6F0""/>
                         </Trigger>
@@ -101,22 +108,47 @@ namespace Qige
                   </ControlTemplate>");
             nameTipTemplate=(ControlTemplate)XamlReader.Parse(
                 @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" TargetType=""ToolTip"">
-                    <Border Name=""DockNameTipSurface"" Background=""#F4F7FB"" BorderBrush=""#D9E1EB"" BorderThickness=""1""
-                        CornerRadius=""9"" Padding=""11,6"" SnapsToDevicePixels=""True"">
+                    <Border Name=""DockNameTipSurface"" Background=""#F7F8FBFF"" BorderBrush=""#A7B8D1"" BorderThickness=""1""
+                        CornerRadius=""11"" Padding=""12,6"" SnapsToDevicePixels=""True"">
                         <ContentPresenter/>
                     </Border>
                   </ControlTemplate>");
             var body = new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(8,0,8,0) };
             // A light core with a dark keyline stays visible over both light and dark wallpaper.
             divider.RenderTransform=dividerOffset;
-            divider.Children.Add(new Border { Name="DockDividerLine", Width=4,Height=38,CornerRadius=new CornerRadius(2),
-                Background=new SolidColorBrush(Color.FromArgb(225,246,251,255)),
-                BorderBrush=new SolidColorBrush(Color.FromArgb(120,14,24,40)),BorderThickness=new Thickness(1),
+            divider.Children.Add(new Border { Name="DockDividerLine", Width=4,Height=42,CornerRadius=new CornerRadius(2),
+                Background=GlassBrush(Color.FromArgb(240,255,255,255),Color.FromArgb(193,213,234,251)),
+                BorderBrush=keyline,BorderThickness=new Thickness(1),
                 SnapsToDevicePixels=true });
             items.Margin = new Thickness(0,HoverSpace,0,0);
             items.MinHeight = TileHeight;
             scroll = new ScrollViewer { Content=items, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, Focusable=false };
+            // The overflow rail lives below the plate, with a wider transparent drag target.
+            scroll.Resources[typeof(ScrollBar)]=XamlReader.Parse(
+                @"<Style xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""ScrollBar"">
+                    <Setter Property=""Height"" Value=""12""/>
+                    <Setter Property=""Template""><Setter.Value><ControlTemplate TargetType=""ScrollBar"">
+                      <Grid Background=""#01000000"" Margin=""12,0"">
+                        <Border Height=""3"" CornerRadius=""1.5"" Background=""#5510233E""/>
+                        <Track x:Name=""PART_Track"" Orientation=""Horizontal"">
+                          <Track.DecreaseRepeatButton><RepeatButton Command=""ScrollBar.PageLeftCommand"" Focusable=""False"" Opacity=""0""/></Track.DecreaseRepeatButton>
+                          <Track.Thumb><Thumb>
+                            <Thumb.Template><ControlTemplate TargetType=""Thumb"">
+                              <Grid Background=""Transparent"">
+                                <Border x:Name=""DockScrollThumb"" Height=""5"" CornerRadius=""2.5"" Background=""#E4ECF5FF"" BorderBrush=""#8C132641"" BorderThickness=""1""/>
+                              </Grid>
+                              <ControlTemplate.Triggers>
+                                <Trigger Property=""IsMouseOver"" Value=""True""><Setter TargetName=""DockScrollThumb"" Property=""Height"" Value=""7""/></Trigger>
+                                <Trigger Property=""IsDragging"" Value=""True""><Setter TargetName=""DockScrollThumb"" Property=""Background"" Value=""#84E9C2""/></Trigger>
+                              </ControlTemplate.Triggers>
+                            </ControlTemplate></Thumb.Template>
+                          </Thumb></Track.Thumb>
+                          <Track.IncreaseRepeatButton><RepeatButton Command=""ScrollBar.PageRightCommand"" Focusable=""False"" Opacity=""0""/></Track.IncreaseRepeatButton>
+                        </Track>
+                      </Grid>
+                    </ControlTemplate></Setter.Value></Setter>
+                  </Style>");
             dragTimer.Tick += (sender,args) => ScrollDuringDrag();
             scroll.ScrollChanged += (sender,args) =>
             {
@@ -145,7 +177,7 @@ namespace Qige
             layout.Children.Add(plateLayer);
             layout.Children.Add(body);
             var overlay = new Canvas { IsHitTestVisible=false };
-            Canvas.SetTop(dropMarker,HoverSpace+14);
+            Canvas.SetTop(dropMarker,HoverSpace+(TileHeight-dropMarker.Height)/2);
             overlay.Children.Add(dropMarker);
             layout.Children.Add(overlay);
             window = new Window
@@ -283,13 +315,13 @@ namespace Qige
         {
             // Keep the rounded ends bright and the long straight edges subtle, without a filled or blurred plate.
             var brush=new LinearGradientBrush { StartPoint=new Point(0,0.5), EndPoint=new Point(1,0.5) };
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(235,255,255,255),0));
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(145,235,247,255),0.055));
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(54,199,221,247),0.16));
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(40,207,229,252),0.5));
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(54,199,221,247),0.84));
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(145,235,247,255),0.945));
-            brush.GradientStops.Add(new GradientStop(Color.FromArgb(235,255,255,255),1));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(242,255,255,255),0));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(161,221,242,255),0.06));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(81,146,177,211),0.2));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(58,127,164,201),0.5));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(81,146,177,211),0.8));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(161,221,242,255),0.94));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(242,255,255,255),1));
             brush.Freeze();
             return brush;
         }
@@ -330,6 +362,9 @@ namespace Qige
             pins=next;
             order=nextOrder;
             accent=new SolidColorBrush(color);
+            // Pair the saved accent with a contrasting rim on transparent wallpaper.
+            markerEdge=0.2126*color.ScR+0.7152*color.ScG+0.0722*color.ScB < 0.3 ? lightKeyline : keyline;
+            dropMarker.BorderBrush=markerEdge;
             dropMarker.Background=accent;
             CancelPinDrag();
             dirty=true;
@@ -476,11 +511,11 @@ namespace Qige
         private Button AppTile(AppEntry entry,bool active,int index,Dictionary<string,Image> previous)
         {
             var content = new Grid { Width=43, Height=59 };
-            var artwork = new Grid { Name="DockArtwork", Width=39, Height=39, Margin=new Thickness(0,1,0,0),
+            var artwork = new Grid { Name="DockArtwork", Width=IconSize, Height=IconSize, Margin=new Thickness(0,1,0,0),
                 VerticalAlignment=VerticalAlignment.Center };
             var placeholder = new TextBlock { Text="\uE756", FontFamily=new FontFamily("Segoe MDL2 Assets"),
                 Foreground=Brushes.White, FontSize=27, VerticalAlignment=VerticalAlignment.Center, TextAlignment=TextAlignment.Center };
-            var icon = new Image { Width=39, Height=39, VerticalAlignment=VerticalAlignment.Top, Tag=entry };
+            var icon = new Image { Width=IconSize, Height=IconSize, VerticalAlignment=VerticalAlignment.Top, Tag=entry };
             // Keep the loaded bitmap across running-dot changes.
             Image old;
             if (previous.TryGetValue(entry.ComparisonTarget,out old))
@@ -498,13 +533,16 @@ namespace Qige
             content.Children.Add(artwork);
             if (active) content.Children.Add(new Ellipse
             {
-                Width=4, Height=4, Fill=accent, Margin=new Thickness(0,0,0,2),
+                Name="DockRunningMark", Width=6, Height=6, Fill=accent, Stroke=markerEdge, StrokeThickness=1,
+                IsHitTestVisible=false, Margin=new Thickness(0,0,0,1),
                 VerticalAlignment=VerticalAlignment.Bottom, HorizontalAlignment=HorizontalAlignment.Center
             });
             if (icon.Source==null) LoadIcon(entry,icon,placeholder);
             else placeholder.Visibility=Visibility.Collapsed;
             bool pinned=index<pins.Count;
             var button = Tile(entry,content,()=>OpenTile(entry,pinned),artwork);
+            AutomationProperties.SetItemStatus(button,pinned ? (active ? "已固定，运行中" : "已固定") : "运行中");
+            AutomationProperties.SetHelpText(button,pinned ? "拖动调整固定顺序" : "拖到分隔线左侧固定");
             button.PreviewMouseLeftButtonDown += (sender,args) =>
             {
                 dragSource=index;
@@ -550,8 +588,10 @@ namespace Qige
                     new CustomPopupPlacement(new Point((target.Width-popup.Width)/2,-popup.Height-7),PopupPrimaryAxis.Horizontal)
                 },
                 Content=new TextBlock { Text=entry.Name, FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI"),
-                    FontSize=14, FontWeight=FontWeights.Normal, Foreground=new SolidColorBrush(Color.FromRgb(35,47,63)),
-                    MaxWidth=260, TextWrapping=TextWrapping.Wrap, TextAlignment=TextAlignment.Center }
+                    FontSize=13, FontWeight=FontWeights.Normal, Foreground=new SolidColorBrush(Color.FromRgb(20,42,69)),
+                    MaxWidth=260, TextWrapping=TextWrapping.Wrap, TextAlignment=TextAlignment.Center,
+                    LineHeight=19, LineStackingStrategy=LineStackingStrategy.BlockLineHeight,
+                    MaxHeight=40, TextTrimming=TextTrimming.CharacterEllipsis }
             };
             button.ToolTip=nameTip;
             ToolTipService.SetInitialShowDelay(button,120);
@@ -697,7 +737,7 @@ namespace Qige
         private bool UpdateMagnifiedLayout(double seconds=0)
         {
             double restWidth=plateLayer.ActualWidth-2*hoverPadding;
-            double height=plateLayer.ActualHeight-HoverSpace-3;
+            double height=items.ActualHeight-3;
             if (restWidth <= 0 || height <= 0) return false;
             double total=0;
             foreach (var motion in iconMotion) total+=motion.Expansion;
@@ -829,7 +869,7 @@ namespace Qige
                 if (dropSlot == dragSource) return;
                 edge=center+Math.Sign(dropSlot-dragSource)*(TileWidth+2)/2.0;
             }
-            Canvas.SetLeft(dropMarker,Math.Max(left,Math.Min(right-3,edge-2)));
+            Canvas.SetLeft(dropMarker,Math.Max(left,Math.Min(right-dropMarker.Width,edge-dropMarker.Width/2)));
             dropMarker.Visibility=Visibility.Visible;
         }
 

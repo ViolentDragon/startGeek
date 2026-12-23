@@ -22,6 +22,7 @@ namespace Qige
 {
     internal sealed class DesktopIsland : IDisposable
     {
+        private const int NoticePreviewLimit = 16;
         private readonly Window window;
         private AndroidPhoneWindow phone;
         private readonly Action showPhone;
@@ -30,7 +31,7 @@ namespace Qige
         private readonly StackPanel details;
         private readonly IslandGlass glass;
         private readonly Button toggle, access, clear, music;
-        private readonly TextBlock clock, clockTime, date, weather, weatherCredit, notificationStatus;
+        private readonly TextBlock clock, clockTime, date, weather, weatherCredit, notificationStatus, noticeCount;
         private readonly TextBlock noticeOpenStatus;
         private readonly Ellipse dot, edgeDot;
         private readonly ItemsControl notices;
@@ -114,10 +115,12 @@ namespace Qige
             weather = Find<TextBlock>("WeatherLine");
             weatherCredit = Find<TextBlock>("WeatherCredit");
             notificationStatus = Find<TextBlock>("NotificationStatus");
+            noticeCount = Find<TextBlock>("NoticeCount");
             noticeOpenStatus = Find<TextBlock>("NoticeOpenStatus");
             dot = Find<Ellipse>("NotificationDot");
             edgeDot = Find<Ellipse>("EdgeNotificationDot");
             notices = Find<ItemsControl>("IslandNotices");
+            notices.AlternationCount = NoticePreviewLimit;
             notices.AddHandler(Button.ClickEvent,new RoutedEventHandler(OpenNotice));
             noticeFilters = Find<FrameworkElement>("NoticeFilters");
             noticeCategories = Find<WrapPanel>("NoticeCategories");
@@ -233,7 +236,8 @@ namespace Qige
                 CancelWeather();
                 nextWeather = DateTime.MinValue;
                 weatherCredit.Visibility = Visibility.Collapsed;
-                weather.Text = city.Length == 0 ? "设置城市后显示天气" : city;
+                weather.DataContext = city;
+                weather.Text = city.Length == 0 ? "在设置中填写城市即可查看天气" : city;
             }
             if (settings.HideIsland)
             {
@@ -608,6 +612,7 @@ namespace Qige
             if (source == filter) return;
             filter = source;
             ShowNotifications();
+            Find<ScrollViewer>("NoticeScroll").ScrollToTop();
         }
 
         private IEnumerable<IslandNotice> FilteredNotices()
@@ -617,7 +622,11 @@ namespace Qige
 
         private void ShowNotifications()
         {
-            var snapshot = FilteredNotices().Take(16).ToList();
+            var filtered = FilteredNotices();
+            var snapshot = filtered.Take(NoticePreviewLimit).ToList();
+            int total = snapshot.Count < NoticePreviewLimit ? snapshot.Count : filtered.Count();
+            noticeCount.Text = total.ToString();
+            noticeCount.ToolTip = total > NoticePreviewLimit ? "共 " + total + " 条，显示最近 " + NoticePreviewLimit + " 条" : null;
             if (visible.Count != snapshot.Count || visible.Zip(snapshot,(old,next) => old.NoticeKey == next.NoticeKey &&
                 old.Title == next.Title && old.Message == next.Message && old.Conversation == next.Conversation &&
                 old.SourceKey == next.SourceKey && old.Source == next.Source && old.Created == next.Created &&

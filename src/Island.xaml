@@ -5,12 +5,14 @@
         Topmost="True" ShowActivated="False" ShowInTaskbar="False" Foreground="#FAFAFC"
         FontFamily="Microsoft YaHei UI, Segoe UI" UseLayoutRounding="True">
   <Window.Resources>
-    <SolidColorBrush x:Key="SecondaryText" Color="#C2C4CB"/>
+    <SolidColorBrush x:Key="SecondaryText" Color="#BECADC"/>
+    <SolidColorBrush x:Key="IslandBody" Color="#DCE5F2"/>
+    <SolidColorBrush x:Key="IslandSelection" Color="#2484E9C2"/>
     <SolidColorBrush x:Key="IslandAccent" Color="#F9FAFC"/>
     <SolidColorBrush x:Key="IslandButtonHover" Color="#22FFFFFF"/>
     <SolidColorBrush x:Key="MusicSelected" Color="#2FFFFFFF"/>
     <SolidColorBrush x:Key="IslandHairline" Color="#1FFFFFFF"/>
-    <SolidColorBrush x:Key="IslandInset" Color="#13FFFFFF"/>
+    <SolidColorBrush x:Key="IslandInset" Color="#14E0EDFF"/>
     <SolidColorBrush x:Key="IslandSignal" Color="#84E9C2"/>
     <LinearGradientBrush x:Key="IslandRim" StartPoint="0.18,0" EndPoint="0.79,1">
       <GradientStop Offset="0" Color="#B7F4FAFF"/>
@@ -20,21 +22,45 @@
       <GradientStop Offset="1" Color="#9BEBF6FF"/>
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="IslandTint" StartPoint="0,0" EndPoint="0,1">
-      <GradientStop Offset="0" Color="#DE25272D"/>
-      <GradientStop Offset="0.5" Color="#E1101115"/>
-      <GradientStop Offset="1" Color="#E30A0B0E"/>
+      <GradientStop Offset="0" Color="#EB1D2B40"/>
+      <GradientStop Offset="0.5" Color="#EA121D2D"/>
+      <GradientStop Offset="1" Color="#EF0E1928"/>
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="IslandGlass" StartPoint="0,0" EndPoint="0,1">
-      <GradientStop Offset="0" Color="#BF26282E"/>
-      <GradientStop Offset="0.5" Color="#C114161B"/>
-      <GradientStop Offset="1" Color="#CA0B0C10"/>
+      <GradientStop Offset="0" Color="#D41F2E44"/>
+      <GradientStop Offset="0.5" Color="#D218263B"/>
+      <GradientStop Offset="1" Color="#DC0E192A"/>
     </LinearGradientBrush>
+    <!-- Only the vertical scroll viewers in this window use the compact rail. -->
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="10"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+        <Grid Background="Transparent" Margin="0,4">
+          <Track x:Name="PART_Track" IsDirectionReversed="True">
+            <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+            <Track.Thumb><Thumb>
+              <Thumb.Template><ControlTemplate TargetType="Thumb">
+                <Grid Background="Transparent">
+                  <Border x:Name="RailThumb" Width="4" CornerRadius="2" Background="#69DFECFF"/>
+                </Grid>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="RailThumb" Property="Background" Value="{StaticResource SecondaryText}"/></Trigger>
+                  <Trigger Property="IsDragging" Value="True"><Setter TargetName="RailThumb" Property="Background" Value="{StaticResource IslandSignal}"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate></Thumb.Template>
+            </Thumb></Track.Thumb>
+            <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+          </Track>
+        </Grid>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="IslandButton" TargetType="Button">
       <Setter Property="Foreground" Value="{StaticResource IslandAccent}"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderBrush" Value="Transparent"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Padding" Value="9,5"/>
+      <Setter Property="MinHeight" Value="30"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
@@ -45,6 +71,7 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource IslandButtonHover}"/></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.72"/></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.5"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -52,8 +79,8 @@
       </Setter>
     </Style>
     <Style x:Key="IslandIconButton" TargetType="Button" BasedOn="{StaticResource IslandButton}">
-      <Setter Property="Width" Value="31"/>
-      <Setter Property="Height" Value="28"/>
+      <Setter Property="Width" Value="32"/>
+      <Setter Property="Height" Value="32"/>
       <Setter Property="Padding" Value="0"/>
     </Style>
     <Style x:Key="IslandActionGlyph" TargetType="Viewbox">
@@ -82,24 +109,53 @@
         </MultiDataTrigger>
       </Style.Triggers>
     </Style>
+    <Style x:Key="TodoCheck" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+        <DockPanel Background="Transparent">
+          <Border x:Name="TickBox" Width="17" Height="17" CornerRadius="6" Margin="0,0,9,0"
+                  BorderThickness="1.5" BorderBrush="{StaticResource SecondaryText}" VerticalAlignment="Center">
+            <Path x:Name="Check" Visibility="Hidden" Data="M1,5 L4,8 10,1" Stroke="#12273A" StrokeThickness="1.7"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                  VerticalAlignment="Center" HorizontalAlignment="Center"/>
+          </Border>
+          <ContentPresenter VerticalAlignment="Center"/>
+        </DockPanel>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Setter TargetName="TickBox" Property="BorderBrush" Value="{StaticResource IslandSignal}"/>
+          </Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="TickBox" Property="BorderBrush" Value="{StaticResource IslandSignal}"/>
+            <Setter TargetName="TickBox" Property="Background" Value="{StaticResource IslandSignal}"/>
+            <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="TickBox" Property="Opacity" Value="0.7"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="TickBox" Property="BorderBrush" Value="White"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="NoticeFilter" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{StaticResource SecondaryText}"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="0,0,5,4"/>
+      <Setter Property="Margin" Value="0,0,6,4"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
             <Border x:Name="FilterSurface" Background="{StaticResource IslandInset}" BorderBrush="Transparent" BorderThickness="1"
-                    CornerRadius="14" Padding="10,4">
-              <ContentPresenter/>
+                    CornerRadius="14" MinHeight="28" Padding="11,3">
+              <ContentPresenter VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="FilterSurface" Property="Background" Value="{StaticResource IslandButtonHover}"/></Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="FilterSurface" Property="Background" Value="#2384E9C2"/>
+                <Setter TargetName="FilterSurface" Property="Background" Value="{StaticResource IslandSelection}"/>
                 <Setter TargetName="FilterSurface" Property="BorderBrush" Value="#5084E9C2"/>
                 <Setter Property="Foreground" Value="{StaticResource IslandSignal}"/>
               </Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="FilterSurface" Property="Opacity" Value="0.76"/></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FilterSurface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -107,13 +163,13 @@
       </Setter>
     </Style>
     <Style x:Key="NoticeAction" TargetType="Button">
-      <Setter Property="Background" Value="{StaticResource IslandInset}"/>
-      <Setter Property="Foreground" Value="#F1F4FC"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{StaticResource IslandBody}"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="NoticeSurface" Background="{TemplateBinding Background}" BorderBrush="#10FFFFFF" BorderThickness="1" CornerRadius="16">
+            <Border x:Name="NoticeSurface" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="1" CornerRadius="14">
               <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -123,8 +179,10 @@
                   <Condition Property="IsMouseOver" Value="True"/>
                 </MultiTrigger.Conditions>
                 <Setter TargetName="NoticeSurface" Property="Background" Value="{StaticResource IslandButtonHover}"/>
-                <Setter TargetName="NoticeSurface" Property="BorderBrush" Value="#4184E9C2"/>
               </MultiTrigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="NoticeSurface" Property="Background" Value="{StaticResource IslandSelection}"/>
+              </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="NoticeSurface" Property="BorderBrush" Value="{StaticResource IslandAccent}"/>
               </Trigger>
@@ -135,37 +193,44 @@
       <Style.Triggers><Trigger Property="IsEnabled" Value="True"><Setter Property="Cursor" Value="Hand"/></Trigger></Style.Triggers>
     </Style>
     <DataTemplate x:Key="NoticeRow">
-      <Button x:Name="OpenNotice" Style="{StaticResource NoticeAction}" IsEnabled="{Binding CanOpen}" ToolTip="{Binding OpenLabel}"
-              Margin="0,3" AutomationProperties.Name="{Binding OpenLabel}" AutomationProperties.HelpText="{Binding Summary}">
-        <Grid Margin="11,9,12,9">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
-          </Grid.ColumnDefinitions>
-          <Grid Width="32" Height="32" Margin="0,0,10,0" VerticalAlignment="Center">
-            <Border x:Name="NoticeFallback" CornerRadius="9" Background="#2484E9C2" Visibility="Collapsed">
-              <TextBlock Text="{Binding Initial}" FontWeight="SemiBold" FontSize="15" Foreground="{StaticResource IslandSignal}"
-                         HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <Image x:Name="NoticeIcon" DataContext="{Binding IconRow}" Source="{Binding Icon}" Stretch="Uniform"
-                   RenderOptions.BitmapScalingMode="HighQuality"/>
+      <Grid>
+        <Border x:Name="NoticeRule" Height="1" Background="{StaticResource IslandHairline}" VerticalAlignment="Top"
+                Margin="56,0,12,0" IsHitTestVisible="False"/>
+        <Button x:Name="OpenNotice" Style="{StaticResource NoticeAction}" IsEnabled="{Binding CanOpen}" ToolTip="{Binding OpenLabel}"
+                Margin="2,1" AutomationProperties.Name="{Binding OpenLabel}" AutomationProperties.HelpText="{Binding Summary}">
+          <Grid Margin="9,8,9,8" MinHeight="41">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Grid Width="34" Height="34" Margin="0,0,10,0" VerticalAlignment="Center">
+              <Border x:Name="NoticeFallback" CornerRadius="11" Background="{StaticResource IslandSelection}" Visibility="Collapsed">
+                <TextBlock Text="{Binding Initial}" FontWeight="SemiBold" FontSize="15" Foreground="{StaticResource IslandSignal}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <Image x:Name="NoticeIcon" DataContext="{Binding IconRow}" Source="{Binding Icon}" Stretch="Uniform"
+                     RenderOptions.BitmapScalingMode="HighQuality"/>
+            </Grid>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <DockPanel>
+                <TextBlock x:Name="NoticeTime" DockPanel.Dock="Right" Text="{Binding TimeLabel}" Foreground="{StaticResource SecondaryText}"
+                           FontFamily="Segoe UI" FontSize="12" Typography.NumeralAlignment="Tabular" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="NoticeHeading" Text="{Binding Heading}" Foreground="{StaticResource IslandAccent}" FontSize="14"
+                           FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding Heading}"/>
+              </DockPanel>
+              <!-- Leave room for two complete lines at fractional display scales. -->
+              <TextBlock x:Name="NoticeSummary" Text="{Binding Summary}" FontSize="13" Foreground="{StaticResource SecondaryText}" Margin="0,2,0,0" UseLayoutRounding="False"
+                         TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineHeight="18" LineStackingStrategy="BlockLineHeight" MaxHeight="38"/>
+            </StackPanel>
+            <Path x:Name="NoticeChevron" Grid.Column="2" Data="M1,1 L5,5 1,9" Stroke="{StaticResource SecondaryText}"
+                  StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                  Margin="11,0,0,0" VerticalAlignment="Center"/>
           </Grid>
-          <StackPanel Grid.Column="1" VerticalAlignment="Center">
-            <DockPanel>
-              <TextBlock x:Name="NoticeTime" DockPanel.Dock="Right" Text="{Binding TimeLabel}" Foreground="{StaticResource SecondaryText}"
-                         FontFamily="Segoe UI" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center"/>
-              <TextBlock x:Name="NoticeHeading" Text="{Binding Heading}" Foreground="{StaticResource IslandAccent}" FontSize="13"
-                         FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxHeight="20" ToolTip="{Binding Heading}"/>
-            </DockPanel>
-            <!-- At 125% rounding two 17 DIP lines down to 33.6 hides the second line. -->
-            <TextBlock x:Name="NoticeSummary" Text="{Binding Summary}" FontSize="12" Foreground="#D5D7DE" Margin="0,2,0,0" UseLayoutRounding="False"
-                       TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineHeight="17" LineStackingStrategy="BlockLineHeight" MaxHeight="36"/>
-          </StackPanel>
-          <Path x:Name="NoticeChevron" Grid.Column="2" Data="M1,1 L5,5 1,9" Stroke="{StaticResource SecondaryText}"
-                StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                Margin="11,0,0,0" VerticalAlignment="Center"/>
-        </Grid>
-      </Button>
+        </Button>
+      </Grid>
       <DataTemplate.Triggers>
+        <Trigger Property="ItemsControl.AlternationIndex" Value="0">
+          <Setter TargetName="NoticeRule" Property="Visibility" Value="Collapsed"/>
+        </Trigger>
         <Trigger SourceName="NoticeIcon" Property="Source" Value="{x:Null}">
           <Setter TargetName="NoticeFallback" Property="Visibility" Value="Visible"/>
         </Trigger>
@@ -181,11 +246,10 @@
       </DataTemplate.Triggers>
     </DataTemplate>
     <DataTemplate x:Key="UpdateRow">
-      <Border Background="{StaticResource IslandInset}" BorderBrush="{StaticResource IslandHairline}" BorderThickness="1"
-              CornerRadius="16" Margin="0,3">
+      <Border Padding="2,3">
         <DockPanel>
           <Button x:Name="BackgroundUpdate" DockPanel.Dock="Right" Content="后台静默更新" Style="{StaticResource IslandButton}"
-                  Background="{StaticResource IslandInset}" Padding="10,6" Margin="3,0,10,0" VerticalAlignment="Center"
+                  Background="{StaticResource IslandSelection}" Foreground="{StaticResource IslandSignal}" Padding="10,6" Margin="4,0,9,0" VerticalAlignment="Center"
                   ToolTip="在后台下载，校验完成后提醒你安装" AutomationProperties.Name="后台静默更新"/>
           <Button x:Name="OpenNotice" Style="{StaticResource IslandButton}" HorizontalContentAlignment="Stretch" Padding="11,7,8,7"
                   AutomationProperties.Name="{Binding OpenLabel}" AutomationProperties.HelpText="{Binding Summary}">
@@ -193,9 +257,9 @@
               <TextBlock DockPanel.Dock="Right" Text="{Binding UpdateAction}" Foreground="{StaticResource IslandSignal}"
                          FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center"/>
               <StackPanel>
-                <TextBlock x:Name="NoticeHeading" Text="{Binding Heading}" FontWeight="SemiBold" FontSize="13"/>
+                <TextBlock x:Name="NoticeHeading" Text="{Binding Heading}" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis"/>
                 <TextBlock x:Name="NoticeSummary" Text="{Binding Summary}" Foreground="{StaticResource SecondaryText}"
-                           FontFamily="Segoe UI" FontSize="12" Margin="0,1,0,0"/>
+                           FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"/>
               </StackPanel>
             </DockPanel>
           </Button>
@@ -222,8 +286,8 @@
                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,0,25,0"/>
     </Grid>
     <Grid x:Name="IslandShoulders" Visibility="Collapsed" VerticalAlignment="Top" IsHitTestVisible="False">
-      <Path HorizontalAlignment="Left" Fill="#E6222429" Data="M0,0 H11 V11 A11,11 0 0 0 0,0 Z"/>
-      <Path HorizontalAlignment="Right" Fill="#E6222429" Data="M11,0 H0 V11 A11,11 0 0 1 11,0 Z"/>
+      <Path HorizontalAlignment="Left" Fill="#EB1D2B40" Data="M0,0 H11 V11 A11,11 0 0 0 0,0 Z"/>
+      <Path HorizontalAlignment="Right" Fill="#EB1D2B40" Data="M11,0 H0 V11 A11,11 0 0 1 11,0 Z"/>
     </Grid>
     <Border x:Name="IslandSurface" Background="{StaticResource IslandTint}" BorderBrush="{StaticResource IslandRim}"
             BorderThickness="1" CornerRadius="24" MinWidth="260">
@@ -239,13 +303,15 @@
         <Grid>
           <Grid x:Name="IslandClockSlot" FlowDirection="LeftToRight" Height="42" Width="128" HorizontalAlignment="Center" VerticalAlignment="Center" ClipToBounds="True">
             <StackPanel VerticalAlignment="Center" IsHitTestVisible="False">
-              <TextBlock x:Name="IslandClock" Foreground="{StaticResource SecondaryText}" FontSize="11" TextAlignment="Center"/>
+              <TextBlock x:Name="IslandClock" Foreground="{StaticResource SecondaryText}" FontSize="12" TextAlignment="Center"
+                         Typography.NumeralAlignment="Tabular" LineHeight="16" LineStackingStrategy="BlockLineHeight"/>
               <TextBlock x:Name="IslandClockTime" Foreground="White" TextAlignment="Center"
-                         FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="19" FontWeight="SemiBold"
+                         FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="20" FontWeight="SemiBold"
+                         Typography.NumeralAlignment="Tabular" LineHeight="24" LineStackingStrategy="BlockLineHeight"
                          RenderTransform="{Binding RenderTransform,ElementName=IslandClock}"/>
             </StackPanel>
             <TextBlock x:Name="IslandNoticePrompt"
-                       Foreground="{StaticResource IslandAccent}" FontSize="13" FontWeight="SemiBold" TextAlignment="Center"
+                       Foreground="{StaticResource IslandSignal}" FontSize="14" Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" TextAlignment="Center"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="Hidden" IsHitTestVisible="False"/>
             <Button x:Name="OpenIslandPrompt" Style="{StaticResource IslandButton}" Padding="0" Visibility="Collapsed"
                     ToolTip="{Binding OpenLabel}" AutomationProperties.Name="{Binding OpenLabel}"/>
@@ -257,14 +323,14 @@
       <StackPanel x:Name="IslandActions" FlowDirection="LeftToRight" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,12,0">
         <Ellipse x:Name="NotificationDot" Width="6" Height="6" Fill="#FF605F" Visibility="Hidden" VerticalAlignment="Center"
                  Margin="0,0,5,0" AutomationProperties.Name="有新通知"/>
-        <Button x:Name="OpenPhone" Width="32" Height="32" Style="{StaticResource IslandIconButton}"
+        <Button x:Name="OpenPhone" Width="36" Height="36" Style="{StaticResource IslandIconButton}"
                 Visibility="{Binding Visibility,ElementName=IslandDetails}" ToolTip="手机投屏" AutomationProperties.Name="手机投屏">
           <Viewbox Width="13" Height="18" IsHitTestVisible="False">
             <Path Stroke="{StaticResource IslandAccent}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                   Data="M4,1 H12 Q15,1 15,4 V19 Q15,22 12,22 H4 Q1,22 1,19 V4 Q1,1 4,1 Z M6,19 H10"/>
           </Viewbox>
         </Button>
-        <Button x:Name="IslandMusic" Width="34" Height="34" Style="{StaticResource IslandIconButton}" AutomationProperties.Name="展开音乐卡片">
+        <Button x:Name="IslandMusic" Width="36" Height="36" Style="{StaticResource IslandIconButton}" AutomationProperties.Name="展开音乐卡片">
           <Grid Width="25" IsHitTestVisible="False">
             <Grid.ColumnDefinitions>
               <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
@@ -307,37 +373,37 @@
                         IsHitTestVisible="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
       </Border>
       </Grid>
-      <Border x:Name="MusicCard" Width="346" CornerRadius="17" Background="{StaticResource IslandInset}" Padding="12,11" Margin="12,2,12,10"
+      <Border x:Name="MusicCard" Width="346" CornerRadius="17" Background="{StaticResource IslandInset}" Padding="12,12,9,12" Margin="12,4,12,8"
               Visibility="Collapsed" AutomationProperties.Name="音乐播放卡">
         <StackPanel>
           <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <Button x:Name="ShowPlayer" Width="42" Height="42" Padding="0" VerticalAlignment="Center"
+            <Grid.ColumnDefinitions><ColumnDefinition Width="46"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Button x:Name="ShowPlayer" Width="46" Height="46" Padding="0" VerticalAlignment="Center"
                     Style="{StaticResource IslandButton}" ToolTip="打开播放器" AutomationProperties.Name="打开播放器">
-              <Grid Width="40" Height="40">
-                <Ellipse Fill="#202838" Stroke="#526076"/>
-                <Ellipse Width="27" Height="27" Stroke="#445269"/>
-                <Ellipse Width="16" Height="16" Fill="#B4BFF2"/>
+              <Grid Width="44" Height="44">
+                <Ellipse Fill="#142035" Stroke="#61728B"/>
+                <Ellipse Width="32" Height="32" Stroke="#445269"/>
+                <Ellipse Width="17" Height="17" Fill="{StaticResource IslandSignal}"/>
                 <Ellipse Width="4" Height="4" Fill="#293244"/>
-                <Border CornerRadius="6"><Border.Background><ImageBrush x:Name="AlbumArt" Stretch="UniformToFill"/></Border.Background></Border>
+                <Border CornerRadius="9"><Border.Background><ImageBrush x:Name="AlbumArt" Stretch="UniformToFill"/></Border.Background></Border>
               </Grid>
             </Button>
             <StackPanel Grid.Column="1" Margin="9,0,6,0" VerticalAlignment="Center">
-              <TextBlock x:Name="TrackTitle" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
-              <TextBlock x:Name="TrackArtist" FontSize="11" Foreground="{StaticResource SecondaryText}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="TrackTitle" FontWeight="SemiBold" FontSize="14" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="TrackArtist" FontSize="12" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" Foreground="{StaticResource SecondaryText}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
               <Button x:Name="PreviousTrack" Content="&#xE892;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IslandIconButton}"
-                      Width="26" ToolTip="上一首" AutomationProperties.Name="上一首"/>
+                      FontSize="13" Width="34" ToolTip="上一首" AutomationProperties.Name="上一首"/>
               <Button x:Name="PlayPause" Content="&#xE768;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IslandIconButton}"
-                      Foreground="#101114" Background="#F3F4F6" Width="31" Height="31" ToolTip="播放" AutomationProperties.Name="播放">
+                      Foreground="#102337" Background="#EFF7FF" Width="34" Height="34" Margin="2,0" FontSize="13" ToolTip="播放" AutomationProperties.Name="播放">
                 <Button.Resources><SolidColorBrush x:Key="IslandButtonHover" Color="#D8DCE1"/></Button.Resources>
               </Button>
               <Button x:Name="NextTrack" Content="&#xE893;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IslandIconButton}"
-                      Width="26" ToolTip="下一首" AutomationProperties.Name="下一首"/>
+                      FontSize="13" Width="34" ToolTip="下一首" AutomationProperties.Name="下一首"/>
             </StackPanel>
           </Grid>
-          <TextBlock x:Name="MusicFeedback" Foreground="{StaticResource SecondaryText}" FontSize="11"
+          <TextBlock x:Name="MusicFeedback" Foreground="{StaticResource SecondaryText}" FontSize="12"
                      TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
         </StackPanel>
       </Border>
@@ -367,25 +433,55 @@
             </ScrollViewer>
           </StackPanel>
         </Border>
-        <Border x:Name="IslandWidgetSlot" Background="{StaticResource IslandInset}" CornerRadius="17" Padding="14,11" Margin="12,2,12,5">
+        <Border x:Name="IslandWidgetSlot" Background="{StaticResource IslandInset}" CornerRadius="17" Padding="14,11" Margin="12,4,12,5">
           <Grid>
           <StackPanel x:Name="IslandWeatherPanel">
-            <TextBlock x:Name="IslandDate" Foreground="{StaticResource SecondaryText}" FontSize="12"/>
-            <TextBlock x:Name="WeatherLine" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="15" Margin="0,5,0,0"/>
-            <TextBlock x:Name="WeatherCredit" Text="天气数据 Open-Meteo" FontSize="10" Margin="0,4,0,0"
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="&#xE787;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource SecondaryText}"
+                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <TextBlock x:Name="IslandDate" Foreground="{StaticResource IslandBody}" FontSize="13"/>
+              </StackPanel>
+              <TextBlock x:Name="WeatherLine" TextWrapping="Wrap" VerticalAlignment="Center">
+                <TextBlock.Style><Style TargetType="TextBlock">
+                  <Setter Property="Grid.Row" Value="1"/>
+                  <Setter Property="Grid.ColumnSpan" Value="2"/>
+                  <Setter Property="FontSize" Value="15"/>
+                  <Setter Property="FontWeight" Value="SemiBold"/>
+                  <Setter Property="Margin" Value="0,5,0,0"/>
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding}" Value="">
+                      <Setter Property="Grid.Row" Value="0"/>
+                      <Setter Property="Grid.Column" Value="1"/>
+                      <Setter Property="Grid.ColumnSpan" Value="1"/>
+                      <Setter Property="FontWeight" Value="Normal"/>
+                      <Setter Property="FontSize" Value="12"/>
+                      <Setter Property="Foreground" Value="{StaticResource SecondaryText}"/>
+                      <Setter Property="TextAlignment" Value="Right"/>
+                      <Setter Property="Margin" Value="10,0,0,0"/>
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style></TextBlock.Style>
+              </TextBlock>
+            </Grid>
+            <TextBlock x:Name="WeatherCredit" Text="天气数据 Open-Meteo" FontSize="11" Margin="0,4,0,0"
                        Foreground="{StaticResource SecondaryText}" Visibility="Collapsed"/>
           </StackPanel>
           <StackPanel x:Name="IslandTodoPanel" Visibility="Collapsed">
             <DockPanel Margin="0,0,0,7">
-              <TextBlock x:Name="TodoCount" DockPanel.Dock="Right" FontSize="11" Foreground="{StaticResource SecondaryText}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="TodoCount" DockPanel.Dock="Right" FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="{StaticResource SecondaryText}" VerticalAlignment="Center"/>
               <TextBlock Text="待办" FontWeight="SemiBold" FontSize="14"/>
             </DockPanel>
             <ScrollViewer MaxHeight="124" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <ItemsControl x:Name="TodoItems">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate><DockPanel Margin="0,1">
-                    <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource IslandIconButton}" ToolTip="删除待办" AutomationProperties.Name="{Binding Text,StringFormat=删除待办 {0}}"/>
-                    <CheckBox IsChecked="{Binding Done,Mode=OneWay}" Foreground="#F1F4FC" VerticalContentAlignment="Center" Padding="5,0" ToolTip="{Binding Text}">
+                    <Button DockPanel.Dock="Right" Content="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="10"
+                            Style="{StaticResource IslandIconButton}" Foreground="{StaticResource SecondaryText}" ToolTip="删除待办" AutomationProperties.Name="{Binding Text,StringFormat=删除待办 {0}}"/>
+                    <CheckBox IsChecked="{Binding Done,Mode=OneWay}" Style="{StaticResource TodoCheck}" Foreground="#F1F4FC"
+                              AutomationProperties.Name="{Binding Text}" ToolTip="{Binding Text}">
                       <TextBlock Text="{Binding Text}" TextTrimming="CharacterEllipsis">
                         <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
                           <DataTrigger Binding="{Binding Done}" Value="True">
@@ -399,13 +495,21 @@
               </ItemsControl>
             </ScrollViewer>
             <DockPanel Margin="0,5,0,0">
-              <Button x:Name="AddTodo" DockPanel.Dock="Right" Content="添加" Style="{StaticResource IslandButton}" Margin="6,0,0,0" IsEnabled="False"/>
+              <Button x:Name="AddTodo" DockPanel.Dock="Right" Content="添加" Style="{StaticResource IslandButton}"
+                      Width="54" Margin="8,0,0,0" Foreground="{StaticResource IslandSignal}" Background="{StaticResource IslandSelection}" IsEnabled="False"/>
               <Grid>
-                <TextBox x:Name="TodoInput" MaxLength="200" VerticalContentAlignment="Center" Padding="7,3" Background="#24000000" Foreground="#F1F4FC"
+                <TextBox x:Name="TodoInput" MaxLength="200" FontSize="13" MinHeight="34" VerticalContentAlignment="Center" Padding="9,4" Background="#24000000" Foreground="#F1F4FC"
                          BorderBrush="{StaticResource IslandHairline}" CaretBrush="White" AutomationProperties.Name="新待办" ToolTip="输入待办，按回车添加">
-                  <TextBox.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="8"/></Style></TextBox.Resources>
+                  <TextBox.Template><ControlTemplate TargetType="TextBox">
+                    <Border x:Name="InputFrame" CornerRadius="10" Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}">
+                      <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="InputFrame" Property="BorderBrush" Value="{StaticResource IslandSignal}"/></Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate></TextBox.Template>
                 </TextBox>
-                <TextBlock Text="输入待办，回车添加" IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0" FontSize="12" Foreground="{StaticResource SecondaryText}">
+                <TextBlock Text="输入待办，回车添加" IsHitTestVisible="False" VerticalAlignment="Center" Margin="11,0" FontSize="13" Foreground="{StaticResource SecondaryText}">
                   <TextBlock.Style><Style TargetType="TextBlock">
                     <Setter Property="Visibility" Value="Collapsed"/>
                     <Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=TodoInput}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
@@ -416,22 +520,32 @@
           </StackPanel>
           <StackPanel x:Name="IslandNewsPanel" Visibility="Collapsed">
             <DockPanel>
-              <Button x:Name="RefreshNews" DockPanel.Dock="Right" Content="刷新" Style="{StaticResource IslandButton}" Padding="7,2" AutomationProperties.Name="刷新新闻"/>
+              <Button x:Name="RefreshNews" DockPanel.Dock="Right" Content="刷新" Foreground="{StaticResource IslandSignal}" MinWidth="46" Style="{StaticResource IslandButton}" Padding="7,2" AutomationProperties.Name="刷新新闻"/>
               <TextBlock Text="即时新闻" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
-              <TextBlock x:Name="NewsSource" Text="IT之家" Margin="8,0,0,0" Foreground="{StaticResource SecondaryText}" FontSize="11" VerticalAlignment="Center"/>
+              <TextBlock x:Name="NewsSource" Text="IT之家" Margin="8,0,0,0" Foreground="{StaticResource SecondaryText}" FontSize="12" VerticalAlignment="Center"/>
             </DockPanel>
             <TextBlock x:Name="NewsStatus" Foreground="{StaticResource SecondaryText}" FontSize="12" Margin="0,5,0,0"/>
             <ItemsControl x:Name="NewsItems" Margin="0,3,0,0">
               <ItemsControl.ItemTemplate><DataTemplate>
-                <TextBlock Margin="0,3" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}">
-                  <Hyperlink NavigateUri="{Binding Link}" Foreground="#E2E9FF" TextDecorations="{x:Null}"><Run Text="{Binding Title,Mode=OneWay}"/></Hyperlink>
+                <TextBlock FontSize="13" Padding="0,5" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}">
+                  <Hyperlink NavigateUri="{Binding Link}" TextDecorations="{x:Null}" AutomationProperties.Name="{Binding Title}">
+                    <Hyperlink.Style>
+                      <Style TargetType="Hyperlink">
+                        <Setter Property="Foreground" Value="{StaticResource IslandBody}"/>
+                        <Style.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource IslandSignal}"/></Trigger>
+                        </Style.Triggers>
+                      </Style>
+                    </Hyperlink.Style>
+                    <Run Text="{Binding Title,Mode=OneWay}"/>
+                  </Hyperlink>
                 </TextBlock>
               </DataTemplate></ItemsControl.ItemTemplate>
             </ItemsControl>
           </StackPanel>
           </Grid>
         </Border>
-        <Border Padding="15,3,15,12">
+        <Border Padding="12,3,12,10">
           <StackPanel>
             <DockPanel>
               <Button x:Name="NotificationAccess" Content="授权" DockPanel.Dock="Right" Style="{StaticResource IslandButton}"
@@ -447,32 +561,44 @@
               </Button>
               <Button x:Name="ClearNotices" Content="一键清除" DockPanel.Dock="Right" Style="{StaticResource IslandButton}"
                       Margin="0,0,3,0" Padding="7,2" IsEnabled="False" AutomationProperties.Name="清除灵动岛通知"/>
-              <TextBlock Text="通知" FontSize="14" Margin="4,0,0,0" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <StackPanel Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center">
+                <TextBlock Text="通知" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Border Background="{StaticResource IslandSelection}" MinWidth="22" CornerRadius="10" Padding="6,2" Margin="7,0,0,0"
+                        Visibility="{Binding Visibility,ElementName=NoticeListSurface}">
+                  <TextBlock x:Name="NoticeCount" FontFamily="Segoe UI" FontSize="12" FontWeight="SemiBold" TextAlignment="Center"
+                             Foreground="{StaticResource IslandSignal}" Typography.NumeralAlignment="Tabular" AutomationProperties.Name="当前分类通知数"/>
+                </Border>
+              </StackPanel>
             </DockPanel>
-            <DockPanel x:Name="NoticeFilters" Visibility="Collapsed" Margin="0,5,0,0" AutomationProperties.Name="通知来源">
+            <DockPanel x:Name="NoticeFilters" Visibility="Collapsed" Margin="2,4,0,0" AutomationProperties.Name="通知来源">
               <RadioButton x:Name="AllNotices" Content="全部" GroupName="IslandNoticeFilter" IsChecked="True" Style="{StaticResource NoticeFilter}"
                            DockPanel.Dock="Left" VerticalAlignment="Top"/>
-              <ScrollViewer MaxHeight="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+              <ScrollViewer MaxHeight="64" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                 <WrapPanel x:Name="NoticeCategories"/>
               </ScrollViewer>
             </DockPanel>
-            <TextBlock x:Name="NotificationStatus" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"/>
+            <TextBlock x:Name="NotificationStatus" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="13" Margin="6,5,6,5"/>
             <TextBlock x:Name="NoticeOpenStatus" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" FontSize="12"
                        Margin="0,5,0,0" Visibility="Collapsed"/>
-            <ScrollViewer x:Name="NoticeScroll" MaxHeight="286" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-              <ItemsControl x:Name="IslandNotices">
-                <ItemsControl.ItemContainerStyle>
-                  <Style TargetType="ContentPresenter">
-                    <Setter Property="ContentTemplate" Value="{StaticResource NoticeRow}"/>
-                    <Style.Triggers>
-                      <DataTrigger Binding="{Binding IsUpdate}" Value="True">
-                        <Setter Property="ContentTemplate" Value="{StaticResource UpdateRow}"/>
-                      </DataTrigger>
-                    </Style.Triggers>
-                  </Style>
-                </ItemsControl.ItemContainerStyle>
-              </ItemsControl>
-            </ScrollViewer>
+            <Border x:Name="NoticeListSurface" Background="{StaticResource IslandInset}" Margin="0,4,0,0" CornerRadius="16" Padding="0,1">
+              <Border.Style><Style TargetType="Border"><Style.Triggers>
+                <DataTrigger Binding="{Binding HasItems,ElementName=IslandNotices}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+              </Style.Triggers></Style></Border.Style>
+              <ScrollViewer x:Name="NoticeScroll" MaxHeight="304" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl x:Name="IslandNotices">
+                  <ItemsControl.ItemContainerStyle>
+                    <Style TargetType="ContentPresenter">
+                      <Setter Property="ContentTemplate" Value="{StaticResource NoticeRow}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsUpdate}" Value="True">
+                          <Setter Property="ContentTemplate" Value="{StaticResource UpdateRow}"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </ItemsControl.ItemContainerStyle>
+                </ItemsControl>
+              </ScrollViewer>
+            </Border>
           </StackPanel>
         </Border>
       </StackPanel>

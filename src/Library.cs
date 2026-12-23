@@ -47,6 +47,16 @@ namespace Qige
         }
         internal bool Unverified { get; set; }
         internal string ScanTarget { get; set; }
+        internal string DroppedShortcut { get; set; }
+        internal AppEntry WithTarget(string target)
+        {
+            var entry = Clone();
+            entry.Target = target;
+            entry.DroppedShortcut = entry.ScanTarget = entry.comparisonTarget = entry.shortcutPath = null;
+            entry.shortcut = null;
+            entry.copy = null;
+            return entry;
+        }
         private string comparisonTarget;
         private string shortcutPath;
         private LauncherFiles.Shortcut shortcut;
@@ -189,7 +199,12 @@ namespace Qige
             if (!IsShellApp && !File.Exists(Target)) throw new FileNotFoundException("找不到这个程序或快捷方式。", Target);
             if (!IsShellApp)
             {
-                DesktopShell.Open(Target, directory: Path.GetDirectoryName(Target), style: windowStyle);
+                // With no "Start in" value Explorer inherits the supplied directory.
+                // A private copy of a shortcut must never start an app in the cache.
+                var link = Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ? ReadShortcut() : null;
+                string directory = link == null ? Path.GetDirectoryName(Target) :
+                    link.WorkingDirectory.Length > 0 ? link.WorkingDirectory : Path.GetDirectoryName(link.Target);
+                DesktopShell.Open(Target, directory: directory, style: windowStyle);
                 return;
             }
             // Explorer opens AppsFolder application IDs in the current user's session.
@@ -330,8 +345,12 @@ namespace Qige
             // Comparing installed applications touches files outside the library.
             // An inaccessible installation must never select an older or empty library.
             int previousCount = current.Entries.Count;
+            bool repaired = false;
             try
             {
+                if (!recovered)
+                    repaired = DockShortcuts.Repair(current, new[] { Environment.SpecialFolder.Programs,
+                        Environment.SpecialFolder.CommonPrograms }.Select(Environment.GetFolderPath));
                 current.Entries = ApplicationCopy.Unique(current.Entries, true);
             }
             catch (Exception error)
@@ -340,7 +359,7 @@ namespace Qige
                 Warning += "部分软件无法检查，已保留全部收纳项。";
                 return current;
             }
-            if (!recovered && (current.CollectionVersion == 0 || current.Entries.Count < previousCount))
+            if (!recovered && (repaired || current.CollectionVersion == 0 || current.Entries.Count < previousCount))
             {
                 try { Save(current); }
                 catch (Exception error)

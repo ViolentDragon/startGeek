@@ -1319,7 +1319,7 @@ namespace Qige
                 dockAnimations.Configure((settings.Dock ?? new DockSettings()).Normalized());
                 return;
             }
-            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDockAt,ReorderDock,dockAnimations);
+            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDockAt,ReorderDock,dockAnimations,dataDirectory);
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
@@ -1352,25 +1352,36 @@ namespace Qige
 
         private void PinDockAt(AppEntry app,int index)
         {
-            var existing=data.Entries.FirstOrDefault(entry=>String.Equals(entry.Target,app.Target,StringComparison.OrdinalIgnoreCase))
-                ?? data.Entries.FirstOrDefault(entry=>String.Equals(entry.ComparisonTarget,app.ComparisonTarget,StringComparison.OrdinalIgnoreCase));
+            var paths=StringComparer.OrdinalIgnoreCase;
+            var existing=data.Entries.FirstOrDefault(entry=>paths.Equals(entry.Target,app.Target))
+                ?? data.Entries.FirstOrDefault(entry=>paths.Equals(entry.Target,app.DroppedShortcut) ||
+                    paths.Equals(entry.ComparisonTarget,app.ComparisonTarget));
             var entries=data.Entries;
+            var prefs=data.Settings.Copy();
             if (existing == null)
             {
                 existing=app.ForCollection(true);
                 entries=new List<AppEntry>(entries) { existing };
             }
+            else if (app.DroppedShortcut!=null && existing.Target.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) &&
+                !paths.Equals(existing.Target,app.Target))
+            {
+                // A collected desktop shortcut may be the very file Explorer is about to remove.
+                var replacement=existing.WithTarget(app.Target);
+                prefs=DockShortcuts.Redirect(prefs,existing.Target,replacement.Target);
+                entries=entries.Select(entry=>entry==existing ? replacement : entry).ToList();
+                existing=replacement;
+            }
             if (activeDockEditor != null)
             {
-                if (entries!=data.Entries && !SaveLibrary(entries,data.Settings,data.CategoryOrder,null)) return;
+                if (entries!=data.Entries && !SaveLibrary(entries,prefs,data.CategoryOrder,null)) return;
                 activeDockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
                 activeDockEditor.Pin(existing.Target,index);
                 if (main!=null) QueueSearch();
                 return;
             }
-            var prefs=data.Settings.Copy();
             prefs.DockPins=new List<string>(prefs.DockPins ?? Enumerable.Empty<string>());
-            if (DockPinIndex(existing.Target) < 0) prefs.DockPins.Insert(Math.Min(index,prefs.DockPins.Count),existing.Target);
+            if (!prefs.DockPins.Contains(existing.Target,paths)) prefs.DockPins.Insert(Math.Min(index,prefs.DockPins.Count),existing.Target);
             prefs.HideDock=false;
             if (SaveLibrary(entries,prefs,data.CategoryOrder,entries==data.Entries ? group : null) && main != null) QueueSearch();
         }

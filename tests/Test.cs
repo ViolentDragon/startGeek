@@ -586,6 +586,7 @@ class Test
             CheckGroupDrops(data.Settings);
             CheckCollectedOnly(data.Settings);
             CheckMissingShortcut();
+            await CheckDockShortcuts();
             CheckAutoStart(data.Settings);
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
@@ -1416,6 +1417,7 @@ class Test
             await CheckExternalLaunch(dir,"non-running pinned executable");
             var profile=AppEntry.FromFile(Path.Combine(dir,"工具","独立工作区.lnk"),"");
             pin.Invoke(launcher,new object[]{profile});
+            File.WriteAllText(Path.Combine(dir,"工具","opened.ok"),"");
             Click(restoredTiles.Children.OfType<Button>().Single(item=>AutomationProperties.GetName(item)==profile.Name));
             await CheckExternalLaunch(Path.Combine(dir,"工具"),"Dock shortcut","--workspace","test");
         }
@@ -1448,7 +1450,7 @@ class Test
                 using(var dock=new DesktopDock((entry,notice)=>{
                     if (notice==null) { wakes++; if (!fixture.HasExited) ShowWindowAsync(handle,9); }
                     else IslandNoticeActions.Open(notice);
-                },(entry,index)=>{},order=>{},animations))
+                },(entry,index)=>{},order=>{},animations,root))
                 {
                     dock.Apply(new[]{AppEntry.FromFile(path,"")},Colors.AliceBlue,
                         new DockSettings { HideRunningApps=true, DisableGenie=true });
@@ -3981,6 +3983,81 @@ class Test
         finally { launcher.Dispose();owner.Close(); }
     }
 
+    static async Task CheckDockShortcuts()
+    {
+        string folder=Path.Combine(root,"dock-links-"+Guid.NewGuid().ToString("N"));
+        string menu=Path.Combine(folder,"Programs");
+        string desktop=Path.Combine(folder,"Desktop");
+        Directory.CreateDirectory(menu);
+        Directory.CreateDirectory(desktop);
+        string removed=Path.Combine(desktop,"Old pin.lnk");
+        string match=Path.Combine(menu,"Old pin.lnk");
+        string exe=Path.Combine(dir,"QigeMarker.exe");
+        string other=Path.Combine(dir,"PortableStudio.exe");
+        string profile=Path.Combine(dir,"工具","独立工作区.lnk");
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        data.Entries.Add(AppEntry.FromFile(other,"工具"));
+        data.Entries.Add(AppEntry.FromFile(exe,"工具",false));
+        data.Entries.Add(AppEntry.FromFile(removed,"工具"));
+        data.Settings.DockPins=new List<string>{other,removed};
+        data.Settings.DockOrder=new List<string>{other,removed,"closed.exe"};
+        data.Settings.IslandMusicTarget=removed;
+        File.Copy(profile,match);
+        Assert(!DockShortcuts.Repair(data,new[]{menu}),"a missing Dock pin cannot be redirected to a different launch profile");
+        File.Copy(Path.Combine(dir,"QigeMarker.lnk"),match,true);
+        string duplicate=Path.Combine(folder,"CommonPrograms");
+        Directory.CreateDirectory(duplicate);
+        File.Copy(match,Path.Combine(duplicate,"Old pin.lnk"));
+        Assert(!DockShortcuts.Repair(data,new[]{menu,duplicate}) && data.Settings.DockPins[1]==removed,
+            "ambiguous Start Menu names leave the original pin alone");
+        Assert(DockShortcuts.Repair(data,new[]{menu}) && data.Entries.Count==2 && data.Entries[1].Name=="Old pin" &&
+            data.Settings.DockPins.SequenceEqual(new[]{other,exe}) && data.Settings.DockOrder.SequenceEqual(new[]{other,exe,"closed.exe"}) &&
+            data.Settings.IslandMusicTarget==exe && !DockShortcuts.Repair(data,new[]{menu}),
+            "a unique verified Start Menu entry repairs a missing alias once, keeping its Dock slot");
+
+        string temp=Path.Combine(desktop,"Temporary profile.lnk");
+        File.Copy(profile,temp);
+        string plain=Path.Combine(desktop,"Desktop link.lnk");
+        File.Copy(match,plain);
+        data.Entries.Clear();
+        var collected=AppEntry.FromFile(plain,"原分组");
+        collected.Name="原名称";
+        data.Entries.Add(collected);
+        data.Settings.DockPins=new List<string>{plain};
+        data.Settings.DockOrder=new List<string>{plain};
+        data.Settings.Dock=new DockSettings { HideRunningApps=true,DisableGenie=true };
+        store.Save(data);
+        var files=new DataObject(DataFormats.FileDrop,new[]{temp,plain,temp});
+        using(var launcher=new Launcher(folder))
+        {
+            launcher.StartDock();
+            var dock=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="启格 Dock");
+            Assert(FileDrag(dock,DragDrop.PreviewDragOverEvent,files,DragDropEffects.Move)==DragDropEffects.None,
+                "the Dock never requests a move of the original shortcut");
+            var invalid=new DataObject(DataFormats.FileDrop,new[]{Path.Combine(dir,"工具","损坏的快捷方式.lnk"),removed});
+            Assert(FileDrag(dock,DragDrop.PreviewDropEvent,invalid,DragDropEffects.Copy)==DragDropEffects.None,
+                "a damaged or vanished file does not add a broken pin");
+            Assert(FileDrag(dock,DragDrop.PreviewDropEvent,files,DragDropEffects.Link,()=>{
+                File.Delete(temp); File.Delete(plain);
+            })==DragDropEffects.Link,"a link-only drop captures Start Menu shortcuts before the drag source cleans up");
+        }
+        var saved=store.Load();
+        Assert(saved.Entries.Count==2 && saved.Settings.DockPins.Count==2 && saved.Settings.DockPins.All(File.Exists) &&
+            saved.Entries[0].ComparisonTarget==exe && saved.Entries[0].Name=="原名称" && saved.Entries[0].Category=="原分组" &&
+            saved.Settings.DockOrder.Single()==saved.Entries[0].Target && saved.Settings.DockPins[0]==saved.Entries[0].Target,
+            "after restart both cached shortcuts survive and the collected pin retains its name, group and position");
+        using(var launcher=new Launcher(folder))
+        {
+            launcher.StartDock();
+            var dock=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="启格 Dock");
+            var tiles=FindVisual<StackPanel>(dock,"DockItems");
+            string sub=Path.Combine(dir,"工具");
+            File.WriteAllText(Path.Combine(sub,"opened.ok"),"");
+            Click(tiles.Children.OfType<Button>().Single(button=>AutomationProperties.GetName(button)=="Temporary profile"));
+            await CheckExternalLaunch(sub,"dropped Dock shortcut after source removal","--workspace","test");
+        }
+    }
     static void CheckMissingShortcut()
     {
         string folder=Path.Combine(root,"missing-link-"+Guid.NewGuid().ToString("N"));
@@ -4221,12 +4298,13 @@ class Test
         }
         finally{launcher.Dispose();launcher.Main.Close();}
     }
-    static DragDropEffects FileDrag(UIElement target,RoutedEvent route,IDataObject data,DragDropEffects allowed)
+    static DragDropEffects FileDrag(UIElement target,RoutedEvent route,IDataObject data,DragDropEffects allowed,Action afterDrop=null)
     {
         var constructor=typeof(DragEventArgs).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         var args=(DragEventArgs)constructor.Invoke(new object[]{data,DragDropKeyStates.None,allowed,target,new Point()});
         args.RoutedEvent=route;
         target.RaiseEvent(args);
+        if(afterDrop!=null) afterDrop();
         target.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.Background);
         return args.Effects;
     }

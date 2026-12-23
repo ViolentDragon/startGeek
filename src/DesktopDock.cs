@@ -82,7 +82,7 @@ namespace Qige
         private bool dragging, dirty, disposed, positioningBackdrop;
 
         internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry,int> pinApp,Action<List<string>> reorder,
-            DockWindowAnimations animations)
+            DockWindowAnimations animations, string dataDirectory)
         {
             windowAnimations=animations;
             this.openApp = openApp;
@@ -211,23 +211,35 @@ namespace Qige
                 glassEdge.Dispose();
                 SystemParameters.StaticPropertyChanged -= WorkAreaChanged;
             };
-            window.PreviewDragOver += (sender,args) =>
-            {
-                args.Effects=args.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
-                args.Handled=true;
-            };
-            window.PreviewDrop += (sender,args) =>
+            DragEventHandler drop = (sender,args) =>
             {
                 args.Handled=true;
+                var allowed=args.AllowedEffects & (DragDropEffects.Link | DragDropEffects.Copy);
+                args.Effects=!args.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.None :
+                    (allowed & DragDropEffects.Link)!=0 ? DragDropEffects.Link : allowed;
+                if (args.RoutedEvent!=DragDrop.PreviewDropEvent || args.Effects==DragDropEffects.None) return;
                 var files=args.Data.GetData(DataFormats.FileDrop) as string[];
-                if (files == null) return;
+                var captured=new List<AppEntry>();
+                foreach (string file in files ?? new string[0])
+                {
+                    try
+                    {
+                        var entry=DockShortcuts.Capture(file,dataDirectory);
+                        if (entry!=null) captured.Add(entry);
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                if (captured.Count==0) { args.Effects=DragDropEffects.None; return; }
                 window.Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (disposed) return;
-                    foreach (string file in files)
-                        if (File.Exists(file) && IsDockFile(file)) pinApp(AppEntry.FromFile(file,""),int.MaxValue);
+                    foreach (var entry in captured) pinApp(entry,int.MaxValue);
                 }));
             };
+            window.PreviewDragEnter += drop;
+            window.PreviewDragOver += drop;
+            window.PreviewDrop += drop;
             timer.Tick += async (sender,args) => await Refresh();
             desktopTimer.Tick += (sender,args) =>
             {

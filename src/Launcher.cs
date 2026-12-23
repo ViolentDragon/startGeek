@@ -1511,11 +1511,13 @@ namespace Qige
                     return Save(data.Entries,prefs);
                 }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory,
                     openUpdate: () => OpenSettingsPage("AboutTab"),downloadUpdate: DownloadUpdate,
-                    saveManualTuck: value =>
+                    saveAlwaysVisible: value =>
                     {
                         var prefs = data.Settings.Copy();
-                        prefs.IslandManualTuck = value;
-                        return Save(data.Entries,prefs);
+                        prefs.IslandAlwaysVisible = value;
+                        if (!Save(data.Entries,prefs)) return false;
+                        if (settingsWindow!=null) ((CheckBox)settingsWindow.FindName("IslandAlwaysVisible")).IsChecked=value;
+                        return true;
                     }, savePosition: position =>
                     {
                         var prefs = data.Settings.Copy();
@@ -1758,6 +1760,8 @@ namespace Qige
             showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
             var showIsland=(CheckBox)w.FindName("ShowIsland");
             showIsland.IsChecked=!data.Settings.HideIsland;
+            var islandAlwaysVisible=(CheckBox)w.FindName("IslandAlwaysVisible");
+            islandAlwaysVisible.IsChecked=data.Settings.IslandAlwaysVisible;
             var dockEditor=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? SuggestedDockPins());
             var autoUsbMirror=(CheckBox)w.FindName("AutoUsbMirror");
             autoUsbMirror.IsChecked=!data.Settings.DisableAutoUsbMirror;
@@ -1972,6 +1976,7 @@ namespace Qige
                 if(islandEdited)
                 {
                     draft.HideIsland=showIsland.IsChecked!=true;
+                    draft.IslandAlwaysVisible=islandAlwaysVisible.IsChecked==true;
                     draft.IslandCity=islandCity.Text.Trim();
                     draft.IslandWidgetMode=(IslandWidget)widgetChoice.SelectedIndex;
                     if(islandMascot.SelectedIndex!=IslandMascot.GifChoice || !String.IsNullOrEmpty(mascotGif))
@@ -2024,6 +2029,8 @@ namespace Qige
             cityPreview.Tick+=(s,e)=>previewIsland(true);
             showIsland.Checked+=(s,e)=>previewIsland(false);
             showIsland.Unchecked+=(s,e)=>previewIsland(false);
+            islandAlwaysVisible.Checked+=(s,e)=>previewIsland(false);
+            islandAlwaysVisible.Unchecked+=(s,e)=>previewIsland(false);
             widgetChoice.SelectionChanged+=(s,e)=>previewIsland(true);
             islandMascot.SelectionChanged+=(s,e)=>previewIsland(false);
             islandMusic.SelectionChanged+=(s,e)=>previewIsland(false);

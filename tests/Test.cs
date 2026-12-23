@@ -1794,8 +1794,14 @@ class Test
                     store.Load().Settings.DisplayCategory==null,
                     "panel display settings immediately change real grouping and gear while leaving preferences untouched");
                 Find<RadioButton>(dialog,"IslandTab").IsChecked=true;
+                var always=Find<CheckBox>(dialog,"IslandAlwaysVisible");
+                Assert(always.IsChecked==false && Find<FrameworkElement>(islandWindow,"IslandEdge").IsVisible,
+                    "a new library starts in edge-hiding mode");
+                always.IsChecked=true;
+                Assert(Find<FrameworkElement>(islandWindow,"IslandToggle").IsVisible && !store.Load().Settings.IslandAlwaysVisible,
+                    "always visible previews immediately without saving");
                 Find<CheckBox>(dialog,"ShowIsland").IsChecked=false;
-                Assert(!islandWindow.IsVisible && !store.Load().Settings.HideIsland,"Island visibility previews immediately");
+                Assert(!islandWindow.IsVisible && !always.IsEnabled && !store.Load().Settings.HideIsland,"Island visibility previews immediately");
                 Find<CheckBox>(dialog,"ShowIsland").IsChecked=true;
                 Find<ComboBox>(dialog,"IslandMascotChoice").SelectedIndex=2;
                 Find<ListBox>(dialog,"IslandWidgetChoice").SelectedIndex=(int)IslandWidget.Todos;
@@ -1818,7 +1824,7 @@ class Test
             Assert(dockScale()==1 && Find<Button>(owner,"SettingsButton").IsVisible &&
                 DockPanel.GetDock(Find<ListBox>(owner,"Groups"))==Dock.Bottom && widgets.Mode==IslandWidget.Off &&
                 Math.Abs(((ImageBrush)Find<Border>(owner,"WallpaperLayer").Background).Opacity-0.32)<0.001 &&
-                !Find<StackPanel>(islandWindow,"IslandDetails").IsVisible,
+                !Find<StackPanel>(islandWindow,"IslandDetails").IsVisible && Find<FrameworkElement>(islandWindow,"IslandEdge").IsVisible,
                 "closing settings restores every unsaved desktop preview");
             Assert(((Border)typeof(DesktopDock).GetField("surface",members).GetValue(
                 typeof(Launcher).GetField("dock",members).GetValue(launcher))).Background is LinearGradientBrush,
@@ -1946,7 +1952,7 @@ class Test
         var islandTab=Find<RadioButton>(dialog,"IslandTab");
         islandTab.IsChecked=true;
         dialog.UpdateLayout();
-        var islandControls=new[]{"ShowIsland","IslandWidgetChoice","IslandCity","IslandMascotChoice","ImportIslandGif",
+        var islandControls=new[]{"ShowIsland","IslandAlwaysVisible","IslandWidgetChoice","IslandCity","IslandMascotChoice","ImportIslandGif",
             "IslandPetPreview","IslandMusicChoice","PickIslandMusic","AutoUsbMirror"}
             .Select(id=>Find<FrameworkElement>(dialog,id)).ToArray();
         Assert(title.Text=="灵动岛" && Find<ScrollViewer>(dialog,"IslandPane").IsVisible &&
@@ -2845,7 +2851,7 @@ class Test
         int reads=0;
         var headlines=new TaskCompletionSource<List<IslandHeadline>>();
         CancellationToken token=CancellationToken.None;
-        using(var island=new DesktopIsland(()=>{},(source,cutoff)=>null,null,()=>false,saveTodos:tasks=>{
+        using(var island=new DesktopIsland(()=>{},(source,cutoff)=>null,null,saveTodos:tasks=>{
             data.Settings.IslandTodos=tasks;
             store.Save(data);
             return true;
@@ -2929,9 +2935,9 @@ class Test
         var two=new UsbVolume("V:\\",second,"备份盘");
         var connected=new UsbVolume[0];
         var opened=new List<string>();
-        using(var island=new DesktopIsland(()=>{},(channel,time)=>null,null,()=>false,readUsb:()=>connected,openUsbFolder:opened.Add))
+        using(var island=new DesktopIsland(()=>{},(channel,time)=>null,null,readUsb:()=>connected,openUsbFolder:opened.Add))
         {
-            var prefs=Preferences.Default();prefs.IslandWidgetMode=IslandWidget.Off;
+            var prefs=Preferences.Default();prefs.IslandWidgetMode=IslandWidget.Off;prefs.IslandAlwaysVisible=true;
             island.Apply(prefs);
             var w=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
             var badge=Find<TextBlock>(w,"UsbBadge");
@@ -3004,56 +3010,74 @@ class Test
 
     static async Task CheckIslandWindowModes()
     {
-        var fixture=new Window { ShowActivated=false, ShowInTaskbar=false, WindowStartupLocation=WindowStartupLocation.Manual,
-            Left=32, Top=32, Width=400, Height=300 };
-        try
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var folder=Path.Combine(root,"island-display-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        var prefs=data.Settings;
+        Assert(!prefs.HideIsland && !prefs.IslandAlwaysVisible,"the island defaults to enabled and tucked");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder,"library.json"),
+            "{\"Entries\":[],\"Settings\":{\"IslandManualTuck\":true,\"IslandCity\":\"杭州\"}}");
+        var previous=store.Load().Settings;
+        Assert(!previous.IslandAlwaysVisible && previous.IslandCity=="杭州","old manual tuck settings load in edge mode without losing other preferences");
+        using(var island=new DesktopIsland(()=>{},(key,time)=>null,null,readUsb:()=>new UsbVolume[0]))
         {
-            fixture.Show();
-            var handle=new WindowInteropHelper(fixture).Handle;
-            Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"ordinary windows keep the island in its normal position");
-            fixture.WindowState=WindowState.Maximized;
-            await Task.Delay(80);
-            Assert(DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"maximized windows on the primary screen tuck the island away from the toolbar");
-            Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle,includeMaximized:false),"a maximized app keeps the bottom Dock visible");
-
-            fixture.WindowState=WindowState.Minimized;
-            Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"minimized windows leave the island in its normal position");
+            // Keep this display test independent of the machine's Windows notification access.
+            typeof(DesktopIsland).GetField("reading",members).SetValue(island,true);
+            var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            var edge=Find<FrameworkElement>(window,"IslandEdge");
+            var clock=Find<FrameworkElement>(window,"IslandToggle");
+            var details=Find<FrameworkElement>(window,"IslandDetails");
+            island.Apply(prefs);
+            window.UpdateLayout();
+            Assert(edge.IsVisible && !clock.IsVisible && Math.Abs(window.ActualHeight-6)<1 && Math.Abs(window.Top)<1,
+                "startup leaves a reachable edge without needing a maximized app");
+            island.ShowWidgetPreview();
+            window.UpdateLayout();
+            Assert(details.IsVisible && !edge.IsVisible,"the tucked island can still expand");
+            island.EndWidgetPreview();
+            window.UpdateLayout();
+            Assert(!details.IsVisible && edge.IsVisible,"closing details returns to the edge");
+            prefs.IslandAlwaysVisible=true;
+            island.Apply(prefs);
+            store.Save(data);
+            await Task.Delay(1100);
+            Assert(clock.IsVisible && !edge.IsVisible && !details.IsVisible && store.Load().Settings.IslandAlwaysVisible,
+                "the always-visible preference persists and keeps the clock visible across ticks");
+            island.ShowWidgetPreview();
+            window.UpdateLayout();
+            island.EndWidgetPreview();
+            window.UpdateLayout();
+            Assert(clock.IsVisible && !details.IsVisible,"collapsing details keeps the clock when always visible");
+            prefs.HideIsland=true;
+            island.Apply(prefs);
+            Assert(!window.IsVisible,"the island master switch takes precedence over always visible");
+            prefs.HideIsland=false;
+            prefs.IslandAlwaysVisible=false;
+            island.Apply(prefs);
+            window.UpdateLayout();
+            store.Save(data);
+            Assert(edge.IsVisible && !store.Load().Settings.IslandAlwaysVisible,"turning off always visible restores edge hiding");
         }
-        finally {fixture.Close();}
-
-        var borderless=new Window { ShowActivated=false, ShowInTaskbar=false, WindowStartupLocation=WindowStartupLocation.Manual,
-            WindowStyle=WindowStyle.None, ResizeMode=ResizeMode.NoResize, Left=0, Top=0,
-            Width=SystemParameters.PrimaryScreenWidth, Height=SystemParameters.PrimaryScreenHeight };
-        try
-        {
-            borderless.Show();
-            var handle=new WindowInteropHelper(borderless).Handle;
-            await Task.Delay(100);
-            Assert(DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"a borderless window covering the primary screen tucks the island");
-            Assert(DesktopIsland.ShouldTuckOnPrimaryScreen(handle,includeMaximized:false),"a fullscreen app hides the bottom Dock");
-            borderless.Width=SystemParameters.PrimaryScreenWidth-12;
-            await Task.Delay(80);
-            Assert(!DesktopIsland.ShouldTuckOnPrimaryScreen(handle),"a nearly fullscreen borderless window leaves the island in its normal position");
-        }
-        finally {borderless.Close();}
     }
     static async Task CheckIslandPetDrag()
     {
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var prefs=Preferences.Default();
-        bool fullscreen=false, writable=true;
+        prefs.IslandAlwaysVisible=true;
+        bool writable=true;
         int saves=0;
-        using(var island=new DesktopIsland(()=>{},(channel,cutoff)=>null,null,()=>fullscreen,saveManualTuck:value=>{
+        using(var island=new DesktopIsland(()=>{},(channel,cutoff)=>null,null,saveAlwaysVisible:value=>{
             if(!writable) return false;
             saves++;
-            prefs.IslandManualTuck=value;
+            prefs.IslandAlwaysVisible=value;
             return true;
         }))
         {
             island.Apply(prefs);
             var w=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
             var drag=(IslandPetDrag)typeof(DesktopIsland).GetField("petDrag",members).GetValue(island);
-            var update=typeof(DesktopIsland).GetMethod("UpdateForeground",members);
             var bar=Find<Grid>(w,"IslandBar");
             var handle=Find<Border>(w,"PetHandle");
             var bubble=Find<Grid>(w,"PetBubble");
@@ -3097,37 +3121,32 @@ class Test
             Assert(!drag.Pressed && saves==0,"lost mouse capture cancels the pending pet drag");
             drag.Begin(origin);
             drag.End(fromScreenLeft(92));
-            Assert(details.IsVisible && !drag.Manual && saves==0,"a short drag does not toggle or save");
+            Assert(details.IsVisible && drag.AlwaysVisible && saves==0,"a short drag does not toggle or save");
             drag.Begin(origin);
             drag.Move(fromScreenLeft(285));
-            fullscreen=true;
-            update.Invoke(island,null);
             w.UpdateLayout();
             Assert(!edge.IsVisible && details.IsVisible && !actions.IsVisible && Find<TextBlock>(w,"PetFeedback").Text.Contains("松开") &&
-                handle.TranslatePoint(new Point(),w).X>200,"dragging moves the pet and defers automatic tucking until release");
+                handle.TranslatePoint(new Point(),w).X>200,"dragging previews the new mode without committing it until release");
             Render(w,"island-pet-drag");
             drag.End(origin);
-            Assert(actions.IsVisible && !drag.Manual && saves==0,"dragging back before release cancels the switch");
-            update.Invoke(island,null);
+            Assert(actions.IsVisible && drag.AlwaysVisible && saves==0,"dragging back before release cancels the switch");
             enter(w);
             w.UpdateLayout();
             drag.Begin(pet());
             drag.End(fromScreenLeft(310));
-            fullscreen=false;
-            update.Invoke(island,null);
             w.UpdateLayout();
-            Assert(prefs.IslandManualTuck && saves==1 && edge.IsVisible && mark.IsVisible && Math.Abs(w.ActualHeight-6)<1 &&
-                Math.Abs(w.Top)<1,"a right drag from fullscreen keeps a marked six-pixel edge after fullscreen ends");
+            Assert(!prefs.IslandAlwaysVisible && saves==1 && edge.IsVisible && mark.IsVisible && Math.Abs(w.ActualHeight-6)<1 &&
+                Math.Abs(w.Top)<1,"a right drag selects the marked six-pixel edge");
             Render(w,"island-pet-edge");
             enter(w);
             w.UpdateLayout();
-            Assert(handle.TranslatePoint(new Point(),w).X>290 && actions.TranslatePoint(new Point(),w).X<40 && hint.Text.Contains("恢复自动"),
+            Assert(handle.TranslatePoint(new Point(),w).X>290 && actions.TranslatePoint(new Point(),w).X<40 && hint.Text.Contains("一直显示"),
                 "edge hover places the pet on the right and keeps the shortcuts usable on the left");
             typeof(IslandPetDrag).GetMethod("ShowHint",members).Invoke(drag,null);
             Render(w,"island-pet-return");
             drag.Begin(pet());
             drag.End(fromScreenLeft(440));
-            Assert(drag.Manual && saves==1,"dragging outward does not release the manual tuck");
+            Assert(!drag.AlwaysVisible && saves==1,"dragging outward does not release the manual tuck");
             drag.Begin(pet());
             drag.Move(fromScreenLeft(74));
             w.UpdateLayout();
@@ -3135,32 +3154,27 @@ class Test
             Render(w,"island-pet-drag-back");
             drag.End(fromScreenLeft(74));
             w.UpdateLayout();
-            Assert(!drag.Manual && saves==2 && !mark.IsVisible && Math.Abs(w.Top-SystemParameters.WorkArea.Top-8)<1 &&
-                handle.TranslatePoint(new Point(),w).X<20,"left drag restores the floating island in normal windows");
-            fullscreen=true;
-            update.Invoke(island,null);
-            Assert(edge.IsVisible && !mark.IsVisible,"automatic fullscreen tucking resumes without the manual mark");
-            fullscreen=false;
-            update.Invoke(island,null);
+            Assert(drag.AlwaysVisible && saves==2 && !mark.IsVisible && Math.Abs(w.Top-SystemParameters.WorkArea.Top-8)<1 &&
+                handle.TranslatePoint(new Point(),w).X<20,"left drag restores the always-visible clock");
             enter(w);
             w.UpdateLayout();
             writable=false;
             drag.Menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            Assert(!drag.Manual && !edge.IsVisible && saves==2,"a failed save leaves the previous edge mode intact");
+            Assert(drag.AlwaysVisible && !edge.IsVisible && saves==2,"a failed save leaves the previous edge mode intact");
             writable=true;
             drag.Begin(pet());
             drag.Move(fromScreenLeft(300));
             prefs.HideIsland=true;
             island.Apply(prefs);
-            Assert(!drag.Pressed && !drag.Manual && !w.IsVisible && saves==2,"disabling the island cancels a pending pet drag");
+            Assert(!drag.Pressed && drag.AlwaysVisible && !w.IsVisible && saves==2,"disabling the island cancels a pending pet drag");
         }
         prefs.HideIsland=false;
-        prefs.IslandManualTuck=true;
-        using(var reopened=new DesktopIsland(()=>{},(channel,cutoff)=>null,null,()=>false))
+        prefs.IslandAlwaysVisible=false;
+        using(var reopened=new DesktopIsland(()=>{},(channel,cutoff)=>null,null))
         {
             reopened.Apply(prefs);
             var w=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(reopened);
-            Assert(Find<Border>(w,"ManualTuckMark").IsVisible,"a saved manual tuck starts at the edge even on an empty desktop");
+            Assert(Find<Border>(w,"ManualTuckMark").IsVisible,"edge hiding starts at the edge even on an empty desktop");
         }
     }
     static void CheckIslandFade()
@@ -3243,7 +3257,8 @@ class Test
         var store=new LibraryStore(Path.Combine(root,"island-edges-"+Guid.NewGuid().ToString("N")));
         var data=store.Load();
         var area=SystemParameters.WorkArea;
-        bool writable=true, fullscreen=false;
+        bool writable=true;
+        data.Settings.IslandAlwaysVisible=true;
         int saves=0;
         Func<IslandAnchor,bool> save=position=>{
             if(!writable) return false;
@@ -3252,7 +3267,7 @@ class Test
             saves++;
             return true;
         };
-        Func<DesktopIsland> create=()=>new DesktopIsland(()=>{},(key,cutoff)=>null,null,()=>fullscreen,
+        Func<DesktopIsland> create=()=>new DesktopIsland(()=>{},(key,cutoff)=>null,null,
             readUsb:()=>new UsbVolume[0],savePosition:save);
         Func<DesktopIsland,Window> window=island=>(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
         var outside=new Rect(-1600,-250,1600,900);
@@ -3267,7 +3282,6 @@ class Test
             var clock=Find<Button>(w,"IslandToggle");
             var details=Find<StackPanel>(w,"IslandDetails");
             var guide=Find<Border>(w,"IslandSnapGuide");
-            var foreground=typeof(DesktopIsland).GetMethod("UpdateForeground",members);
             Action expand=()=>{
                 w.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
                 w.UpdateLayout();
@@ -3320,11 +3334,11 @@ class Test
                 Click(clock);
                 w.UpdateLayout();
                 Assert(!details.IsVisible && snapped(),"the compact clock stays on "+side);
-                fullscreen=true;
-                foreground.Invoke(island,null);
+                data.Settings.IslandAlwaysVisible=false;
+                island.Apply(data.Settings);
                 w.UpdateLayout();
                 Assert(snapped() && Math.Abs((vertical ? w.ActualWidth : w.ActualHeight)-6)<1,
-                    "fullscreen keeps a reachable thin indicator on "+side);
+                    "edge hiding keeps a reachable thin indicator on "+side);
                 // Let WPF dispatch any real pointer exit caused by moving the HWND
                 // away from the previous edge before simulating hover on this one.
                 await w.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -3335,8 +3349,8 @@ class Test
                     w.Left+w.ActualWidth<=area.Right+1 && w.Top+w.ActualHeight<=area.Bottom+1,
                     "hover expands inwards on "+side);
                 Render(w,"island-position-"+side);
-                fullscreen=false;
-                foreground.Invoke(island,null);
+                data.Settings.IslandAlwaysVisible=true;
+                island.Apply(data.Settings);
                 w.UpdateLayout();
             }
             writable=false;
@@ -3366,9 +3380,11 @@ class Test
         const BindingFlags members = BindingFlags.NonPublic | BindingFlags.Instance;
         var midnight = DateTime.Today.AddDays(2);
         var now = midnight.AddSeconds(-1);
-        using (var island = new DesktopIsland(() => {},(source,cutoff) => null,null,() => false,localNow: () => now))
+        using (var island = new DesktopIsland(() => {},(source,cutoff) => null,null,localNow: () => now))
         {
-            island.Apply(Preferences.Default());
+            var prefs=Preferences.Default();
+            prefs.IslandAlwaysVisible=true;
+            island.Apply(prefs);
             var window = (Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
             var toasts = (List<IslandNotice>)typeof(DesktopIsland).GetField("windowsNotices",members).GetValue(island);
             var taskbar = (IslandTaskbarNotices)typeof(DesktopIsland).GetField("taskbarNotices",members).GetValue(island);
@@ -3630,10 +3646,12 @@ class Test
         var directory=Path.Combine(root,"notice-read-"+Guid.NewGuid().ToString("N"));
         var opened=new List<IslandNotice>();
         Task<IslandNoticeOpen> result=Task.FromResult(IslandNoticeOpen.Application);
-        using(var island=new DesktopIsland(()=>{},(key,time)=>null,null,()=>false,noticeDirectory:directory,
+        using(var island=new DesktopIsland(()=>{},(key,time)=>null,null,noticeDirectory:directory,
             openNotice:(notice,token)=>{opened.Add(notice);return result;}))
         {
-            island.Apply(Preferences.Default());
+            var prefs=Preferences.Default();
+            prefs.IslandAlwaysVisible=true;
+            island.Apply(prefs);
             var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
             var update=typeof(DesktopIsland).GetMethod("UpdateNotifications",members);
             Action<IslandNotice[]> refresh=items=>{update.Invoke(island,new object[]{items.ToList()});window.UpdateLayout();};
@@ -3938,7 +3956,7 @@ class Test
 
     static void CheckIsland()
     {
-        bool fullscreen=false, openedSettings=false;
+        bool openedSettings=false;
         var musicActions=new List<MusicWindowAction>();
         int nextTracks=0,previousTracks=0,pauses=0;
         var musicTrack=new IslandTrack { Title="海边的早晨",Artist="测试歌手",Playing=true,
@@ -3949,12 +3967,13 @@ class Test
         var data=store.Load();
         var settings=data.Settings;
         var arrival=DateTimeOffset.UtcNow.AddSeconds(-5);
+        settings.IslandAlwaysVisible=true;
         settings.IslandCodexClearedThroughUtcTicks=arrival.AddSeconds(-1).Ticks;
         using(var island=new DesktopIsland(()=>openedSettings=true,(channel,cutoff)=>{
             settings.ClearIslandNotices(channel,cutoff);
             store.Save(data);
             return store.Load().Settings;
-        },action=>{musicActions.Add(action);return Task.FromResult<string>(null);},()=>fullscreen,key=>Task.FromResult(musicTrack)))
+        },action=>{musicActions.Add(action);return Task.FromResult<string>(null);},key=>Task.FromResult(musicTrack)))
         {
             island.Apply(settings);
             var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
@@ -3962,7 +3981,7 @@ class Test
             var workArea=SystemParameters.WorkArea;
             Assert(window.IsVisible && window.Topmost && !window.ShowActivated && !window.ShowInTaskbar &&
                 Math.Abs(window.Left+window.ActualWidth/2-(workArea.Left+workArea.Width/2))<2 && Math.Abs(window.Top-workArea.Top-8)<1,
-                "desktop island defaults to a non-activating window at the primary top center");
+                "always-visible mode uses a non-activating window at the primary top center");
             Assert(Find<TextBlock>(window,"IslandClock").Text.StartsWith(DateTime.Now.ToString("yyyy年M月d日")),
                 "desktop island clock includes year, month and day");
             var shell=Find<Border>(window,"IslandSurface");
@@ -4060,13 +4079,12 @@ class Test
             Assert(!noticeCount.IsVisible && !Find<Border>(window,"NoticeListSurface").IsVisible,
                 "clearing all notices removes the count and empty list background");
             Render(window,"island-empty");
-            var updateFullscreen=typeof(DesktopIsland).GetMethod("UpdateForeground",BindingFlags.NonPublic|BindingFlags.Instance);
-            fullscreen=true;
-            updateFullscreen.Invoke(island,null);
+            settings.IslandAlwaysVisible=false;
+            island.Apply(settings);
             window.UpdateLayout();
             Assert(Find<FrameworkElement>(window,"IslandEdge").IsVisible && !Find<Button>(window,"IslandToggle").IsVisible &&
                 Math.Abs(window.Top)<1 && window.ActualHeight<12 && !musicBar.HasAnimatedProperties,
-                "a fullscreen app tucks the island against the top edge and stops hidden music animation");
+                "disabling always visible tucks the island and stops hidden music animation");
             Assert(Math.Abs(window.ActualHeight-6)<1 && Math.Abs(window.ActualWidth-260)<2 && !shell.IsVisible,
                 "only the six pixel lower arc remains at the edge");
             Render(window,"island-tucked");
@@ -4074,7 +4092,7 @@ class Test
             var edgeToast=new IslandNotice { Id=71, Source="Microsoft Edge", Created=fresh.Created.AddSeconds(1) };
             update.Invoke(island,new object[]{new List<IslandNotice>{edgeToast}});
             Assert(!Find<FrameworkElement>(window,"EdgeNotificationDot").IsVisible && notices.Items.Count==0,
-                "a browser toast cannot light the fullscreen edge indicator");
+                "a browser toast cannot light the tucked edge indicator");
             update.Invoke(island,new object[]{new List<IslandNotice>{edgeToast,fresh,renamedCalendar,codex}});
             Assert(Find<FrameworkElement>(window,"EdgeNotificationDot").IsVisible && !Find<TextBlock>(window,"IslandNoticePrompt").IsVisible,
                 "new notifications still show a dot on the tucked island without revealing the clock prompt");
@@ -4153,10 +4171,10 @@ class Test
                 "only the album cover shows the player window and the music icon keeps it in the background");
             Render(window,"island-music-card");
             Click(Find<Button>(window,"IslandToggle"));
-            fullscreen=false;
-            updateFullscreen.Invoke(island,null);
+            settings.IslandAlwaysVisible=true;
+            island.Apply(settings);
             Assert(Find<Button>(window,"IslandToggle").IsVisible && !Find<FrameworkElement>(window,"IslandEdge").IsVisible &&
-                Math.Abs(window.Top-workArea.Top-8)<1,"leaving fullscreen restores the clock and normal island position");
+                Math.Abs(window.Top-workArea.Top-8)<1,"always-visible mode restores the clock and normal island position");
             Assert(card.IsVisible && !Find<StackPanel>(window,"IslandDetails").IsVisible,
                 "music stays visible when the normal island details are folded");
             var islandButton=Find<Button>(window,"IslandToggle");
@@ -4207,9 +4225,11 @@ class Test
         int opens=0,plays=0;
         string player=null;
         using(var island=new DesktopIsland(()=>{},(source,cutoff)=>null,action=>{opens++;return starting.Task;},
-            ()=>false,target=>Task.FromResult<IslandTrack>(null),target=>{player=target;plays++;return Task.FromResult(true);}))
+            target=>Task.FromResult<IslandTrack>(null),target=>{player=target;plays++;return Task.FromResult(true);}))
         {
-            island.Apply(Preferences.Default());
+            var prefs=Preferences.Default();
+            prefs.IslandAlwaysVisible=true;
+            island.Apply(prefs);
             var window=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
             Click(Find<Button>(window,"IslandMusic"));
             var play=Find<Button>(window,"PlayPause");
@@ -4253,6 +4273,7 @@ class Test
         }
         var settings=prefs.Copy();
         settings.IslandMusicTarget=null;
+        settings.IslandAlwaysVisible=true;
         settings.DisableAutoUsbMirror=true;
         var store=new LibraryStore(folder);
         store.Save(new LibraryData { Settings=settings,Entries=new List<AppEntry>
@@ -4379,9 +4400,10 @@ class Test
                 Assert(choice.SelectedIndex==0 && desktop.Content is Viewbox &&
                     ((IslandPet)((Viewbox)desktop.Content).Child).Choice==0,"closing the preview restores the saved desktop mascot");
                 choice.SelectedIndex=IslandMascot.LuoXiaoheiChoice;
+                Find<CheckBox>(dialog,"IslandAlwaysVisible").IsChecked=true;
                 Click(Find<Button>(dialog,"Apply"));
             });
-            Assert(store.Load().Settings.IslandMascot==IslandMascot.LuoXiaoheiChoice &&
+            Assert(store.Load().Settings.IslandAlwaysVisible && store.Load().Settings.IslandMascot==IslandMascot.LuoXiaoheiChoice &&
                 ((IslandPet)((Viewbox)desktop.Content).Child).Choice==IslandMascot.LuoXiaoheiChoice,
                 "saving commits the selected Luo Xiaohei pet to the live island and the library together");
             window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
@@ -4412,18 +4434,18 @@ class Test
             placement.Begin(Find<Button>(window,"IslandToggle"),new Point(window.Left+125,window.Top+20));
             placement.End(new Point(area.Right-1,area.Top+area.Height/2));
             Assert(store.Load().Settings.IslandPosition.Side==Dock.Right,"the launcher persists a drag to the right edge");
-            var manual=window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"持续贴边隐藏"));
+            var manual=window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"贴边隐藏"));
             manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            Assert(store.Load().Settings.IslandManualTuck && Equals(manual.Header,"恢复自动贴边") &&
+            Assert(!store.Load().Settings.IslandAlwaysVisible && Equals(manual.Header,"始终显示灵动岛") &&
                 Find<Border>(window,"ManualTuckMark").IsVisible,"the island menu persists manual tucking through the launcher");
             var reset=window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"复原位置"));
             reset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var restored=store.Load().Settings;
-            Assert(restored.IslandPosition==null && restored.IslandManualTuck && Equals(manual.Header,"恢复自动贴边"),
+            Assert(restored.IslandPosition==null && !restored.IslandAlwaysVisible && Equals(manual.Header,"始终显示灵动岛"),
                 "restoring the default location preserves the manual tuck preference");
             manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            Assert(!store.Load().Settings.IslandManualTuck && store.Load().Settings.IslandMascot==IslandMascot.LuoXiaoheiChoice,
-                "restoring automatic tucking saves without changing the user's pet choice");
+            Assert(store.Load().Settings.IslandAlwaysVisible && store.Load().Settings.IslandMascot==IslandMascot.LuoXiaoheiChoice,
+                "restoring the always-visible clock saves without changing the user's pet choice");
         }
         finally { launcher.Dispose(); launcher.Main.Close(); }
     }

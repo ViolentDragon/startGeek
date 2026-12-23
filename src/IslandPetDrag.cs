@@ -20,7 +20,7 @@ namespace Qige
         private bool moved, ready;
 
         internal bool Pressed { get; private set; }
-        internal bool Manual { get; private set; }
+        internal bool AlwaysVisible { get; private set; }
         internal readonly MenuItem Menu = new MenuItem();
 
         internal IslandPetDrag(Window window, Action changeMode, Action click)
@@ -40,7 +40,7 @@ namespace Qige
             offset = (TranslateTransform)handle.RenderTransform;
             progress = (ScaleTransform)((Border)window.FindName("PetProgress")).RenderTransform;
             Menu.Click += (s,e) => changeMode();
-            SetManual(false);
+            SetAlwaysVisible(false);
 
             hover.Tick += (s,e) => ShowHint();
             handle.MouseEnter += (s,e) =>
@@ -74,16 +74,16 @@ namespace Qige
             handle.LostMouseCapture += (s,e) => { if (Pressed) Reset(); };
         }
 
-        internal void SetManual(bool manual)
+        internal void SetAlwaysVisible(bool value)
         {
             Reset();
-            Manual = manual;
+            AlwaysVisible = value;
             // Mirror only the header layout. Its text, artwork and actions stay LTR.
-            bar.FlowDirection = manual ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-            mark.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
-            Menu.Header = manual ? "恢复自动贴边" : "持续贴边隐藏";
-            hint.Text = manual ? "我会一直贴边藏好\n把我拖回左边，恢复自动贴边" :
-                "把我拖到右边，持续贴边隐藏\n再拖回左边，我就回来啦";
+            bar.FlowDirection = value ? FlowDirection.LeftToRight : FlowDirection.RightToLeft;
+            mark.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
+            Menu.Header = value ? "贴边隐藏" : "始终显示灵动岛";
+            hint.Text = value ? "把我拖到右边，我就贴边藏好\n拖回左边，我会一直显示" :
+                "把我拖到左边，我会一直显示\n拖回右边，我就贴边藏好";
         }
 
         private void ShowHint()
@@ -132,8 +132,8 @@ namespace Qige
             progress.ScaleX = offset.X / travel;
             ready = progress.ScaleX >= 0.5;
             feedback.HorizontalAlignment = ready ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-            feedback.Text = ready ? (Manual ? "松开，恢复自动贴边" : "松开，持续贴边隐藏") :
-                (Manual ? "← 向左拖回" : "向右拖动 →");
+            feedback.Text = ready ? (AlwaysVisible ? "松开，贴边隐藏" : "松开，始终显示") :
+                (AlwaysVisible ? "向右拖动 →" : "← 向左拖动");
         }
 
         internal void End(Point point)

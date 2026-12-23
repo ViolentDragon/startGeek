@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -42,7 +41,7 @@ namespace Qige
         private readonly IslandMascot mascot;
         private readonly IslandPetDrag petDrag;
         private readonly IslandPlacement placement;
-        private readonly Func<bool,bool> saveManualTuck;
+        private readonly Func<bool,bool> saveAlwaysVisible;
         private readonly IslandNoticePrompt noticePrompt;
         private readonly IslandNoticeHistory noticeHistory;
         private readonly Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice;
@@ -50,9 +49,8 @@ namespace Qige
         private readonly IslandMusicCard musicCard;
         private readonly IslandWidgets widgets;
         private readonly IslandUsb usb;
-        private readonly Func<bool> shouldTuckForForeground;
         private readonly Func<DateTime> localNow;
-        private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private readonly DispatcherTimer collapse = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
         private readonly HashSet<ulong> seen = new HashSet<ulong>();
@@ -64,7 +62,7 @@ namespace Qige
         private List<IslandNotice> visible = new List<IslandNotice>();
         private IslandNotice updateNotice;
         private IslandNotifications feed;
-        private bool reading, requesting, disposed, atEdge;
+        private bool reading, requesting, disposed;
         private bool widgetPreviewOpened;
         private CancellationTokenSource chatRead, noticeOpen;
         private IslandNotice pendingChatAlert;
@@ -77,23 +75,22 @@ namespace Qige
         private CancellationTokenSource weatherRequest;
 
         public DesktopIsland(Action settings,Func<string,long,Preferences> saveClearedThrough,
-            Func<MusicWindowAction,Task<string>> openMusic,Func<bool> shouldTuckForForeground = null,Func<string,Task<IslandTrack>> readTrack = null,
+            Func<MusicWindowAction,Task<string>> openMusic,Func<string,Task<IslandTrack>> readTrack = null,
             Func<string,Task<bool>> playWithoutSession = null,Func<List<IslandTodo>,bool> saveTodos = null,
             Func<CancellationToken,Task<List<IslandHeadline>>> readNews = null,Func<UsbVolume[]> readUsb = null,
             Action<string> openUsbFolder = null, Action showPhone = null, string noticeDirectory = null,
             Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null, Func<DateTime> localNow = null,
-            Action openUpdate = null, Action downloadUpdate = null, Func<bool,bool> saveManualTuck = null,
+            Action openUpdate = null, Action downloadUpdate = null, Func<bool,bool> saveAlwaysVisible = null,
             Func<IslandAnchor,bool> savePosition = null)
         {
             this.saveClearedThrough = saveClearedThrough;
-            this.saveManualTuck = saveManualTuck;
+            this.saveAlwaysVisible = saveAlwaysVisible;
             noticeHistory = new IslandNoticeHistory(noticeDirectory);
             taskbarNotices = new IslandTaskbarNotices(noticeHistory.IsRead);
             this.openNotice = openNotice ?? (async (item,token) => (await IslandNoticeWorker.Run(item,true,token)).Opened);
             this.showPhone = showPhone;
             this.openUpdate = openUpdate;
             this.downloadUpdate = downloadUpdate;
-            this.shouldTuckForForeground = shouldTuckForForeground ?? ShouldTuckForForeground;
             this.localNow = localNow ?? (() => DateTime.Now);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
                 window = (Window)XamlReader.Load(stream);
@@ -128,7 +125,7 @@ namespace Qige
             musicBars = new[]{"MusicBarStart","MusicBarLeft","MusicBarCenter","MusicBarRight","MusicBarEnd"}
                 .Select(name => (ScaleTransform)Find<Border>(name).RenderTransform).ToArray();
             mascot = new IslandMascot(Find<ContentControl>("IslandMascot"));
-            petDrag = new IslandPetDrag(window,ToggleManualTuck,ToggleDetails);
+            petDrag = new IslandPetDrag(window,ToggleDisplayMode,ToggleDetails);
             placement = new IslandPlacement(window,savePosition,() => {
                 RefreshPosition();
                 if (!disposed && window.IsVisible && !window.IsMouseOver) collapse.Start();
@@ -171,7 +168,7 @@ namespace Qige
             window.ContextMenu=menu;
             menu.Closed+=(sender,args)=>{ if(!disposed && !window.IsMouseOver) collapse.Start(); };
             Find<Button>("SystemNotifications").Click += (sender,args) => { SetExpanded(false); OpenNotifications(); };
-            timeTick.Tick += (sender,args) => { UpdateClock(); UpdateForeground(); };
+            timeTick.Tick += (sender,args) => UpdateClock();
             notificationTick.Tick += async (sender,args) => await RefreshNotifications();
             taskbarNotices.Changed += UpdateCombinedNotifications;
             taskbarNotices.Received += ReadConversations;
@@ -226,11 +223,7 @@ namespace Qige
             }
             musicCard.Apply(settings.IslandMusicTarget);
             mascot.Apply(settings.IslandMascot,settings.IslandMascotGif);
-            if (settings.IslandManualTuck != petDrag.Manual)
-            {
-                petDrag.SetManual(settings.IslandManualTuck);
-                if (window.IsVisible) UpdateForeground();
-            }
+            SetAlwaysVisible(settings.IslandAlwaysVisible);
             string nextCity = (settings.IslandCity ?? "").Trim();
             if (city != nextCity || widgets.Mode != settings.EffectiveWidget)
             {
@@ -260,8 +253,7 @@ namespace Qige
             widgets.Apply(settings);
             if (!window.IsVisible)
             {
-                UpdateForeground();
-                Position();
+                RefreshPosition();
                 UpdateClock();
                 noticePrompt.Start();
                 window.Show();
@@ -277,6 +269,7 @@ namespace Qige
         private void Position()
         {
             if(placement.Pressed || disposed) return;
+            bool atEdge = !petDrag.AlwaysVisible;
             var area = placement.Anchor!=null ? placement.Area(placement.Display) :
                 atEdge ? new Rect(0,0,SystemParameters.PrimaryScreenWidth,SystemParameters.PrimaryScreenHeight) : SystemParameters.WorkArea;
             window.MaxHeight = area.Height;
@@ -292,35 +285,29 @@ namespace Qige
         private void RefreshPosition()
         {
             if(disposed) return;
-            UpdateForeground();
             UpdateHeader();
             Position();
         }
 
-        private void ToggleManualTuck()
+        private void ToggleDisplayMode()
         {
-            bool manual = !petDrag.Manual;
-            if (saveManualTuck != null && !saveManualTuck(manual)) return;
-            petDrag.SetManual(manual);
-            UpdateForeground();
-            // The foreground app may already have tucked the island.
-            if (manual && !usb.KeepExpanded) SetExpanded(false);
+            bool value = !petDrag.AlwaysVisible;
+            if (saveAlwaysVisible == null || saveAlwaysVisible(value)) SetAlwaysVisible(value);
         }
 
-        private void UpdateForeground()
+        private void SetAlwaysVisible(bool value)
         {
-            if (petDrag.Pressed || placement.Pressed) return;
-            bool next = petDrag.Manual || shouldTuckForForeground();
-            if (next == atEdge) return;
-            atEdge = next;
-            if (atEdge && !usb.KeepExpanded) SetExpanded(false);
-            UpdateHeader();
+            if (value == petDrag.AlwaysVisible) return;
+            petDrag.SetAlwaysVisible(value);
+            if (!window.IsVisible) return;
+            if (!value && !usb.KeepExpanded && details.Visibility==Visibility.Visible) SetExpanded(false);
+            else UpdateHeader();
             Position();
         }
 
         private void UpdateHeader()
         {
-            glass.SetState(atEdge,details.Visibility == Visibility.Visible,placement.Anchor);
+            glass.SetState(!petDrag.AlwaysVisible,details.Visibility == Visibility.Visible,placement.Anchor);
         }
 
         private void DisplayChanged(object sender,EventArgs args)
@@ -727,62 +714,6 @@ namespace Qige
             KeyEvent(win,0,2,UIntPtr.Zero);
         }
 
-        private bool ShouldTuckForForeground()
-        {
-            IntPtr foreground = GetForegroundWindow();
-            if (foreground == IntPtr.Zero || foreground == GetShellWindow()) return false;
-            uint owner;
-            GetWindowThreadProcessId(foreground,out owner);
-            if (owner == 0 || owner == GetCurrentProcessId()) return false;
-            var name = new StringBuilder(32);
-            GetClassName(foreground,name,name.Capacity);
-            string kind = name.ToString();
-            if(kind=="Progman" || kind=="WorkerW" || kind=="Shell_TrayWnd" || kind=="Shell_SecondaryTrayWnd") return false;
-            var bounds=placement.Display.Bounds;
-            return ShouldTuckOnScreen(foreground,new NativePoint { X=bounds.Left,Y=bounds.Top },true);
-        }
-
-        internal static bool ShouldTuckOnPrimaryScreen(IntPtr handle,bool includeMaximized = true)
-        {
-            return ShouldTuckOnScreen(handle,new NativePoint(),includeMaximized);
-        }
-
-        private static bool ShouldTuckOnScreen(IntPtr handle,NativePoint location,bool includeMaximized)
-        {
-            if (!IsWindowVisible(handle) || IsIconic(handle)) return false;
-
-            // A maximized browser can place its toolbar directly under the island.
-            var monitor = MonitorFromPoint(location,0);
-            if (monitor == IntPtr.Zero) return false;
-            if (includeMaximized && IsZoomed(handle) && MonitorFromWindow(handle,0) == monitor) return true;
-
-            const int GwlStyle = -16, WsCaption = 0x00C00000;
-            if ((GetWindowLong(handle,GwlStyle) & WsCaption) == WsCaption) return false;
-
-            const int DwmwaExtendedFrameBounds = 9;
-            NativeRect bounds;
-            if (DwmGetWindowAttribute(handle,DwmwaExtendedFrameBounds,out bounds,Marshal.SizeOf(typeof(NativeRect))) != 0) return false;
-
-            var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
-            if (!GetMonitorInfo(monitor,ref info)) return false;
-            var screen = info.Monitor;
-            return bounds.Left <= screen.Left && bounds.Top <= screen.Top && bounds.Right >= screen.Right && bounds.Bottom >= screen.Bottom;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct NativePoint { public int X,Y; }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct NativeRect { public int Left,Top,Right,Bottom; }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct MonitorInfo
-        {
-            public int Size;
-            public NativeRect Monitor,WorkArea;
-            public uint Flags;
-        }
-
         public void Dispose()
         {
             disposed = true;
@@ -808,18 +739,5 @@ namespace Qige
 
         [DllImport("user32.dll",EntryPoint="keybd_event")]
         private static extern void KeyEvent(byte key,byte scan,uint flags,UIntPtr extra);
-        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
-        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
-        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window,StringBuilder name,int size);
-        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
-        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
-        [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
-        [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(IntPtr window,int index);
-        [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(NativePoint point,uint flags);
-        [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
-        [DllImport("user32.dll",EntryPoint="GetMonitorInfoW")] private static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
-        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window,int attribute,out NativeRect bounds,int size);
-        [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
     }
 }

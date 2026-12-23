@@ -475,7 +475,7 @@
               </StackPanel>
             </Button>
           </StackPanel>
-          <CheckBox x:Name="ShowIsland" Content="显示灵动岛" ToolTip="拖动时间或空白处可贴边，右键可复原位置" Style="{StaticResource SettingsSwitch}" DockPanel.Dock="Right"
+          <CheckBox x:Name="ShowIsland" Content="启用灵动岛" ToolTip="拖动时间或空白处可贴边，右键可复原位置" Style="{StaticResource SettingsSwitch}" DockPanel.Dock="Right"
                     Visibility="{Binding Visibility,ElementName=IslandPane}" VerticalAlignment="Center"/>
           <CheckBox x:Name="ShowDock" Content="在桌面显示 Dock" Style="{StaticResource SettingsSwitch}" DockPanel.Dock="Right"
                     Visibility="{Binding Visibility,ElementName=DockPane}" VerticalAlignment="Center"/>
@@ -679,6 +679,26 @@
         </ScrollViewer>
         <ScrollViewer Grid.Row="1" x:Name="IslandPane" Style="{StaticResource SettingsScroll}">
           <StackPanel Margin="0,0,14,0">
+            <Border Style="{StaticResource SettingsGroup}" Margin="0,0,0,12" Padding="18,12">
+              <CheckBox x:Name="IslandAlwaysVisible" Style="{StaticResource SettingsSwitch}" AutomationProperties.Name="始终显示灵动岛"
+                        IsEnabled="{Binding IsChecked,ElementName=ShowIsland}" AutomationProperties.HelpText="{Binding Text,ElementName=IslandModeHint}">
+                <StackPanel>
+                  <TextBlock Text="始终显示灵动岛" FontWeight="SemiBold" Foreground="#142C49"/>
+                  <TextBlock x:Name="IslandModeHint" Margin="0,4,0,0">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+                        <Setter Property="Text" Value="贴边隐藏，鼠标移入展开，移出收起。"/>
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding IsChecked,ElementName=IslandAlwaysVisible}" Value="True">
+                            <Setter Property="Text" Value="常驻显示日期和时间，鼠标移入查看详情。"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                </StackPanel>
+              </CheckBox>
+            </Border>
             <Border Style="{StaticResource SettingsGroup}" Padding="0" Background="#182F50" BorderThickness="0">
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="1*" MinWidth="124" MaxWidth="230"/><ColumnDefinition Width="2.25*"/></Grid.ColumnDefinitions>

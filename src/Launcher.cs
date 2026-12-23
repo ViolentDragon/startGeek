@@ -1362,7 +1362,7 @@ namespace Qige
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
-            dock.Apply(destinations,(settings.Appearance ?? AppearanceSettings.Default()).Accent,settings.Dock,settings.DockOrder);
+            dock.Apply(destinations,(settings.Appearance ?? AppearanceSettings.Default()).Accent,settings.Dock);
         }
 
         private void ReorderDock(List<string> visible)

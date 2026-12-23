@@ -949,7 +949,10 @@
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="22"/><ColumnDefinition/></Grid.ColumnDefinitions>
                   <CheckBox x:Name="DockMagnify" Content="悬停放大图标" Style="{StaticResource SettingsSwitch}"/>
-                  <CheckBox x:Name="DockRunning" Grid.Column="2" Content="显示运行中的软件" ToolTip="在固定区右侧显示未固定的运行中软件" Style="{StaticResource SettingsSwitch}"/>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse Width="8" Height="8" Fill="#22DD69" Stroke="#910E1A2C" Margin="0,0,7,0"/>
+                    <TextBlock Text="绿点表示软件正在运行" Style="{StaticResource Hint}"/>
+                  </StackPanel>
                 </Grid>
               </StackPanel>
             </Border>

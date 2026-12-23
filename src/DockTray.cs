@@ -58,7 +58,8 @@ namespace Qige
                         {
                             if (currentId==process.Id || session!=process.SessionId) continue;
                             DateTime started;
-                            var entry=ReadEntry((uint)process.Id,null,out started);
+                            string shellTarget;
+                            var entry=ReadEntry((uint)process.Id,null,out started,out shellTarget);
                             if (entry==null || !String.Equals(path,entry.Target,StringComparison.OrdinalIgnoreCase)) continue;
                             var origin=new TrayOrigin(path,(uint)process.Id,started);
                             if (origin.HasTrayIcon()) return origin;

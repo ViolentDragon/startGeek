@@ -89,6 +89,20 @@ namespace Qige
                 return comparisonTarget;
             }
         }
+        // A shortcut's working directory affects launches, not the process image
+        // of its open windows. Keep argument-specific shortcuts independent.
+        internal string DockTarget
+        {
+            get
+            {
+                if (Target.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase))
+                {
+                    var link=ReadShortcut();
+                    if (link!=null && link.Arguments.Length==0) return link.Target;
+                }
+                return ComparisonTarget;
+            }
+        }
         internal ApplicationCopy Copy
         {
             get

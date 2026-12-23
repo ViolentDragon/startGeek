@@ -13,7 +13,14 @@ namespace Qige
     {
         internal AppEntry Entry;
         internal IslandNotice Window;
+        internal string ShellTarget;
         internal readonly List<IntPtr> Handles=new List<IntPtr>();
+
+        internal bool Matches(string target)
+        {
+            return String.Equals(Entry.Target,target,StringComparison.OrdinalIgnoreCase) ||
+                (ShellTarget!=null && String.Equals(ShellTarget,target,StringComparison.OrdinalIgnoreCase));
+        }
     }
 
     internal static partial class DockWindows
@@ -174,8 +181,9 @@ namespace Qige
             return name.ToString() == "WorkerW" ? foreground : shell;
         }
 
-        private static AppEntry ReadEntry(uint id,List<DockApplication> previous,out DateTime started)
+        private static AppEntry ReadEntry(uint id,List<DockApplication> previous,out DateTime started,out string shellTarget)
         {
+            shellTarget=null;
             started=default(DateTime);
             const uint QueryLimitedInformation=0x1000;
             using (var process=OpenProcess(QueryLimitedInformation,false,id))
@@ -187,7 +195,11 @@ namespace Qige
                 // Window handles and running indicators are always enumerated afresh.
                 if (previous!=null)
                     foreach (var app in previous)
-                        if (app.Window.TargetProcess==id && app.Window.TargetProcessStarted==started) return app.Entry;
+                        if (app.Window.TargetProcess==id && app.Window.TargetProcessStarted==started)
+                        {
+                            shellTarget=app.ShellTarget;
+                            return app.Entry;
+                        }
 
                 int size=512;
                 var path=new StringBuilder(size);
@@ -202,11 +214,18 @@ namespace Qige
                 string name=System.IO.Path.GetFileNameWithoutExtension(file);
                 if (String.Equals(name,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase) ||
                     String.Equals(name,"ShellExperienceHost",StringComparison.OrdinalIgnoreCase)) return null;
-                return AppEntry.FromFile(file,"");
+                // AppsFolder pins keep the same application ID across package version changes.
+                var appId=new StringBuilder(256);
+                int length=appId.Capacity;
+                if (GetApplicationUserModelId(process,ref length,appId)==0 && appId.Length>0)
+                    shellTarget=AppEntry.ShellPrefix+appId;
+                // Only identity is needed. Icon names always come from the saved pins.
+                return AppEntry.FromFile(file,"",false);
             }
         }
 
-        internal static List<DockApplication> Read(List<DockApplication> previous=null,IslandNotice recent=null)
+        internal static List<DockApplication> Read(List<DockApplication> previous=null,IslandNotice recent=null,
+            ISet<string> background=null)
         {
             var apps = new Dictionary<string,DockApplication>(StringComparer.OrdinalIgnoreCase);
             using (var me = Process.GetCurrentProcess())
@@ -214,31 +233,53 @@ namespace Qige
                 uint session;
                 if (!ProcessIdToSessionId((uint)me.Id,out session)) return new List<DockApplication>();
                 var visited = new Dictionary<uint,DockApplication>();
+                var hidden = new HashSet<uint>();
                 EnumWindows((window,state) =>
                 {
-                    if (!IsIsolatedAppWindow(window,recent)) return true;
+                    // Skip our own HWNDs before a title query can synchronously call the UI thread.
                     uint pid;
                     GetWindowThreadProcessId(window,out pid);
                     if (pid == 0 || pid == me.Id) return true;
+                    // A client sent to the tray can still own its hidden main window.
+                    // Its dot stays on, but never offer a hidden window as a click target.
+                    bool visible=IsWindowVisible(window);
+                    if (visible)
+                    {
+                        if (!IsIsolatedAppWindow(window,recent)) return true;
+                    }
+                    else
+                    {
+                        if (background==null || visited.ContainsKey(pid) || hidden.Contains(pid) ||
+                            GetWindowTextLength(window)==0) return true;
+                        hidden.Add(pid);
+                    }
                     DockApplication app;
                     if (visited.TryGetValue(pid,out app))
                     {
                         if (app != null) app.Handles.Add(window);
                         return true;
                     }
-                    visited.Add(pid,null);
+                    if (visible) visited.Add(pid,null);
                     try
                     {
                         uint ownerSession;
                         if (!ProcessIdToSessionId(pid,out ownerSession) || session!=ownerSession) return true;
                         DateTime started;
-                        var entry=ReadEntry(pid,previous,out started);
+                        string shellTarget;
+                        var entry=ReadEntry(pid,previous,out started,out shellTarget);
                         if (entry==null) return true;
+                        if (!visible)
+                        {
+                            background.Add(entry.Target);
+                            if (shellTarget!=null) background.Add(shellTarget);
+                            return true;
+                        }
                         if (!apps.TryGetValue(entry.Target,out app))
                         {
                             app=new DockApplication
                             {
                                 Entry = entry,
+                                ShellTarget = shellTarget,
                                 Window = new IslandNotice
                                 {
                                     TargetWindow = window, TargetProcess = pid, TargetProcessStarted = started,
@@ -293,6 +334,8 @@ namespace Qige
         }
         [DllImport("kernel32.dll")] private static extern bool ProcessIdToSessionId(uint process,out uint session);
         [DllImport("kernel32.dll")] private static extern SafeProcessHandle OpenProcess(uint access,bool inherit,uint process);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        private static extern int GetApplicationUserModelId(SafeProcessHandle process,ref int length,StringBuilder id);
         [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(SafeProcessHandle process,out long created,out long exit,out long kernel,out long user);
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
         private static extern bool QueryFullProcessImageName(SafeProcessHandle process,uint flags,StringBuilder path,ref int size);

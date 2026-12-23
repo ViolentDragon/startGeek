@@ -1085,19 +1085,10 @@ class Test
             KeepOnPanel=true, IconPng=BuiltInIcon.All[0].Png, LastOpenedUtcTicks=2 };
         var second=new AppEntry { Name="图像工具", Target=Path.Combine(dir,"PortableStudio.exe"), Category="测试",
             KeepOnPanel=true, IconPng=BuiltInIcon.All[1].Png, LastOpenedUtcTicks=1 };
-        var liveA=new AppEntry { Name="A",Target="A.exe",IconPng=BuiltInIcon.All[0].Png };
-        var liveB=new AppEntry { Name="B",Target="B.exe",IconPng=BuiltInIcon.All[1].Png };
-        var savedOrder=DockItemOrder.Merge(new[]{"a.exe",first.Target,"closed.exe","B.exe","A.exe"},
-            new[]{"B.exe",first.Target,"A.exe"});
-        Assert(savedOrder.SequenceEqual(new[]{"B.exe",first.Target,"closed.exe","A.exe"}) &&
-            DockItemOrder.Arrange(new List<AppEntry>{first},new List<AppEntry>{liveA,liveB},savedOrder)
-                .SequenceEqual(new[]{first,liveB,liveA}),
-            "legacy mixed layouts keep pins on the left and preserve running order and closed app slots");
-        Assert(DockItemOrder.Arrange(new List<AppEntry>(),new List<AppEntry>{liveA,liveB},savedOrder)
-                .SequenceEqual(new[]{liveB,liveA}) &&
-            DockItemOrder.Arrange(new List<AppEntry>{second,first},new List<AppEntry>(),savedOrder)
-                .SequenceEqual(new[]{second,first}),
-            "the Dock supports running-only layouts and the settings pin order when running icons are hidden");
+        data.Settings.DockOrder=new List<string>{"old-running.exe",second.Target,first.Target};
+        using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{\"Scale\":110,\"HideRunningApps\":true}")))
+            Assert(((DockSettings)materialSerializer.ReadObject(legacy)).Scale==110,
+                "old running-section preferences do not affect the saved Dock style");
         data.Entries.AddRange(new[]{first,second});
         store.Save(data);
         using (var launcher=new Launcher(folder))
@@ -1115,9 +1106,8 @@ class Test
             var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="启格 Dock");
             window.UpdateLayout();
             var tiles=FindVisual<StackPanel>(window,"DockItems");
-            var divider=FindVisual<Grid>(tiles,"DockDivider");
             Assert(window.IsVisible && !window.ShowInTaskbar && tiles.Children.OfType<Button>().Count()==2 &&
-                tiles.Children[2]==divider && divider.IsVisible &&
+                tiles.Children.Count==2 &&
                 store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "the desktop Dock displays and persists its pins independently from the launcher panel");
             var dock=(DesktopDock)typeof(Launcher).GetField("dock",members).GetValue(launcher);
@@ -1130,7 +1120,7 @@ class Test
             using (var process=Process.GetCurrentProcess())
             {
                 var lookup=typeof(DockWindows).GetMethod("ReadEntry",BindingFlags.NonPublic|BindingFlags.Static);
-                object[] lookupArgs={(uint)process.Id,null,null};
+                object[] lookupArgs={(uint)process.Id,null,null,null};
                 var entry=(AppEntry)lookup.Invoke(null,lookupArgs);
                 var previous=new DockApplication { Entry=entry, Window=new IslandNotice {
                     TargetProcess=(uint)process.Id, TargetProcessStarted=(DateTime)lookupArgs[2] } };
@@ -1272,26 +1262,29 @@ class Test
             var unpinned=store.Load();
             Assert(unpinned.Settings.DockPins.SequenceEqual(new[]{first.Target}) && unpinned.Entries.Count==2,
                 "unpinning an app from the Dock keeps it in the collection");
-            // Exercise empty groups deterministically, independent of other open desktop windows.
             var runningField=typeof(DesktopDock).GetField("running",members);
             var originalRunning=(List<DockApplication>)runningField.GetValue(dock);
             Action<List<DockApplication>> showRunning=apps=>{
                 runningField.SetValue(dock,apps);
-                typeof(DesktopDock).GetField("dirty",members).SetValue(dock,true);
-                typeof(DesktopDock).GetMethod("Rebuild",members).Invoke(dock,null);
+                typeof(DesktopDock).GetMethod("UpdateRunningMarks",members).Invoke(dock,null);
                 window.UpdateLayout();
             };
             Func<FrameworkElement,Point> center=element=>element.TranslatePoint(new Point(element.ActualWidth/2,28),layout);
-            showRunning(new List<DockApplication>{new DockApplication{Entry=second,Window=new IslandNotice()}});
-            var lastRunning=(Button)tiles.Children[2];
-            destination=center(divider);
-            press(lastRunning,center(lastRunning));
-            Assert(drag(destination) && drop(destination) && tiles.Children[2]==divider && divider.IsVisible &&
-                store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
-                "dropping the only running icon at the divider pins it even without a slot change and retains the divider");
+            Func<Button,System.Windows.Shapes.Ellipse> markFor=button=>((Grid)button.Content).Children
+                .OfType<System.Windows.Shapes.Ellipse>().SingleOrDefault();
+            var savedTile=(Button)tiles.Children[0];
+            var secondRunning=new DockApplication{Entry=second,Window=new IslandNotice()};
+            showRunning(new List<DockApplication>{secondRunning});
+            Assert(tiles.Children.Count==1 && tiles.Children[0]==savedTile && markFor(savedTile)==null,
+                "opening unpinned software adds no tile, gap or separator and preserves the existing button");
+            pin.Invoke(launcher,new object[]{second});
+            window.UpdateLayout();
+            Assert(tiles.Children.Count==2 && markFor((Button)tiles.Children[1])!=null,
+                "pinning an already open app immediately lights its own icon");
+            var livePin=(Button)tiles.Children[1];
             showRunning(new List<DockApplication>());
-            Assert(tiles.Children.OfType<Button>().Count()==2 && tiles.Children[2]==divider,
-                "the newly pinned icon and divider remain after the application closes");
+            Assert(tiles.Children[1]==livePin && markFor(livePin)==null && AutomationProperties.GetItemStatus(livePin)=="已固定",
+                "closing an app clears its green dot without rebuilding its icon");
             var trailingPin=(Button)tiles.Children[1];
             destination=center((Button)tiles.Children[0]);
             destination.X-=60;
@@ -1299,34 +1292,18 @@ class Test
             Assert(drag(destination) && drop(destination) &&
                 store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "releasing a pin in the transparent margin outside the Dock cancels instead of reordering or removing it");
-            var pair=new List<DockApplication> {
-                new DockApplication{Entry=liveA,Window=new IslandNotice()},
-                new DockApplication{Entry=liveB,Window=new IslandNotice()} };
-            showRunning(pair);
-            var lead=(Button)tiles.Children[0];
-            var rightmost=(Button)tiles.Children[4];
-            destination=center(rightmost);
-            press(lead,center(lead));
-            Assert(drag(destination) && drop(destination) && tiles.Children[2]==divider &&
-                store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
-                "a pin dragged across other pins and into the running section returns to its original slot");
-            destination=center((Button)tiles.Children[3]);
-            press(rightmost,center(rightmost));
-            Assert(drag(destination) && drop(destination) && tiles.Children[2]==divider &&
-                store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}) &&
-                store.Load().Settings.DockOrder.Where(path=>path==liveA.Target || path==liveB.Target)
-                    .SequenceEqual(new[]{liveB.Target,liveA.Target}),
-                "reordering running icons preserves the pinned order and the boundary");
             editPin.Invoke(launcher,new object[]{second.Target,0});
             editPin.Invoke(launcher,new object[]{first.Target,0});
-            showRunning(new List<DockApplication>{new DockApplication{Entry=first,Window=new IslandNotice()}});
-            var onlyRunning=(Button)tiles.Children[1];
-            destination=center(divider);
-            destination.X-=12;
-            press(onlyRunning,center(onlyRunning));
-            Assert(drag(destination) && drop(destination) && tiles.Children[1]==divider &&
-                store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target}),
-                "an empty pinned group accepts its first icon on the left of the divider");
+            showRunning(new List<DockApplication>{secondRunning});
+            Assert(tiles.Children.Count==0 && !plate.IsVisible,"an empty pin list stays empty when other apps open");
+            var packaged=new AppEntry {Name="Store app", Target=AppEntry.ShellPrefix+"Vendor.Product_123!App"};
+            var processApp=new DockApplication { Entry=second,Window=new IslandNotice(),ShellTarget=packaged.Target };
+            dock.Apply(new[]{packaged},Colors.Crimson);
+            showRunning(new List<DockApplication>{processApp});
+            var packageMark=markFor((Button)tiles.Children[0]);
+            Assert(tiles.Children.Count==1 && packageMark!=null && ((SolidColorBrush)packageMark.Fill).Color.G>180 &&
+                !processApp.Matches(packaged.Target+"2"),"a Windows app ID maps its process onto the existing pin regardless of accent");
+            pin.Invoke(launcher,new object[]{first});
             showRunning(originalRunning);
             using (var fixture=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--dock-window "+Process.GetCurrentProcess().Id)
                 { UseShellExecute=false, CreateNoWindow=true }))
@@ -1338,34 +1315,30 @@ class Test
                         var image=FindVisual<Grid>((Grid)button.Content,"DockArtwork").Children.OfType<Image>().Single();
                         return ((AppEntry)image.Tag).Target==Assembly.GetExecutingAssembly().Location;
                     };
-                    Button tile=null;
-                    for (int attempt=0;attempt<70 && tile==null;attempt++)
-                    {
-                        await Task.Delay(60);
-                        tile=tiles.Children.OfType<Button>().FirstOrDefault(isFixture);
-                    }
+                    for (int attempt=0;attempt<70 && !((List<DockApplication>)runningField.GetValue(dock))
+                        .Any(item=>item.Window.TargetProcess==fixture.Id);attempt++) await Task.Delay(60);
                     fixture.Refresh();
                     var handle=fixture.MainWindowHandle;
-                    Assert(tile!=null && handle!=IntPtr.Zero && IsIconic(handle),"the Dock lists a running app while its window is minimized");
+                    Assert(handle!=IntPtr.Zero && IsIconic(handle) && tiles.Children.Count==1 &&
+                        !tiles.Children.OfType<Button>().Any(isFixture),"a minimized unpinned app is not appended to the Dock");
+                    pin.Invoke(launcher,new object[]{AppEntry.FromFile(Assembly.GetExecutingAssembly().Location,"")});
                     window.UpdateLayout();
+                    var tile=tiles.Children.OfType<Button>().Single(isFixture);
                     var runningArtwork=FindVisual<Grid>(tile,"DockArtwork");
                     var iconSlots=tiles.Children.OfType<Button>().ToArray();
-                    var positions=iconSlots.Select(button=>button.TranslatePoint(new Point(button.ActualWidth/2,0),tiles).X).ToArray();
-                    var line=FindVisual<Border>(divider,"DockDividerLine");
                     double pitch=iconSlots[0].ActualWidth+2;
                     Assert(Math.Abs(runningArtwork.TranslatePoint(new Point(0,runningArtwork.ActualHeight/2),plate).Y-plate.ActualHeight/2)<1 &&
-                        tiles.Children[1]==divider && line.IsVisible && line.ActualWidth>=3 && line.ActualHeight>=34 &&
-                        divider.ActualWidth>=12 && Math.Abs(positions[1]-positions[0]-pitch-divider.ActualWidth)<1 &&
-                        positions.Skip(1).Zip(positions.Skip(2),(left,right)=>right-left).All(gap=>Math.Abs(gap-pitch)<1),
-                        "the Dock reserves a high-contrast separator gap between groups and keeps icons aligned within each group");
-                    Render(window,"dock-groups");
-                    var mark=FindVisual<System.Windows.Shapes.Ellipse>(tile,"DockRunningMark");
+                        tiles.Children.Count==2 && Math.Abs(center(iconSlots[1]).X-center(iconSlots[0]).X-pitch)<1,
+                        "running pins keep the same spacing and alignment as other pins");
+                    Render(window,"dock-pins");
+                    var mark=markFor(tile);
                     Assert(mark!=null && mark.Stroke!=null && mark.ActualHeight>=6 && !mark.IsHitTestVisible &&
-                        AutomationProperties.GetItemStatus(tile)=="运行中" && line.ActualHeight>=runningArtwork.ActualHeight,
-                        "running dots have a contrast edge and the Dock divider spans the icon");
+                        AutomationProperties.GetItemStatus(tile)=="已固定，运行中" && markFor(iconSlots[0])==null,
+                        "only the open app has a running indicator while minimized");
                     var dotFill=((SolidColorBrush)mark.Fill).Color;
                     var dotEdge=((SolidColorBrush)mark.Stroke).Color;
-                    Assert(Math.Abs(dotFill.G-dotEdge.G)>90,"the running dot rim contrasts with the default accent");
+                    Assert(dotFill.G>dotFill.R+100 && dotFill.G>dotFill.B+80 && Math.Abs(dotFill.G-dotEdge.G)>90,
+                        "the running dot has a green fill and a contrasting rim");
                     var background=window.Background;
                     try
                     {
@@ -1380,35 +1353,30 @@ class Test
                     }
                     start=tile.TranslatePoint(new Point(tile.ActualWidth/2,28),layout);
                     destination=iconSlots[0].TranslatePoint(new Point(iconSlots[0].ActualWidth/2,28),layout);
-                    var beforeDrag=store.Load().Settings.DockOrder;
-                    press(iconSlots[0],destination);
-                    Assert(drag(start) && center(iconSlots[0]).X<center(divider).X && drop(start) &&
-                        store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target}) &&
-                        store.Load().Settings.DockOrder.SequenceEqual(beforeDrag) && tiles.Children[1]==divider && IsIconic(handle),
-                        "dragging a pin into the running group cannot move it across the divider, unpin it or launch an app");
+                    var beforeDrag=store.Load().Settings.DockPins;
                     press(tile,start);
-                    Assert(drag(destination) && Math.Abs(tile.TranslatePoint(new Point(tile.ActualWidth/2,28),layout).X-destination.X)<1 &&
-                        drop(new Point(destination.X,-20)) && store.Load().Settings.DockOrder.SequenceEqual(beforeDrag) && IsIconic(handle),
-                        "dragging a running icon tracks the cursor and releasing outside cancels without activating the app");
+                    Assert(drag(destination) && Math.Abs(center(tile).X-destination.X)<1 &&
+                        drop(new Point(destination.X,-20)) && store.Load().Settings.DockPins.SequenceEqual(beforeDrag) && IsIconic(handle),
+                        "dragging an active pin outside cancels without activating the app");
                     Func<Button> runningButton=()=>tiles.Children.OfType<Button>().Single(isFixture);
-                    await CheckRunningToggle(runningButton,handle);
+                    await CheckRunningToggle(runningButton,handle,"active pin");
                     tile=runningButton();
                     window.UpdateLayout();
                     start=center(tile);
                     destination=center((Button)tiles.Children[0]);
                     press(tile,start);
-                    Assert(drag(destination) && drop(destination),"a running icon can be dragged across the pin separator");
+                    Assert(drag(destination) && drop(destination),"a running pin can be dragged to the first slot");
                     window.UpdateLayout();
                     var moved=store.Load();
                     tile=tiles.Children.OfType<Button>().First();
-                    Assert(AutomationProperties.GetName(tile)==label && tiles.Children[2]==divider && line.IsVisible &&
+                    Assert(AutomationProperties.GetName(tile)==label && markFor(tile)!=null &&
                         moved.Settings.DockPins.SequenceEqual(new[]{Assembly.GetExecutingAssembly().Location,first.Target}) &&
                         moved.Entries.Count(entry=>entry.Target==Assembly.GetExecutingAssembly().Location)==1 &&
                         tiles.Children.OfType<Button>().Count(isFixture)==1 && IsIconic(handle),
-                        "dragging a running app left saves a single pin in the chosen slot and moves the divider without launching it");
+                        "the green dot follows the pin without launching or duplicating the app");
                     var newPin=moved.Entries.Single(entry=>entry.Target==Assembly.GetExecutingAssembly().Location);
                     Assert(newPin.AllOnly && newPin.IsNew,"pinning an uncollected Dock app adds it to all apps with a NEW badge");
-                    await CheckRunningToggle(runningButton,handle,"newly pinned");
+                    await CheckRunningToggle(runningButton,handle,"reordered pin");
                     editPin.Invoke(launcher,new object[]{Assembly.GetExecutingAssembly().Location,0});
                     await EditDockSettings(launcher,settings=>{
                         Find<Slider>(settings,"DockScale").Value=120;
@@ -1416,7 +1384,7 @@ class Test
                         Find<ListBox>(settings,"DockMaterial").SelectedIndex=(int)DockMaterial.Solid;
                         Find<ListBox>(settings,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
                         Find<CheckBox>(settings,"DockMagnify").IsChecked=false;
-                        Find<CheckBox>(settings,"DockRunning").IsChecked=false;
+                        Assert(settings.FindName("DockRunning")==null,"the obsolete running section toggle is removed");
                         CheckDockBoard(settings,launcher,store,first,second);
                         Render(settings,"settings-dock");
                     });
@@ -1424,10 +1392,10 @@ class Test
                     var configured=store.Load().Settings;
                     Assert(configured.Dock.Scale==120 && configured.Dock.BottomOffset==16 &&
                         configured.Dock.Material==DockMaterial.Solid && configured.Dock.Alignment==DockAlignment.Left &&
-                        configured.Dock.DisableMagnification && configured.Dock.HideRunningApps &&
+                        configured.Dock.DisableMagnification &&
                         configured.DockPins.SequenceEqual(new[]{second.Target,first.Target}),
-                        "Dock settings save appearance, running apps preference and pin order together");
-                    Assert(tiles.Children.OfType<Button>().Count()==2 && !tiles.Children.Contains(divider) &&
+                        "Dock settings save appearance and pin order together");
+                    Assert(tiles.Children.Count==2 && !tiles.Children.OfType<Button>().Any(isFixture) &&
                         ((ScaleTransform)layout.LayoutTransform).ScaleX==1.2 &&
                         Math.Abs(window.Left-SystemParameters.WorkArea.Left)<1 && plate.Visibility==Visibility.Visible,
                         "saving Dock settings updates the live Dock without adding settings controls or unpinned running software");
@@ -1435,7 +1403,7 @@ class Test
                     // Simulate a window appearing just after the last running-app poll.
                     showRunning(new List<DockApplication>());
                     Assert(IsIconic(handle),"the fixed application fixture has a minimized window");
-                    await CheckRunningToggle(runningButton,handle,"pinned with a stale list and the running section hidden");
+                    await CheckRunningToggle(runningButton,handle,"pinned with a stale window list");
                     // Constrain the viewport instead of depending on the test machine's display width.
                     var viewport=(ScrollViewer)typeof(DesktopDock).GetField("scroll",members).GetValue(dock);
                     double normalWidth=viewport.MaxWidth;
@@ -1520,7 +1488,7 @@ class Test
                 },(entry,index)=>{},order=>{},animations,root))
                 {
                     dock.Apply(new[]{AppEntry.FromFile(path,"")},Colors.AliceBlue,
-                        new DockSettings { HideRunningApps=true, DisableGenie=true });
+                        new DockSettings { DisableGenie=true });
                     var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="启格 Dock");
                     window.UpdateLayout();
                     var items=FindVisual<StackPanel>(window,"DockItems");
@@ -1546,6 +1514,9 @@ class Test
                         Assert(!fixture.HasExited && !DockWindows.IsWindowVisible(handle) && !IsIconic(handle) &&
                             !DockWindows.Read().Any(item=>item.Handles.Contains(handle)) && DockWindows.TrayOrigin.Find(path)!=null,
                             "the second click returns the live client to the tray without a taskbar window, cycle "+cycle);
+                        await (Task)typeof(DesktopDock).GetMethod("Refresh",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(dock,null);
+                        Assert(AutomationProperties.GetItemStatus(items.Children.OfType<Button>().Single())=="已固定，运行中",
+                            "a live tray client keeps its green dot while the main window is hidden");
                     }
                     Func<Button> pin=()=>items.Children.OfType<Button>().Single();
                     Func<bool> running=()=>((Grid)pin().Content).Children.OfType<System.Windows.Shapes.Ellipse>().Any();
@@ -4467,7 +4438,7 @@ class Test
         data.Entries.Add(collected);
         data.Settings.DockPins=new List<string>{plain};
         data.Settings.DockOrder=new List<string>{plain};
-        data.Settings.Dock=new DockSettings { HideRunningApps=true,DisableGenie=true };
+        data.Settings.Dock=new DockSettings { DisableGenie=true };
         store.Save(data);
         var files=new DataObject(DataFormats.FileDrop,new[]{temp,plain,temp});
         using(var launcher=new Launcher(folder))

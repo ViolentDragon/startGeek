@@ -21,7 +21,6 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public int BottomOffset { get; set; }
         [DataMember(EmitDefaultValue=false)] public string Monitor { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableMagnification { get; set; }
-        [DataMember(EmitDefaultValue=false)] public bool HideRunningApps { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableGenie { get; set; }
         [DataMember(EmitDefaultValue=false)] public int AnimationDuration { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableOpenAnimation { get; set; }
@@ -45,7 +44,7 @@ namespace Qige
                 Material=Enum.IsDefined(typeof(DockMaterial),Material) ? Material : DockMaterial.Clear,
                 Alignment=Enum.IsDefined(typeof(DockAlignment),Alignment) ? Alignment : DockAlignment.Center,
                 BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), Monitor=Monitor ?? "",
-                DisableMagnification=DisableMagnification, HideRunningApps=HideRunningApps,
+                DisableMagnification=DisableMagnification,
                 DisableGenie=DisableGenie, AnimationDuration=AnimationDuration==0 ? DefaultDuration : ClampDuration(AnimationDuration),
                 DisableOpenAnimation=DisableOpenAnimation
             };
@@ -55,7 +54,7 @@ namespace Qige
         {
             return Scale == other.Scale && Material == other.Material && Alignment == other.Alignment &&
                 BottomOffset == other.BottomOffset && String.Equals(Monitor,other.Monitor,StringComparison.OrdinalIgnoreCase) &&
-                DisableMagnification == other.DisableMagnification && HideRunningApps == other.HideRunningApps &&
+                DisableMagnification == other.DisableMagnification &&
                 DisableGenie == other.DisableGenie && AnimationDuration == other.AnimationDuration &&
                 DisableOpenAnimation == other.DisableOpenAnimation;
         }
@@ -65,7 +64,7 @@ namespace Qige
     {
         private static readonly StringComparer Paths=StringComparer.OrdinalIgnoreCase;
 
-        // Replace only visible slots. A closed application keeps its place for the next launch.
+        // Keep legacy order slots that have no visible pin in this version.
         internal static List<string> Merge(IEnumerable<string> saved,IEnumerable<string> visible)
         {
             var pending=new Queue<string>(visible.Distinct(Paths));
@@ -88,31 +87,11 @@ namespace Qige
         {
             return order==null ? null : order.Where(path=>!Paths.Equals(path,target)).ToList();
         }
-
-        internal static List<AppEntry> Arrange(List<AppEntry> pins,List<AppEntry> running,List<string> saved)
-        {
-            if (saved.Count==0) return pins.Concat(running).ToList();
-            // Older versions saved a mixed order. Only use its relative order
-            // for running apps so it cannot split the pinned group.
-            var available=running.ToDictionary(entry=>entry.Target,Paths);
-            var result=new List<AppEntry>(pins);
-            foreach (string path in saved)
-            {
-                AppEntry app;
-                if (available.TryGetValue(path,out app))
-                {
-                    result.Add(app);
-                    available.Remove(path);
-                }
-            }
-            result.AddRange(running.Where(entry=>available.ContainsKey(entry.Target)));
-            return result;
-        }
     }
 
     internal sealed class DockSettingsEditor
     {
-        private readonly CheckBox show, magnify, running;
+        private readonly CheckBox show, magnify;
         private readonly CheckBox genie, openAnimation;
         private readonly Slider duration;
         private readonly TextBox durationText;
@@ -144,7 +123,7 @@ namespace Qige
                     Scale=(int)scale.Value, Material=(DockMaterial)material.SelectedIndex,
                     Alignment=(DockAlignment)alignment.SelectedIndex, BottomOffset=(int)offset.Value,
                     Monitor=monitor.SelectedValue as string, DisableMagnification=magnify.IsChecked!=true,
-                    HideRunningApps=running.IsChecked!=true, DisableGenie=genie.IsChecked!=true,
+                    DisableGenie=genie.IsChecked!=true,
                     AnimationDuration=ReadDuration(), DisableOpenAnimation=openAnimation.IsChecked!=true
                 }.Normalized();
             }
@@ -154,7 +133,6 @@ namespace Qige
         {
             show=(CheckBox)window.FindName("ShowDock");
             magnify=(CheckBox)window.FindName("DockMagnify");
-            running=(CheckBox)window.FindName("DockRunning");
             genie=(CheckBox)window.FindName("DockGenie");
             openAnimation=(CheckBox)window.FindName("DockOpenAnimation");
             duration=(Slider)window.FindName("DockAnimationDuration");
@@ -196,7 +174,7 @@ namespace Qige
             show.IsChecked=!preferences.HideDock;
             LoadStyle(settings);
             LoadAnimations(settings);
-            foreach(var check in new[]{ show,magnify,running })
+            foreach(var check in new[]{ show,magnify })
             {
                 check.Checked+=(s,e)=>UpdatePreview();
                 check.Unchecked+=(s,e)=>UpdatePreview();
@@ -238,7 +216,6 @@ namespace Qige
                 alignment.SelectedIndex=(int)settings.Alignment;
                 monitor.SelectedValue=settings.Monitor;
                 magnify.IsChecked=!settings.DisableMagnification;
-                running.IsChecked=!settings.HideRunningApps;
             }
             finally { loading=false; }
             UpdatePreview();

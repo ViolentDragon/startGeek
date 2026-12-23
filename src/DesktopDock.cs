@@ -22,7 +22,8 @@ namespace Qige
     {
         private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
         private const int TileWidth = 55, TileHeight = 63, HoverSpace = 23, PlateRadius = 30;
-        private const double DividerWidth = 20, IconSize = 41;
+        private const double IconSize = 41;
+        private static readonly Brush runningGreen = new SolidColorBrush(Color.FromRgb(34,221,105));
         private readonly Window window;
         private readonly Grid layout = new Grid();
         private readonly Canvas plateLayer = new Canvas();
@@ -43,8 +44,6 @@ namespace Qige
         private readonly System.Windows.Media.Effects.DropShadowEffect plateShadow = new System.Windows.Media.Effects.DropShadowEffect
             { Color=Color.FromRgb(9,17,33), BlurRadius=14, ShadowDepth=3, Opacity=0.32 };
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
-        private readonly Grid divider = new Grid { Name="DockDivider", Width=DividerWidth, Height=TileHeight, IsHitTestVisible=false };
-        private readonly TranslateTransform dividerOffset = new TranslateTransform();
         private readonly ScrollViewer scroll;
         private readonly DockWindowAnimations windowAnimations;
         private readonly DockWindows.WindowToggle windowToggle=new DockWindows.WindowToggle();
@@ -52,7 +51,6 @@ namespace Qige
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1250) };
         private readonly DispatcherTimer desktopTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
         private readonly Action<AppEntry, IslandNotice> openApp;
-        private readonly Action<AppEntry,int> pinApp;
         private readonly Action<List<string>> reorder;
         private readonly ControlTemplate tileTemplate;
         private readonly ControlTemplate nameTipTemplate;
@@ -60,12 +58,11 @@ namespace Qige
             BorderBrush=keyline, BorderThickness=new Thickness(1),
             IsHitTestVisible=false, Visibility=Visibility.Collapsed };
         private List<AppEntry> pins = new List<AppEntry>();
-        private List<string> order = new List<string>();
         private List<DockApplication> running = new List<DockApplication>();
+        private HashSet<string> backgroundApps = new HashSet<string>(Paths);
         private readonly HashSet<string> checkingPins=new HashSet<string>(Paths);
         private Task refreshTask;
         private SolidColorBrush accent = Brushes.SkyBlue;
-        private Brush markerEdge=keyline;
         private readonly List<DockIconMotion> iconMotion = new List<DockIconMotion>();
         private double pointerX=Double.NaN, hoverX=Double.NaN;
         private double hoverPadding, expansionRatio;
@@ -74,23 +71,21 @@ namespace Qige
         private TimeSpan? lastFrame;
         private Dictionary<string,Point> releasedPositions;
         private int dragSource = -1, dropSlot = -1;
-        private bool pinOnDrop;
         private Point dragStart, dragPoint;
         private double grabOffset;
         private readonly DispatcherTimer dragTimer=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(25) };
         private IntPtr handle;
         private int shellMessage;
-        private bool closeRefreshQueued;
+        private bool windowRefreshQueued;
         private DockSettings settings = new DockSettings().Normalized();
         private Rect workArea;
-        private bool dragging, dirty, disposed, positioningBackdrop;
+        private bool dragging, disposed, positioningBackdrop;
 
         internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry,int> pinApp,Action<List<string>> reorder,
             DockWindowAnimations animations, string dataDirectory)
         {
             windowAnimations=animations;
             this.openApp = openApp;
-            this.pinApp = pinApp;
             this.reorder = reorder;
             tileTemplate = (ControlTemplate)XamlReader.Parse(
                 @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
@@ -114,12 +109,6 @@ namespace Qige
                     </Border>
                   </ControlTemplate>");
             var body = new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(8,0,8,0) };
-            // A light core with a dark keyline stays visible over both light and dark wallpaper.
-            divider.RenderTransform=dividerOffset;
-            divider.Children.Add(new Border { Name="DockDividerLine", Width=4,Height=42,CornerRadius=new CornerRadius(2),
-                Background=GlassBrush(Color.FromArgb(240,255,255,255),Color.FromArgb(193,213,234,251)),
-                BorderBrush=keyline,BorderThickness=new Thickness(1),
-                SnapsToDevicePixels=true });
             items.Margin = new Thickness(0,HoverSpace,0,0);
             items.MinHeight = TileHeight;
             scroll = new ScrollViewer { Content=items, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
@@ -284,20 +273,25 @@ namespace Qige
             DockWindows.KeepOnDesktop(handle,backdrop.Handle);
             timer.Start();
             desktopTimer.Start();
+            window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(async ()=>{
+                if (!disposed && pins.Count>0) await Refresh();
+            }));
         }
 
         private IntPtr DesktopWindowMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
         {
-            const int shellWindowDestroyed=2;
-            if (shellMessage!=0 && message==shellMessage && wParam.ToInt64()==shellWindowDestroyed &&
-                !disposed && !closeRefreshQueued && running.Any(app=>app.Handles.Contains(lParam)))
+            const int shellWindowCreated=1, shellWindowDestroyed=2;
+            if (shellMessage!=0 && message==shellMessage && !disposed && !windowRefreshQueued && pins.Count>0 &&
+                (wParam.ToInt64()==shellWindowCreated ||
+                 (wParam.ToInt64()==shellWindowDestroyed && running.Any(app=>app.Handles.Contains(lParam)))))
             {
-                // The app owns the close decision. Refresh after Explorer removes a window,
-                // coalescing multi-window exits and waiting out any pre-close snapshot.
-                closeRefreshQueued=true;
+                // Let the new window get its title or the closing process release its
+                // hidden helpers. Coalesce bursts from multi-window apps into one refresh.
+                windowRefreshQueued=true;
                 this.window.Dispatcher.BeginInvoke(new Action(async ()=>{
+                    await Task.Delay(180);
                     if (refreshTask!=null) await refreshTask;
-                    closeRefreshQueued=false;
+                    windowRefreshQueued=false;
                     if (!disposed) await Refresh();
                 }));
             }
@@ -338,15 +332,13 @@ namespace Qige
             return Paths.Equals(extension,".exe") || Paths.Equals(extension,".lnk") || Paths.Equals(extension,".appref-ms");
         }
 
-        internal void Apply(IEnumerable<AppEntry> entries,Color color,DockSettings preferences=null,IEnumerable<string> savedOrder=null)
+        internal void Apply(IEnumerable<AppEntry> entries,Color color,DockSettings preferences=null)
         {
             var next=entries.ToList();
-            var nextOrder=(savedOrder ?? Enumerable.Empty<string>()).Where(path=>!String.IsNullOrWhiteSpace(path)).Distinct(Paths).ToList();
             var updated=(preferences ?? new DockSettings()).Normalized();
             windowAnimations.Configure(updated);
             bool changed=!settings.Matches(updated);
-            bool rebuild=!pins.SequenceEqual(next) || !order.SequenceEqual(nextOrder,Paths) ||
-                accent.Color!=color || settings.HideRunningApps!=updated.HideRunningApps;
+            bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color;
             if (!changed && !rebuild) return;
             bool stopHover=!settings.DisableMagnification && updated.DisableMagnification;
             settings=updated;
@@ -360,14 +352,11 @@ namespace Qige
             if(stopHover) SetHover(null);
             if(!rebuild) return;
             pins=next;
-            order=nextOrder;
             accent=new SolidColorBrush(color);
             // Pair the saved accent with a contrasting rim on transparent wallpaper.
-            markerEdge=0.2126*color.ScR+0.7152*color.ScG+0.0722*color.ScB < 0.3 ? lightKeyline : keyline;
-            dropMarker.BorderBrush=markerEdge;
+            dropMarker.BorderBrush=0.2126*color.ScR+0.7152*color.ScG+0.0722*color.ScB < 0.3 ? lightKeyline : keyline;
             dropMarker.Background=accent;
             CancelPinDrag();
-            dirty=true;
             Rebuild();
         }
 
@@ -379,7 +368,7 @@ namespace Qige
 
         internal void BeginLaunch(AppEntry entry)
         {
-            windowAnimations.Activate(entry.ComparisonTarget,IntPtr.Zero);
+            windowAnimations.Activate(entry.DockTarget,IntPtr.Zero);
         }
 
         private Task Refresh()
@@ -393,10 +382,11 @@ namespace Qige
             if (!window.IsVisible) return;
             var previous=running;
             var recent=windowToggle.Recent;
-            var next=await Task.Run(()=>DockWindows.Read(previous,recent));
+            var background=new HashSet<string>(Paths);
+            var next=await Task.Run(()=>DockWindows.Read(previous,recent,background));
             if (disposed) return;
-            dirty |= !running.Select(app => app.Entry.Target).SequenceEqual(next.Select(app => app.Entry.Target),Paths);
             running=next;
+            backgroundApps=background;
             windowToggle.OnRefresh();
             if (trayOrigins.Count>0)
             {
@@ -406,31 +396,51 @@ namespace Qige
                     if (!trayOrigins[pid].Observe(app==null ? null : app.Window)) trayOrigins.Remove(pid);
                 }
             }
-            Rebuild();
+            UpdateRunningMarks();
             windowAnimations.Sync(running);
+        }
+
+        // A window opening or closing must not move the pins or reset a hover or drag.
+        private void UpdateRunningMarks()
+        {
+            foreach (var motion in iconMotion)
+            {
+                string path=motion.Entry.DockTarget;
+                bool active=backgroundApps.Contains(path) || running.Any(app=>app.Matches(path));
+                var content=(Grid)motion.Button.Content;
+                var mark=content.Children.OfType<Ellipse>().FirstOrDefault();
+                if (active && mark==null)
+                    content.Children.Add(new Ellipse {
+                        Name="DockRunningMark", Width=7, Height=7, Fill=runningGreen, Stroke=keyline, StrokeThickness=1,
+                        IsHitTestVisible=false, Margin=new Thickness(0,0,0,1),
+                        VerticalAlignment=VerticalAlignment.Bottom, HorizontalAlignment=HorizontalAlignment.Center
+                    });
+                else if (!active && mark!=null) content.Children.Remove(mark);
+                AutomationProperties.SetItemStatus(motion.Button,active ? "已固定，运行中" : "已固定");
+            }
         }
 
         private IslandNotice RunningWindow(string path)
         {
-            var app=running.FirstOrDefault(value=>Paths.Equals(value.Entry.Target,path));
+            var app=running.FirstOrDefault(value=>value.Matches(path));
             return app!=null && DockWindows.IsWindowVisible(app.Window.TargetWindow) &&
                 IslandNoticeActions.OwnsWindow(app.Window) ? app.Window : null;
         }
 
-        private async void OpenTile(AppEntry entry,bool pinned)
+        private async void OpenTile(AppEntry entry)
         {
-            string path=entry.ComparisonTarget;
+            string path=entry.DockTarget;
             var target=RunningWindow(path);
             DockWindows.TrayOrigin origin=null;
             // A launch or exit can happen between polls. Recheck a missing pin
             // before starting a new instance, sharing any in-flight refresh.
-            if (pinned && target==null && path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
+            if (target==null && (entry.IsShellApp || path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)))
             {
                 if (!checkingPins.Add(path)) return;
                 try
                 {
                     await Refresh();
-                    if (!disposed && RunningWindow(path)==null)
+                    if (!disposed && !entry.IsShellApp && RunningWindow(path)==null)
                         origin=await Task.Run(()=>DockWindows.TrayOrigin.Find(path));
                 }
                 finally { checkingPins.Remove(path); }
@@ -439,8 +449,6 @@ namespace Qige
             }
             if (target==null)
             {
-                // A stale running-only tile must never relaunch a closed app.
-                if (!pinned) return;
                 windowToggle.Clear();
                 if (origin!=null)
                 {
@@ -469,27 +477,15 @@ namespace Qige
 
         private void Rebuild()
         {
-            if (disposed || !dirty || dragSource>=0) return;
+            if (disposed) return;
             ResetHover();
-            dirty=false;
             iconMotion.Clear();
             items.Children.Clear();
             var previousIcons=new Dictionary<string,Image>(windowAnimations.Icons,Paths);
             windowAnimations.Icons.Clear();
-            var pinnedPrograms = new HashSet<string>(pins.Select(entry=>entry.ComparisonTarget),Paths);
-            var active=new HashSet<string>(running.Select(app=>app.Entry.Target),Paths);
-            var unpinned=settings.HideRunningApps ? new List<AppEntry>() :
-                running.Select(app=>app.Entry).Where(entry=>!pinnedPrograms.Contains(entry.Target)).ToList();
-            var visible=DockItemOrder.Arrange(pins,unpinned,order);
-            // Keep a destination for the first pin, and keep the boundary when
-            // the last running app moves across it.
-            divider.Margin=new Thickness(pins.Count==0 ? DividerWidth : 0,0,0,0);
-            for (int index=0;index<visible.Count;index++)
-            {
-                var entry=visible[index];
-                items.Children.Add(AppTile(entry,active.Contains(entry.ComparisonTarget),index,previousIcons));
-            }
-            if (!settings.HideRunningApps && visible.Count!=0) items.Children.Insert(pins.Count,divider);
+            for (int index=0;index<pins.Count;index++)
+                items.Children.Add(AppTile(pins[index],index,previousIcons));
+            UpdateRunningMarks();
             UpdateHoverPadding();
             UpdatePlateVisibility();
             if (releasedPositions != null)
@@ -508,7 +504,7 @@ namespace Qige
             QueueBackdropPosition();
         }
 
-        private Button AppTile(AppEntry entry,bool active,int index,Dictionary<string,Image> previous)
+        private Button AppTile(AppEntry entry,int index,Dictionary<string,Image> previous)
         {
             var content = new Grid { Width=43, Height=59 };
             var artwork = new Grid { Name="DockArtwork", Width=IconSize, Height=IconSize, Margin=new Thickness(0,1,0,0),
@@ -516,9 +512,9 @@ namespace Qige
             var placeholder = new TextBlock { Text="\uE756", FontFamily=new FontFamily("Segoe MDL2 Assets"),
                 Foreground=Brushes.White, FontSize=27, VerticalAlignment=VerticalAlignment.Center, TextAlignment=TextAlignment.Center };
             var icon = new Image { Width=IconSize, Height=IconSize, VerticalAlignment=VerticalAlignment.Top, Tag=entry };
-            // Keep the loaded bitmap across running-dot changes.
+            // Reuse loaded bitmaps when pins are reordered.
             Image old;
-            if (previous.TryGetValue(entry.ComparisonTarget,out old))
+            if (previous.TryGetValue(entry.DockTarget,out old))
             {
                 var prior=old.Tag as AppEntry;
                 if (prior!=null && Paths.Equals(prior.Target,entry.Target) && prior.IconPng==entry.IconPng)
@@ -526,23 +522,15 @@ namespace Qige
                     icon.Source=old.Source;
                 }
             }
-            windowAnimations.Icons[entry.ComparisonTarget]=icon;
+            windowAnimations.Icons[entry.DockTarget]=icon;
             RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
             artwork.Children.Add(placeholder);
             artwork.Children.Add(icon);
             content.Children.Add(artwork);
-            if (active) content.Children.Add(new Ellipse
-            {
-                Name="DockRunningMark", Width=6, Height=6, Fill=accent, Stroke=markerEdge, StrokeThickness=1,
-                IsHitTestVisible=false, Margin=new Thickness(0,0,0,1),
-                VerticalAlignment=VerticalAlignment.Bottom, HorizontalAlignment=HorizontalAlignment.Center
-            });
             if (icon.Source==null) LoadIcon(entry,icon,placeholder);
             else placeholder.Visibility=Visibility.Collapsed;
-            bool pinned=index<pins.Count;
-            var button = Tile(entry,content,()=>OpenTile(entry,pinned),artwork);
-            AutomationProperties.SetItemStatus(button,pinned ? (active ? "已固定，运行中" : "已固定") : "运行中");
-            AutomationProperties.SetHelpText(button,pinned ? "拖动调整固定顺序" : "拖到分隔线左侧固定");
+            var button = Tile(entry,content,()=>OpenTile(entry),artwork);
+            AutomationProperties.SetHelpText(button,"拖动调整固定顺序");
             button.PreviewMouseLeftButtonDown += (sender,args) =>
             {
                 dragSource=index;
@@ -727,8 +715,7 @@ namespace Qige
         {
             // Reserve transparent space in the viewport so the dock can widen
             // without resizing its WPF icon window on every animation frame.
-            double gap=divider.Parent==items ? DividerWidth+divider.Margin.Left : 0;
-            double spare=scroll.MaxWidth-iconMotion.Count*(TileWidth+2)-gap-2;
+            double spare=scroll.MaxWidth-iconMotion.Count*(TileWidth+2)-2;
             hoverPadding=settings.Alignment==DockAlignment.Center ? Math.Max(0,Math.Min(70,spare/2)) : 0;
             items.Margin=new Thickness(hoverPadding,HoverSpace,hoverPadding,0);
             UpdateMagnifiedLayout();
@@ -752,13 +739,11 @@ namespace Qige
             for (int index=0;index<iconMotion.Count;index++)
             {
                 var motion=iconMotion[index];
-                if (index==pins.Count) dividerOffset.X=x+(pinOnDrop ? TileWidth+2 : 0);
                 double extra=motion.Expansion*expansionRatio;
                 motion.SetHitWidth(TileWidth+2+extra);
                 motion.Place(dragging && motion==iconMotion[dragSource] ? 0 : x+extra/2);
                 x+=extra;
             }
-            if (pins.Count==iconMotion.Count) dividerOffset.X=x;
             double left=hoverPadding+shift, width=restWidth+growth;
             foreach (FrameworkElement layer in plateLayer.Children)
             {
@@ -808,13 +793,8 @@ namespace Qige
                 Panel.SetZIndex(motion.Button,source?10:0);
                 if (source)
                 {
-                    double x=point.X-grabOffset;
-                    if (dragSource<pins.Count)
-                    {
-                        // Pinned artwork stays on its side even while the pointer is outside.
-                        x=dropSlot<0 ? motion.RestCenter(layout) :
-                            Math.Max(iconMotion[0].RestCenter(layout),Math.Min(x,iconMotion[pins.Count-1].RestCenter(layout)));
-                    }
+                    double x=dropSlot<0 ? motion.RestCenter(layout) :
+                        Math.Max(iconMotion[0].RestCenter(layout),Math.Min(point.X-grabOffset,iconMotion[iconMotion.Count-1].RestCenter(layout)));
                     motion.FollowPointer(x-motion.RestCenter(layout));
                 }
                 else
@@ -831,7 +811,6 @@ namespace Qige
         private void MarkPinDrop(Point point)
         {
             dropSlot=-1;
-            pinOnDrop=false;
             dropMarker.Visibility=Visibility.Collapsed;
             double left=scroll.TranslatePoint(new Point(),layout).X;
             double right=left+scroll.ActualWidth;
@@ -839,36 +818,17 @@ namespace Qige
             if (point.Y<HoverSpace || point.Y>HoverSpace+TileHeight ||
                 point.X<left+hoverPadding-6 || point.X>right-hoverPadding+6) return;
             // Use resting positions, so the moving neighbors cannot change the hit test mid-drag.
-            bool pinned=dragSource<pins.Count;
-            double split=divider.Parent==items ?
-                divider.TranslatePoint(new Point(divider.ActualWidth/2,0),layout).X-dividerOffset.X : Double.PositiveInfinity;
-            if (pinned && point.X>=split) return;
-            pinOnDrop=!pinned && point.X<=split+DividerWidth/2;
-            double edge;
-            if (pinOnDrop)
+            dropSlot=0;
+            double center=iconMotion[0].RestCenter(layout);
+            for (int i=1;i<iconMotion.Count;i++)
             {
-                // Insertion slots include the gap after the last pin, even if the
-                // first running app keeps its numeric position or there are no pins.
-                dropSlot=0;
-                while (dropSlot<pins.Count && point.X>iconMotion[dropSlot].RestCenter(layout)+1) dropSlot++;
-                edge=dropSlot==pins.Count ? split-DividerWidth/2 :
-                    iconMotion[dropSlot].RestCenter(layout)-(TileWidth+2)/2.0;
+                double next=iconMotion[i].RestCenter(layout);
+                if (point.X<(center+next)/2) break;
+                dropSlot=i;
+                center=next;
             }
-            else
-            {
-                dropSlot=pinned ? 0 : pins.Count;
-                int limit=pinned ? pins.Count : iconMotion.Count;
-                double center=iconMotion[dropSlot].RestCenter(layout);
-                for (int i=dropSlot+1;i<limit;i++)
-                {
-                    double next=iconMotion[i].RestCenter(layout);
-                    if (point.X<(center+next)/2) break;
-                    dropSlot=i;
-                    center=next;
-                }
-                if (dropSlot == dragSource) return;
-                edge=center+Math.Sign(dropSlot-dragSource)*(TileWidth+2)/2.0;
-            }
+            if (dropSlot==dragSource) return;
+            double edge=center+Math.Sign(dropSlot-dragSource)*(TileWidth+2)/2.0;
             Canvas.SetLeft(dropMarker,Math.Max(left,Math.Min(right-dropMarker.Width,edge-dropMarker.Width/2)));
             dropMarker.Visibility=Visibility.Visible;
         }
@@ -878,27 +838,16 @@ namespace Qige
             if (!dragging) { dragSource=-1; return false; }
             MarkPinDrop(point);
             List<string> visible=null;
-            AppEntry pin=pinOnDrop ? iconMotion[dragSource].Entry : null;
-            int destination=dropSlot;
-            if (pin!=null || (dropSlot>=0 && dropSlot!=dragSource))
+            if (dropSlot>=0 && dropSlot!=dragSource)
             {
-                if (pin==null)
-                {
-                    // Reorder only the displayed group. Running polls may have changed
-                    // since the drag began, so use the entries held by these tiles.
-                    int start=dragSource<pins.Count ? 0 : pins.Count;
-                    int count=dragSource<pins.Count ? pins.Count : iconMotion.Count-pins.Count;
-                    visible=iconMotion.Skip(start).Take(count).Select(motion=>motion.Path).ToList();
-                    visible.RemoveAt(dragSource-start);
-                    visible.Insert(dropSlot-start,iconMotion[dragSource].Path);
-                }
+                visible=iconMotion.Select(motion=>motion.Path).ToList();
+                visible.RemoveAt(dragSource);
+                visible.Insert(dropSlot,iconMotion[dragSource].Path);
                 releasedPositions=iconMotion.ToDictionary(motion=>motion.Path,
                     motion=>new Point(motion.VisualCenter(layout),motion.Scale.ScaleX),Paths);
             }
             CancelPinDrag();
-            if (pin!=null) pinApp(pin,destination);
-            else if (visible!=null) reorder(visible);
-            Rebuild();
+            if (visible!=null) reorder(visible);
             releasedPositions=null;
             return true;
         }
@@ -910,7 +859,6 @@ namespace Qige
             dragging=false;
             dragSource=-1;
             dropSlot=-1;
-            pinOnDrop=false;
             dropMarker.Visibility=Visibility.Collapsed;
             if (layout.IsMouseCaptured) layout.ReleaseMouseCapture();
             if (wasDragging)

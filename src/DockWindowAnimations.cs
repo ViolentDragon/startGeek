@@ -130,7 +130,8 @@ namespace Qige
             foreach (var app in running)
             {
                 string bounds;
-                if (!visible.TryGetValue(app.Entry.ComparisonTarget,out bounds)) continue;
+                if (!visible.TryGetValue(app.Entry.Target,out bounds) &&
+                    (app.ShellTarget==null || !visible.TryGetValue(app.ShellTarget,out bounds))) continue;
                 foreach (var handle in app.Handles)
                     data.Append(" 1 ").Append(HandleKey(handle).ToString(CultureInfo.InvariantCulture)).Append(bounds);
             }

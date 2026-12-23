@@ -609,6 +609,7 @@ class Test
             CheckGroupDeletion(data.Settings);
             CheckTileOrder(data.Settings);
             await CheckDenseGrid(data.Settings);
+            await CheckEdgeTabs(data.Settings);
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
@@ -2240,6 +2241,57 @@ class Test
         }
         finally {launcher.Dispose(); w.Close();}
     }
+    static void CheckGridInsets(Window w, ListBox list, ListBox groups)
+    {
+        w.UpdateLayout();
+        var start=list.TranslatePoint(new Point(),w);
+        var end=list.TranslatePoint(new Point(list.ActualWidth,list.ActualHeight),w);
+        var edges=new[]{start.X,start.Y,w.ActualWidth-end.X,w.ActualHeight-end.Y};
+        Assert(edges.Max()-edges.Min()<=1.6 && edges.Min()>0,
+            "grid insets match on all sides (left, top, right, bottom: "+String.Join(", ",edges)+")");
+        var center=groups.TranslatePoint(new Point(groups.ActualWidth/2,0),w);
+        var gap=w.ActualHeight-center.Y-groups.ActualHeight;
+        Assert(groups.IsVisible && groups.ActualHeight<=37 && Math.Abs(center.X-w.ActualWidth/2)<=1.5 &&
+            gap>=0 && gap<=3 && center.Y>=end.Y,
+            "compact tabs meet the bottom frame and stay centered below the grid");
+    }
+
+    static async Task CheckEdgeTabs(Preferences settings)
+    {
+        string folder=Path.Combine(root,"edge-tabs-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        data.Settings=settings.Copy();
+        data.Settings.TabMode=4;
+        data.CategoryOrder=Enumerable.Range(1,12).Select(i=>"软件分组 "+i).ToList();
+        data.Entries.Add(new AppEntry {Name="Sample",Category=data.CategoryOrder[0],Target=Path.Combine(folder,"sample.exe")});
+        store.Save(data);
+        var launcher=new Launcher(folder);
+        var w=launcher.Main;
+        try
+        {
+            w.WindowStartupLocation=WindowStartupLocation.Manual; w.Left=-4800; w.Width=720; w.Height=510;
+            launcher.Show();
+            var list=Find<ListBox>(w,"Results");
+            var groups=Find<ListBox>(w,"Groups");
+            CheckGridInsets(w,list,groups);
+            var scroll=FindVisual<ScrollViewer>(groups,"GroupScroll");
+            var later=FindVisual<RepeatButton>(groups,"Later");
+            Assert(scroll.ScrollableWidth>0 && later.IsVisible && ((RoutedCommand)later.Command).CanExecute(null,later.CommandTarget),
+                "overflowing groups offer horizontal navigation at minimum window width");
+            var wheel=new MouseWheelEventArgs(Mouse.PrimaryDevice,0,-120){RoutedEvent=Mouse.PreviewMouseWheelEvent};
+            groups.RaiseEvent(wheel);
+            await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+            var offset=scroll.HorizontalOffset;
+            Assert(wheel.Handled && offset>0,"the wheel scrolls overflowing tabs horizontally");
+            ((RoutedCommand)later.Command).Execute(null,later.CommandTarget);
+            await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+            Assert(scroll.HorizontalOffset>offset,"the forward arrow reveals more groups");
+            Render(w,"edge-tabs");
+        }
+        finally {launcher.Dispose(); w.Close();}
+    }
+
     static async Task CheckDenseGrid(Preferences settings)
     {
         string folder = Path.Combine(root,"dense-"+Guid.NewGuid().ToString("N"));
@@ -2267,6 +2319,10 @@ class Test
             var last = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(list.Items.Count-1);
             Assert((int)list.Tag==8 && list.Items.Count==40 && last.TranslatePoint(new Point(0,last.ActualHeight),w).Y<=groups.TranslatePoint(new Point(),w).Y,
                 "five complete rows of eight icons fit above the bottom dock at default size");
+            CheckGridInsets(w,list,groups);
+            Assert(!FindVisual<RepeatButton>(groups,"Later").IsVisible &&
+                Math.Abs(last.TranslatePoint(new Point(0,last.ActualHeight),list).Y-list.ActualHeight)<1.6,
+                "a full page fills the available grid height and short tab lists hide scrolling controls");
             var firstTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
             var secondTile=(ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(1);
             var shortLabel=FindVisual<TextBlock>(firstTile,"AppName");
@@ -2371,6 +2427,8 @@ class Test
             search.Text="App 0";
             search.CaretIndex=search.Text.Length;
             Assert(list.Items.Count>=5 && list.Items.Count<40,"query narrows the grid to several navigable results");
+            CheckGridInsets(w,list,groups);
+            Assert(list.RenderSize==gridSize,"showing search and hiding the alphabet keep the grid in place");
             foreach (var direction in new[]{Key.Down,Key.Up})
             {
                 search.Focus();

@@ -229,6 +229,7 @@ namespace Qige
                 else PinDock(row.Entry);
             };
             results.Tag = columns;
+            tileArea.Tag = visibleRows;
             results.ItemsSource = visibleTiles;
             tileReorder = new TileReorder(results, tileArea, () => CanReorderTiles, MoveTile, direction =>
             {
@@ -324,6 +325,14 @@ namespace Qige
             search.GotKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];
             search.LostKeyboardFocus += (s,e) => Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Stroke"];
             var tabs = Get<ListBox>("Groups");
+            tabs.PreviewMouseWheel += (s,e) =>
+            {
+                if (DockPanel.GetDock(tabs) != Dock.Bottom) return;
+                var scroll = tabs.Template.FindName("GroupScroll", tabs) as ScrollViewer;
+                if (scroll == null || scroll.ScrollableWidth <= 0) return;
+                scroll.ScrollToHorizontalOffset(scroll.HorizontalOffset - e.Delta);
+                e.Handled = true;
+            };
             tabs.PreviewMouseLeftButtonDown += (s,e) =>
             {
                 var tab = ItemsControl.ContainerFromElement(tabs, e.OriginalSource as DependencyObject) as ListBoxItem;
@@ -440,7 +449,6 @@ namespace Qige
             bar.Opacity = visible ? 1 : 0;
             bar.IsHitTestVisible = visible;
             search.IsTabStop = visible;
-            Get<RowDefinition>("ToolbarRow").Height = new GridLength(visible ? 54 : 40);
             Get<DockPanel>("SearchStatus").Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             Get<RadioButton>("LibraryScope").IsTabStop = visible;
             Get<RadioButton>("EverythingScope").IsTabStop = visible;
@@ -531,22 +539,27 @@ namespace Qige
             bool side = mode == 2;
             bool bottom = mode == 0 || mode == 4;
             bool show = tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
-            bool shareBottomRow = bottom && show && !searching;
+            // The bottom tabs and the corner controls share the same edge strip.
+            Grid.SetRowSpan(Get<DockPanel>("PanelContent"), bottom && show ? 2 : 1);
             var gear = Get<Button>("SettingsButton");
             gear.Visibility = settings.HideSettingsButton ? Visibility.Collapsed : Visibility.Visible;
-            Grid.SetRow(gear, shareBottomRow ? 1 : 2);
-            Get<DockPanel>("SearchStatus").Margin = new Thickness(19,0,settings.HideSettingsButton ? 19 : 56,8);
+            Get<DockPanel>("SearchStatus").Margin = new Thickness(14,0,settings.HideSettingsButton ? 14 : 54,0);
             tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             DockPanel.SetDock(tabs,side ? Dock.Left : bottom ? Dock.Bottom : Dock.Top);
-            tabs.Tag = side ? "Side" : "Top";
+            tabs.Tag = side ? "Side" : bottom ? "Bottom" : "Top";
             tabs.Width = side ? 166 : Double.NaN;
+            const double railHeight = 36;
+            tabs.Height = bottom ? railHeight : Double.NaN;
             tabs.MaxHeight = side ? Double.PositiveInfinity : 72;
             tabs.HorizontalAlignment = side ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
             tabs.VerticalAlignment = side ? VerticalAlignment.Top : VerticalAlignment.Stretch;
-            double inset = shareBottomRow && !settings.HideSettingsButton ? 56 : 16;
-            tabs.Margin = side ? new Thickness(14,10,4,12) : new Thickness(inset,4,inset,12);
+            double inset = searching ? (settings.HideSettingsButton ? 150 : 194) : 48;
+            double edge = Get<RowDefinition>("ToolbarRow").Height.Value;
+            tabs.Margin = side ? new Thickness(14,0,0,0) : bottom ?
+                new Thickness(inset,edge-railHeight,inset,0) : new Thickness(16,0,16,8);
             tabs.ItemsPanel = (ItemsPanelTemplate)Main.Resources[side ? "VerticalTabs" : "HorizontalTabs"];
-            ScrollViewer.SetHorizontalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+            ScrollViewer.SetHorizontalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Disabled :
+                bottom ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto);
             ScrollViewer.SetVerticalScrollBarVisibility(tabs,side ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
         }
         private bool UpdateIndex()
@@ -711,6 +724,7 @@ namespace Qige
             columns = nextColumns;
             visibleRows = nextRows;
             results.Tag = columns;
+            area.Tag = visibleRows;
             topRow = Math.Min(anchor / columns, LastTopRow);
             DisplayTiles(anchor);
         }

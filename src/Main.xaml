@@ -167,6 +167,23 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="GroupScrollButton" TargetType="RepeatButton">
+      <Setter Property="Width" Value="24"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton">
+        <Border x:Name="Hit" Background="Transparent" CornerRadius="9">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hit" Property="Background" Value="White"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.35"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="GroupTabs" TargetType="ListBox">
       <Setter Property="Padding" Value="5" />
       <Setter Property="Background" Value="#DFF9FBFF" />
@@ -175,11 +192,17 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBox">
-            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+            <Border x:Name="GroupRail" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                     BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="24" Padding="{TemplateBinding Padding}">
               <DockPanel>
                 <TextBlock x:Name="GroupsCaption" DockPanel.Dock="Top" Text="分组" Foreground="{StaticResource Muted}" FontSize="12" Margin="10,8,0,8"/>
-                <ScrollViewer Focusable="False" CanContentScroll="False"
+                <RepeatButton x:Name="Earlier" DockPanel.Dock="Left" Visibility="Collapsed" Style="{StaticResource GroupScrollButton}"
+                              Content="&#xE76B;" AutomationProperties.Name="向左滚动分组"
+                              Command="ScrollBar.PageLeftCommand" CommandTarget="{Binding ElementName=GroupScroll}"/>
+                <RepeatButton x:Name="Later" DockPanel.Dock="Right" Visibility="Collapsed" Style="{StaticResource GroupScrollButton}"
+                              Content="&#xE76C;" AutomationProperties.Name="向右滚动分组"
+                              Command="ScrollBar.PageRightCommand" CommandTarget="{Binding ElementName=GroupScroll}"/>
+                <ScrollViewer x:Name="GroupScroll" Focusable="False" CanContentScroll="False"
                             HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
                             VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}">
                   <ItemsPresenter/>
@@ -188,6 +211,18 @@
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="Tag" Value="Top"><Setter TargetName="GroupsCaption" Property="Visibility" Value="Collapsed"/></Trigger>
+              <Trigger Property="Tag" Value="Bottom">
+                <Setter TargetName="GroupsCaption" Property="Visibility" Value="Collapsed"/>
+                <Setter TargetName="GroupRail" Property="CornerRadius" Value="14,14,0,0"/>
+                <Setter TargetName="GroupRail" Property="BorderThickness" Value="1,1,1,0"/>
+                <Setter TargetName="GroupRail" Property="Padding" Value="4,2,4,3"/>
+                <Setter TargetName="Earlier" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Later" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger SourceName="GroupScroll" Property="ScrollableWidth" Value="0">
+                <Setter TargetName="Earlier" Property="Visibility" Value="Collapsed"/>
+                <Setter TargetName="Later" Property="Visibility" Value="Collapsed"/>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -207,6 +242,10 @@
           </Grid>
         </Border>
         <ControlTemplate.Triggers>
+          <DataTrigger Binding="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" Value="Bottom">
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter TargetName="CategorySurface" Property="CornerRadius" Value="10"/>
+          </DataTrigger>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CategorySurface" Property="Background" Value="#8CFFFFFF"/></Trigger>
           <Trigger Property="IsSelected" Value="True">
             <Setter TargetName="CategorySurface" Property="Background" Value="#FFFFFFFF"/>
@@ -348,7 +387,11 @@
     </Grid>
     <Border CornerRadius="22" BorderThickness="1">
     <Grid Margin="1" ClipToBounds="True">
-      <Grid.RowDefinitions><RowDefinition x:Name="ToolbarRow" Height="48"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions>
+        <RowDefinition x:Name="ToolbarRow" Height="44"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="{Binding Height,ElementName=ToolbarRow}"/>
+      </Grid.RowDefinitions>
       <Grid x:Name="SearchBar" Opacity="0" IsHitTestVisible="False" Margin="24,0,70,0" MaxWidth="685" shell:WindowChrome.IsHitTestVisibleInChrome="True">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Border x:Name="SearchFrame" Grid.Column="1" Background="#E8F9FBFF" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="16"
@@ -369,17 +412,26 @@
               </StackPanel>
             </Border>
       </Grid>
-      <DockPanel Grid.Row="1">
+      <DockPanel x:Name="PanelContent" Grid.Row="1">
         <ListBox x:Name="Groups" Style="{StaticResource GroupTabs}" AutomationProperties.Name="软件分组标签"
                  ItemContainerStyle="{StaticResource CategoryContainer}" ItemTemplate="{StaticResource GroupLabel}"/>
-        <Grid x:Name="TileViewport" Margin="24,4,10,6">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto" MinWidth="14"/></Grid.ColumnDefinitions>
-          <Grid x:Name="TileArea" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">
+        <Grid x:Name="TileViewport">
+          <!-- Reserve the same inset on all sides, even when the alphabet disappears. -->
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="{Binding Height,ElementName=ToolbarRow}"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="{Binding Height,ElementName=ToolbarRow}"/>
+          </Grid.ColumnDefinitions>
+          <Grid x:Name="TileArea" Grid.Column="1" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">
             <ListBox x:Name="Results" Tag="6" BorderThickness="0" Background="Transparent" Padding="0"
-                     ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="软件启动网格" VerticalContentAlignment="Top">
-              <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}" VerticalAlignment="Top"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                     AutomationProperties.Name="软件启动网格">
+              <ListBox.Template><ControlTemplate TargetType="ListBox"><ItemsPresenter/></ControlTemplate></ListBox.Template>
+              <ListBox.ItemsPanel><ItemsPanelTemplate>
+                <UniformGrid Columns="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}"
+                             Rows="{Binding Parent.Tag,RelativeSource={RelativeSource AncestorType=ListBox}}"/>
+              </ItemsPanelTemplate></ListBox.ItemsPanel>
               <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem">
-                <Setter Property="Height" Value="{StaticResource TileRowHeight}"/>
+                <Setter Property="MinHeight" Value="{StaticResource TileRowHeight}"/>
                 <Setter Property="Margin" Value="2,0"/>
                 <Setter Property="Foreground" Value="{StaticResource Ink}"/>
                 <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
@@ -471,17 +523,20 @@
               </StackPanel>
             </Border>
           </Grid>
-          <ScrollBar x:Name="TileScroll" Grid.Column="1" Style="{StaticResource RailScroll}" Orientation="Vertical" SmallChange="1" Margin="5,0,0,0" AutomationProperties.Name="滚动软件网格"/>
-          <Border x:Name="AlphabetFrame" Grid.Column="2" Padding="2,6">
-            <ContentControl x:Name="TileAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-              <ContentControl.Effect>
-                <DropShadowEffect Color="White" ShadowDepth="0" BlurRadius="3" Opacity="0.95"/>
-              </ContentControl.Effect>
-            </ContentControl>
-          </Border>
+          <Grid Grid.Column="2" HorizontalAlignment="Center">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="24"/></Grid.ColumnDefinitions>
+            <ScrollBar x:Name="TileScroll" Style="{StaticResource RailScroll}" Orientation="Vertical" SmallChange="1" AutomationProperties.Name="滚动软件网格"/>
+            <Border x:Name="AlphabetFrame" Grid.Column="1" Padding="2,6">
+              <ContentControl x:Name="TileAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                <ContentControl.Effect>
+                  <DropShadowEffect Color="White" ShadowDepth="0" BlurRadius="3" Opacity="0.95"/>
+                </ContentControl.Effect>
+              </ContentControl>
+            </Border>
+          </Grid>
         </Grid>
       </DockPanel>
-      <DockPanel x:Name="SearchStatus" Grid.Row="2" Margin="19,0,56,8" MinHeight="26" LastChildFill="False" Visibility="Collapsed">
+      <DockPanel x:Name="SearchStatus" Grid.Row="2" VerticalAlignment="Center" MinHeight="26" LastChildFill="False" Visibility="Collapsed">
         <Border Background="#DFF9FBFF" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
           <Border.Style><Style TargetType="Border"><Style.Triggers>
             <DataTrigger Binding="{Binding Text,ElementName=ResultSummary}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
@@ -494,7 +549,7 @@
             <Button x:Name="NextPage" Content="&#xE76C;" Style="{StaticResource WindowButton}" ToolTip="下一页（Page Down）" AutomationProperties.Name="下一页"/>
         </StackPanel>
       </DockPanel>
-      <Button x:Name="SettingsButton" Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,14,12"
+      <Button x:Name="SettingsButton" Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0"
               FontSize="16" Content="&#xE713;" Style="{StaticResource CornerButton}" ToolTip="设置（F5）"
               AutomationProperties.Name="设置" AutomationProperties.AcceleratorKey="F5"/>
       <Button x:Name="CloseButton" Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,7,0"

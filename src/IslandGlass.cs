@@ -140,9 +140,16 @@ namespace Qige
 
         private void HideMaterial()
         {
-            frame.Clip = null;
+            ClearReveal();
             backdrop.Hide();
             SetFill(tint);
+        }
+
+        private void ClearReveal()
+        {
+            frame.Clip = null;
+            surface.Clip = null;
+            fill.RenderTransform = Transform.Identity;
         }
 
         private void Schedule()
@@ -154,32 +161,64 @@ namespace Qige
                 pending = false;
                 if (disposed || !surface.IsVisible) return;
                 window.UpdateLayout();
-                if (revealFrom.Height>0 && frame.ActualHeight>revealFrom.Height) Reveal();
+                if (revealFrom.Height>0 && frame.ActualHeight>revealFrom.Height) Reveal(revealFrom);
                 revealFrom = new Size();
                 if (frame.Clip == null) UpdateMaterial();
             }));
         }
 
-        private void Reveal()
+        private static ScaleTransform RevealScale(ClockGroup clock,Point pivot,Thickness margin)
+        {
+            var scale = new ScaleTransform(1,1,pivot.X-margin.Left,pivot.Y-margin.Top);
+            scale.ApplyAnimationClock(ScaleTransform.ScaleXProperty,(AnimationClock)clock.Children[1]);
+            scale.ApplyAnimationClock(ScaleTransform.ScaleYProperty,(AnimationClock)clock.Children[2]);
+            return scale;
+        }
+
+        internal ClockGroup Reveal(Size from)
         {
             // Animate the visible outline without resizing the HWND on every frame.
             var bounds = new Rect(frame.RenderSize);
-            double dx=bounds.Width-revealFrom.Width, dy=bounds.Height-revealFrom.Height;
-            var start=new Rect(new Point(attachment==Dock.Left ? 0 : attachment==Dock.Right ? dx : dx*along,
-                attachment==Dock.Bottom ? dy : attachment==Dock.Top || !attachment.HasValue ? 0 : dy*along),revealFrom);
-            var clip = new RectangleGeometry(bounds,24,24);
-            var motion = new RectAnimation(start,bounds,TimeSpan.FromMilliseconds(205))
+            double x=attachment==Dock.Left ? 0 : attachment==Dock.Right ? 1 : along;
+            double y=attachment==Dock.Bottom ? 1 : attachment==Dock.Left || attachment==Dock.Right ? along : 0;
+            var start=new Rect(new Point((bounds.Width-from.Width)*x,(bounds.Height-from.Height)*y),from);
+            // A rounded mask cuts through the two shoulders until the last frame.
+            // For a docked island let the real outline supply every corner. Scale
+            // only the tint about the screen anchor, leaving text and icons at 1:1.
+            double radius = attachment.HasValue ? 0 : 24;
+            var clip = new RectangleGeometry(bounds,radius,radius);
+            var duration = new Duration(TimeSpan.FromMilliseconds(205));
+            var ease = new CubicEase { EasingMode=EasingMode.EaseOut };
+            var motion = new ParallelTimeline();
+            motion.Children.Add(new RectAnimation(start,bounds,duration) { EasingFunction=ease });
+            if (attachment.HasValue)
             {
-                EasingFunction = new CubicEase { EasingMode=EasingMode.EaseOut }
-            };
-            motion.Completed += (s,e) =>
+                motion.Children.Add(new DoubleAnimation(from.Width/bounds.Width,1,duration) { EasingFunction=ease });
+                motion.Children.Add(new DoubleAnimation(from.Height/bounds.Height,1,duration) { EasingFunction=ease });
+            }
+            var clock = motion.CreateClock();
+            clock.Completed += (s,e) =>
             {
                 if (disposed || frame.Clip != clip) return;
-                frame.Clip = null;
+                ClearReveal();
                 Schedule();
             };
+            clip.ApplyAnimationClock(RectangleGeometry.RectProperty,(AnimationClock)clock.Children[0]);
+            if (attachment.HasValue)
+            {
+                var pivot = new Point(bounds.Width*x,bounds.Height*y);
+                fill.RenderTransform = RevealScale(clock,pivot,fill.Margin);
+                // Keep cards inside the moving body, away from the tapered shoulders.
+                double corner = Math.Max(surface.CornerRadius.BottomLeft,surface.CornerRadius.TopRight);
+                var inset = Insets(feather.Radius,-corner);
+                var body = new Rect(inset.Left,inset.Top,surface.ActualWidth-inset.Left-inset.Right,
+                    surface.ActualHeight-inset.Top-inset.Bottom);
+                surface.Clip = new RectangleGeometry(body,corner,corner,RevealScale(clock,pivot,surface.Margin));
+            }
             frame.Clip = clip;
-            clip.BeginAnimation(RectangleGeometry.RectProperty,motion);
+            // Apply the parked size now, before WPF can paint the expanded base values.
+            clock.Controller.SeekAlignedToLastTick(TimeSpan.Zero,TimeSeekOrigin.BeginTime);
+            return clock;
         }
 
         private void UpdateMaterial()
@@ -200,7 +239,7 @@ namespace Qige
         public void Dispose()
         {
             disposed = true;
-            frame.Clip = null;
+            ClearReveal();
             backdrop.Dispose();
         }
     }

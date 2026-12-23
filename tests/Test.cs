@@ -3243,6 +3243,40 @@ class Test
                         outer<65 && middle>outer+35 && inner>middle+25),
                         "island alpha at "+side+" with "+(joined.HasValue ? joined.ToString() : "no")+" attachment");
                 }
+                var from=attached ? new Size(260,6) : joined.HasValue ? new Size(6,76) : new Size(260,48);
+                var clock=glass.Reveal(from);
+                var clip=(RectangleGeometry)frame.Clip;
+                Assert(clip.Rect.Size==from,"the island starts at the previous size before the first animation tick");
+                clock.Controller.Pause();
+                foreach(int ms in new[]{0,16,48,104,192,204})
+                {
+                    clock.Controller.SeekAlignedToLastTick(TimeSpan.FromMilliseconds(ms),
+                        System.Windows.Media.Animation.TimeSeekOrigin.BeginTime);
+                    Rect rect=clip.Rect;
+                    if(!joined.HasValue)
+                    {
+                        Assert(clip.RadiusX==24 && fill.RenderTransform.Value.IsIdentity,"floating island stays rounded at "+ms);
+                        continue;
+                    }
+                    var transform=(ScaleTransform)fill.RenderTransform;
+                    var actual=transform.TransformBounds(new Rect(-fill.Margin.Left,-fill.Margin.Top,frame.ActualWidth,frame.ActualHeight));
+                    actual.Offset(fill.Margin.Left,fill.Margin.Top);
+                    Assert(clip.RadiusX==0 && clip.RadiusY==0 && (actual.TopLeft-rect.TopLeft).Length<0.01 &&
+                        (actual.BottomRight-rect.BottomRight).Length<0.01,
+                        "both "+joined+" corners follow one reveal clock at "+ms+" ms");
+                    if(!attached) continue;
+                    var sample=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+                    sample.Render(frame);
+                    var row=new byte[width*4];
+                    sample.CopyPixels(new Int32Rect(0,joined==Dock.Top ? 0 : height-1,width,1),row,row.Length,0);
+                    int left=(int)Math.Round(rect.Left)+10, right=(int)Math.Round(rect.Right)-11;
+                    Assert(row[left*4+3]>50 && row[right*4+3]>50 &&
+                        Math.Abs(row[(left+7)*4+3]-row[(right-7)*4+3])<40,
+                        "the "+joined+" reveal keeps both shoulders visible at "+ms+" ms");
+                }
+                glass.SetState(true,false,null);
+                Assert(frame.Clip==null && surface.Clip==null && fill.RenderTransform.Value.IsIdentity,
+                    "tucking during the reveal resets the entire outline");
             }
             glass.SetState(true,false,null);
             Assert(fill.Visibility==Visibility.Collapsed && surface.Visibility==Visibility.Collapsed,

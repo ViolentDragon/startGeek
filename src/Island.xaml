@@ -14,13 +14,6 @@
     <SolidColorBrush x:Key="IslandHairline" Color="#1FFFFFFF"/>
     <SolidColorBrush x:Key="IslandInset" Color="#14E0EDFF"/>
     <SolidColorBrush x:Key="IslandSignal" Color="#84E9C2"/>
-    <LinearGradientBrush x:Key="IslandRim" StartPoint="0.18,0" EndPoint="0.79,1">
-      <GradientStop Offset="0" Color="#B7F4FAFF"/>
-      <GradientStop Offset="0.16" Color="#4AC5D5E4"/>
-      <GradientStop Offset="0.52" Color="#26FFFFFF"/>
-      <GradientStop Offset="0.87" Color="#40FFF6F2"/>
-      <GradientStop Offset="1" Color="#9BEBF6FF"/>
-    </LinearGradientBrush>
     <LinearGradientBrush x:Key="IslandTint" StartPoint="0,0" EndPoint="0,1">
       <GradientStop Offset="0" Color="#EB1D2B40"/>
       <GradientStop Offset="0.5" Color="#EA121D2D"/>
@@ -272,12 +265,13 @@
       </DataTemplate.Triggers>
     </DataTemplate>
   </Window.Resources>
-  <Grid x:Name="IslandFrame" AutomationProperties.Name="启格灵动岛">
+  <Grid x:Name="IslandFrame" ClipToBounds="True" AutomationProperties.Name="启格灵动岛">
     <!-- Rotate only this clipped arc when the island is parked on another edge. -->
     <Grid x:Name="IslandEdge" Width="260" Height="6" Visibility="Collapsed" ClipToBounds="True"
           Background="Transparent" AutomationProperties.Name="移入展开灵动岛">
-      <Border Margin="0,-42,0,0" Height="48" CornerRadius="24" Background="{StaticResource IslandTint}"
-              BorderThickness="1" BorderBrush="{StaticResource IslandRim}"/>
+      <Border Margin="2,-42,2,2" Height="46" CornerRadius="23" Background="{StaticResource IslandTint}" IsHitTestVisible="False">
+        <Border.Effect><BlurEffect Radius="2" KernelType="Box"/></Border.Effect>
+      </Border>
       <Border x:Name="ManualTuckMark" Width="24" Height="2" CornerRadius="1" Visibility="Collapsed"
               Background="{StaticResource IslandSignal}" AutomationProperties.Name="已开启持续贴边隐藏"/>
       <Border Width="9" Height="3" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="24,1,0,0"
@@ -285,8 +279,9 @@
       <Ellipse x:Name="EdgeNotificationDot" Width="4" Height="4" Fill="#FF605F" Visibility="Hidden"
                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,0,25,0"/>
     </Grid>
-    <Border x:Name="IslandSurface" Background="{StaticResource IslandTint}" BorderBrush="{StaticResource IslandRim}"
-            BorderThickness="1" CornerRadius="24" MinWidth="260">
+    <!-- Only the background fades. Keep the original layout and pointer target above it. -->
+    <Border x:Name="IslandFill" Background="{StaticResource IslandTint}" IsHitTestVisible="False"/>
+    <Border x:Name="IslandSurface" Background="Transparent" Padding="1" CornerRadius="24" MinWidth="260">
     <DockPanel>
       <StackPanel x:Name="IslandHeader" DockPanel.Dock="Top">
       <Grid x:Name="IslandBar" Height="46">

@@ -3163,8 +3163,57 @@ class Test
             Assert(Find<Border>(w,"ManualTuckMark").IsVisible,"a saved manual tuck starts at the edge even on an empty desktop");
         }
     }
+    static void CheckIslandFade()
+    {
+        Window w;
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
+            w=(Window)System.Windows.Markup.XamlReader.Load(stream);
+        var frame=Find<Grid>(w,"IslandFrame");
+        var surface=Find<Border>(w,"IslandSurface");
+        var fill=Find<Border>(w,"IslandFill");
+        using(var glass=new IslandGlass(w))
+        {
+            Assert(surface.BorderThickness==new Thickness(0) && surface.BorderBrush==null &&
+                surface.Effect==null && surface.OpacityMask==null && !fill.IsHitTestVisible,
+                "only the island background fades, without a rim or an input overlay");
+            Find<StackPanel>(w,"IslandDetails").Visibility=Visibility.Visible;
+            var area=new Rect(0,0,1200,800);
+            foreach(Dock? joined in new Dock?[]{Dock.Top,Dock.Right,Dock.Bottom,Dock.Left,null})
+            {
+                var pointer=new Point(joined==Dock.Left ? 0 : joined==Dock.Right ? area.Width : 600,
+                    joined==Dock.Top ? 0 : joined==Dock.Bottom ? area.Height : 400);
+                var anchor=joined.HasValue ? IslandAnchor.Drop("test",area,pointer,new Rect(0,0,370,120)) : null;
+                glass.SetState(false,true,anchor);
+                frame.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+                frame.Arrange(new Rect(frame.DesiredSize));
+                frame.UpdateLayout();
+                int width=(int)Math.Round(frame.ActualWidth), height=(int)Math.Round(frame.ActualHeight);
+                var pixels=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+                pixels.Render(frame);
+                foreach(Dock side in Enum.GetValues(typeof(Dock)))
+                {
+                    Func<int,int> alpha=distance=>{
+                        int x=side==Dock.Left ? distance : side==Dock.Right ? width-1-distance : width/4;
+                        int y=side==Dock.Top ? distance : side==Dock.Bottom ? height-1-distance : height/2;
+                        var pixel=new byte[4];
+                        pixels.CopyPixels(new Int32Rect(x,y,1,1),pixel,4,0);
+                        return pixel[3];
+                    };
+                    int outer=alpha(0), middle=alpha(5), inner=alpha(11);
+                    Assert(inner>190 && (side==joined ? outer>190 && middle>190 :
+                        outer<65 && middle>outer+35 && inner>middle+25),
+                        "island alpha at "+side+" with "+(joined.HasValue ? joined.ToString() : "no")+" attachment");
+                }
+            }
+            glass.SetState(true,false,null);
+            Assert(fill.Visibility==Visibility.Collapsed && surface.Visibility==Visibility.Collapsed,
+                "tucking hides the entire island fill");
+        }
+        w.Close();
+    }
     static async Task CheckIslandPlacement()
     {
+        CheckIslandFade();
         const BindingFlags members=BindingFlags.NonPublic|BindingFlags.Instance;
         var store=new LibraryStore(Path.Combine(root,"island-edges-"+Guid.NewGuid().ToString("N")));
         var data=store.Load();

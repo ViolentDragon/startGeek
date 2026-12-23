@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Threading;
 
 namespace Qige
@@ -11,7 +12,8 @@ namespace Qige
     internal sealed class IslandGlass : IDisposable
     {
         private readonly Window window;
-        private readonly Border surface;
+        private readonly Border surface, fill;
+        private readonly BlurEffect feather = new BlurEffect { KernelType = KernelType.Box };
         private readonly FrameworkElement edge, frame, header;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly Brush tint, glass;
@@ -27,11 +29,14 @@ namespace Qige
             this.window = window;
             frame = (FrameworkElement)window.FindName("IslandFrame");
             surface = (Border)window.FindName("IslandSurface");
+            fill = (Border)window.FindName("IslandFill");
+            fill.Effect = feather;
             edge = (FrameworkElement)window.FindName("IslandEdge");
             CompactWidth = edge.Width;
             header = (FrameworkElement)window.FindName("IslandHeader");
             tint = (Brush)window.FindResource("IslandTint");
             glass = (Brush)window.FindResource("IslandGlass");
+            SetState(false,false,null);
             window.LocationChanged += (s,e) => Schedule();
             window.DpiChanged += (s,e) => Schedule();
             surface.SizeChanged += (s,e) => Schedule();
@@ -59,22 +64,38 @@ namespace Qige
             edge.LayoutTransform=vertical ? (Transform)new RotateTransform(side==Dock.Left ? -90 : 90) :
                 side==Dock.Bottom ? new ScaleTransform(1,-1) : Transform.Identity;
             edge.Visibility = parked ? Visibility.Visible : Visibility.Collapsed;
-            surface.Visibility = parked ? Visibility.Collapsed : Visibility.Visible;
-            double r=expanded ? 28 : 24;
-            surface.CornerRadius=attachment==Dock.Left ? new CornerRadius(0,r,r,0) :
+            fill.Visibility = surface.Visibility = parked ? Visibility.Collapsed : Visibility.Visible;
+            double r=expanded ? (attachment.HasValue ? 28 : 30) : 24;
+            surface.CornerRadius=Corners(r);
+            surface.Padding=Insets(1,0);
+            // A box blur of the tint against transparency gives a linear alpha ramp.
+            // Extend it past the attached edge so that edge stays solid all the way to the screen.
+            double radius=expanded ? 5 : 3;
+            feather.Radius=radius;
+            fill.Margin=Insets(radius,-radius);
+            fill.CornerRadius=Corners(r-radius);
+            if (!parked) Schedule();
+        }
+
+        private Thickness Insets(double free,double joined)
+        {
+            return new Thickness(attachment==Dock.Left ? joined : free,attachment==Dock.Top ? joined : free,
+                attachment==Dock.Right ? joined : free,attachment==Dock.Bottom ? joined : free);
+        }
+
+        private CornerRadius Corners(double r)
+        {
+            return attachment==Dock.Left ? new CornerRadius(0,r,r,0) :
                 attachment==Dock.Right ? new CornerRadius(r,0,0,r) :
                 attachment==Dock.Bottom ? new CornerRadius(r,r,0,0) :
-                attachment==Dock.Top ? new CornerRadius(0,0,r,r) : new CornerRadius(expanded ? 30 : 24);
-            surface.BorderThickness=new Thickness(attachment==Dock.Left ? 0 : 1,attachment==Dock.Top ? 0 : 1,
-                attachment==Dock.Right ? 0 : 1,attachment==Dock.Bottom ? 0 : 1);
-            if (!parked) Schedule();
+                attachment==Dock.Top ? new CornerRadius(0,0,r,r) : new CornerRadius(r);
         }
 
         private void HideMaterial()
         {
             frame.Clip = null;
             backdrop.Hide();
-            surface.Background = tint;
+            fill.Background = tint;
         }
 
         private void Schedule()
@@ -116,14 +137,17 @@ namespace Qige
 
         private void UpdateMaterial()
         {
-            var origin = surface.PointToScreen(new Point());
-            var end = surface.PointToScreen(new Point(surface.ActualWidth,surface.ActualHeight));
+            // Keep the native backdrop inside the opaque core, or it will show a hard rim through the fade.
+            double inset = feather.Radius*2;
+            var trim = Insets(inset,0);
+            var origin = surface.PointToScreen(new Point(trim.Left,trim.Top));
+            var end = surface.PointToScreen(new Point(surface.ActualWidth-trim.Right,surface.ActualHeight-trim.Bottom));
             var bounds = new Int32Rect((int)Math.Round(origin.X),(int)Math.Round(origin.Y),
                 (int)Math.Round(end.X-origin.X),(int)Math.Round(end.Y-origin.Y));
             double rounded=Math.Max(surface.CornerRadius.BottomLeft,surface.CornerRadius.TopRight);
-            var radius = (int)Math.Round(rounded * VisualTreeHelper.GetDpi(surface).DpiScaleX);
+            var radius = (int)Math.Round((rounded-inset) * VisualTreeHelper.GetDpi(surface).DpiScaleX);
             bool active = backdrop.Show(new WindowInteropHelper(window).Handle,bounds,radius,attachment);
-            surface.Background = active ? glass : tint;
+            fill.Background = active ? glass : tint;
         }
 
         public void Dispose()

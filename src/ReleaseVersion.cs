@@ -1,4 +1,4 @@
 using System.Reflection;
 
-[assembly: AssemblyVersion("3.2.96.0")]
-[assembly: AssemblyInformationalVersion("3.2.96")]
+[assembly: AssemblyVersion("3.2.97.0")]
+[assembly: AssemblyInformationalVersion("3.2.97")]

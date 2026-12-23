@@ -3190,10 +3190,35 @@ class Test
                 int width=(int)Math.Round(frame.ActualWidth), height=(int)Math.Round(frame.ActualHeight);
                 var pixels=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
                 pixels.Render(frame);
+                int wing=(int)surface.Margin.Left;
+                bool attached=joined==Dock.Top || joined==Dock.Bottom;
+                Assert((attached ? wing>0 : wing==0) && surface.Margin==new Thickness(wing,0,wing,0),
+                    "only the top and bottom islands have symmetric shoulders");
+                if (attached)
+                {
+                    // Inspect the actual composited pixels, including the old seam at the panel boundary.
+                    var row=new byte[width*4];
+                    pixels.CopyPixels(new Int32Rect(0,joined==Dock.Top ? 0 : height-1,width,1),row,row.Length,0);
+                    foreach (bool left in new[]{true,false})
+                    {
+                        bool smooth=true;
+                        int alpha=0;
+                        for(int x=0;x<=wing+10;x++)
+                        {
+                            int i=(left ? x : width-1-x)*4;
+                            int next=row[i+3];
+                            if (next+3<alpha || row[i]>next/2+3 || row[i+1]>next/2+3 || row[i+2]>next/2+3)
+                                smooth=false;
+                            if (x==wing-2 && next<70) smooth=false;
+                            alpha=next;
+                        }
+                        Assert(smooth && alpha>190,"the "+joined+" shoulder blends into the panel without a gap or white seam");
+                    }
+                }
                 foreach(Dock side in Enum.GetValues(typeof(Dock)))
                 {
                     Func<int,int> alpha=distance=>{
-                        int x=side==Dock.Left ? distance : side==Dock.Right ? width-1-distance : width/4;
+                        int x=side==Dock.Left ? wing+distance : side==Dock.Right ? width-1-wing-distance : width/4;
                         int y=side==Dock.Top ? distance : side==Dock.Bottom ? height-1-distance : height/2;
                         var pixel=new byte[4];
                         pixels.CopyPixels(new Int32Rect(x,y,1,1),pixel,4,0);
@@ -3289,8 +3314,9 @@ class Test
                 Assert(!guide.IsVisible && snapped() && saves==before+1 && move.Anchor.Side==side &&
                     details.IsVisible && store.Load().Settings.IslandPosition.Side==side,"dragging the island saves one "+side+" anchor");
                 var surface=Find<Border>(w,"IslandSurface");
-                Assert(surface.Margin==new Thickness(0) && surface.RenderSize==Find<Grid>(w,"IslandFrame").RenderSize,
-                    "the expanded island fills its frame without side extensions at "+side);
+                Assert((vertical ? surface.Margin.Left==0 : surface.Margin.Left>0) &&
+                    Math.Abs(surface.ActualWidth+2*surface.Margin.Left-Find<Grid>(w,"IslandFrame").ActualWidth)<1,
+                    "the island reserves only the shoulder width at "+side);
                 Click(clock);
                 w.UpdateLayout();
                 Assert(!details.IsVisible && snapped(),"the compact clock stays on "+side);
@@ -4058,9 +4084,9 @@ class Test
                 categories.Children.Count==1 && (string)((RadioButton)categories.Children[0]).ToolTip=="Docker Desktop",
                 "screen-edge hover reveals newly arrived notifications and their new category after a global clear");
             window.UpdateLayout();
-            Assert(shell.CornerRadius==new CornerRadius(0,0,28,28) && shell.RenderSize==Find<Grid>(window,"IslandFrame").RenderSize &&
+            Assert(shell.CornerRadius==new CornerRadius(0,0,28,28) && shell.Margin.Left>0 && shell.Margin.Left==shell.Margin.Right &&
                 Find<Button>(window,"OpenPhone").IsVisible && Math.Abs(window.Top)<1,
-                "edge expansion has straight sides, rounded lower corners and a visible phone shortcut");
+                "edge expansion has two shoulders, rounded lower corners and a visible phone shortcut");
             Render(window,"island-attached");
             var taskbar = new IslandTaskbarNotices();
             taskbar.Record("Weixin",fresh.Created.AddSeconds(2));

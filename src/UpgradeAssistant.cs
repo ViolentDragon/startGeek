@@ -23,8 +23,12 @@ namespace Qige
     {
         private static Window LoadWindow()
         {
+            Window window;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("UpgradeAssistant.xaml"))
-                return (Window)XamlReader.Load(stream);
+                window=(Window)XamlReader.Load(stream);
+            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("QigeLogo.xaml"))
+                window.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(stream));
+            return window;
         }
 
 #if !QIGE_UPGRADE_ASSISTANT

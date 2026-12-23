@@ -32,10 +32,7 @@
   <Border Background="#F8FAFF" Padding="24,22,24,20">
   <StackPanel>
     <StackPanel Orientation="Horizontal">
-      <Border Width="38" Height="38" Background="#5750A5" CornerRadius="10" Margin="0,0,12,0">
-        <Path Fill="White" Data="M0,0 H9 V9 H0 Z M12,0 H22 L20,9 H12 Z M0,12 H9 V21 H0 Z M12,12 H20 V21 H12 Z"
-              HorizontalAlignment="Center" VerticalAlignment="Center"/>
-      </Border>
+      <Image x:Name="AssistantLogo" Width="38" Height="38" Source="{DynamicResource QigeLogo}" Margin="0,0,12,0"/>
       <TextBlock x:Name="Heading" Text="更新到最新版" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center"/>
     </StackPanel>
     <Border CornerRadius="12" BorderBrush="#DFE5F5" BorderThickness="1" Background="White" Padding="14,12" Margin="0,18,0,0">

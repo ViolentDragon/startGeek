@@ -209,6 +209,8 @@ namespace Qige
         {
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
                 main = (Window)XamlReader.Load(stream);
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("QigeLogo.xaml"))
+                main.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(stream));
             ApplyAppearance();
             if (panelBounds.IsEmpty)
             {

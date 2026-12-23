@@ -60,6 +60,7 @@ $arguments += '/r:'+(Join-Path $framework 'System.Net.Http.dll')
 $arguments += "/resource:$source\Island.xaml,Island.xaml"
 $arguments += "/resource:$source\UpgradeAssistant.xaml,UpgradeAssistant.xaml"
 $arguments += "/resource:$source\AndroidPhone.xaml,AndroidPhone.xaml"
+$arguments += "/resource:$source\QigeLogo.xaml,QigeLogo.xaml"
 $arguments += & (Join-Path $source 'phone-resources.ps1')
 $arguments += '/r:'+(Join-Path $framework 'System.IO.Compression.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationProvider.dll')
@@ -69,6 +70,7 @@ $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationTypes.dll')
 if ($LASTEXITCODE -ne 0) {throw 'test compile failed'}
 $updateFixtureArgs=@('/nologo','/target:winexe','/main:UpdateFixture','/codepage:65001',(Join-Path $source 'AppUpdate.cs'),(Join-Path $source 'UpdateDelta.cs'),(Join-Path $source 'BackgroundUpdate.cs'),(Join-Path $PSScriptRoot 'UpdateFixture.cs'))
 $updateFixtureArgs+=@("/resource:$source\UpgradeAssistant.xaml,UpgradeAssistant.xaml",(Join-Path $source 'UpgradeAssistant.cs'))
+$updateFixtureArgs+="/resource:$source\QigeLogo.xaml,QigeLogo.xaml"
 foreach($ref in @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Runtime.Serialization.dll','System.Net.Http.dll')) {
   $updateFixtureArgs += '/r:'+(Join-Path $framework $ref)
 }

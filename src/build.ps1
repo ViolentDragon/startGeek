@@ -17,6 +17,7 @@ $arguments += '/reference:' + (Join-Path $framework 'System.Net.Http.dll')
 $arguments += "/resource:$PSScriptRoot\Island.xaml,Island.xaml"
 $arguments += "/resource:$PSScriptRoot\UpgradeAssistant.xaml,UpgradeAssistant.xaml"
 $arguments += "/resource:$PSScriptRoot\AndroidPhone.xaml,AndroidPhone.xaml"
+$arguments += "/resource:$PSScriptRoot\QigeLogo.xaml,QigeLogo.xaml"
 $arguments += & (Join-Path $PSScriptRoot 'phone-resources.ps1')
 $arguments += & (Join-Path $PSScriptRoot 'genie-resources.ps1')
 $arguments += '/reference:' + (Join-Path $framework 'System.IO.Compression.dll')

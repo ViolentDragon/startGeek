@@ -263,6 +263,8 @@ class Test
                 Find<ProgressBar>(assistant,"Progress").IsIndeterminate &&
                 new[]{"Choose","Cancel","Upgrade"}.All(name=>!Find<Button>(assistant,name).IsVisible),
                 "embedded assistant shows the chosen path without another file picker or install confirmation");
+            Assert(Find<Image>(assistant,"AssistantLogo").Source is DrawingImage,
+                "the embedded assistant loads the shared vector logo");
             Render(assistant,"embedded-upgrade");
         }
         finally { assistant.Close(); }
@@ -630,6 +632,10 @@ class Test
                         Find<Button>(dialog,"AboutGitHub").IsVisible && Find<Button>(dialog,"AboutUpdate").IsEnabled &&
                         Find<Button>(dialog,"Apply").Visibility==Visibility.Collapsed,
                         "the About settings show the current version, GitHub link and update action in their own tab");
+                    var logo=Find<Image>(dialog,"SettingsLogo").Source;
+                    Assert(logo is DrawingImage && logo==Find<Image>(dialog,"AboutLogo").Source &&
+                        w.TryFindResource("QigeMark") is Geometry,
+                        "the settings rail and About use the same logo with a tintable launcher mark");
                     Render(dialog,"settings-about");
                     CheckSettingsLayout(dialog);
                 });

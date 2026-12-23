@@ -419,9 +419,7 @@
       </Border>
       <DockPanel>
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Height="70" Margin="20,0,0,0">
-          <Border CornerRadius="11" Background="#307DFC" Width="35" Height="35">
-            <Path Data="{DynamicResource QigeMark}" Width="19" Height="19" Stretch="Uniform" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          </Border>
+          <Image x:Name="SettingsLogo" Source="{DynamicResource QigeLogo}" Width="35" Height="35"/>
           <TextBlock Text="启格设置" FontSize="18" Foreground="White" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center"/>
         </StackPanel>
         <Border DockPanel.Dock="Bottom" BorderBrush="#2F4662" BorderThickness="0,1,0,0" Margin="12,0" Padding="0,8">
@@ -1081,9 +1079,7 @@
                   </LinearGradientBrush>
                 </Border.Background>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                  <Border Width="64" Height="64" CornerRadius="16" Background="#2064DC" Margin="0,0,17,0">
-                    <Path Data="{DynamicResource QigeMark}" Stretch="Uniform" Width="34" Height="34" Fill="White" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                  </Border>
+                  <Image x:Name="AboutLogo" Source="{DynamicResource QigeLogo}" Width="64" Height="64" Margin="0,0,17,0"/>
                   <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="启格" Foreground="White" FontSize="26" FontWeight="SemiBold"/>
                     <StackPanel Orientation="Horizontal" Margin="0,6,0,0">

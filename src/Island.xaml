@@ -246,7 +246,7 @@
       </DataTemplate.Triggers>
     </DataTemplate>
     <DataTemplate x:Key="UpdateRow">
-      <Border Padding="2,3">
+      <Border x:Name="UpdateBubble" Margin="3,2" CornerRadius="14" Background="{StaticResource IslandSelection}">
         <DockPanel>
           <Button x:Name="BackgroundUpdate" DockPanel.Dock="Right" Content="后台静默更新" Style="{StaticResource IslandButton}"
                   Background="{StaticResource IslandSelection}" Foreground="{StaticResource IslandSignal}" Padding="10,6" Margin="4,0,9,0" VerticalAlignment="Center"

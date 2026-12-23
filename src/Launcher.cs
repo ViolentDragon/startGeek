@@ -1298,7 +1298,7 @@ namespace Qige
                 backgroundUpdate.SetRelease(release);
                 RefreshUpdate();
             },now);
-            updateReminder.SetEnabled(!CurrentVisualSettings.HideIsland);
+            updateReminder.SetEnabled(true);
         }
 
         private void RefreshUpdate()
@@ -1497,7 +1497,6 @@ namespace Qige
         private void ApplyIslandDisplay(Preferences settings)
         {
             if (!islandStarted) return;
-            if(updateReminder!=null) updateReminder.SetEnabled(!settings.HideIsland);
             if (island == null && !settings.HideIsland)
             {
                 island = new DesktopIsland(() => OpenSettingsPage("IslandTab"),(channel,clearedThrough) =>
@@ -1876,7 +1875,7 @@ namespace Qige
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
             var dockTab=(RadioButton)w.FindName("DockTab");
             var aboutTab=(RadioButton)w.FindName("AboutTab");
-            activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder==null ? null : updateReminder.Latest,backgroundUpdate);
+            activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder,backgroundUpdate);
             var appearance=new AppearanceEditor(w, data.Settings.Appearance, () => DefaultWallpaper);
             AttachFileDrops((Border)w.FindName("WallpaperDrop"),(paths,source)=>{
                 if(paths.Length==1 && new[]{".png",".jpg",".jpeg",".bmp"}.Contains(Path.GetExtension(paths[0]),StringComparer.OrdinalIgnoreCase))

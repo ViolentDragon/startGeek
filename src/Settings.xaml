@@ -447,7 +447,11 @@
           <RadioButton x:Name="DockTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xECA5;" Content="Dock"/>
           <RadioButton x:Name="AppearanceTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE790;" Content="外观"/>
           <Border Height="1" Background="#2F4662" Margin="6,11"/>
-          <RadioButton x:Name="AboutTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE946;" Content="关于"/>
+          <Grid>
+            <RadioButton x:Name="AboutTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE946;" Content="关于"/>
+            <Ellipse x:Name="AboutUpdateDot" Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Center"
+                     Margin="0,0,14,0" Fill="#FF5056" Stroke="#D9FFFFFF" Visibility="Collapsed" IsHitTestVisible="False"/>
+          </Grid>
         </StackPanel>
       </DockPanel>
     </Grid>

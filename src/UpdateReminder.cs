@@ -16,8 +16,7 @@ namespace Qige
         private readonly Action<UpdateRelease,DateTimeOffset?> received;
         private readonly Func<DateTimeOffset> now;
         private CancellationTokenSource request;
-        private Version reminded;
-        private DateTimeOffset remindedAt;
+        private Task<UpdateRelease> pending;
         private DateTime checkedDay;
         private bool enabled,disposed;
 
@@ -36,22 +35,16 @@ namespace Qige
                 if(File.Exists(file))
                 {
                     string[] lines=File.ReadAllLines(file);
-                    Version version; long ticks,size;
+                    Version version; long size;
                     if(lines.Length==6 || lines.Length==9)
                     {
-                        DateTime.TryParseExact(lines[0],"yyyyMMdd",CultureInfo.InvariantCulture,DateTimeStyles.None,out checkedDay);
-                        if(Version.TryParse(lines[1],out version) && version.Build>=0 && version.Revision<0 &&
-                            Int64.TryParse(lines[2],NumberStyles.None,CultureInfo.InvariantCulture,out ticks) && ticks>0 && ticks<=DateTime.MaxValue.Ticks)
-                        {
-                            reminded=version;
-                            remindedAt=new DateTimeOffset(ticks,TimeSpan.Zero);
-                        }
+                        // Keep the package metadata for About. Check dates and notification arrivals
+                        // belong to this process so even a same-day restart checks again.
                         long deltaSize=0;
                         if(lines.Length==9 && lines[6]==AppUpdate.CurrentVersion.ToString(3))
                             Int64.TryParse(lines[7],NumberStyles.None,CultureInfo.InvariantCulture,out deltaSize);
                         if(Version.TryParse(lines[3],out version) && Int64.TryParse(lines[4],NumberStyles.None,CultureInfo.InvariantCulture,out size))
                             Latest=AppUpdate.FromMetadata(version,size,lines[5],deltaSize,deltaSize>0 ? lines[8] : null);
-                        if(Latest!=null && Latest.Version>AppUpdate.CurrentVersion && Latest.Version==reminded) Arrival=remindedAt;
                     }
                 }
             }
@@ -65,11 +58,7 @@ namespace Qige
             if(disposed || enabled==value) return;
             enabled=value;
             timer.Stop();
-            if(enabled)
-            {
-                if(Latest!=null) received(Latest,Arrival);
-                Schedule();
-            }
+            if(enabled) Schedule();
         }
 
         private void Schedule()
@@ -87,32 +76,46 @@ namespace Qige
             var today=now().LocalDateTime.Date;
             if(checkedDay==today) { Schedule();return; }
             checkedDay=today;
-            Remember();
-            using(var cancellation=new CancellationTokenSource())
+            try { await CheckRelease(CancellationToken.None); }
+            catch(Exception) { } // Startup and daily checks must not interrupt the desktop.
+        }
+
+        internal async Task<UpdateRelease> CheckRelease(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if(disposed) throw new ObjectDisposedException("UpdateReminder");
+            if(pending!=null)
+            {
+                // A manual check can join a startup check. Cancelling the UI only stops its wait.
+                var cancelled=new TaskCompletionSource<UpdateRelease>();
+                using(token.Register(()=>cancelled.TrySetCanceled()))
+                {
+                    var result=await Task.WhenAny(pending,cancelled.Task);
+                    return await result;
+                }
+            }
+            timer.Stop();
+            using(var cancellation=CancellationTokenSource.CreateLinkedTokenSource(token))
             {
                 request=cancellation;
                 try
                 {
-                    UpdateRelease release=null;
-                    try { release=await check(cancellation.Token); }
-                    catch(Exception) { } // A background check can retry without interrupting the desktop.
-                    if(disposed || cancellation.IsCancellationRequested || release==null) return;
+                    pending=check(cancellation.Token);
+                    var release=await pending;
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    if(release==null) throw new InvalidDataException("未获取到版本信息。");
+                    var time=now();
+                    checkedDay=time.LocalDateTime.Date;
+                    if(release.Version<=AppUpdate.CurrentVersion) Arrival=null;
+                    else if(!Arrival.HasValue || Latest.Version!=release.Version) Arrival=time;
                     Latest=release;
-                    Arrival=null;
-                    if(release.Version>AppUpdate.CurrentVersion)
-                    {
-                        if(reminded==null || release.Version>reminded)
-                        {
-                            reminded=release.Version;
-                            remindedAt=now();
-                        }
-                        if(release.Version==reminded) Arrival=remindedAt;
-                    }
                     Remember();
                     received(Latest,Arrival);
+                    return release;
                 }
                 finally
                 {
+                    pending=null;
                     request=null;
                     Schedule();
                 }
@@ -125,11 +128,11 @@ namespace Qige
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
                 string temporary=file+".tmp";
-                var delta=Latest==null ? null : Latest.Delta;
+                var delta=Latest.Delta;
                 File.WriteAllLines(temporary,new[]{checkedDay.ToString("yyyyMMdd",CultureInfo.InvariantCulture),
-                    reminded==null ? "" : reminded.ToString(3),remindedAt.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture),
-                    Latest==null ? "" : Latest.Version.ToString(3),Latest==null ? "0" : Latest.Size.ToString(CultureInfo.InvariantCulture),
-                    Latest==null ? "" : Latest.Hash,AppUpdate.CurrentVersion.ToString(3),
+                    Arrival.HasValue ? Latest.Version.ToString(3) : "",Arrival.GetValueOrDefault().UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture),
+                    Latest.Version.ToString(3),Latest.Size.ToString(CultureInfo.InvariantCulture),
+                    Latest.Hash,AppUpdate.CurrentVersion.ToString(3),
                     delta==null ? "0" : delta.Size.ToString(CultureInfo.InvariantCulture),delta==null ? "" : delta.Hash});
                 if(File.Exists(file)) File.Replace(temporary,file,null);
                 else File.Move(temporary,file);

@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 
 namespace Qige
@@ -8,9 +9,12 @@ namespace Qige
     internal sealed class AboutSettings
     {
         private readonly TextBlock latest,status;
+        private readonly RadioButton tab;
+        private readonly FrameworkElement updateDot;
         private readonly Button update,cancel;
         private readonly ProgressBar progress;
         private readonly Action restart;
+        private readonly UpdateReminder reminder;
         private readonly BackgroundUpdate background;
         private CancellationTokenSource operation;
         private UpdateRelease release;
@@ -19,10 +23,13 @@ namespace Qige
         internal bool Busy { get { return operation!=null; } }
         private UpdateState State { get { return background==null ? UpdateState.Available : background.State; } }
 
-        internal AboutSettings(Window window,Action restart,UpdateRelease cached=null,BackgroundUpdate background=null)
+        internal AboutSettings(Window window,Action restart,UpdateReminder reminder=null,BackgroundUpdate background=null)
         {
             this.restart=restart;
+            this.reminder=reminder;
             this.background=background;
+            tab=(RadioButton)window.FindName("AboutTab");
+            updateDot=(FrameworkElement)window.FindName("AboutUpdateDot");
             ((TextBlock)window.FindName("AboutVersion")).Text="v"+AppUpdate.CurrentVersion;
             latest=(TextBlock)window.FindName("AboutLatestVersion");
             status=(TextBlock)window.FindName("AboutUpdateStatus");
@@ -36,24 +43,22 @@ namespace Qige
             update.Click+=UpdateClick;
             cancel.Click+=(sender,args)=>{ if(operation!=null)operation.Cancel(); };
             window.Closed+=(sender,args)=>{closed=true;if(operation!=null)operation.Cancel();};
-            PresentRelease(cached);
+            if(reminder!=null) PresentRelease(reminder.Latest);
         }
 
         internal void PresentRelease(UpdateRelease detected)
         {
             if(closed || operation!=null || detected==null) return;
-            release=detected;
+            SetRelease(detected);
             update.IsEnabled=State!=UpdateState.Downloading;
             progress.Visibility=State==UpdateState.Downloading ? Visibility.Visible : Visibility.Collapsed;
             if(State==UpdateState.Downloading)
             {
-                latest.Text="v"+release.Version;
                 ShowTransfer(background.Transfer,true);
                 update.Content="下载中";
             }
             else if(State==UpdateState.Ready)
             {
-                latest.Text="v"+release.Version;
                 status.Text="更新包已通过校验，安装时会重启启格。";
                 update.Content="立即安装";
             }
@@ -73,9 +78,20 @@ namespace Qige
                 silent ? "\n后台下载完成后会提醒你安装。" : "");
         }
 
+        private void SetRelease(UpdateRelease detected)
+        {
+            bool changed=release==null || release.Version!=detected.Version;
+            release=detected;
+            if(!changed) return;
+            bool available=release.Version>AppUpdate.CurrentVersion;
+            updateDot.Visibility=available ? Visibility.Visible : Visibility.Collapsed;
+            tab.ToolTip=available ? "启格 v"+release.Version+" 可更新" : null;
+            AutomationProperties.SetName(tab,available ? "关于，有新版本 v"+release.Version : "关于");
+            latest.Text="v"+release.Version;
+        }
+
         private void ShowRelease()
         {
-            latest.Text="v"+release.Version;
             var file=UpdateProgress.Initial(release);
             status.Text=release.Version>AppUpdate.CurrentVersion ? "发现新版本，本次下载"+file.Kind+" "+file.Size+"。" : "当前已是最新版本。";
         }
@@ -102,9 +118,10 @@ namespace Qige
                 if(!downloading)
                 {
                     status.Text="正在检查 GitHub 最新版本…";
-                    release=await AppUpdate.Check(action.Token);
+                    var detected=await (reminder==null ? AppUpdate.Check(action.Token) : reminder.CheckRelease(action.Token));
                     if(closed) return;
                     action.Token.ThrowIfCancellationRequested();
+                    SetRelease(detected);
                     ShowRelease();
                 }
                 else

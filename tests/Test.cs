@@ -146,6 +146,10 @@ class Test
         try
         {
             launcher.StartIsland();
+            launcher.StartUpdateChecks(token=>Task.FromResult(AppUpdate.FromMetadata(new Version(65000,0,0),1024,new string('a',64))));
+            var reminder=(UpdateReminder)typeof(Launcher).GetField("updateReminder",members).GetValue(launcher);
+            await reminder.CheckNow();
+            Assert(reminder.Arrival.HasValue,"hiding the island keeps startup update checks enabled");
             Assert(panelField.GetValue(launcher) == null && typeof(Launcher).GetField("island", members).GetValue(launcher) == null,
                 "tray startup defers both windows when the desktop island is disabled");
             var idleTimer=(DispatcherTimer)typeof(Launcher).GetField("releasePanel",members).GetValue(launcher);
@@ -475,7 +479,8 @@ class Test
             Render(window,"island-update-progress");
             Action showAbout=()=>typeof(Launcher).GetMethod("OpenSettingsPage",members).Invoke(launcher,new object[]{"AboutTab"});
             WithDialog(launcher.Main,"启格设置",showAbout,dialog=>{
-                Assert(!Find<Button>(dialog,"AboutUpdate").IsEnabled,"About prevents a second update while a silent download runs");
+                Assert(!Find<Button>(dialog,"AboutUpdate").IsEnabled && Find<FrameworkElement>(dialog,"AboutUpdateDot").IsVisible,
+                    "About keeps the update dot while preventing a second download");
                 var bar=Find<ProgressBar>(dialog,"AboutUpdateProgress");
                 Assert(bar.IsVisible && bar.Value==37 && !bar.IsIndeterminate &&
                     Find<TextBlock>(dialog,"AboutUpdateStatus").Text.Contains("完整包  12 MB / 32 MB"),
@@ -512,7 +517,7 @@ class Test
                 !FindVisual<Button>(notices,"BackgroundUpdate").IsVisible,"a deferred package stays ready without a second download action");
             WithDialog(launcher.Main,"启格设置",showAbout,dialog=>{
                 var action=Find<Button>(dialog,"AboutUpdate");
-                Assert(action.IsEnabled && (string)action.Content=="立即安装" && attempts==2,
+                Assert(action.IsEnabled && (string)action.Content=="立即安装" && attempts==2 && Find<FrameworkElement>(dialog,"AboutUpdateDot").IsVisible,
                     "reopening About after choosing Later reuses the verified package");
                 Assert(!Find<ProgressBar>(dialog,"AboutUpdateProgress").IsVisible,"verified updates hide the transfer bar");
             });
@@ -597,6 +602,7 @@ class Test
             CheckIsland();
             CheckIslandNoticeDay();
             await CheckIslandNoticePrompt();
+            await CheckUpdateIndicators();
             await CheckUpdateReminder();
             await CheckIslandReadNotices();
             CheckIslandBrowserNotices();
@@ -3391,6 +3397,59 @@ class Test
         finally { banner.Stop(); window.Close(); }
     }
 
+    static async Task CheckUpdateIndicators()
+    {
+        var folder=Path.Combine(root,"update-indicators-"+Guid.NewGuid().ToString("N"));
+        var current=AppUpdate.FromMetadata(AppUpdate.CurrentVersion,1024,new string('a',64));
+        var next=AppUpdate.FromMetadata(new Version(65000,0,0),1024,new string('b',64));
+        var response=new TaskCompletionSource<UpdateRelease>();
+        int calls=0,received=0;
+        AboutSettings editor=null;
+        Window settings;
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
+            settings=(Window)System.Windows.Markup.XamlReader.Load(stream);
+        try
+        {
+            var dot=Find<FrameworkElement>(settings,"AboutUpdateDot");
+            var tab=Find<RadioButton>(settings,"AboutTab");
+            using(var reminder=new UpdateReminder(folder,token=>{calls++;return response.Task;},
+                (release,time)=>{received++;editor.PresentRelease(release);}))
+            {
+                editor=new AboutSettings(settings,()=>{},reminder);
+                reminder.SetEnabled(true);
+                var startup=reminder.CheckNow();
+                Assert(dot.Visibility==Visibility.Collapsed,"an unconfirmed update has no red dot");
+                Click(Find<Button>(settings,"AboutUpdate"));
+                Assert(calls==1 && editor.Busy,"About shares an in-flight startup check");
+                Click(Find<Button>(settings,"AboutCancelUpdate"));
+                for(int i=0;i<20 && editor.Busy;i++) await Task.Delay(10);
+                Assert(!editor.Busy,"cancelling the manual check stops waiting without cancelling startup");
+                response.SetResult(next);
+                await startup;
+                Assert(received==1 && reminder.Arrival.HasValue && dot.Visibility==Visibility.Visible && !dot.IsHitTestVisible &&
+                    (string)tab.Content=="关于" && AutomationProperties.GetName(tab).Contains(next.Version.ToString()),
+                    "an open settings window gets an accessible badge without changing the About title or click target");
+                response=new TaskCompletionSource<UpdateRelease>();
+                response.SetResult(current);
+                await reminder.CheckRelease(CancellationToken.None);
+                Assert(!reminder.Arrival.HasValue && dot.Visibility==Visibility.Collapsed && tab.ToolTip==null,
+                    "a current release clears the update notice and About indicator");
+                response=new TaskCompletionSource<UpdateRelease>();
+                response.SetResult(next);
+                Click(Find<Button>(settings,"AboutUpdate"));
+                Assert(calls==3 && received==3 && dot.Visibility==Visibility.Visible && reminder.Arrival.HasValue,
+                    "a manual check refreshes both the About dot and notification state");
+            }
+            using(var offline=new UpdateReminder(folder,token=>{throw new IOException("offline");},(release,time)=>received++))
+            {
+                offline.SetEnabled(true);
+                await offline.CheckNow();
+                Assert(received==3 && !offline.Arrival.HasValue,"an offline restart never replays the previous update bubble from disk");
+            }
+        }
+        finally { settings.Close(); }
+    }
+
     static async Task CheckUpdateReminder()
     {
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -3413,7 +3472,7 @@ class Test
             var list=Find<ItemsControl>(window,"IslandNotices");
             var notice=list.Items.Cast<IslandNotice>().Single(item=>item.UpdateVersion!=null);
             Assert(calls==1 && arrival.HasValue && notice.UpdateVersion==next.Version && notice.CanOpen && reminder.Latest==next,
-                "a successful daily check creates a real Island update notification with cached verified release metadata");
+                "a successful startup check creates a real Island update notification with cached verified release metadata");
             await reminder.CheckNow();
             Assert(calls==1 && list.Items.Cast<IslandNotice>().Single(item=>item.UpdateVersion!=null)==notice,
                 "repeated checks on the same calendar day do not contact GitHub or replay the reminder");
@@ -3441,7 +3500,7 @@ class Test
             window.UpdateLayout();
             var row=FindVisual<Button>(list,"OpenNotice");
             Assert(categories.Children.Count==0 && !Find<FrameworkElement>(window,"NoticeFilters").IsVisible &&
-                notice.IconRow==null && FindVisual<Image>(list,"NoticeIcon")==null && FindVisual<Border>(list,"NoticeFallback")==null &&
+                FindVisual<Border>(list,"UpdateBubble").IsVisible && notice.IconRow==null && FindVisual<Image>(list,"NoticeIcon")==null && FindVisual<Border>(list,"NoticeFallback")==null &&
                 FindVisual<TextBlock>(row,"NoticeHeading").Text=="启格有更新" &&
                 FindVisual<TextBlock>(row,"NoticeSummary").Text=="v"+next.Version &&
                 FindVisual<Button>(list,"BackgroundUpdate").IsVisible && notice.UpdateAction=="去更新",
@@ -3450,6 +3509,7 @@ class Test
             WithDialog(launcher.Main,"启格设置",()=>Click(row),dialog=>{
                 dialog.UpdateLayout();
                 Assert(Find<RadioButton>(dialog,"AboutTab").IsChecked==true && Find<ScrollViewer>(dialog,"AboutPane").IsVisible &&
+                    Find<FrameworkElement>(dialog,"AboutUpdateDot").IsVisible &&
                     Find<TextBlock>(dialog,"AboutLatestVersion").Text=="v"+next.Version &&
                     Find<TextBlock>(dialog,"AboutUpdateStatus").Text.Contains("1 KB") &&
                     (string)Find<Button>(dialog,"AboutUpdate").Content=="立即更新" &&
@@ -3465,9 +3525,9 @@ class Test
             var island=(DesktopIsland)typeof(Launcher).GetField("island",members).GetValue(reopened);
             var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
             await reminder.CheckNow();
-            Assert(calls==1 && reminder.Latest.Version==next.Version && reminder.Arrival==arrival &&
-                !Find<ItemsControl>(window,"IslandNotices").Items.Cast<IslandNotice>().Any(item=>item.UpdateVersion!=null),
-                "restarting on the same day restores the cached release without checking again or reopening a read update notice");
+            Assert(calls==2 && reminder.Latest.Version==next.Version && reminder.Arrival>arrival &&
+                Find<ItemsControl>(window,"IslandNotices").Items.Cast<IslandNotice>().Count(item=>item.UpdateVersion!=null)==1,
+                "a same-day restart checks again and shows exactly one fresh update even after the previous notice was read");
         }
         var local=DateTimeOffset.Now;
         int daily=0;

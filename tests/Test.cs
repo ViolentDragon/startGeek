@@ -3233,6 +3233,9 @@ class Test
                 w.UpdateLayout();
                 Assert(!guide.IsVisible && snapped() && saves==before+1 && move.Anchor.Side==side &&
                     details.IsVisible && store.Load().Settings.IslandPosition.Side==side,"dragging the island saves one "+side+" anchor");
+                var surface=Find<Border>(w,"IslandSurface");
+                Assert(surface.Margin==new Thickness(0) && surface.RenderSize==Find<Grid>(w,"IslandFrame").RenderSize,
+                    "the expanded island fills its frame without side extensions at "+side);
                 Click(clock);
                 w.UpdateLayout();
                 Assert(!details.IsVisible && snapped(),"the compact clock stays on "+side);
@@ -3946,9 +3949,9 @@ class Test
                 categories.Children.Count==1 && (string)((RadioButton)categories.Children[0]).ToolTip=="Docker Desktop",
                 "screen-edge hover reveals newly arrived notifications and their new category after a global clear");
             window.UpdateLayout();
-            Assert(Find<FrameworkElement>(window,"IslandShoulders").IsVisible && shell.CornerRadius.TopLeft==0 &&
-                shell.CornerRadius.BottomLeft==28 && Find<Button>(window,"OpenPhone").IsVisible && Math.Abs(window.Top)<1,
-                "edge expansion attaches the panel to the top and exposes the phone shortcut");
+            Assert(shell.CornerRadius==new CornerRadius(0,0,28,28) && shell.RenderSize==Find<Grid>(window,"IslandFrame").RenderSize &&
+                Find<Button>(window,"OpenPhone").IsVisible && Math.Abs(window.Top)<1,
+                "edge expansion has straight sides, rounded lower corners and a visible phone shortcut");
             Render(window,"island-attached");
             var taskbar = new IslandTaskbarNotices();
             taskbar.Record("Weixin",fresh.Created.AddSeconds(2));

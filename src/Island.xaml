@@ -285,10 +285,6 @@
       <Ellipse x:Name="EdgeNotificationDot" Width="4" Height="4" Fill="#FF605F" Visibility="Hidden"
                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,0,25,0"/>
     </Grid>
-    <Grid x:Name="IslandShoulders" Visibility="Collapsed" VerticalAlignment="Top" IsHitTestVisible="False">
-      <Path HorizontalAlignment="Left" Fill="#EB1D2B40" Data="M0,0 H11 V11 A11,11 0 0 0 0,0 Z"/>
-      <Path HorizontalAlignment="Right" Fill="#EB1D2B40" Data="M11,0 H0 V11 A11,11 0 0 1 11,0 Z"/>
-    </Grid>
     <Border x:Name="IslandSurface" Background="{StaticResource IslandTint}" BorderBrush="{StaticResource IslandRim}"
             BorderThickness="1" CornerRadius="24" MinWidth="260">
     <DockPanel>

@@ -12,7 +12,7 @@ namespace Qige
     {
         private readonly Window window;
         private readonly Border surface;
-        private readonly FrameworkElement edge, shoulders, frame, header;
+        private readonly FrameworkElement edge, frame, header;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly Brush tint, glass;
         private bool pending, disposed, expanded;
@@ -30,7 +30,6 @@ namespace Qige
             edge = (FrameworkElement)window.FindName("IslandEdge");
             CompactWidth = edge.Width;
             header = (FrameworkElement)window.FindName("IslandHeader");
-            shoulders = (FrameworkElement)window.FindName("IslandShoulders");
             tint = (Brush)window.FindResource("IslandTint");
             glass = (Brush)window.FindResource("IslandGlass");
             window.LocationChanged += (s,e) => Schedule();
@@ -61,17 +60,11 @@ namespace Qige
                 side==Dock.Bottom ? new ScaleTransform(1,-1) : Transform.Identity;
             edge.Visibility = parked ? Visibility.Visible : Visibility.Collapsed;
             surface.Visibility = parked ? Visibility.Collapsed : Visibility.Visible;
-            bool wings=attachment.HasValue && expanded && !vertical;
-            shoulders.Visibility = wings ? Visibility.Visible : Visibility.Collapsed;
-            shoulders.VerticalAlignment=side==Dock.Bottom ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-            shoulders.RenderTransformOrigin=new Point(0.5,0.5);
-            shoulders.RenderTransform=side==Dock.Bottom ? new ScaleTransform(1,-1) : Transform.Identity;
             double r=expanded ? 28 : 24;
             surface.CornerRadius=attachment==Dock.Left ? new CornerRadius(0,r,r,0) :
                 attachment==Dock.Right ? new CornerRadius(r,0,0,r) :
                 attachment==Dock.Bottom ? new CornerRadius(r,r,0,0) :
                 attachment==Dock.Top ? new CornerRadius(0,0,r,r) : new CornerRadius(expanded ? 30 : 24);
-            surface.Margin=wings ? new Thickness(10,0,10,0) : new Thickness(0);
             surface.BorderThickness=new Thickness(attachment==Dock.Left ? 0 : 1,attachment==Dock.Top ? 0 : 1,
                 attachment==Dock.Right ? 0 : 1,attachment==Dock.Bottom ? 0 : 1);
             if (!parked) Schedule();

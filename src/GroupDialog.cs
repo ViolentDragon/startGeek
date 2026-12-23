@@ -13,52 +13,54 @@ namespace Qige
     {
         public GroupDialog(Window owner, IEnumerable<CategoryItem> groups, string current,
             Func<Dictionary<string, string>, List<string>, string, bool> save)
-            : base(owner, "管理分组", "保存分组", true)
+            : base(owner, "管理分组", "保存分组", "\uE8B7", true)
         {
-            Window.Width = 510;
-            Window.Height = 500;
-            Window.MinWidth = 445;
-            Window.MinHeight = 420;
+            Window.Width = 544;
+            Window.Height = 520;
+            Window.MinWidth = 488;
+            Window.MinHeight = 432;
             var name = Field("所选分组的名称", "", 40);
             name.Name = "GroupName";
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 6) };
-            var add = MakeButton("新增分组", "Primary");
+            var actions = new DockPanel { LastChildFill=false, Margin = new Thickness(0,12,0,12) };
+            var add = MakeButton("新增分组", "Action");
+            add.Tag = "\uE710";
+            add.Foreground = (Brush)Window.Resources["SettingsAccent"];
+            add.Margin = new Thickness(0);
             add.Name = "AddGroup";
             actions.Children.Add(add);
-            var up = MakeButton("上移", "Outline");
-            var down = MakeButton("下移", "Outline");
+            var up = MakeButton("上移", "Action");
+            var down = MakeButton("下移", "Action");
             up.Name = "MoveGroupUp";
             down.Name = "MoveGroupDown";
             actions.Children.Add(up);
             actions.Children.Add(down);
-            var remove = MakeButton("删除分组", "Outline");
+            var remove = MakeButton("删除分组", "Action");
             remove.Name = "DeleteGroup";
-            remove.Margin = new Thickness(16, 2, 0, 2);
+            DockPanel.SetDock(remove,Dock.Right);
+            remove.Foreground = BrushFrom("#B33448");
             remove.ToolTip = "保存后，组内软件会移到「未分类」。";
             actions.Children.Add(remove);
             Fields.Children.Add(actions);
             Accept.Name = "SaveGroups";
 
+            var row = (DataTemplate)Window.Resources["GroupRow"];
             var items = new ObservableCollection<ListBoxItem>();
             ListBoxItem selected = null;
             var originalGroups = groups.ToList();
             foreach (var category in originalGroups)
             {
-                var item = new ListBoxItem { Content = category.Name, Tag = category.Key };
+                var item = new ListBoxItem { Content = category.Name, Tag = category.Key, ContentTemplate=row };
                 items.Add(item);
                 if (String.Equals(category.Key, current, StringComparison.CurrentCultureIgnoreCase)) selected = item;
             }
-            var list = new ListBox
-            {
-                Name = "GroupOrder", ItemsSource = items, Background = (Brush)Window.Resources["Panel"], Foreground = Window.Foreground,
-                ItemContainerStyle = (Style)Window.Resources["CategoryContainer"], BorderBrush = (Brush)Window.Resources["Stroke"]
-            };
-            ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+            var list = new ListBox { Name = "GroupOrder", ItemsSource = items };
             AutomationProperties.SetName(list, "分组顺序");
-            Body.Children.Add(list);
+            var empty = new TextBlock { Text="还没有分组，点击「新增分组」开始整理" };
+            AddList(list,empty);
 
             Action updateActions = () =>
             {
+                empty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 int index = list.SelectedIndex;
                 up.IsEnabled = index > 0;
                 down.IsEnabled = index >= 0 && index < items.Count - 1;
@@ -83,7 +85,7 @@ namespace Qige
                 var names = new HashSet<string>(items.Select(i => ((string)i.Content).Trim()), StringComparer.CurrentCultureIgnoreCase);
                 string label = "新分组";
                 for (int suffix = 2; names.Contains(label); suffix++) label = "新分组 " + suffix;
-                var item = new ListBoxItem { Content = label };
+                var item = new ListBoxItem { Content = label, ContentTemplate=row };
                 items.Add(item);
                 list.SelectedItem = item;
                 list.ScrollIntoView(item);

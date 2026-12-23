@@ -15,6 +15,12 @@ foreach ($ref in @('WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFra
 }
 $arguments += (Get-ChildItem -LiteralPath $source -Filter 'AndroidPhone*.cs').FullName
 $arguments += Join-Path $source 'DesktopShell.cs'
+$arguments += Join-Path $source 'PopupUi.cs'
+$arguments += Join-Path $source 'GlassSurface.cs'
+$arguments += @("/resource:$source\Settings.xaml,Settings.xaml", "/resource:$source\Popups.xaml,Popups.xaml")
+foreach ($ref in @('System.Windows.Forms','System.Drawing')) {
+    $arguments += '/r:' + (Join-Path $framework ($ref + '.dll'))
+}
 $arguments += '/r:' + (Join-Path $framework 'Microsoft.CSharp.dll')
 $arguments += Join-Path $PSScriptRoot 'AndroidPhoneTest.cs'
 & (Join-Path $framework 'csc.exe') /nologo /target:exe /codepage:65001 "/out:$Testing\AndroidPhoneFixture.exe" (Join-Path $PSScriptRoot 'AndroidPhoneFixture.cs')

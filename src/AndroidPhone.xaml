@@ -1,43 +1,37 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="手机投屏 · 启格" Width="460" MinWidth="400" SizeToContent="Height"
-        WindowStartupLocation="CenterScreen" ResizeMode="CanMinimize" Background="#192230"
-        Foreground="#F3F6FD" FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="13" UseLayoutRounding="True">
+        Title="手机投屏 · 启格" Width="490" MinWidth="400" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" ResizeMode="CanMinimize" Background="#F3F6FB"
+        Foreground="#162C49" FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="14" UseLayoutRounding="True">
   <Window.Resources>
-    <Style TargetType="Button">
-      <Setter Property="Background" Value="#314159"/><Setter Property="Foreground" Value="#EDF1FF"/>
-      <Setter Property="Padding" Value="12,7"/><Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="Body" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="Transparent">
-          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    <Style TargetType="PasswordBox">
+      <Setter Property="Background" Value="#F8FAFE"/>
+      <Setter Property="Foreground" Value="#24314A"/>
+      <Setter Property="CaretBrush" Value="#1D5FD2"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="MinHeight" Value="36"/>
+      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="PasswordBox">
+        <Border x:Name="Field" CornerRadius="7" Background="{TemplateBinding Background}" BorderBrush="#CEDAEB" BorderThickness="1">
+          <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Body" Property="Opacity" Value="0.86"/></Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Body" Property="BorderBrush" Value="White"/></Trigger>
-          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Body" Property="Opacity" Value="0.5"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="#80B2FB"/></Trigger>
+          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="#1D5FD2"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
-    <Style x:Key="Entry" TargetType="Control">
-      <Setter Property="FontSize" Value="15"/><Setter Property="Background" Value="#101925"/>
-      <Setter Property="Foreground" Value="#F3F6FD"/><Setter Property="BorderBrush" Value="#53647C"/>
-      <Setter Property="Padding" Value="9,5"/><Setter Property="VerticalContentAlignment" Value="Center"/>
-    </Style>
-    <Style x:Key="Hint" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="#BAC8DB"/><Setter Property="TextWrapping" Value="Wrap"/>
-      <Setter Property="FontSize" Value="12"/><Setter Property="LineHeight" Value="19"/>
-    </Style>
     <Style x:Key="ConnectionMode" TargetType="RadioButton">
-      <Setter Property="GroupName" Value="PhoneConnection"/><Setter Property="Foreground" Value="#B8C5D8"/>
+      <Setter Property="GroupName" Value="PhoneConnection"/><Setter Property="Foreground" Value="#405875"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
         <Border x:Name="Tab" CornerRadius="5" Padding="6,7" BorderThickness="1" BorderBrush="Transparent" Background="Transparent">
           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tab" Property="Background" Value="#29384E"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Tab" Property="Background" Value="#384A66"/><Setter Property="Foreground" Value="White"/></Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tab" Property="BorderBrush" Value="#BACBFF"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tab" Property="Background" Value="#F3F7FE"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Tab" Property="Background" Value="White"/><Setter TargetName="Tab" Property="BorderBrush" Value="#CEDAEB"/><Setter Property="Foreground" Value="#1455BF"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tab" Property="BorderBrush" Value="#1D5FD2"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -45,64 +39,68 @@
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="24,20,24,22">
       <DockPanel>
-        <Border DockPanel.Dock="Left" Width="42" Height="42" CornerRadius="10" Background="#30405B" Margin="0,0,12,0">
-          <TextBlock Text="&#xE8EA;" FontFamily="Segoe MDL2 Assets" FontSize="23" Foreground="#C6D6FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        <Border DockPanel.Dock="Left" Width="42" Height="42" CornerRadius="10" Background="#E6EFFF" Margin="0,0,12,0">
+          <TextBlock Text="&#xE8EA;" FontFamily="Segoe MDL2 Assets" FontSize="23" Foreground="#1D5FD2" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
-        <StackPanel><TextBlock Text="手机投屏" FontSize="21" FontWeight="SemiBold"/>
-          <TextBlock Text="使用电脑的鼠标和键盘操作手机" Style="{StaticResource Hint}"/>
+        <StackPanel><TextBlock Text="手机投屏" FontSize="22" FontWeight="SemiBold"/>
+          <TextBlock Text="使用电脑的鼠标和键盘操作手机" Style="{DynamicResource Hint}" LineHeight="20"/>
         </StackPanel>
       </DockPanel>
-      <Border Background="#101925" CornerRadius="7" Padding="3" Margin="0,16,0,0">
+      <Border Style="{DynamicResource SettingsGroup}" Margin="0,16,0,0">
+      <StackPanel>
+      <Border Background="#EAF0F9" CornerRadius="9" Padding="3">
         <UniformGrid Name="Modes" Rows="1">
           <RadioButton Name="UsbMode" Style="{StaticResource ConnectionMode}" Content="USB 数据线" IsChecked="True"/>
           <RadioButton Name="LanMode" Style="{StaticResource ConnectionMode}" Content="局域网"/>
           <RadioButton Name="BluetoothMode" Style="{StaticResource ConnectionMode}" Content="蓝牙"/>
         </UniformGrid>
       </Border>
-      <TextBlock Name="ModeHint" Style="{StaticResource Hint}" Margin="0,11,0,4"/>
+      <TextBlock Name="ModeHint" Style="{DynamicResource Hint}" LineHeight="20" Margin="0,11,0,4"/>
       <StackPanel Name="QuickPair" Margin="0,6,0,0" Visibility="Collapsed">
         <TextBlock Name="QuickLabel" Text="六位配对码（已配对可留空）" Margin="0,0,0,5"/>
-        <PasswordBox Name="QuickCode" Style="{StaticResource Entry}" MaxLength="6" Width="132" HorizontalAlignment="Left"
-                     CaretBrush="White" AutomationProperties.LabeledBy="{Binding ElementName=QuickLabel}"/>
+        <PasswordBox Name="QuickCode" MinHeight="36" MaxLength="6" Width="132" HorizontalAlignment="Left"
+                     AutomationProperties.LabeledBy="{Binding ElementName=QuickLabel}"/>
       </StackPanel>
       <StackPanel Name="BluetoothFields" Visibility="Collapsed" Margin="0,6,0,0">
         <TextBlock Name="PortLabel" Text="手机无线调试主页的连接端口" Margin="0,0,0,5"/>
-        <TextBox Name="BluetoothPort" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=PortLabel}"/>
+        <TextBox Name="BluetoothPort" MinHeight="36" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=PortLabel}"/>
       </StackPanel>
       <WrapPanel Margin="0,12,0,0">
-        <Button Name="Connect" Content="开始投屏" Background="#BACBFF" Foreground="#16213A" FontWeight="SemiBold" Padding="16,8"/>
-        <Button Name="Stop" Content="取消" Margin="8,0,0,0" Visibility="Collapsed"/>
+        <Button Name="Connect" Content="开始投屏" Style="{DynamicResource Confirm}"/>
+        <Button Style="{DynamicResource Action}" Name="Stop" Content="取消" Margin="8,0,0,0" Visibility="Collapsed"/>
       </WrapPanel>
-      <TextBlock Name="Status" Style="{StaticResource Hint}" Margin="0,8,0,0" Visibility="Collapsed"/>
-      <Expander Name="Advanced" Header="更多选项" Foreground="#C8D3E8" Margin="0,15,0,0" HorizontalContentAlignment="Stretch">
+      <TextBlock Name="Status" Style="{DynamicResource Hint}" LineHeight="20" Margin="0,8,0,0" Visibility="Collapsed"/>
+      <Expander Name="Advanced" Header="更多选项" Foreground="#284468" Margin="0,15,0,0" HorizontalContentAlignment="Stretch">
         <StackPanel Margin="0,7,0,0">
           <StackPanel Name="BluetoothHelp" Visibility="Collapsed">
-            <TextBlock Text="开启手机的蓝牙网络共享，在 Windows 蓝牙设置中加入该手机的个人区域网（接入点）。首次使用还需调试配对。" Style="{StaticResource Hint}"/>
-            <Button Name="BluetoothSettings" Content="打开 Windows 蓝牙设置" HorizontalAlignment="Left" Margin="0,5"/>
+            <TextBlock Text="开启手机的蓝牙网络共享，在 Windows 蓝牙设置中加入该手机的个人区域网（接入点）。首次使用还需调试配对。" Style="{DynamicResource Hint}" LineHeight="20"/>
+            <Button Style="{DynamicResource Action}" Name="BluetoothSettings" Content="打开 Windows 蓝牙设置" HorizontalAlignment="Left" Margin="0,5"/>
           </StackPanel>
           <StackPanel Name="NetworkFields" Visibility="Collapsed">
-            <Expander Name="PairSection" Header="手动配对" Foreground="#D3DFFF" Margin="0,5,0,10" HorizontalContentAlignment="Stretch">
+            <Expander Name="PairSection" Header="手动配对" Foreground="#284468" Margin="0,5,0,10" HorizontalContentAlignment="Stretch">
               <StackPanel Margin="0,9,0,0">
-                <TextBlock Text="在手机上点「使用配对码配对设备」，将弹窗保持打开，输入其中的地址和六位配对码。" Style="{StaticResource Hint}"/>
+                <TextBlock Text="在手机上点「使用配对码配对设备」，将弹窗保持打开，输入其中的地址和六位配对码。" Style="{DynamicResource Hint}" LineHeight="20"/>
                 <Grid Margin="0,7,0,8">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="105"/></Grid.ColumnDefinitions>
-                  <StackPanel><TextBlock Name="PairLabel" Text="配对 IP 和端口" Margin="0,0,0,4"/><TextBox Name="PairAddress" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=PairLabel}"/></StackPanel>
-                  <StackPanel Grid.Column="2"><TextBlock Text="配对码" Margin="0,0,0,4"/><PasswordBox Name="Code" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="6" AutomationProperties.Name="六位配对码"/></StackPanel>
+                  <StackPanel><TextBlock Name="PairLabel" Text="配对 IP 和端口" Margin="0,0,0,4"/><TextBox Name="PairAddress" MinHeight="36" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=PairLabel}"/></StackPanel>
+                  <StackPanel Grid.Column="2"><TextBlock Text="配对码" Margin="0,0,0,4"/><PasswordBox Name="Code" MinHeight="36" MaxLength="6" AutomationProperties.Name="六位配对码"/></StackPanel>
                 </Grid>
-                <Button Name="Pair" Content="配对此手机" HorizontalAlignment="Left"/>
+                <Button Style="{DynamicResource Action}" Name="Pair" Content="配对此手机" HorizontalAlignment="Left"/>
               </StackPanel>
             </Expander>
-            <Border Name="ManualAddress" BorderThickness="0,1,0,0" BorderBrush="#37465B" Padding="0,10,0,0">
+            <Border Name="ManualAddress" BorderThickness="0,1,0,0" BorderBrush="#D9E3F0" Padding="0,10,0,0">
               <StackPanel>
                 <TextBlock Name="AddressLabel" Text="连接 IP 和端口" FontWeight="SemiBold"/>
-                <TextBlock Name="AddressHint" Style="{StaticResource Hint}" Margin="0,4,0,6"/>
-                <TextBox Name="Address" Style="{StaticResource Entry}" CaretBrush="White" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=AddressLabel}"/>
-                <Button Name="ManualConnect" Content="按地址投屏" HorizontalAlignment="Left" Margin="0,7,0,0"/>
+                <TextBlock Name="AddressHint" Style="{DynamicResource Hint}" LineHeight="20" Margin="0,4,0,6"/>
+                <TextBox Name="Address" MinHeight="36" MaxLength="72" AutomationProperties.LabeledBy="{Binding ElementName=AddressLabel}"/>
+                <Button Style="{DynamicResource Action}" Name="ManualConnect" Content="按地址投屏" HorizontalAlignment="Left" Margin="0,7,0,0"/>
               </StackPanel>
             </Border>
           </StackPanel>
         </StackPanel>
       </Expander>
+      </StackPanel>
+      </Border>
     </StackPanel>
   </ScrollViewer>
 </Window>

@@ -25,41 +25,98 @@ namespace Qige
         public readonly DockPanel Body = new DockPanel();
         public readonly StackPanel Fields = new StackPanel();
         public readonly StackPanel Buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        public readonly TextBlock Status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,8,0,6) };
+        public readonly TextBlock Status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(24,9,24,0) };
         public readonly Button Accept;
-        public Dialog(Window owner, string title, string action, bool large = false)
+        public Dialog(Window owner, string title, string action, string glyph, bool large = false, bool destructive = false)
         {
-            Window = new Window { Owner = owner, Title = title, Width = large ? 690 : 460,
-                Height = large ? 590 : 360, MinWidth = large ? 520 : 400, MinHeight = large ? 450 : 280,
+            Window = new Window { Title = title, Width = large ? 736 : 456,
+                MinWidth = large ? 560 : 380, MinHeight = large ? 500 : 0, MaxHeight = SystemParameters.WorkArea.Height - 12,
+                SizeToContent = large ? SizeToContent.Manual : SizeToContent.Height, UseLayoutRounding = true,
                 ResizeMode = large ? ResizeMode.CanResize : ResizeMode.NoResize,
-                Background = (Brush)owner.Resources["Panel"], Foreground = owner.Foreground, FontFamily = owner.FontFamily,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
-            Window.Resources.MergedDictionaries.Add(owner.Resources);
-            GlassSurface.ConfigureDialog(Window);
-            Window.Content = Body;
-            Body.Margin = new Thickness(22,16,22,16);
-            DockPanel.SetDock(Buttons,Dock.Bottom); Body.Children.Add(Buttons);
-            DockPanel.SetDock(Status,Dock.Bottom); Body.Children.Add(Status);
-            Status.Foreground = (Brush)owner.Resources["Muted"];
+                Background = BrushFrom("#F3F6FB"), Foreground = BrushFrom("#162C49"), FontSize = 14,
+                FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI"), ShowInTaskbar = false,
+                WindowStartupLocation = owner != null && owner.IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen };
+            if (owner != null) Window.Owner = owner;
+            if (large) Window.Height = 628;
+            PopupUi.Apply(Window,owner);
+
+            var root = new DockPanel();
+            Window.Content = root;
+            Buttons.Margin = new Thickness(22,13,22,16);
+            DockPanel.SetDock(Buttons,Dock.Bottom); root.Children.Add(Buttons);
+            var hint = new Style(typeof(TextBlock),(Style)Window.Resources["Hint"]);
+            var blank = new Trigger { Property=TextBlock.TextProperty, Value="" };
+            blank.Setters.Add(new Setter(UIElement.VisibilityProperty,Visibility.Collapsed));
+            hint.Triggers.Add(blank);
+            Status.Style = hint;
+            Status.SetBinding(FrameworkElement.ToolTipProperty,new Binding("Text") { Source = Status });
+            DockPanel.SetDock(Status,Dock.Bottom); root.Children.Add(Status);
+
+            var header = new DockPanel { Margin = new Thickness(22,18,22,14) };
+            header.Children.Add(new Border { Width=36, Height=36, CornerRadius=new CornerRadius(10), Margin=new Thickness(0,0,11,0),
+                Background=BrushFrom(destructive ? "#FCECEF" : "#E6EFFF"),
+                Child=glyph == "\uE8B7" ? (UIElement)new System.Windows.Shapes.Path {
+                    Data=(Geometry)Window.Resources["FolderMark"], Stroke=(Brush)Window.Resources["SettingsAccent"],
+                    StrokeThickness=1.5, Width=20, Height=16, Stretch=Stretch.Uniform } :
+                    new TextBlock { Text=glyph, FontFamily=new FontFamily("Segoe MDL2 Assets"), FontSize=19,
+                    Foreground=destructive ? BrushFrom("#B33448") : (Brush)Window.Resources["SettingsAccent"],
+                    VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Center } });
+            header.Children.Add(new TextBlock { Text=title, FontSize=22, FontWeight=FontWeights.SemiBold, VerticalAlignment=VerticalAlignment.Center });
+            DockPanel.SetDock(header,Dock.Top); root.Children.Add(header);
+            root.Children.Add(new Border { Style=(Style)Window.Resources["SettingsGroup"], Margin=new Thickness(22,0,22,0), Child=Body });
             DockPanel.SetDock(Fields,Dock.Top); Body.Children.Add(Fields);
-            var header = new DockPanel { Margin = new Thickness(0,2,0,12) };
-            header.Children.Add(new TextBlock { Text = title, FontSize = 23, FontWeight = FontWeights.SemiBold });
-            header.Children.Add(new Border { Background = (Brush)Window.Resources["Stroke"], Height = 1,
-                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14,4,0,0) });
-            Fields.Children.Add(header);
-            var cancel = MakeButton("取消","Outline"); cancel.IsCancel = true; Buttons.Children.Add(cancel);
-            Accept = MakeButton(action,"Primary"); Buttons.Children.Add(Accept);
+            var cancel = MakeButton("取消","Action"); cancel.IsCancel = true; cancel.MinWidth=74; Buttons.Children.Add(cancel);
+            Accept = MakeButton(action,"Confirm"); Accept.MinWidth=86; Buttons.Children.Add(Accept);
+            if (destructive)
+            {
+                Accept.Background = Accept.BorderBrush = BrushFrom("#B33448");
+                cancel.IsDefault = true;
+            }
+        }
+        protected static Brush BrushFrom(string hex)
+        {
+            return (Brush)new BrushConverter().ConvertFromInvariantString(hex);
         }
         public Button MakeButton(string name, string style)
         {
-            return new Button { Content = name, Style = (Style)Window.Resources[style], MinHeight = 32, Margin = new Thickness(4,2,0,2) };
+            return new Button { Content = name, Style = (Style)Window.Resources[style], Margin = new Thickness(8,0,0,0) };
         }
-        public TextBox Field(string label, string value, int max = 200)
+        public TextBox Field(string label, string value, int max = 200, Panel host = null)
         {
-            Fields.Children.Add(new TextBlock { Text = label, Foreground = (Brush)Window.Resources["Muted"], Margin = new Thickness(0,6,0,4) });
-            var box = new TextBox { Text = value, MaxLength = max, Padding = new Thickness(8,5,8,5), Background = (Brush)Window.Resources["Panel"],
-                Foreground = Window.Foreground, BorderBrush = (Brush)Window.Resources["Stroke"], CaretBrush = Window.Foreground };
-            AutomationProperties.SetName(box,label); Fields.Children.Add(box); return box;
+            host = host ?? Fields;
+            host.Children.Add(new TextBlock { Text = label, FontSize=13, Foreground=BrushFrom("#405875"), Margin=new Thickness(0,0,0,6) });
+            var box = new TextBox { Text=value, MaxLength=max, MinHeight=36 };
+            AutomationProperties.SetName(box,label); host.Children.Add(box); return box;
+        }
+
+        protected void AddList(ListBox list, TextBlock empty)
+        {
+            list.BorderThickness = new Thickness(0);
+            list.Foreground = Window.Foreground;
+            list.ItemContainerStyle = (Style)Window.Resources["ListRow"];
+            list.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = Window.Resources["RailScroll"];
+            ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
+            ScrollViewer.SetVerticalScrollBarVisibility(list,ScrollBarVisibility.Auto);
+            empty.Style = (Style)Window.Resources["Hint"];
+            empty.HorizontalAlignment=HorizontalAlignment.Center;
+            empty.VerticalAlignment=VerticalAlignment.Center;
+            empty.IsHitTestVisible=false;
+            var area = new Grid();
+            area.Children.Add(list);
+            area.Children.Add(empty);
+            Body.Children.Add(area);
+        }
+
+        public static void Message(Window owner, string message)
+        {
+            var dialog = new Dialog(owner,"启格提示","知道了","\uE946");
+            dialog.Buttons.Children.RemoveAt(0);
+            dialog.Accept.IsDefault = dialog.Accept.IsCancel = true;
+            dialog.Accept.Click += (s,e) => dialog.Window.Close();
+            dialog.Fields.Children.Add(new ScrollViewer { MaxHeight=Math.Min(270, SystemParameters.WorkArea.Height/2),
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto, Content=new TextBlock { Text=message, LineHeight=23, TextWrapping=TextWrapping.Wrap } });
+            AutomationProperties.SetName(dialog.Fields,message);
+            dialog.Window.ShowDialog();
         }
 
         // The system file picker runs its own modal loop, outside WPF's PreviewKeyDown.
@@ -155,6 +212,9 @@ namespace Qige
         private readonly CheckBox recursive = new CheckBox { Content = "包含子文件夹", IsChecked = true };
         private readonly CheckBox unverified = new CheckBox { Content = "包含未登记程序（手动勾选）", Margin = new Thickness(16,8,0,0) };
         private readonly ListBox list = new ListBox();
+        private readonly TextBlock count = new TextBlock { FontWeight=FontWeights.SemiBold, VerticalAlignment=VerticalAlignment.Center };
+        private readonly TextBlock empty = new TextBlock();
+        private readonly Button all, none;
         private readonly AlphabetBar alphabet;
         private readonly ObservableCollection<Candidate> candidates = new ObservableCollection<Candidate>();
         private readonly ListCollectionView visible;
@@ -164,38 +224,39 @@ namespace Qige
         public List<AppEntry> Chosen = new List<AppEntry>();
 
         public ImportDialog(Window owner, string path, IEnumerable<AppEntry> existing, string group)
-            : base(owner, path == null ? "从开始菜单添加" : "扫描文件夹", "收纳所选", true)
+            : base(owner, path == null ? "从开始菜单添加" : "扫描文件夹", "收纳所选", path == null ? "\uE71D" : "\uE8B7", true)
         {
             folder = path;
             known = new HashSet<string>(existing.Select(x => x.Target), StringComparer.OrdinalIgnoreCase);
             savedByFilename = existing.ToLookup(ApplicationCopy.FileName, StringComparer.OrdinalIgnoreCase);
             if (path != null)
             {
-                Fields.Children.Add(new TextBlock {Text=path, TextTrimming=TextTrimming.CharacterEllipsis,ToolTip=path, Foreground=(Brush)Window.Resources["Muted"]});
-                recursive.Foreground = Window.Foreground; recursive.Margin = new Thickness(0,8,0,0);
-                unverified.Foreground = Window.Foreground;
-                var options = new WrapPanel();
+                Fields.Children.Add(new TextBlock { Text=path, TextTrimming=TextTrimming.CharacterEllipsis, ToolTip=path,
+                    Foreground=BrushFrom("#405875"), FontSize=13 });
+                var options = new WrapPanel { Margin=new Thickness(0,0,0,10) };
+                recursive.Margin = new Thickness(0,8,0,0);
                 options.Children.Add(recursive); options.Children.Add(unverified);
                 Fields.Children.Add(options);
                 recursive.Click += async (s,e) => await Refresh();
                 unverified.Click += async (s,e) => await Refresh();
             }
-            category = Field("分组（留空则在全部软件中显示）", group, 40);
+            var inputs = new Grid();
+            inputs.ColumnDefinitions.Add(new ColumnDefinition());
+            inputs.ColumnDefinitions.Add(new ColumnDefinition());
+            var groupField = new StackPanel { Margin=new Thickness(0,0,8,0) };
+            var filterField = new StackPanel { Margin=new Thickness(8,0,0,0) };
+            Grid.SetColumn(filterField,1); inputs.Children.Add(groupField); inputs.Children.Add(filterField); Fields.Children.Add(inputs);
+            category = Field("分组（留空则在全部软件中显示）", group, 40, groupField);
             category.Name = "ImportCategory";
-            filter = Field("筛选扫描结果", "");
-            var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,5,0,5) };
-            var all = MakeButton("全选当前结果","ButtonBase");
-            var none = MakeButton("取消当前勾选","ButtonBase");
-            toolbar.Children.Add(all); toolbar.Children.Add(none); Fields.Children.Add(toolbar);
+            filter = Field("筛选扫描结果", "", 200, filterField);
+            filter.Name = "ImportFilter";
+            var toolbar = new DockPanel { Margin = new Thickness(0,14,0,10) };
+            all = MakeButton("全选当前结果","Action");
+            none = MakeButton("取消当前勾选","Action");
+            DockPanel.SetDock(none,Dock.Right); DockPanel.SetDock(all,Dock.Right);
+            toolbar.Children.Add(none); toolbar.Children.Add(all); toolbar.Children.Add(count); Fields.Children.Add(toolbar);
             all.Click += (s,e) => SetSelection(true); none.Click += (s,e) => SetSelection(false);
-            list.Background = (Brush)Window.Resources["Panel"]; list.Foreground = Window.Foreground;
-            list.BorderBrush = (Brush)Window.Resources["Stroke"]; list.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
-            ScrollViewer.SetVerticalScrollBarVisibility(list,ScrollBarVisibility.Visible);
-            list.ItemContainerStyle = (Style)Window.Resources["ResultContainer"];
-            list.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = Window.Resources["RailScroll"];
-            list.ItemTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse(
-                @"<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><CheckBox Foreground='{DynamicResource Ink}' HorizontalContentAlignment='Stretch' VerticalContentAlignment='Center' IsChecked='{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}' AutomationProperties.Name='{Binding Name}'><StackPanel Margin='5,0,0,0' ToolTip='{Binding Detail}'><TextBlock Text='{Binding Name}' FontWeight='SemiBold' TextTrimming='CharacterEllipsis'/><TextBlock Text='{Binding Detail}' Foreground='{DynamicResource Muted}' FontSize='11' TextTrimming='CharacterEllipsis'/></StackPanel></CheckBox></DataTemplate>");
+            list.ItemTemplate = (DataTemplate)Window.Resources["CandidateRow"];
             visible = new ListCollectionView(candidates);
             visible.CustomSort = Comparer<Candidate>.Create((left, right) =>
             {
@@ -210,7 +271,7 @@ namespace Qige
             });
             DockPanel.SetDock(alphabet, Dock.Right);
             Body.Children.Add(alphabet);
-            Body.Children.Add(list);
+            AddList(list,empty);
             filter.TextChanged += (s,e) => ApplyFilter();
             Window.Loaded += async (s,e) => await Refresh();
             Window.Closed += (s,e) => { if(scan != null) scan.Cancel(); };
@@ -236,6 +297,12 @@ namespace Qige
         }
         private void UpdateResults()
         {
+            count.Text = "扫描结果   " + visible.Count;
+            all.IsEnabled = none.IsEnabled = visible.Count > 0;
+            empty.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            empty.Text = candidates.Count > 0 ? "没有匹配项，换个关键词试试" :
+                scan != null ? "正在扫描…" : "没有可添加的软件";
+            alphabet.Visibility = visible.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             alphabet.SetAvailable(visible.Cast<Candidate>().Select(candidate => candidate.SortInitial));
             UpdateStatus();
         }
@@ -310,7 +377,7 @@ namespace Qige
                 UpdateResults();
             }
             catch(OperationCanceledException) { }
-            catch(Exception error) { if (!operation.IsCancellationRequested) Status.Text = "扫描失败。 " + error.Message; }
+            catch(Exception error) { if (!operation.IsCancellationRequested) { empty.Text="扫描中断"; Status.Text = "扫描失败。 " + error.Message; } }
             finally
             {
                 if (updates != null) updates.Stop();

@@ -38,6 +38,7 @@ namespace Qige
             session = new AndroidPhoneSession(tools.DirectoryPath);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("AndroidPhone.xaml"))
                 window = (Window)XamlReader.Load(stream);
+            PopupUi.Apply(window,null);
             window.MaxHeight = Math.Max(200, SystemParameters.WorkArea.Height - 24);
             address = Find<TextBox>("Address");
             pairAddress = Find<TextBox>("PairAddress");
@@ -234,7 +235,7 @@ namespace Qige
 
         private void Message(string text, bool failed)
         {
-            if (failed) status.Foreground = Brushes.LightSalmon;
+            if (failed) status.Foreground = Brushes.Firebrick;
             else status.ClearValue(TextBlock.ForegroundProperty);
             status.Text = text;
             status.Visibility = Visibility.Visible;

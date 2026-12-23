@@ -328,7 +328,20 @@ namespace Qige
             bool first;
             using(var single=new Mutex(false,@"Local\Qige.UpgradeAssistant",out first))
             {
-                if(!first) { MessageBox.Show("升级助手已打开。","启格升级助手"); return 0; }
+                if(!first)
+                {
+                    var notice=LoadWindow();
+                    ((TextBlock)notice.FindName("Heading")).Text="升级助手已打开";
+                    ((FrameworkElement)notice.FindName("Package")).Visibility=Visibility.Collapsed;
+                    ((TextBlock)notice.FindName("Status")).Text="请在已打开的窗口中继续更新。";
+                    ((Button)notice.FindName("Upgrade")).Visibility=Visibility.Collapsed;
+                    var close=(Button)notice.FindName("Cancel");
+                    close.Content="知道了";
+                    close.IsDefault=close.IsCancel=true;
+                    close.Click+=(s,e)=>notice.Close();
+                    notice.ShowDialog();
+                    return 0;
+                }
                 return new Application().Run(CreateWindow());
             }
         }

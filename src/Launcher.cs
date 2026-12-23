@@ -226,7 +226,8 @@ namespace Qige
             search = Get<TextBox>("Search"); results = Get<ListBox>("Results");
             tileArea = Get<Grid>("TileArea");
             var tileMenu = (ContextMenu)Main.Resources["TileMenu"];
-            tileMenu.Items.Add(new MenuItem { Header = "设置", InputGestureText = "F5", Command = new ClickCommand(Settings) });
+            tileMenu.Items.Add(new MenuItem { Header = "设置", Tag="\uE713", InputGestureText = "F5", Command = new ClickCommand(Settings) });
+            PopupUi.ApplyMenu(tileMenu);
             tileMenu.Opened += (s,e) => PopulateGroupMenu(tileMenu);
             var dockPin = tileMenu.Items.OfType<MenuItem>().Single(item => item.Name == "DockPin");
             dockPin.Click += (s,e) =>
@@ -877,8 +878,7 @@ namespace Qige
         private void MoveToGroup(Window owner, IList<AppEntry> selected)
         {
             if (selected.Count == 0) return;
-            var dialog = new Dialog(owner,"移动到分组","移动");
-            dialog.Window.Height = 274;
+            var dialog = new Dialog(owner,"移动到分组","移动","\uE8DE");
             dialog.Fields.Children.Add(new TextBlock { Text = "将 " + selected.Count + " 个软件移到同一分组",
                 Margin = new Thickness(0,2,0,8) });
             var picker = GroupPicker(selected.Select(entry=>entry.Category).Distinct(StringComparer.CurrentCultureIgnoreCase).Count()==1
@@ -914,12 +914,16 @@ namespace Qige
             var row = tile == null ? null : tile.DataContext as Row;
             var dockPin = menu.Items.OfType<MenuItem>().Single(item=>item.Name=="DockPin");
             dockPin.IsEnabled=row != null;
-            dockPin.Header=row != null && DockPinIndex(row.Entry.Target)>=0 ? "从 Dock 取消固定" : "固定到 Dock";
+            bool pinned = row != null && DockPinIndex(row.Entry.Target)>=0;
+            dockPin.Header=pinned ? "从 Dock 取消固定" : "固定到 Dock";
+            dockPin.Tag=pinned ? "\uE77A" : "\uE718";
+            menu.Items.OfType<MenuItem>().Single(item=>item.Name=="EntryAction").Tag =
+                row != null && row.Saved ? "\uE70F" : "\uE710";
             if (row == null) { chooser.IsEnabled = false; return; }
             foreach (CategoryItem destination in Get<ListBox>("Groups").Items)
             {
                 bool current = row.Saved && String.Equals(row.Entry.GroupKey, destination.Key, StringComparison.CurrentCultureIgnoreCase);
-                var option = new MenuItem { Header = destination.Name, IsChecked = current, IsEnabled = !current };
+                var option = new MenuItem { Header = destination.Name, ToolTip = destination.Name.Length > 18 ? destination.Name : null, IsChecked = current, IsEnabled = !current };
                 option.Click += (s,e) =>
                 {
                     if (row.Saved) AssignGroup(new[] {row.Entry}, destination.Key);
@@ -933,17 +937,17 @@ namespace Qige
         }
         private void Edit(AppEntry entry)
         {
-            var d=new Dialog(Owner,"编辑软件","保存");
-            d.Window.Height=Math.Min(555, SystemParameters.WorkArea.Height - 12);
+            var d=new Dialog(Owner,"编辑软件","保存","\uE70F");
+            d.Window.Width=506;
             d.Body.Children.Remove(d.Fields);
             var fieldsScroll = new ScrollViewer { Content=d.Fields, VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
             fieldsScroll.Resources[typeof(ScrollBar)] = d.Window.Resources["RailScroll"];
             d.Body.Children.Add(fieldsScroll);
             d.Status.MaxHeight=46;
-            d.Status.ToolTip=entry.Detail;
+            d.Status.TextTrimming=TextTrimming.CharacterEllipsis;
             var name=d.Field("软件名称",entry.Name);
             name.Name="AppName";
-            d.Fields.Children.Add(new TextBlock{Text="分组（可输入新名称）",Margin=new Thickness(0,10,0,4)});
+            d.Fields.Children.Add(new TextBlock{Text="分组（可输入新名称）",FontSize=13,Margin=new Thickness(0,12,0,6)});
             var category = GroupPicker(entry.Category);
             category.Name = "AppGroup";
             d.Fields.Children.Add(category);
@@ -962,20 +966,23 @@ namespace Qige
                 if(icon==expected) preview.Source=bitmap;
             };
             line.Children.Add(preview);
-            var change=d.MakeButton("从文件选择…","Outline");
-            var reset=d.MakeButton("恢复软件图标","Outline");
+            var change=d.MakeButton("从文件选择…","Action");
+            change.Tag="\uE91B";
+            change.VerticalAlignment=VerticalAlignment.Center;
+            var reset=d.MakeButton("恢复软件图标","Action");
             reset.Name="ResetIcon";
+            reset.VerticalAlignment=VerticalAlignment.Center;
             line.Children.Add(change);line.Children.Add(reset);d.Fields.Children.Add(line);
-            d.Fields.Children.Add(new TextBlock { Text="内置图标", Margin=new Thickness(0,1,0,5) });
+            d.Fields.Children.Add(new TextBlock { Text="内置图标", FontSize=13, Margin=new Thickness(0,4,0,6) });
             d.Fields.Children.Add(palette);
             foreach(var preset in BuiltInIcon.All)
             {
                 var label=new StackPanel { HorizontalAlignment=HorizontalAlignment.Center };
-                label.Children.Add(new Image { Source=preset.Image, Width=29, Height=29 });
-                label.Children.Add(new TextBlock { Text=preset.Name, FontSize=11, Margin=new Thickness(0,2,0,0),
+                label.Children.Add(new Image { Source=preset.Image, Width=32, Height=32 });
+                label.Children.Add(new TextBlock { Text=preset.Name, FontSize=12, Margin=new Thickness(0,2,0,0),
                     HorizontalAlignment=HorizontalAlignment.Center });
                 var option=new RadioButton { Content=label, GroupName="IconPresets", Tag=preset,
-                    Style=(Style)d.Window.Resources["ScopeStyle"], Padding=new Thickness(2,4,2,4), Margin=new Thickness(1) };
+                    Style=(Style)d.Window.Resources["Preset"], Margin=new Thickness(2) };
                 System.Windows.Automation.AutomationProperties.SetName(option,preset.Name);
                 option.Checked+=(s,e)=>{ if(icon!=preset.Png) { icon=preset.Png; updatePreview(); } };
                 palette.Children.Add(option);
@@ -1228,9 +1235,10 @@ namespace Qige
             tray.Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location) ?? System.Drawing.SystemIcons.Application;
             tray.Text="启格 · 软件收纳"; tray.Visible=true;
             var menu=new Forms.ContextMenuStrip();
-            menu.Items.Add("打开启格",null,(s,e)=>Show());
-            menu.Items.Add("设置",null,(s,e)=>Settings());
-            menu.Items.Add("退出",null,(s,e)=>ExitLauncher());
+            menu.Items.Add("打开启格",null,(s,e)=>Show()).Tag="\uE71D";
+            menu.Items.Add("设置",null,(s,e)=>Settings()).Tag="\uE713";
+            menu.Items.Add("退出",null,(s,e)=>ExitLauncher()).Tag="\uE7E8";
+            if (!Forms.SystemInformation.HighContrast) new TrayMenuRenderer(menu);
             tray.ContextMenuStrip=menu;
             tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) TogglePanel(true);};
         }
@@ -1295,10 +1303,7 @@ namespace Qige
             if(!await backgroundUpdate.Prepare() || exiting) return;
             var owner=Owner;
             if(!owner.IsVisible) new WindowInteropHelper(owner).EnsureHandle();
-            var prompt=new Dialog(owner,"启格更新已就绪","立即安装");
-            prompt.Window.MinHeight=0;
-            prompt.Window.SizeToContent=SizeToContent.Height;
-            if(!owner.IsVisible) prompt.Window.WindowStartupLocation=WindowStartupLocation.CenterScreen;
+            var prompt=new Dialog(owner,"启格更新已就绪","立即安装","\uE895");
             prompt.Buttons.Children.OfType<Button>().Single(button=>button.IsCancel).Content="稍后";
             prompt.Fields.Children.Add(new TextBlock { Text="启格 v"+updateReminder.Latest.Version+" 已下载并通过校验。安装时会重启启格。",
                 TextWrapping=TextWrapping.Wrap });
@@ -2044,10 +2049,10 @@ namespace Qige
             remove.Click+=(s,e)=>{
                 var selected = entries.SelectedItems.Cast<Row>().ToList();
                 if (selected.Count == 0) return;
-                var confirm = new Dialog(w, "移出软件", "移出收纳库");
-                confirm.Window.Height = 280;
+                var confirm = new Dialog(w, "移出软件", "移出收纳库", "\uE74D", destructive:true);
                 string selection = selected.Count == 1 ? "「" + selected[0].Name + "」" : selected.Count + " 项软件";
-                confirm.Fields.Children.Add(new TextBlock { Text = "将" + selection + "移出收纳库？原文件将保留。", TextWrapping = TextWrapping.Wrap });
+                confirm.Fields.Children.Add(new TextBlock { Text = "将" + selection + "移出收纳库？", TextWrapping = TextWrapping.Wrap });
+                confirm.Status.Text = "只移除收纳记录，原文件将保留。";
                 var targets = new HashSet<string>(selected.Select(row => row.Entry.Target), StringComparer.OrdinalIgnoreCase);
                 confirm.Accept.Click += (sender,args) =>
                 {
@@ -2142,8 +2147,13 @@ namespace Qige
         private void Notify(string message)
         {
             var owner = settingsWindow ?? main;
-            if (owner == null) MessageBox.Show(message,"启格",MessageBoxButton.OK,MessageBoxImage.Information);
-            else MessageBox.Show(owner,message,"启格",MessageBoxButton.OK,MessageBoxImage.Information);
+            while (owner != null && !owner.IsEnabled)
+            {
+                var child = owner.OwnedWindows.OfType<Window>().FirstOrDefault(w => w.IsVisible && w.IsActive);
+                if (child == null) break;
+                owner = child;
+            }
+            Dialog.Message(owner != null && owner.IsVisible ? owner : null,message);
         }
         public void Dispose()
         {
@@ -2159,7 +2169,10 @@ namespace Qige
             hotkeySource.Dispose();
             var source = main == null ? null : PresentationSource.FromVisual(main) as HwndSource;
             if (source != null && !source.IsDisposed) source.RemoveHook(Messages);
-            tray.Visible=false;tray.Dispose();
+            tray.Visible=false;
+            var menu=tray.ContextMenuStrip;
+            tray.Dispose();
+            if (menu!=null) menu.Dispose();
             if (everything != null) everything.Dispose();
         }
         [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);

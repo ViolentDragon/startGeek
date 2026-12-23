@@ -12,17 +12,13 @@
   <Window.Resources>
     <sys:Double x:Key="TileRowHeight">108</sys:Double>
     <Geometry x:Key="GenericAppIcon">M2,3 H22 V20 H2 Z M2,8 H22 M5,5.5 H7 M9,5.5 H11</Geometry>
-    <Style x:Key="LauncherMenu" TargetType="ContextMenu">
-      <Setter Property="Background" Value="#F8FAFF"/>
-      <Setter Property="Foreground" Value="#24314A"/>
-    </Style>
-    <ContextMenu x:Key="TileMenu" DataContext="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource Self}}" Style="{StaticResource LauncherMenu}">
-      <MenuItem Header="打开软件" Command="{Binding Open}"/>
-      <MenuItem Name="ChooseGroup" Header="加入分组"/>
-      <MenuItem Name="DockPin" Header="固定到 Dock"/>
-      <MenuItem Header="{Binding ActionLabel}" Command="{Binding Action}"/>
+    <ContextMenu x:Key="TileMenu" DataContext="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource Self}}">
+      <MenuItem Header="打开软件" Tag="&#xE8A7;" Command="{Binding Open}"/>
+      <MenuItem Name="ChooseGroup" Header="加入分组" Tag="&#xE8A9;"/>
+      <MenuItem Name="DockPin" Header="固定到 Dock" Tag="&#xE718;"/>
+      <MenuItem Name="EntryAction" Header="{Binding ActionLabel}" Command="{Binding Action}"/>
       <Separator/>
-      <MenuItem Header="查看入口文件" Command="{Binding RevealFile}" IsEnabled="{Binding HasFile}" ToolTip="在资源管理器中选中此程序或快捷方式"/>
+      <MenuItem Header="查看入口文件" Tag="&#xE721;" Command="{Binding RevealFile}" IsEnabled="{Binding HasFile}" ToolTip="在资源管理器中选中此程序或快捷方式"/>
       <Separator/>
     </ContextMenu>
     <SolidColorBrush x:Key="Ink" Color="#24314A" />

@@ -60,6 +60,7 @@ $arguments += "/resource:$source\StarTide.jpg,StarTide.jpg"
 $arguments += '/r:'+(Join-Path $framework 'System.Runtime.WindowsRuntime.dll')
 $arguments += '/r:'+(Join-Path $framework 'System.Numerics.dll')
 $arguments += '/r:'+(Join-Path $framework 'System.Net.Http.dll')
+$arguments += "/resource:$source\Popups.xaml,Popups.xaml"
 $arguments += "/resource:$source\Island.xaml,Island.xaml"
 $arguments += "/resource:$source\UpgradeAssistant.xaml,UpgradeAssistant.xaml"
 $arguments += "/resource:$source\AndroidPhone.xaml,AndroidPhone.xaml"

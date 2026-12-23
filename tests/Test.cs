@@ -98,7 +98,7 @@ class Test
         return status;
     }
     static T Find<T>(Window w,string name) where T:class {return (T)w.FindName(name);}
-    static void Render(Window w,string name)
+    static void Render(FrameworkElement w,string name)
     {
         w.UpdateLayout();var v=(FrameworkElement)w;
         var bmp=new RenderTargetBitmap((int)Math.Ceiling(v.ActualWidth),(int)Math.Ceiling(v.ActualHeight),96,96,PixelFormats.Pbgra32);
@@ -664,7 +664,18 @@ class Test
                     "import preview offers only the upgrade when the older version is already collected");
                 var preview=new ImportDialog(w,dir,data.Entries,"下载软件");
                 var timer = new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
-                timer.Tick+=(s,e)=>{if(preview.Accept.IsEnabled){timer.Stop();Render(preview.Window,"import");preview.Accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}};
+                timer.Tick+=(s,e)=>{
+                    if (!preview.Accept.IsEnabled) return;
+                    timer.Stop();
+                    Render(preview.Window,"import");
+                    preview.Window.Width = preview.Window.MinWidth;
+                    preview.Window.Height = preview.Window.MinHeight;
+                    FindVisual<TextBox>(preview.Window,"ImportFilter").Text="no-such-program-999";
+                    Render(preview.Window,"import-empty");
+                    Assert(FindVisual<ListBox>(preview.Window,"").Items.Count==0 && preview.Accept.IsEnabled,
+                        "filtering to zero results keeps the selected imports");
+                    preview.Accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                };
                 timer.Start();bool? confirmed=preview.Window.ShowDialog();timer.Stop();
                 Assert(confirmed==true && preview.Chosen.Count==3,"preview and confirm all scan results");
                 var add=typeof(Launcher).GetMethod("Add",BindingFlags.NonPublic|BindingFlags.Instance);
@@ -683,10 +694,25 @@ class Test
                 PostMessage(hwnd,0x0102,new IntPtr('M'),IntPtr.Zero);await Task.Delay(120);
                 Assert(search.Text=="M" && Find<Grid>(w,"SearchBar").Opacity==1,"first native keyboard character reveals search exactly once");
                 OpenContextMenuAt(w,search.TranslatePoint(new Point(search.ActualWidth/2,search.ActualHeight/2),w));
-                var editMenu=Mouse.Captured as ContextMenu;
+                await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                var editMenu=search.ContextMenu ?? Mouse.Captured as ContextMenu;
+                Assert(SystemParameters.HighContrast || editMenu!=null && editMenu.IsOpen,
+                    "right-click opens the editor menu on the focused search field");
                 Assert(editMenu==null || !editMenu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,"设置")),
                     "right-clicking the search editor does not add a settings command");
-                if(editMenu!=null)editMenu.IsOpen=false;
+                if(editMenu!=null)
+                {
+                    if (!SystemParameters.HighContrast)
+                    {
+                        Assert(editMenu.Items.OfType<MenuItem>().Any(item=>item.Command==ApplicationCommands.Copy && item.CommandTarget==search),
+                            "the editor menu routes copy directly to the search field");
+                        Render(editMenu,"editor-menu");
+                    }
+                    editMenu.IsOpen=false;
+                    // WPF returns keyboard focus after dismissing the popup on its dispatcher.
+                    for (int i=0; i<40 && !search.IsKeyboardFocusWithin; i++) await Task.Delay(10);
+                    Assert(search.IsKeyboardFocusWithin,"closing the editor menu returns typing focus to search");
+                }
                 search.Clear();PostMessage(hwnd,0x0102,new IntPtr('中'),IntPtr.Zero);await Task.Delay(100);
                 Assert(search.Text=="中","first Unicode input is preserved");
                 search.Text="Marker";
@@ -734,6 +760,7 @@ class Test
                 OpenContextMenuAt(w,appTile.TranslatePoint(new Point(appTile.ActualWidth/2,20),w));
                 await Task.Delay(80);
                 Assert(menu.IsOpen,"right-clicking an app selects its own menu");
+                Render(menu,"tile-menu");
                 var menuRow=(Row)list.Items[0];
                 Assert(menu.Items.OfType<MenuItem>().Any(item=>item.Command==menuRow.RevealFile && item.IsEnabled),
                     "right-click actions use the tile's file entry");
@@ -2222,6 +2249,9 @@ class Test
                 Assert(CustomIcons.Encode((BitmapSource)FindVisual<Image>(dialog,"IconPreview").Source)==
                     CustomIcons.Encode(CustomIcons.Read(BuiltInIcon.All[0].Png)),"choosing a preset updates its preview");
                 Render(dialog,"icon-palette");
+                Assert(palette.TranslatePoint(new Point(0,palette.ActualHeight),dialog).Y < dialog.ActualHeight-100 ||
+                    dialog.ActualHeight >= SystemParameters.WorkArea.Height - 14,
+                    "the preset rows fit above the editor footer or can scroll on a short display");
                 Click(FindVisual<Button>(dialog,"SaveEntry"));
             });
             Assert(reload().IconPng==BuiltInIcon.All[0].Png,"chosen built-in icon persists");
@@ -2254,6 +2284,7 @@ class Test
             Render(settings,"settings-batch");
             WithDialog(settings,"移动到分组",()=>Click(Find<Button>(settings,"MoveEntries")),dialog=>{
                 FindVisual<ComboBox>(dialog,"DestinationGroup").Text="批量整理";
+                Render(dialog,"move-group");
                 Click(FindVisual<Button>(dialog,"ConfirmMove"));
             });
             Assert(lib.Load().Entries.Where(entry=>targets.Contains(entry.Target)).All(entry=>entry.Category=="批量整理"),
@@ -2262,6 +2293,7 @@ class Test
             Click(Find<Button>(settings,"SelectEntries"));
             var remove=settings.Dispatcher.BeginInvoke(new Action(()=>{
                 var dialog=settings.OwnedWindows.Cast<Window>().Single(w=>w.Title=="移出软件");
+                Render(dialog,"remove-confirm");
                 var buttons=((DockPanel)dialog.Content).Children.OfType<StackPanel>().First();
                 Click(buttons.Children.OfType<Button>().Single(button=>(string)button.Content=="移出收纳库"));
             }),DispatcherPriority.Background);
@@ -2639,6 +2671,22 @@ class Test
             await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
             var chooser=menu.Items.OfType<MenuItem>().Single(item=>(string)item.Header=="加入分组");
             var options=chooser.Items.Cast<MenuItem>().ToList();
+            if (!SystemParameters.HighContrast)
+            {
+                chooser.IsSubmenuOpen=true;
+                await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                var flyout = (Popup)chooser.Template.FindName("PART_Popup",chooser);
+                Assert(flyout.IsOpen && options.All(item=>item.Style!=null),"the group picker opens with styled rows");
+                Render((FrameworkElement)flyout.Child,"menu-groups");
+                for(int i=0;i<20;i++) chooser.Items.Add(new MenuItem { Header=new string('组',40)+i });
+                await w.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                var scroll=FindVisual<ScrollViewer>(flyout.Child,"");
+                Assert(scroll.ScrollableHeight>0 && ((FrameworkElement)flyout.Child).ActualWidth<=355,
+                    "long group names and many groups stay within a scrollable submenu");
+                Render((FrameworkElement)flyout.Child,"menu-groups-long");
+                while (chooser.Items.Count>options.Count) chooser.Items.RemoveAt(options.Count);
+                chooser.IsSubmenuOpen=false;
+            }
             Assert(options.Select(item=>(string)item.Header).SequenceEqual(groups.Items.Cast<CategoryItem>().Select(g=>g.Name)) &&
                 options[0].IsChecked && !options[0].IsEnabled && options[1].IsEnabled,
                 "tile menu mirrors dock order, checks the current group and includes empty destinations");
@@ -3858,6 +3906,7 @@ class Test
             var islandButton=Find<Button>(window,"IslandToggle");
             OpenContextMenuAt(window,islandButton.TranslatePoint(new Point(10,10),window));
             Assert(window.ContextMenu.IsOpen,"right-clicking the island header shows its settings menu");
+            Render(window.ContextMenu,"island-menu");
             var settingsItem=window.ContextMenu.Items.Cast<MenuItem>().Single(item=>(string)item.Header=="灵动岛设置");
             window.ContextMenu.IsOpen=false;
             settingsItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));

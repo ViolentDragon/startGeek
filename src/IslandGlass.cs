@@ -4,7 +4,6 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Threading;
 
 namespace Qige
@@ -16,7 +15,6 @@ namespace Qige
         private const double Shoulder = 12;
         private readonly GeometryDrawing outline = new GeometryDrawing();
         private readonly DrawingBrush joinedFill;
-        private readonly BlurEffect feather = new BlurEffect { KernelType = KernelType.Box };
         private readonly FrameworkElement edge, frame, header;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly Brush tint, glass;
@@ -33,7 +31,6 @@ namespace Qige
             frame = (FrameworkElement)window.FindName("IslandFrame");
             surface = (Border)window.FindName("IslandSurface");
             fill = (Border)window.FindName("IslandFill");
-            fill.Effect = feather;
             joinedFill = new DrawingBrush(outline);
             fill.SizeChanged += (s,e) => UpdateOutline();
             edge = (FrameworkElement)window.FindName("IslandEdge");
@@ -74,12 +71,7 @@ namespace Qige
             surface.CornerRadius=Corners(r);
             surface.Padding=Insets(1,0);
             surface.Margin=HasShoulders ? new Thickness(Shoulder,0,Shoulder,0) : new Thickness(0);
-            // A box blur of the tint against transparency gives a linear alpha ramp.
-            // Extend it past the attached edge so that edge stays solid all the way to the screen.
-            double radius=expanded ? 5 : 3;
-            feather.Radius=radius;
-            fill.Margin=Insets(radius,-radius);
-            fill.CornerRadius=HasShoulders ? new CornerRadius(0) : Corners(r-radius);
+            fill.CornerRadius=HasShoulders ? new CornerRadius(0) : surface.CornerRadius;
             UpdateOutline();
             if (!parked) Schedule();
         }
@@ -89,14 +81,14 @@ namespace Qige
             get { return expanded && (attachment==Dock.Top || attachment==Dock.Bottom); }
         }
 
-        // Paint both shoulders and the body in one pass. A shared tint and one
-        // feathered edge avoid a translucent seam where separate paths would meet.
+        // One antialiased contour keeps the shoulders tangent to the sides.
+        // The desktop stays clear right up to the silhouette.
         private void UpdateOutline()
         {
             if (!HasShoulders) return;
-            double width=fill.ActualWidth, height=fill.ActualHeight, inset=feather.Radius;
-            double r=Math.Max(surface.CornerRadius.BottomLeft,surface.CornerRadius.TopRight)-inset;
-            if (width<2*(Shoulder+r) || height<inset+Shoulder+r) return;
+            double width=fill.ActualWidth, height=fill.ActualHeight;
+            double r=Math.Max(surface.CornerRadius.BottomLeft,surface.CornerRadius.TopRight);
+            if (width<2*(Shoulder+r) || height<Shoulder+r) return;
             var shoulder=new Size(Shoulder,Shoulder);
             var corner=new Size(r,r);
             var shape=new StreamGeometry();
@@ -104,14 +96,13 @@ namespace Qige
             {
                 path.BeginFigure(new Point(0,0),true,true);
                 path.LineTo(new Point(width,0),false,false);
-                path.LineTo(new Point(width,inset),false,false);
-                path.ArcTo(new Point(width-Shoulder,inset+Shoulder),shoulder,0,false,SweepDirection.Counterclockwise,false,false);
+                path.ArcTo(new Point(width-Shoulder,Shoulder),shoulder,0,false,SweepDirection.Counterclockwise,false,false);
                 path.LineTo(new Point(width-Shoulder,height-r),false,false);
                 path.ArcTo(new Point(width-Shoulder-r,height),corner,0,false,SweepDirection.Clockwise,false,false);
                 path.LineTo(new Point(Shoulder+r,height),false,false);
                 path.ArcTo(new Point(Shoulder,height-r),corner,0,false,SweepDirection.Clockwise,false,false);
-                path.LineTo(new Point(Shoulder,inset+Shoulder),false,false);
-                path.ArcTo(new Point(0,inset),shoulder,0,false,SweepDirection.Counterclockwise,false,false);
+                path.LineTo(new Point(Shoulder,Shoulder),false,false);
+                path.ArcTo(new Point(0,0),shoulder,0,false,SweepDirection.Counterclockwise,false,false);
             }
             if (attachment==Dock.Bottom) shape.Transform=new MatrixTransform(1,0,0,-1,0,height);
             shape.Freeze();
@@ -210,7 +201,7 @@ namespace Qige
                 fill.RenderTransform = RevealScale(clock,pivot,fill.Margin);
                 // Keep cards inside the moving body, away from the tapered shoulders.
                 double corner = Math.Max(surface.CornerRadius.BottomLeft,surface.CornerRadius.TopRight);
-                var inset = Insets(feather.Radius,-corner);
+                var inset = Insets(0,-corner);
                 var body = new Rect(inset.Left,inset.Top,surface.ActualWidth-inset.Left-inset.Right,
                     surface.ActualHeight-inset.Top-inset.Bottom);
                 surface.Clip = new RectangleGeometry(body,corner,corner,RevealScale(clock,pivot,surface.Margin));
@@ -223,15 +214,17 @@ namespace Qige
 
         private void UpdateMaterial()
         {
-            // Keep the native backdrop inside the opaque core, or it will show a hard rim through the fade.
-            double inset = feather.Radius*2;
+            // Allow one physical pixel for antialiasing at the free edges.
+            // Snap both ends independently so the native blur cannot spill past the tint.
+            double scale = VisualTreeHelper.GetDpi(surface).DpiScaleX;
+            double inset = 1/scale;
             var trim = Insets(inset,0);
             var origin = surface.PointToScreen(new Point(trim.Left,trim.Top));
             var end = surface.PointToScreen(new Point(surface.ActualWidth-trim.Right,surface.ActualHeight-trim.Bottom));
             var bounds = new Int32Rect((int)Math.Round(origin.X),(int)Math.Round(origin.Y),
-                (int)Math.Round(end.X-origin.X),(int)Math.Round(end.Y-origin.Y));
+                (int)(Math.Round(end.X)-Math.Round(origin.X)),(int)(Math.Round(end.Y)-Math.Round(origin.Y)));
             double rounded=Math.Max(surface.CornerRadius.BottomLeft,surface.CornerRadius.TopRight);
-            var radius = (int)Math.Round((rounded-inset) * VisualTreeHelper.GetDpi(surface).DpiScaleX);
+            var radius = (int)Math.Round((rounded-inset)*scale);
             bool active = backdrop.Show(new WindowInteropHelper(window).Handle,bounds,radius,attachment);
             SetFill(active ? glass : tint);
         }

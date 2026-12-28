@@ -4262,7 +4262,50 @@ class Test
             Assert(Find<Border>(w,"ManualTuckMark").IsVisible,"edge hiding starts at the edge even on an empty desktop");
         }
     }
-    static void CheckIslandFade()
+    static void CheckIslandEdges(Grid frame, int wing, Dock? joined)
+    {
+        foreach(int dpi in new[]{96,120,144,192})
+        {
+            double scale=dpi/96.0;
+            int width=(int)Math.Floor(frame.ActualWidth*scale), height=(int)Math.Floor(frame.ActualHeight*scale);
+            int inset=(int)Math.Round(wing*scale);
+            var pixels=new RenderTargetBitmap(width,height,dpi,dpi,PixelFormats.Pbgra32);
+            pixels.Render(frame);
+            var row=new byte[width*4];
+            var column=new byte[height*4];
+            pixels.CopyPixels(new Int32Rect(0,height/2,width,1),row,row.Length,0);
+            pixels.CopyPixels(new Int32Rect(width/4,0,1,height),column,4,0);
+            string label=(joined.HasValue ? joined.ToString() : "floating")+" at "+dpi+" dpi";
+            Assert(row[inset*4+3]>190 && row[(width-1-inset)*4+3]>190 &&
+                column[3]>190 && column[column.Length-1]>190,
+                "glass reaches all four straight edges without fading, "+label);
+            // At fractional scales the right edge may cross one partial pixel.
+            if(inset>0)
+                Assert(row[(inset-1)*4+3]==0 && row[(width-inset+1)*4+3]==0,
+                    "no haze outside the island sides, "+label);
+            if (wing>0)
+            {
+                // Inspect the actual composited pixels, including the old seam at the panel boundary.
+                pixels.CopyPixels(new Int32Rect(0,joined==Dock.Top ? 0 : height-1,width,1),row,row.Length,0);
+                foreach (bool left in new[]{true,false})
+                {
+                    bool smooth=true;
+                    int alpha=0;
+                    for(int x=0;x<=inset+10;x++)
+                    {
+                        int i=(left ? x : width-1-x)*4;
+                        int next=row[i+3];
+                        if (next+3<alpha || row[i]>next/2+3 || row[i+1]>next/2+3 || row[i+2]>next/2+3)
+                            smooth=false;
+                        if (x==inset-2 && next<70) smooth=false;
+                        alpha=next;
+                    }
+                    Assert(smooth && alpha>190,"the "+label+" shoulder blends into the panel without a gap or white seam");
+                }
+            }
+        }
+    }
+    static void CheckIslandOutline()
     {
         Window w;
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
@@ -4273,8 +4316,9 @@ class Test
         using(var glass=new IslandGlass(w))
         {
             Assert(surface.BorderThickness==new Thickness(0) && surface.BorderBrush==null &&
-                surface.Effect==null && surface.OpacityMask==null && !fill.IsHitTestVisible,
-                "only the island background fades, without a rim or an input overlay");
+                surface.Effect==null && surface.OpacityMask==null && !fill.IsHitTestVisible &&
+                fill.Effect==null && fill.OpacityMask==null && fill.Margin==new Thickness(0),
+                "island outline has no blur, rim or input overlay");
             Find<StackPanel>(w,"IslandDetails").Visibility=Visibility.Visible;
             var area=new Rect(0,0,1200,800);
             foreach(Dock? joined in new Dock?[]{Dock.Top,Dock.Right,Dock.Bottom,Dock.Left,null})
@@ -4286,48 +4330,13 @@ class Test
                 frame.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
                 frame.Arrange(new Rect(frame.DesiredSize));
                 frame.UpdateLayout();
-                int width=(int)Math.Round(frame.ActualWidth), height=(int)Math.Round(frame.ActualHeight);
-                var pixels=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
-                pixels.Render(frame);
+                // Sample whole pixels when the layout uses a fractional desktop scale.
+                int width=(int)Math.Floor(frame.ActualWidth), height=(int)Math.Floor(frame.ActualHeight);
                 int wing=(int)surface.Margin.Left;
                 bool attached=joined==Dock.Top || joined==Dock.Bottom;
                 Assert((attached ? wing>0 : wing==0) && surface.Margin==new Thickness(wing,0,wing,0),
                     "only the top and bottom islands have symmetric shoulders");
-                if (attached)
-                {
-                    // Inspect the actual composited pixels, including the old seam at the panel boundary.
-                    var row=new byte[width*4];
-                    pixels.CopyPixels(new Int32Rect(0,joined==Dock.Top ? 0 : height-1,width,1),row,row.Length,0);
-                    foreach (bool left in new[]{true,false})
-                    {
-                        bool smooth=true;
-                        int alpha=0;
-                        for(int x=0;x<=wing+10;x++)
-                        {
-                            int i=(left ? x : width-1-x)*4;
-                            int next=row[i+3];
-                            if (next+3<alpha || row[i]>next/2+3 || row[i+1]>next/2+3 || row[i+2]>next/2+3)
-                                smooth=false;
-                            if (x==wing-2 && next<70) smooth=false;
-                            alpha=next;
-                        }
-                        Assert(smooth && alpha>190,"the "+joined+" shoulder blends into the panel without a gap or white seam");
-                    }
-                }
-                foreach(Dock side in Enum.GetValues(typeof(Dock)))
-                {
-                    Func<int,int> alpha=distance=>{
-                        int x=side==Dock.Left ? wing+distance : side==Dock.Right ? width-1-wing-distance : width/4;
-                        int y=side==Dock.Top ? distance : side==Dock.Bottom ? height-1-distance : height/2;
-                        var pixel=new byte[4];
-                        pixels.CopyPixels(new Int32Rect(x,y,1,1),pixel,4,0);
-                        return pixel[3];
-                    };
-                    int outer=alpha(0), middle=alpha(5), inner=alpha(11);
-                    Assert(inner>190 && (side==joined ? outer>190 && middle>190 :
-                        outer<65 && middle>outer+35 && inner>middle+25),
-                        "island alpha at "+side+" with "+(joined.HasValue ? joined.ToString() : "no")+" attachment");
-                }
+                CheckIslandEdges(frame,wing,joined);
                 var from=attached ? new Size(260,6) : joined.HasValue ? new Size(6,76) : new Size(260,48);
                 var clock=glass.Reveal(from);
                 var clip=(RectangleGeometry)frame.Clip;
@@ -4364,6 +4373,8 @@ class Test
                     "tucking during the reveal resets the entire outline");
             }
             glass.SetState(true,false,null);
+            var edge=Find<Grid>(w,"IslandEdge");
+            Assert(edge.Effect==null && edge.Children[0].Effect==null,"parked island has a crisp edge");
             Assert(fill.Visibility==Visibility.Collapsed && surface.Visibility==Visibility.Collapsed,
                 "tucking hides the entire island fill");
         }
@@ -4371,7 +4382,7 @@ class Test
     }
     static async Task CheckIslandPlacement()
     {
-        CheckIslandFade();
+        CheckIslandOutline();
         const BindingFlags members=BindingFlags.NonPublic|BindingFlags.Instance;
         var store=new LibraryStore(Path.Combine(root,"island-edges-"+Guid.NewGuid().ToString("N")));
         var data=store.Load();

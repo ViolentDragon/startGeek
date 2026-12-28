@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -55,7 +56,13 @@ namespace Qige
         private readonly DispatcherTimer refresh=new DispatcherTimer { Interval=TimeSpan.FromSeconds(2) };
         private readonly Popup popup;
         private readonly Button anchor,wifi,bluetooth,mute;
-        private readonly Slider volume;
+        private readonly DockPopup behavior;
+        private readonly Func<System.Drawing.Point,int?,int?> display;
+        private readonly SemaphoreSlim displayAccess=new SemaphoreSlim(1,1);
+        private readonly Slider volume,brightness;
+        private readonly TextBlock brightnessLabel;
+        private int displayRequest;
+        private bool syncingDisplay;
         private readonly TextBlock percent,notice;
         private readonly Border card;
         private QuickRadio[] radios;
@@ -67,19 +74,14 @@ namespace Qige
             var drawing=new DrawingGroup();
             using(var dc=drawing.Open())
             {
-                var ink=new SolidColorBrush(Color.FromRgb(14,34,64));
-                var background=new LinearGradientBrush(Color.FromRgb(47,76,121),Color.FromRgb(10,22,47),65);
-                dc.DrawRoundedRectangle(background,null,new Rect(0,0,42,42),12,12);
-                dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromRgb(104,137,182)),null,new Rect(6,6,12,30),6,6);
-                dc.DrawGeometry(Brushes.White,null,Geometry.Parse("M6,15 H18 V30 A6,6 0 0 1 6,30 Z"));
-                dc.DrawGeometry(ink,null,Geometry.Parse("M8.5,25 H11 L14.5,22 V31 L11,28 H8.5 Z"));
-                dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(129,245,208)),null,new Point(28.5,13),7.5,7.5);
-                var line=new Pen(ink,1.45){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round,LineJoin=PenLineJoin.Round};
-                dc.DrawGeometry(null,line,Geometry.Parse("M24,11.5 Q28.5,7.8 33,11.5 M26.1,13.7 Q28.5,11.7 30.9,13.7"));
-                dc.DrawEllipse(ink,null,new Point(28.5,15.9),1,1);
-                dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(63,143,255)),null,new Point(28.5,29),7.5,7.5);
-                dc.DrawGeometry(null,new Pen(Brushes.White,1.45){LineJoin=PenLineJoin.Round,StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round},
-                    Geometry.Parse("M26,26.5 L31,31.5 L28.5,33.5 V24.5 L31,26.5 L26,31.5"));
+                dc.DrawRectangle(Brushes.Transparent,null,new Rect(0,0,42,42));
+                var track=new SolidColorBrush(Color.FromArgb(245,250,251,253));
+                var knob=new SolidColorBrush(Color.FromRgb(52,52,56));
+                var edge=new Pen(new SolidColorBrush(Color.FromArgb(65,35,35,45)),0.75);
+                dc.DrawRoundedRectangle(track,edge,new Rect(1,5,40,12.5),6.25,6.25);
+                dc.DrawEllipse(knob,null,new Point(7.25,11.25),4.6,4.6);
+                dc.DrawRoundedRectangle(track,edge,new Rect(1,25,40,12.5),6.25,6.25);
+                dc.DrawEllipse(knob,null,new Point(34.75,31.25),4.6,4.6);
             }
             var image=new DrawingImage(drawing);
             image.Freeze();
@@ -87,11 +89,12 @@ namespace Qige
         }
 
         internal DockQuickSettings(Button anchor,Func<Task<QuickRadio[]>> readRadios=null,
-            Func<int?,bool?,IslandAudioOutput.Volume> audio=null)
+            Func<int?,bool?,IslandAudioOutput.Volume> audio=null,Func<System.Drawing.Point,int?,int?> display=null)
         {
             this.anchor=anchor;
             this.readRadios=readRadios ?? QuickRadio.Read;
             this.audio=audio ?? IslandAudioOutput.MasterVolume;
+            this.display=display ?? DockBrightness.Adjust;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("DockQuickSettings.xaml"))
                 card=(Border)XamlReader.Load(stream);
             popup=new Popup { Child=card,PlacementTarget=anchor,StaysOpen=false,AllowsTransparency=true,
@@ -104,20 +107,28 @@ namespace Qige
             volume=(Slider)card.FindName("Volume");
             percent=(TextBlock)card.FindName("VolumeLabel");
             notice=(TextBlock)card.FindName("Notice");
-            ((Button)card.FindName("Dismiss")).Click+=(s,e)=>Close();
-            card.PreviewKeyDown+=(s,e)=>{ if(e.Key==Key.Escape) { e.Handled=true;Close(); } };
-            anchor.Unloaded+=(s,e)=>Close();
-            anchor.IsVisibleChanged+=(s,e)=>{ if(!anchor.IsVisible) Close(); };
+            brightness=(Slider)card.FindName("Brightness");
+            brightnessLabel=(TextBlock)card.FindName("BrightnessLabel");
+            behavior=new DockPopup(popup,(Border)card.FindName("WifiGlass"),(Border)card.FindName("BluetoothGlass"),
+                (Border)card.FindName("DisplayGlass"),(Border)card.FindName("SoundGlass"));
+            ConfigureLevels("Display",brightness);
+            ConfigureLevels("Sound",volume);
+            ((Button)card.FindName("Dim")).Click+=(s,e)=>brightness.Value-=10;
+            ((Button)card.FindName("Brighten")).Click+=(s,e)=>brightness.Value+=10;
+            ((Button)card.FindName("Louder")).Click+=(s,e)=>Sound((int)volume.Value+10,false);
+            brightness.ValueChanged+=(s,e)=>{
+                if(!syncingDisplay && IsOpen && brightness.IsEnabled) AdjustBrightness((int)Math.Round(brightness.Value));
+            };
             anchor.PreviewMouseDown+=(s,e)=>{
                 // Popup capture can dismiss on mouse-down, before the button's mouse-up click.
-                if(e.ChangedButton!=MouseButton.Left || (!dismissing && !refresh.IsEnabled)) return;
+                if(e.ChangedButton!=MouseButton.Left || (!dismissing && !IsOpen)) return;
                 e.Handled=true;
                 Close();
             };
             popup.Closed+=(s,e)=>{
                 if(IsOpen) return;
                 Reset();
-                if(Mouse.LeftButton!=MouseButtonState.Pressed || !anchor.IsVisible ||
+                if((Mouse.LeftButton!=MouseButtonState.Pressed && Mouse.RightButton!=MouseButtonState.Pressed) || !anchor.IsVisible ||
                     !new Rect(anchor.RenderSize).Contains(Mouse.GetPosition(anchor))) return;
                 dismissing=true;
                 anchor.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>dismissing=false));
@@ -135,7 +146,69 @@ namespace Qige
         }
 
         internal bool IsOpen { get { return popup.IsOpen; } }
-        internal void Close() { popup.IsOpen=false; }
+        internal bool IsAnchor(Button button) { return button==anchor; }
+        internal void ObserveOutside(IntPtr active,Point? press) { behavior.ObserveOutside(active,press); }
+        internal void Close() { behavior.Close(); }
+
+        private void ConfigureLevels(string name,Slider slider)
+        {
+            var header=(Button)card.FindName(name+"Header");
+            var controls=(DockPanel)card.FindName(name+"Controls");
+            var presets=(UniformGrid)card.FindName(name+"Levels");
+            Action<bool> show=expanded=>{
+                controls.Visibility=expanded ? Visibility.Collapsed : Visibility.Visible;
+                presets.Visibility=expanded ? Visibility.Visible : Visibility.Collapsed;
+                header.Tag=expanded ? "Levels" : null;
+            };
+            header.Click+=(s,e)=>show(!presets.IsVisible);
+            slider.IsEnabledChanged+=(s,e)=>{
+                header.IsEnabled=slider.IsEnabled;
+                if(!slider.IsEnabled) show(false);
+            };
+            header.IsEnabled=slider.IsEnabled;
+            popup.Closed+=(s,e)=>show(false);
+            foreach(int level in new[]{25,50,75,100})
+            {
+                var choice=new Button { Content=level+"%",Margin=new Thickness(2,1,2,1),
+                    Background=new SolidColorBrush(Color.FromArgb(36,255,255,255)),FontSize=13 };
+                choice.Click+=(s,e)=>{
+                    if(slider==volume) Sound(level,false);
+                    else slider.Value=level;
+                    show(false);
+                };
+                presets.Children.Add(choice);
+            }
+        }
+
+        private async void AdjustBrightness(int? requested)
+        {
+            int opened=session,request=++displayRequest;
+            var point=anchor.PointToScreen(new Point(anchor.ActualWidth/2,anchor.ActualHeight/2));
+            var screen=new System.Drawing.Point((int)point.X,(int)point.Y);
+            brightnessLabel.Text=requested.HasValue ? requested+"%" : "读取中…";
+            brightnessLabel.Tag=requested.HasValue ? null : "Notice";
+            if(!requested.HasValue) { brightness.IsEnabled=false;brightness.Value=0; }
+            int? result=null;
+            // Coalesce intermediate drag positions while a monitor command is in flight.
+            await displayAccess.WaitAsync();
+            try
+            {
+                if(request!=displayRequest) return;
+                result=await Task.Run(()=>display(screen,requested));
+            }
+            catch(Exception ex) { System.Diagnostics.Trace.TraceWarning(ex.Message); }
+            finally { displayAccess.Release(); }
+            if(request!=displayRequest || opened!=session || !IsOpen) return;
+            syncingDisplay=true;
+            try
+            {
+                brightness.IsEnabled=result.HasValue;
+                if(result.HasValue) brightness.Value=result.Value;
+                brightnessLabel.Text=result.HasValue ? result+"%" : requested.HasValue ? "调节失败" : "此屏幕不支持亮度调节";
+                brightnessLabel.Tag=result.HasValue ? null : "Notice";
+            }
+            finally { syncingDisplay=false; }
+        }
 
         private void Reset()
         {
@@ -157,6 +230,7 @@ namespace Qige
             ShowRadio(wifi,"读取中…");
             ShowRadio(bluetooth,"读取中…");
             popup.IsOpen=true;
+            AdjustBrightness(null);
             Sound(null,null);
             refresh.Start();
             try
@@ -236,6 +310,7 @@ namespace Qige
                 volume.Value=sound.Percent;
                 muted=sound.Muted;
                 percent.Text=sound.Percent+"%";
+                percent.Tag=null;
                 string action=muted ? "取消静音" : "静音";
                 mute.ToolTip=action;
                 AutomationProperties.SetName(mute,action);
@@ -246,6 +321,7 @@ namespace Qige
             {
                 volume.IsEnabled=mute.IsEnabled=false;
                 percent.Text="无输出";
+                percent.Tag="Notice";
                 mute.ToolTip="没有可用的音频输出";
                 if(value.HasValue || silent.HasValue) Status("无法调整音量，请检查音频输出。");
             }

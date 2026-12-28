@@ -1,13 +1,11 @@
 using System;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -24,14 +22,8 @@ namespace Qige
         private readonly Button refresh;
         private readonly Func<SystemTray> read;
         private readonly Action launcher;
-        private readonly DispatcherTimer outside=new DispatcherTimer(DispatcherPriority.Input) { Interval=TimeSpan.FromMilliseconds(16) };
-        private IntPtr foreground;
-        private int buttons;
+        private readonly DockPopup behavior;
         private readonly Button anchor;
-        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
-        [DllImport("user32.dll")] private static extern bool GetCursorPos(out System.Drawing.Point point);
-        private DockBackdrop glass;
         private int generation;
         private bool dismissing;
         internal bool IsOpen { get { return popup.IsOpen; } }
@@ -58,75 +50,16 @@ namespace Qige
                     new CustomPopupPlacement(new Point((target.Width-size.Width)/2,-size.Height-14),PopupPrimaryAxis.Horizontal)
                 }
             };
-            card.PreviewKeyDown+=(s,e)=>{ if(e.Key==Key.Escape) { e.Handled=true;Close(); } };
-            anchor.Unloaded+=(s,e)=>Close();
-            anchor.IsVisibleChanged+=(s,e)=>{if(!anchor.IsVisible) Close();};
-            outside.Tick+=(s,e)=>CheckOutside();
-            popup.Opened+=(s,e)=>{
-                PositionGlass();
-                card.Focus();
-                foreground=GetForegroundWindow();
-                buttons=MouseButtons();
-                outside.Start();
-            };
-            card.SizeChanged+=(s,e)=>card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(PositionGlass));
+            behavior=new DockPopup(popup,card);
             popup.Closed+=(s,e)=>{
-                outside.Stop();
                 generation++;
-                if(glass!=null) { glass.Dispose();glass=null; }
                 dismissing=true;
                 anchor.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>dismissing=false));
             };
         }
 
-        // The Dock does not activate. If WPF loses mouse capture, clicks in
-        // another process (even the existing foreground window) can be missed.
-        private static int MouseButtons()
-        {
-            return (GetAsyncKeyState(1)<0 ? 1 : 0) | (GetAsyncKeyState(2)<0 ? 2 : 0) | (GetAsyncKeyState(4)<0 ? 4 : 0);
-        }
-
-        private void CheckOutside()
-        {
-            if(!IsOpen || !card.IsVisible) return;
-            int current=MouseButtons();
-            bool pressed=(current & ~buttons)!=0;
-            buttons=current;
-            System.Drawing.Point cursor;
-            Point? screen=null;
-            if(pressed && GetCursorPos(out cursor)) screen=new Point(cursor.X,cursor.Y);
-            ObserveOutside(GetForegroundWindow(),screen);
-        }
-
-        internal void ObserveOutside(IntPtr active,Point? press)
-        {
-            if(!IsOpen) return;
-            if(active!=IntPtr.Zero && active!=foreground)
-            {
-                var source=PresentationSource.FromVisual(card) as HwndSource;
-                if(source!=null && active!=source.Handle) { Close();return; }
-                foreground=active;
-            }
-            if(!press.HasValue || !card.IsVisible || !anchor.IsVisible) return;
-            // The anchor handles the second click itself. Do not close on a
-            // mouse move, a drag starting inside, or a click on Refresh.
-            if(!new Rect(card.RenderSize).Contains(card.PointFromScreen(press.Value)) &&
-               !new Rect(anchor.RenderSize).Contains(anchor.PointFromScreen(press.Value))) Close();
-        }
-
-        private void PositionGlass()
-        {
-            if(!IsOpen || !card.IsVisible || card.ActualWidth<=0 || card.ActualHeight<=0) return;
-            var source=PresentationSource.FromVisual(card) as HwndSource;
-            if(source==null) return;
-            var a=card.PointToScreen(new Point());
-            var b=card.PointToScreen(new Point(card.ActualWidth,card.ActualHeight));
-            var bounds=new Int32Rect((int)a.X,(int)a.Y,(int)Math.Round(b.X-a.X),(int)Math.Round(b.Y-a.Y));
-            if(glass==null) glass=new DockBackdrop();
-            glass.Show(source.Handle,bounds,(int)Math.Round(bounds.Width*22/card.ActualWidth));
-        }
-
-        internal void Close() { outside.Stop();popup.IsOpen=false; }
+        internal void ObserveOutside(IntPtr active,Point? press) { behavior.ObserveOutside(active,press); }
+        internal void Close() { behavior.Close(); }
 
         internal void Toggle()
         {

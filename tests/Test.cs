@@ -1127,10 +1127,11 @@ class Test
         var devices=new[] {
             new QuickRadio { Kind="WiFi",State=()=>connected ? "On" : "Off",
                 Switch=value=>{ connected=value;return Task.FromResult(true); } },
-            new QuickRadio { Kind="Bluetooth",State=()=>"Off",Switch=value=>Task.FromResult(false) }
+            new QuickRadio { Kind="Bluetooth",State=()=>"On",Switch=value=>Task.FromResult(false) }
         };
         var radios=Task.FromResult(devices);
-        int level=62,writes=0;
+        int level=62,writes=0,light=90,displayWrites=0;
+        bool supported=true;
         bool muted=false;
         DockQuickSettings panel=null;
         using(var animations=new DockWindowAnimations())
@@ -1140,6 +1141,10 @@ class Test
                 level=value ?? level;
                 muted=silent ?? muted;
                 return new IslandAudioOutput.Volume { Percent=level,Muted=muted };
+            },(screen,value)=>{
+                if(!supported) return null;
+                if(value.HasValue) { light=value.Value;Interlocked.Increment(ref displayWrites); }
+                return light;
             })))
         {
             var style=new DockSettings { DisableGenie=true,HideSystemTray=true };
@@ -1155,20 +1160,56 @@ class Test
             var popup=(Popup)typeof(DockQuickSettings).GetField("popup",fields).GetValue(panel);
             var card=(Border)popup.Child;
             var volume=(Slider)card.FindName("Volume");
+            var brightness=(Slider)card.FindName("Brightness");
+            for(int i=0;i<100 && !brightness.IsEnabled;i++) await Task.Delay(10);
             Assert(panel.IsOpen && popup.PlacementTarget==quick && !popup.StaysOpen && card.IsVisible && destinations.Count==0 &&
                 writes==0 && volume.Value==62,"the custom panel opens over the tile without invoking Windows or changing sound");
             Render(card,"quick-panel");
+            Assert(brightness.IsEnabled && brightness.Value==90 && displayWrites==0 && card.Background==null &&
+                Math.Abs(card.ActualHeight-268)<3 && ((Border)card.FindName("WifiGlass")).CornerRadius.TopLeft>=35,
+                "four separate glass surfaces load the selected monitor without writing brightness");
+            panel.ObserveOutside(IntPtr.Zero,null);
+            panel.ObserveOutside(IntPtr.Zero,brightness.PointToScreen(new Point(8,15)));
+            panel.ObserveOutside(IntPtr.Zero,quick.PointToScreen(new Point(20,24)));
+            Assert(panel.IsOpen,"hovering, touching the slider and pressing the anchor leave dismissal to the controls");
+            brightness.Value=72;
+            for(int i=0;i<100 && displayWrites==0;i++) await Task.Delay(10);
+            Assert(displayWrites==1 && light==72,"a brightness drag changes the display without closing the panel");
+            Click((Button)card.FindName("DisplayHeader"));
+            var levels=(UniformGrid)card.FindName("DisplayLevels");
+            Assert(levels.IsVisible && !brightness.IsVisible,"the display chevron shows quick brightness levels");
+            Click((Button)levels.Children[1]);
+            for(int i=0;i<100 && displayWrites<2;i++) await Task.Delay(10);
+            Assert(light==50 && brightness.IsVisible && panel.IsOpen,"choosing a level restores the slider");
             Click((Button)card.FindName("Wifi"));
             Assert(!connected && ((TextBlock)card.FindName("WifiState")).Text=="已关闭","Wi-Fi button changes the device state");
             Click((Button)card.FindName("Bluetooth"));
-            Assert(((TextBlock)card.FindName("Notice")).IsVisible && ((TextBlock)card.FindName("BluetoothState")).Text=="已关闭",
+            Assert(((TextBlock)card.FindName("Notice")).IsVisible && ((TextBlock)card.FindName("BluetoothState")).Text=="已开启",
                 "denied radio changes retain the device state and give inline feedback");
             Click((Button)card.FindName("Mute"));
             Assert(muted && writes==1,"the speaker toggles mute once");
             volume.Value=33;
             Assert(!muted && level==33 && writes==2,"volume changes unmute without recursive writes");
+            Click((Button)card.FindName("SoundHeader"));
+            var soundLevels=(UniformGrid)card.FindName("SoundLevels");
+            Click((Button)soundLevels.Children[2]);
+            Assert(!muted && level==75 && volume.IsVisible && !soundLevels.IsVisible,
+                "the sound level buttons update volume and restore the slider");
             Click(quick);
             Assert(!panel.IsOpen && destinations.Count==0,"a second click on the same tile dismisses the panel");
+            Click(quick);
+            await Task.Delay(60);
+            panel.ObserveOutside(IntPtr.Zero,card.PointToScreen(new Point(-12,20)));
+            Assert(!panel.IsOpen,"a click on another window or empty desktop closes quick settings");
+            Click(quick);
+            await Task.Delay(60);
+            panel.ObserveOutside(IntPtr.Zero,card.PointToScreen(new Point(182,40)));
+            Assert(!panel.IsOpen,"the transparent gap between buttons is outside the controls");
+            Click(quick);
+            await Task.Delay(60);
+            panel.ObserveOutside(new IntPtr(-1),null);
+            Assert(!panel.IsOpen,"switching foreground windows closes quick settings without a captured click");
+            supported=false;
             var slow=new TaskCompletionSource<QuickRadio[]>();
             radios=slow.Task;
             Click(quick);
@@ -1179,6 +1220,8 @@ class Test
             await Task.Delay(80);
             Assert(panel.IsOpen && !((Button)card.FindName("Wifi")).IsEnabled &&
                 ((TextBlock)card.FindName("WifiState")).Text=="未检测到","a stale response cannot repopulate a reopened panel");
+            Assert(!brightness.IsEnabled && !((Button)card.FindName("DisplayHeader")).IsEnabled &&
+                ((TextBlock)card.FindName("BrightnessLabel")).Text.Contains("不支持"),"an unsupported display shows an explicit disabled state");
             style.HideQuickSettings=true;
             dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
             Assert(!panel.IsOpen && destinations.Count==0,"removing the Dock shortcut also closes its panel");

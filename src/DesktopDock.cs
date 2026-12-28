@@ -207,6 +207,8 @@ namespace Qige
             {
                 if(TrayPanel!=null && TrayPanel.IsOpen)
                     TrayPanel.ObserveOutside(IntPtr.Zero,window.PointToScreen(args.GetPosition(window)));
+                if(quickSettings!=null && quickSettings.IsOpen)
+                    quickSettings.ObserveOutside(IntPtr.Zero,window.PointToScreen(args.GetPosition(window)));
             };
             window.PreviewMouseMove += (sender,args) =>
             {
@@ -615,12 +617,13 @@ namespace Qige
             content.Children.Add(artwork);
             Button button=null;
             Action toggle=()=>{
+                if(TrayPanel!=null && TrayPanel.IsOpen) TrayPanel.Close();
                 if(quickSettings==null) quickSettings=createQuickSettings(button);
                 quickSettings.Toggle();
             };
             button=Tile(null,content,toggle,artwork,"快捷设置");
             button.Name="DockQuickSettings";
-            AutomationProperties.SetHelpText(button,"展开或收起启格的 Wi-Fi、蓝牙和音量控制面板");
+            AutomationProperties.SetHelpText(button,"展开或收起启格的 Wi-Fi、蓝牙、亮度和音量控制面板");
             button.MouseRightButtonUp+=(s,e)=>{ e.Handled=true;toggle(); };
             return button;
         }
@@ -669,6 +672,7 @@ namespace Qige
             {
                 if(dragging) return;
                 if(TrayPanel!=null && TrayPanel.IsOpen && !TrayPanel.IsAnchor(button)) TrayPanel.Close();
+                if(quickSettings!=null && quickSettings.IsOpen && !quickSettings.IsAnchor(button)) quickSettings.Close();
                 action();
             };
             return button;

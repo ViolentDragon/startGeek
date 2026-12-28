@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
 namespace Qige
@@ -31,6 +33,33 @@ namespace Qige
         {
             System.Drawing.Rectangle rect;
             return Shell_NotifyIconGetRect(ref icon,out rect)>=0;
+        }
+
+        // Explorer often caches just 16 or 20 pixels. Use the verified running
+        // process path, never the potentially stale path stored in the cache.
+        internal static BitmapSource TrayIcon(uint pid,BitmapSource snapshot)
+        {
+            if(snapshot!=null && Math.Min(snapshot.PixelWidth,snapshot.PixelHeight)>=48) return snapshot;
+            try
+            {
+                using(var process=OpenProcess(0x1000,false,pid))
+                {
+                    if(process.IsInvalid) return snapshot;
+                    var path=new StringBuilder(32768);
+                    int length=path.Capacity;
+                    if(!QueryFullProcessImageName(process,0,path,ref length)) return snapshot;
+                    var file=path.ToString();
+                    if(file.StartsWith(@"\\") || !file.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)) return snapshot;
+                    return Discovery.ExecutableIcon(file) ?? snapshot;
+                }
+            }
+            catch(Win32Exception) { }
+            catch(ArgumentException) { }
+            catch(InvalidOperationException) { }
+            catch(IOException) { }
+            catch(UnauthorizedAccessException) { }
+            catch(NotSupportedException) { }
+            return snapshot;
         }
 
         private static Dictionary<uint,List<IntPtr>> TrayWindows()
@@ -119,7 +148,7 @@ namespace Qige
                             using(var process=Process.GetProcessById((int)owner)) started=process.StartTime;
                             result.Add(new SystemTray.Item {
                                 Name=tip.Length>0 ? tip : name, ProcessName=name, IsLauncher=owner==CurrentPid,
-                                Icon=bytes!=null && bytes.Length<=1048576 ? CustomIcons.ReadBytes(bytes) : null,
+                                Icon=TrayIcon(owner,bytes!=null && bytes.Length<=1048576 ? CustomIcons.ReadBytes(bytes) : null),
                                 Activate=()=>Registered(id) && ActivateTrayOwner(owner,started,name)
                             });
                         }

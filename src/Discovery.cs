@@ -223,15 +223,21 @@ namespace Qige
             finally { IconWorkers.Release(); }
         }
 
+        internal static BitmapSource ExecutableIcon(string path)
+        {
+            IntPtr icon;
+            PrivateExtractIcons(path, 0, 64, 64, out icon, IntPtr.Zero, 1, 0);
+            return icon==IntPtr.Zero ? null : FromIcon(icon);
+        }
+
         private static BitmapSource ReadIcon(string path)
         {
             if (!path.StartsWith(AppEntry.ShellPrefix, StringComparison.OrdinalIgnoreCase) && !File.Exists(path)) return null;
             // An EXE's icon resources are available even when Explorer's icon cache is still populating.
             if (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
-                IntPtr icon;
-                PrivateExtractIcons(path, 0, 64, 64, out icon, IntPtr.Zero, 1, 0);
-                if (icon != IntPtr.Zero) return FromIcon(icon);
+                var icon=ExecutableIcon(path);
+                if (icon!=null) return icon;
             }
             Guid iid = typeof(IShellItemImageFactory).GUID;
             IShellItemImageFactory factory;

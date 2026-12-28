@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -23,15 +24,24 @@ namespace Qige
         private readonly Button refresh;
         private readonly Func<SystemTray> read;
         private readonly Action launcher;
+        private readonly DispatcherTimer outside=new DispatcherTimer(DispatcherPriority.Input) { Interval=TimeSpan.FromMilliseconds(16) };
+        private IntPtr foreground;
+        private int buttons;
+        private readonly Button anchor;
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] private static extern bool GetCursorPos(out System.Drawing.Point point);
         private DockBackdrop glass;
         private int generation;
         private bool dismissing;
         internal bool IsOpen { get { return popup.IsOpen; } }
+        internal bool IsAnchor(Button button) { return button==anchor; }
         internal Border Card { get { return card; } }
 
         internal DockTrayPanel(Button anchor,Func<SystemTray> read,Action launcher,Action settings)
         {
             this.read=read;
+            this.anchor=anchor;
             this.launcher=launcher;
             card=(Border)XamlReader.Parse(Layout);
             icons=(WrapPanel)card.FindName("Icons");
@@ -51,14 +61,57 @@ namespace Qige
             card.PreviewKeyDown+=(s,e)=>{ if(e.Key==Key.Escape) { e.Handled=true;Close(); } };
             anchor.Unloaded+=(s,e)=>Close();
             anchor.IsVisibleChanged+=(s,e)=>{if(!anchor.IsVisible) Close();};
-            popup.Opened+=(s,e)=>{ PositionGlass();card.Focus(); };
+            outside.Tick+=(s,e)=>CheckOutside();
+            popup.Opened+=(s,e)=>{
+                PositionGlass();
+                card.Focus();
+                foreground=GetForegroundWindow();
+                buttons=MouseButtons();
+                outside.Start();
+            };
             card.SizeChanged+=(s,e)=>card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(PositionGlass));
             popup.Closed+=(s,e)=>{
+                outside.Stop();
                 generation++;
                 if(glass!=null) { glass.Dispose();glass=null; }
                 dismissing=true;
                 anchor.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>dismissing=false));
             };
+        }
+
+        // The Dock does not activate. If WPF loses mouse capture, clicks in
+        // another process (even the existing foreground window) can be missed.
+        private static int MouseButtons()
+        {
+            return (GetAsyncKeyState(1)<0 ? 1 : 0) | (GetAsyncKeyState(2)<0 ? 2 : 0) | (GetAsyncKeyState(4)<0 ? 4 : 0);
+        }
+
+        private void CheckOutside()
+        {
+            if(!IsOpen || !card.IsVisible) return;
+            int current=MouseButtons();
+            bool pressed=(current & ~buttons)!=0;
+            buttons=current;
+            System.Drawing.Point cursor;
+            Point? screen=null;
+            if(pressed && GetCursorPos(out cursor)) screen=new Point(cursor.X,cursor.Y);
+            ObserveOutside(GetForegroundWindow(),screen);
+        }
+
+        internal void ObserveOutside(IntPtr active,Point? press)
+        {
+            if(!IsOpen) return;
+            if(active!=IntPtr.Zero && active!=foreground)
+            {
+                var source=PresentationSource.FromVisual(card) as HwndSource;
+                if(source!=null && active!=source.Handle) { Close();return; }
+                foreground=active;
+            }
+            if(!press.HasValue || !card.IsVisible || !anchor.IsVisible) return;
+            // The anchor handles the second click itself. Do not close on a
+            // mouse move, a drag starting inside, or a click on Refresh.
+            if(!new Rect(card.RenderSize).Contains(card.PointFromScreen(press.Value)) &&
+               !new Rect(anchor.RenderSize).Contains(anchor.PointFromScreen(press.Value))) Close();
         }
 
         private void PositionGlass()
@@ -73,7 +126,7 @@ namespace Qige
             glass.Show(source.Handle,bounds,(int)Math.Round(bounds.Width*22/card.ActualWidth));
         }
 
-        internal void Close() { popup.IsOpen=false; }
+        internal void Close() { outside.Stop();popup.IsOpen=false; }
 
         internal void Toggle()
         {
@@ -124,9 +177,16 @@ namespace Qige
             var tile=new Button { Width=48, Height=48,Margin=new Thickness(2),ToolTip=app.Name };
             AutomationProperties.SetName(tile,app.Name);
             ToolTipService.SetInitialShowDelay(tile,450);
+            double hoverScale=1.13;
             if(app.Icon!=null)
             {
-                var image=new Image { Width=28, Height=28,Source=app.Icon,Stretch=Stretch.Uniform };
+                var source=PresentationSource.FromVisual(card);
+                double dpi=source==null ? 1 : source.CompositionTarget.TransformToDevice.M11;
+                double pixels=Math.Min(app.Icon.PixelWidth,app.Icon.PixelHeight);
+                double side=Math.Min(28,pixels/dpi);
+                hoverScale=Math.Min(hoverScale,pixels/(side*dpi));
+                var image=new Image { Width=side,Height=side,Source=app.Icon,Stretch=Stretch.Uniform,
+                    UseLayoutRounding=true,SnapsToDevicePixels=true };
                 RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
                 tile.Content=image;
             }
@@ -145,7 +205,7 @@ namespace Qige
                 zoom.BeginAnimation(ScaleTransform.ScaleXProperty,easing);
                 zoom.BeginAnimation(ScaleTransform.ScaleYProperty,easing);
             };
-            tile.MouseEnter+=(s,e)=>{caption.Text=text;scale(1.13);};
+            tile.MouseEnter+=(s,e)=>{caption.Text=text;scale(hoverScale);};
             tile.MouseLeave+=(s,e)=>{caption.Text="系统托盘";scale(1);};
             tile.GotKeyboardFocus+=(s,e)=>caption.Text=text;
             tile.LostKeyboardFocus+=(s,e)=>caption.Text="系统托盘";

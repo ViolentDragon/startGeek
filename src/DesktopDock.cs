@@ -203,6 +203,11 @@ namespace Qige
                 else { CancelPinDrag(); ResetHover(); backdrop.Hide(); glassEdge.Dispose(); }
             };
             window.MouseLeave += (sender,args) => SetHover(null);
+            window.PreviewMouseDown += (sender,args) =>
+            {
+                if(TrayPanel!=null && TrayPanel.IsOpen)
+                    TrayPanel.ObserveOutside(IntPtr.Zero,window.PointToScreen(args.GetPosition(window)));
+            };
             window.PreviewMouseMove += (sender,args) =>
             {
                 if (args.LeftButton == MouseButtonState.Pressed && TrackPinDrag(args.GetPosition(layout)))
@@ -660,7 +665,12 @@ namespace Qige
                 motion.UpdateNamePosition(nameTip);
             };
             nameTip.Opened += (sender,args) => motion.UpdateNamePosition(nameTip);
-            button.Click += (sender,args) => { if (!dragging) action(); };
+            button.Click += (sender,args) =>
+            {
+                if(dragging) return;
+                if(TrayPanel!=null && TrayPanel.IsOpen && !TrayPanel.IsAnchor(button)) TrayPanel.Close();
+                action();
+            };
             return button;
         }
 

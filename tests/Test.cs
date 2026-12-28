@@ -1243,7 +1243,16 @@ class Test
         Assert(merged.Pinned.Count==1 && merged.Pinned[0].Name.EndsWith("在线") && merged.Pinned[0].Icon!=null && merged.Pinned[0].Activate(),
             "live tooltip and action update the cached icon without a duplicate");
         var tray=new SystemTray();
-        tray.Pinned.Add(new SystemTray.Item { Name="常驻测试",Activate=()=>{Interlocked.Increment(ref opened);return true;} });
+        var tiny=BitmapSource.Create(16,16,96,96,PixelFormats.Bgra32,null,new byte[16*16*4],64);
+        tiny.Freeze();
+        BitmapSource sharp;
+        using(var current=Process.GetCurrentProcess())
+            sharp=await Task.Run(()=>DockWindows.TrayIcon((uint)current.Id,tiny));
+        Assert(sharp.PixelWidth==64 && sharp.PixelHeight==64 && sharp.IsFrozen,
+            "a small cached icon is replaced with the running executable's 64px resource");
+        Assert(DockWindows.TrayIcon(0,tiny)==tiny && DockWindows.TrayIcon(0,sharp)==sharp,
+            "an unavailable process retains the snapshot and a high-resolution snapshot is preserved");
+        tray.Pinned.Add(new SystemTray.Item { Name="常驻测试",Icon=sharp,Activate=()=>{Interlocked.Increment(ref opened);return true;} });
         using(var animations=new DockWindowAnimations())
         using(var dock=new DesktopDock((entry,notice)=>{},(entry,index)=>{},order=>reordered=order,animations,root,destinations.Add,()=>destinations.Add("dock"),()=>tray))
         {
@@ -1262,6 +1271,23 @@ class Test
             var quick=(Button)tiles.Children[1];
             Assert(quick.Name=="DockQuickSettings" && quick.IsVisible,"the system shortcut works without any app pins");
             var refresh=(Button)panel.Card.FindName("Refresh");
+            var artwork=(Image)((Button)grid.Children[0]).Content;
+            Assert(artwork.Source==sharp && artwork.Width==28 && artwork.SnapsToDevicePixels,
+                "the sharp tray icon retains its original layout size and snaps to pixels");
+            panel.ObserveOutside(IntPtr.Zero,null);
+            panel.ObserveOutside(IntPtr.Zero,refresh.PointToScreen(new Point(12,12)));
+            panel.ObserveOutside(IntPtr.Zero,trayButton.PointToScreen(new Point(25,30)));
+            Assert(panel.IsOpen,"hover, inside presses and the toggle's own press do not prematurely dismiss the tray");
+            panel.ObserveOutside(IntPtr.Zero,quick.PointToScreen(new Point(25,30)));
+            Assert(!panel.IsOpen && opened==0,"an outside press dismisses the tray without running an app");
+            await Task.Delay(180);
+            trayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<100 && grid.Children.Count==0;i++) await Task.Delay(10);
+            panel.ObserveOutside(new IntPtr(-1),null);
+            Assert(!panel.IsOpen,"switching the foreground window dismisses the tray even without capture");
+            await Task.Delay(180);
+            trayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<100 && grid.Children.Count==0;i++) await Task.Delay(10);
             for(int i=0;i<9;i++) tray.Pinned.Add(new SystemTray.Item { Name="示例 "+i,Icon=CustomIcons.Read(BuiltInIcon.All[i%BuiltInIcon.All.Count()].Png) });
             refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for(int i=0;i<100 && !refresh.IsEnabled;i++) await Task.Delay(10);
@@ -1279,13 +1305,31 @@ class Test
             action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for(int i=0;i<100 && panel.IsOpen;i++) await Task.Delay(10);
             Assert(opened==1 && !panel.IsOpen,"clicking an app closes only the custom tray and runs its action once");
-            await Task.Delay(60);
+            await Task.Delay(180);
+            tray.Pinned.Clear();
+            tray.Pinned.Add(new SystemTray.Item {Name="低分辨率",Icon=tiny});
+            trayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<100 && grid.Children.Count==0;i++) await Task.Delay(10);
+            var smallImage=(Image)((Button)grid.Children[0]).Content;
+            Assert(smallImage.Width*PresentationSource.FromVisual(panel.Card).CompositionTarget.TransformToDevice.M11<=16.01,
+                "a fallback bitmap is not enlarged beyond its native physical pixel size");
+            panel.ObserveOutside(IntPtr.Zero,panel.Card.PointToScreen(new Point(-6,20)));
+            await Task.Delay(180);
             tray.Pinned.Clear();
             trayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for(int i=0;i<100 && !refresh.IsEnabled;i++) await Task.Delay(10);
             Assert(panel.IsOpen && grid.Children.Count==0 && ((TextBlock)panel.Card.FindName("Status")).Text=="暂无托盘应用","empty tray has a readable state");
             ((Button)panel.Card.FindName("Settings")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert(!panel.IsOpen && destinations.Last()=="dock","custom gear opens Dock settings");
+            await Task.Delay(180);
+            var paused=new TaskCompletionSource<SystemTray>();
+            var delayedPanel=new DockTrayPanel(trayButton,()=>paused.Task.Result,null,()=>{});
+            delayedPanel.Toggle();
+            await Task.Delay(50);
+            delayedPanel.ObserveOutside(IntPtr.Zero,delayedPanel.Card.PointToScreen(new Point(-4,-4)));
+            paused.SetResult(tray);
+            await Task.Delay(180);
+            Assert(!delayedPanel.IsOpen,"a late tray response cannot reopen the popup after clicking elsewhere");
             var pins=new[]{new AppEntry { Name="测试",Target="example.exe",IconPng=BuiltInIcon.All[0].Png }};
             dock.Apply(pins,Colors.SkyBlue,style);
             window.UpdateLayout();

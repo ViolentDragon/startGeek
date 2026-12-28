@@ -1,0 +1,54 @@
+using System;
+using System.Collections.Generic;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+
+namespace Qige
+{
+    internal sealed class TopBarSettings
+    {
+        private readonly CheckBox show;
+        private readonly Dictionary<CheckBox,TopBarItem> items=new Dictionary<CheckBox,TopBarItem>();
+        private readonly ListBox material;
+        private readonly TextBox city;
+        internal readonly ContentControl Preview;
+
+        internal TopBarSettings(Window window,Preferences settings,Action changed)
+        {
+            show=(CheckBox)window.FindName("ShowTopBar");
+            material=(ListBox)window.FindName("TopBarMaterial");
+            city=(TextBox)window.FindName("TopBarCity");
+            Preview=(ContentControl)window.FindName("TopBarPreview");
+            show.IsChecked=settings.ShowTopBar;
+            city.Text=settings.TopBarCity ?? settings.IslandCity ?? "";
+            material.ItemsSource=new[]{"轻白毛玻璃","全透明"};
+            material.SelectedIndex=settings.ClearTopBar ? 1 : 0;
+            var grid=(UniformGrid)window.FindName("TopBarItems");
+            foreach(CheckBox check in grid.Children)
+            {
+                var item=(TopBarItem)Enum.Parse(typeof(TopBarItem),(string)check.Tag);
+                items.Add(check,item);
+                check.IsChecked=(settings.BarItems & item)!=0;
+            }
+            RoutedEventHandler update=(s,e)=>changed();
+            grid.AddHandler(ToggleButton.CheckedEvent,update);
+            grid.AddHandler(ToggleButton.UncheckedEvent,update);
+            show.Checked+=update;
+            show.Unchecked+=update;
+            material.SelectionChanged+=(s,e)=>changed();
+            city.TextChanged+=(s,e)=>changed();
+        }
+
+        internal void Read(Preferences draft)
+        {
+            draft.ShowTopBar=show.IsChecked==true;
+            draft.ClearTopBar=material.SelectedIndex==1;
+            var enabled=TopBarItem.None;
+            foreach(var pair in items)
+                if(pair.Key.IsChecked==true) enabled|=pair.Value;
+            draft.TopBarItems=enabled;
+            draft.TopBarCity=city.Text.Trim();
+        }
+    }
+}

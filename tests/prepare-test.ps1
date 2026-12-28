@@ -63,6 +63,7 @@ $arguments += '/r:'+(Join-Path $framework 'System.Net.Http.dll')
 $arguments += "/resource:$source\Popups.xaml,Popups.xaml"
 $arguments += "/resource:$source\Island.xaml,Island.xaml"
 $arguments += "/resource:$source\DockQuickSettings.xaml,DockQuickSettings.xaml"
+$arguments += "/resource:$source\TopBar.xaml,TopBar.xaml"
 $arguments += "/resource:$source\UpgradeAssistant.xaml,UpgradeAssistant.xaml"
 $arguments += "/resource:$source\AndroidPhone.xaml,AndroidPhone.xaml"
 $arguments += "/resource:$source\QigeLogo.xaml,QigeLogo.xaml"

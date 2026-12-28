@@ -23,6 +23,7 @@ namespace Qige
     {
         private const int NoticePreviewLimit = 16;
         private readonly Window window;
+        internal Window HostWindow { get { return window; } }
         private AndroidPhoneWindow phone;
         private readonly Action showPhone;
         private readonly Action openUpdate;

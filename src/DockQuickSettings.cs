@@ -95,7 +95,7 @@ namespace Qige
 
         internal DockQuickSettings(Button anchor,Func<Task<QuickRadio[]>> readRadios=null,
             Func<int?,bool?,IslandAudioOutput.Volume> audio=null,Func<System.Drawing.Point,int?,int?> display=null,
-            Action<string> openSettings=null,Func<DockInputMethod> readInput=null)
+            Action<string> openSettings=null,Func<DockInputMethod> readInput=null,bool openBelow=false)
         {
             this.anchor=anchor;
             this.readRadios=readRadios ?? QuickRadio.Read;
@@ -107,7 +107,8 @@ namespace Qige
             ((FrameworkElement)card.Child).LayoutTransform=panelScale;
             popup=new Popup { Child=card,PlacementTarget=anchor,StaysOpen=false,AllowsTransparency=true,
                 Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{
-                    new CustomPopupPlacement(new Point((target.Width-size.Width)/2,-size.Height-10*panelScale.ScaleY),PopupPrimaryAxis.Horizontal)
+                    new CustomPopupPlacement(openBelow ? new Point(target.Width-size.Width,target.Height+6) :
+                        new Point((target.Width-size.Width)/2,-size.Height-10*panelScale.ScaleY),PopupPrimaryAxis.Horizontal)
                 } };
             wifi=(Button)card.FindName("Wifi");
             bluetooth=(Button)card.FindName("Bluetooth");

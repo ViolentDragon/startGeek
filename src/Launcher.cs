@@ -159,6 +159,7 @@ namespace Qige
         private Preferences CurrentVisualSettings { get { return visualSettings==null ? data.Settings : visualSettings(); } }
         private DesktopIsland island;
         private DesktopDock dock;
+        private DesktopTopBar topBar;
         private readonly WindowsTaskbar taskbar=new WindowsTaskbar();
         private readonly DockWindowAnimations dockAnimations=new DockWindowAnimations();
         private bool dockStarted;
@@ -1334,6 +1335,7 @@ namespace Qige
                 try { taskbar.Apply(true); }
                 catch(Exception error) { Trace.TraceError(error.Message); }
             }
+            ApplyTopBar(data.Settings);
             if (!data.Settings.HideDock && data.Settings.DockPins == null)
             {
                 var defaults=SuggestedDockPins();
@@ -1345,6 +1347,19 @@ namespace Qige
                 }
             }
             UpdateDock();
+        }
+
+        private void ApplyTopBar(Preferences settings,ContentControl preview=null)
+        {
+            if(disposed || exiting) return;
+            if(!settings.ShowTopBar)
+            {
+                if(topBar!=null) { topBar.Dispose(); topBar=null; }
+                return;
+            }
+            if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true));
+            topBar.Apply(settings,preview);
+            topBar.ObserveIsland(island==null ? null : island.HostWindow);
         }
 
         private List<string> SuggestedDockPins()
@@ -1534,6 +1549,7 @@ namespace Qige
             }
             if(island==null) return;
             island.Apply(settings);
+            if(topBar!=null) topBar.ObserveIsland(island.HostWindow);
             if(!settings.HideIsland && updateReminder!=null && updateReminder.Latest!=null)
                 island.SetUpdateNotice(updateReminder.Latest.Version,updateReminder.Arrival,backgroundUpdate.State,backgroundUpdate.Transfer);
         }
@@ -1725,6 +1741,7 @@ namespace Qige
         private void ConfigureSettings(Window w)
         {
             bool panelEdited=false, islandEdited=false, dockEdited=false, animationsEdited=false, appearanceEdited=false;
+            bool topBarEdited=false;
             bool groupPreviewed=false, fillingGroups=false, committed=false, refreshingSettings=false;
             string originalGroup=group;
             ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
@@ -1767,6 +1784,11 @@ namespace Qige
             modes.SelectedIndex=Math.Max(0,Math.Min(4,data.Settings.TabMode));
             var showSettingsButton=(CheckBox)w.FindName("ShowSettingsButton");
             showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
+            TopBarSettings barEditor=null;
+            barEditor=new TopBarSettings(w,data.Settings,()=>{
+                topBarEdited=true;
+                ApplyTopBar(CurrentVisualSettings,barEditor.Preview);
+            });
             var showIsland=(CheckBox)w.FindName("ShowIsland");
             showIsland.IsChecked=!data.Settings.HideIsland;
             var islandAlwaysVisible=(CheckBox)w.FindName("IslandAlwaysVisible");
@@ -1913,7 +1935,7 @@ namespace Qige
                 foreach(var page in pages)
                     page.Value.Visibility=page.Key==selected?Visibility.Visible:Visibility.Collapsed;
                 ((TextBlock)w.FindName("PageTitle")).Text=(string)selected.Content;
-                bool pending=panelEdited || islandEdited || dockEdited || hideTaskbar.IsChecked!=data.Settings.HideWindowsTaskbar || animationsEdited || appearanceEdited ||
+                bool pending=panelEdited || topBarEdited || islandEdited || dockEdited || hideTaskbar.IsChecked!=data.Settings.HideWindowsTaskbar || animationsEdited || appearanceEdited ||
                     shortcutKey!=data.Settings.Key || shortcutModifiers!=data.Settings.Modifiers ||
                     (autoStart.IsEnabled && (autoStart.IsChecked==true)!=scheduled) ||
                     (scope.SelectedIndex==1)!=data.Settings.SearchEntireIndex ||
@@ -1978,6 +2000,7 @@ namespace Qige
             activeDockEditor=dockEditor;
             visualSettings=()=>{
                 var draft=data.Settings.Copy();
+                if(topBarEdited) barEditor.Read(draft);
                 if(panelEdited)
                 {
                     draft.TabMode=modes.SelectedIndex;
@@ -2013,6 +2036,7 @@ namespace Qige
                 if(appearanceEdited) draft.Appearance=appearance.Settings;
                 return draft;
             };
+            if(data.Settings.ShowTopBar) ApplyTopBar(data.Settings,barEditor.Preview);
             Action previewPanel=()=>{panelEdited=true;UpdateTabs();};
             modes.SelectionChanged+=(s,e)=>previewPanel();
             showSettingsButton.Checked+=(s,e)=>previewPanel();
@@ -2067,6 +2091,7 @@ namespace Qige
                 if(appearanceEdited) ApplyAppearance();
                 if(dockEdited || animationsEdited || appearanceEdited) UpdateDock();
                 if(islandEdited) ApplyIslandDisplay(data.Settings);
+                if(topBarEdited || topBar!=null) ApplyTopBar(data.Settings);
                 if(island!=null) island.EndWidgetPreview();
             };
             filter.TextChanged+=(s,e)=>fillList(false);
@@ -2203,6 +2228,7 @@ namespace Qige
             if(updateReminder!=null) updateReminder.Dispose();
             if(backgroundUpdate!=null) backgroundUpdate.Dispose();
             if(island != null) island.Dispose();
+            if(topBar != null) topBar.Dispose();
             if(dock != null) dock.Dispose();
             dockAnimations.Dispose();
             if(usbPhoneWatcher != null) usbPhoneWatcher.Dispose();

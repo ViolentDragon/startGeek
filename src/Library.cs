@@ -229,6 +229,15 @@ namespace Qige
 
     public enum IslandWidget { Weather, Todos, News, Off }
 
+    [Flags]
+    public enum TopBarItem
+    {
+        None=0, Apps=1, Date=2, Time=4, Input=8, Network=16, Volume=32, Battery=64,
+        Quick=128, Cpu=256, Memory=512, Weather=1024, News=2048,
+        Devices=Network|Volume|Battery,
+        Default=Apps|Date|Time|Input|Devices|Quick
+    }
+
     [DataContract]
     public sealed class IslandTodo
     {
@@ -246,6 +255,11 @@ namespace Qige
         [DataMember] public string DisplayCategory { get; set; }
         [DataMember] public int TabMode { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideSettingsButton { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool ShowTopBar { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool ClearTopBar { get; set; }
+        [DataMember(EmitDefaultValue=false)] public TopBarItem? TopBarItems { get; set; }
+        [DataMember(EmitDefaultValue=false)] public string TopBarCity { get; set; }
+        internal TopBarItem BarItems { get { return TopBarItems ?? TopBarItem.Default; } }
         [DataMember(EmitDefaultValue=false)] public bool HideIsland { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool IslandAlwaysVisible { get; set; }
         [DataMember(EmitDefaultValue=false)] internal IslandAnchor IslandPosition { get; set; }

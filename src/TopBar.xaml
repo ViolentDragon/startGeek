@@ -1,0 +1,93 @@
+<Canvas xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Height="34" Background="Transparent" ClipToBounds="True" UseLayoutRounding="True"
+        TextElement.FontFamily="Microsoft YaHei UI, Segoe UI" TextElement.FontSize="13"
+        TextElement.FontWeight="SemiBold" TextElement.Foreground="White">
+  <Canvas.Resources>
+    <Style TargetType="Button">
+      <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid Background="#01FFFFFF">
+            <Border x:Name="Hover" CornerRadius="7" Margin="0,3"/>
+            <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="Center">
+              <ContentPresenter.Effect>
+                <DropShadowEffect ShadowDepth="0.7" BlurRadius="3.5" Opacity="0.95" Direction="270" Color="#091830"/>
+              </ContentPresenter.Effect>
+            </ContentPresenter>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hover" Property="Background" Value="#230F2036"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hover" Property="Background" Value="#40122238"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Symbol" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+  </Canvas.Resources>
+  <Button x:Name="Apps" ToolTip="显示或隐藏启格" AutomationProperties.Name="显示或隐藏启格">
+    <StackPanel Orientation="Horizontal">
+      <Path Data="M0,0 H6 V6 H0 Z M8,0 H14 V6 H8 Z M0,8 H6 V14 H0 Z M8,8 H14 V14 H8 Z"
+            Fill="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center"/>
+      <TextBlock Text="应用" Margin="8,0,0,0"/>
+    </StackPanel>
+  </Button>
+  <Button x:Name="Weather" AutomationProperties.Name="天气" Visibility="Collapsed" ClipToBounds="True">
+    <DockPanel>
+      <Path Data="M4,13 A3.5,3.5 0 0 1 3.5,6 A5,5 0 0 1 13,7 A3,3 0 0 1 13,13 Z"
+            Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" VerticalAlignment="Center"/>
+      <TextBlock x:Name="Forecast" Margin="7,0,0,0" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
+  </Button>
+  <Button x:Name="News" AutomationProperties.Name="新闻" Visibility="Collapsed" ClipToBounds="True">
+    <DockPanel>
+      <Path Data="M1,1 H14 V14 H1 Z M4,5 H11 M4,8 H11 M4,11 H8"
+            Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" VerticalAlignment="Center"/>
+      <TextBlock x:Name="Headline" Margin="7,0,0,0" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
+  </Button>
+  <Button x:Name="Clock" ToolTip="日期和时间设置" AutomationProperties.Name="日期和时间设置">
+    <StackPanel Orientation="Horizontal">
+      <TextBlock x:Name="Day" VerticalAlignment="Center"/>
+      <TextBlock x:Name="Time" Margin="10,0,0,0" FontFamily="Segoe UI" FontSize="14" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+    </StackPanel>
+  </Button>
+  <Button x:Name="Performance" ToolTip="打开任务管理器" AutomationProperties.Name="系统占用与任务管理器" Visibility="Collapsed">
+    <StackPanel Orientation="Horizontal">
+      <TextBlock x:Name="Cpu" Width="70" Text="CPU  —" Typography.NumeralAlignment="Tabular"/>
+      <TextBlock x:Name="Memory" Width="70" Text="内存  —" Typography.NumeralAlignment="Tabular"/>
+    </StackPanel>
+  </Button>
+  <Button x:Name="Input" ToolTip="输入法设置" AutomationProperties.Name="输入法设置">
+    <StackPanel Orientation="Horizontal">
+      <TextBlock Text="&#xE765;" Style="{StaticResource Symbol}" Margin="0,0,6,0"/>
+      <TextBlock x:Name="Language" VerticalAlignment="Center"/>
+    </StackPanel>
+  </Button>
+  <Button x:Name="Status" ToolTip="快捷设置" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="系统状态与快捷设置">
+    <StackPanel Orientation="Horizontal">
+      <Grid x:Name="NetworkGroup" VerticalAlignment="Center">
+        <TextBlock x:Name="Network" Style="{StaticResource Symbol}" Text="&#xE774;"/>
+        <Path x:Name="Offline" Visibility="Collapsed" Data="M0,0 L15,15" StrokeThickness="1.8"
+              Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center"/>
+      </Grid>
+      <TextBlock x:Name="Sound" Style="{StaticResource Symbol}" Text="&#xE767;" Margin="14,0,0,0"/>
+      <StackPanel x:Name="Battery" Orientation="Horizontal" Margin="14,0,0,0" Visibility="Collapsed">
+        <TextBlock x:Name="BatteryIcon" Style="{StaticResource Symbol}" FontSize="17"/>
+        <TextBlock x:Name="BatteryPercent" Margin="5,0,0,0" FontFamily="Segoe UI" VerticalAlignment="Center"/>
+      </StackPanel>
+      <TextBlock x:Name="Quick" Text="&#xE70D;" FontSize="10" Style="{StaticResource Symbol}" Margin="9,0,0,0"/>
+    </StackPanel>
+  </Button>
+</Canvas>

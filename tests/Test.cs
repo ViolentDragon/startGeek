@@ -1044,6 +1044,7 @@ class Test
                 await CheckDesktopDock();
                 await CheckDockTray();
                 CheckLiveSettingsPreview();
+                CheckDesktopTopBar();
                 ClickSettingsAction(w,"ExitButton");
             }
         }catch(Exception e){Console.WriteLine(e.ToString());app.Shutdown(1);}
@@ -2246,6 +2247,158 @@ class Test
             DockWindowAnimations.Options(minimizeOnly)=="C 400 0 0 0" &&
             DockWindowAnimations.Options(new DockSettings { AnimationDuration=520, DisableOpenAnimation=true }.Normalized())=="C 520 0 0 0",
             "the native player receives duration, restore and open options with close disabled");
+    }
+
+    static void CheckDesktopTopBar()
+    {
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        string folder=Path.Combine(root,"topbar-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        Assert(!data.Settings.ShowTopBar,"existing installs start with the desktop top bar disabled");
+        data.Settings.HideDock=true;
+        data.Settings.DisableAutoUsbMirror=true;
+        store.Save(data);
+        using(var launcher=new Launcher(folder))
+        {
+            launcher.StartDock();
+            Func<DesktopTopBar> live=()=>(DesktopTopBar)typeof(Launcher).GetField("topBar",flags).GetValue(launcher);
+            Action open=()=>typeof(Launcher).GetMethod("OpenSettingsPage",flags).Invoke(launcher,new object[]{"OptionsTab"});
+            WithDialog(launcher.Main,"启格设置",open,w=>{
+                Assert(live()==null && Find<CheckBox>(w,"ShowTopBar").IsVisible,"top bar switch is in Panel and Startup");
+                Find<CheckBox>(w,"ShowTopBar").IsChecked=true;
+                w.UpdateLayout();
+                var bar=(Window)typeof(DesktopTopBar).GetField("window",flags).GetValue(live());
+                Assert(bar.IsVisible && !bar.Topmost && !bar.ShowActivated && !bar.ShowInTaskbar &&
+                    Math.Abs(bar.Top-SystemParameters.WorkArea.Top)<1 && Math.Abs(bar.Width-SystemParameters.WorkArea.Width)<1,
+                    "the live preview is a non-activating desktop layer even with the Dock disabled");
+                var host=Find<ContentControl>(w,"TopBarPreview");
+                var strip=(Canvas)host.Content;
+                Assert(host.IsVisible && strip.ActualWidth>200,"the in-settings preview follows the desktop strip");
+                Find<CheckBox>(w,"TopBarCpu").IsChecked=true;
+                Find<CheckBox>(w,"TopBarMemory").IsChecked=true;
+                Find<CheckBox>(w,"TopBarWeather").IsChecked=true;
+                w.UpdateLayout();
+                Assert(Find<TextBox>(w,"TopBarCity").IsVisible && ((Button)strip.FindName("Weather")).IsVisible &&
+                    ((Button)strip.FindName("Performance")).IsVisible,"optional widgets and city field appear in the live preview");
+                Find<CheckBox>(w,"TopBarWeather").BringIntoView();
+                w.UpdateLayout();
+                Render(w,"settings-topbar");
+                Find<ListBox>(w,"TopBarMaterial").SelectedIndex=1;
+                Find<CheckBox>(w,"TopBarDate").IsChecked=false;
+                Assert(!((TextBlock)strip.FindName("Day")).IsVisible && ((TextBlock)strip.FindName("Time")).IsVisible,
+                    "the time can stay visible without a date");
+                foreach(var item in new[]{"Time","Network","Battery","Volume","Quick"})
+                    Find<CheckBox>(w,"TopBar"+item).IsChecked=false;
+                Assert((SystemParameters.HighContrast || ((SolidColorBrush)strip.Background).Color.A==0) &&
+                    !((Button)strip.FindName("Clock")).IsVisible && !((Button)strip.FindName("Status")).IsVisible &&
+                    ((Button)strip.FindName("Input")).IsVisible,"clear background and independent items preview immediately");
+                Assert(!store.Load().Settings.ShowTopBar,"preview does not write to the library");
+            });
+            Assert(live()==null,"closing without saving releases the preview bar");
+            WithDialog(launcher.Main,"启格设置",open,w=>{
+                Find<CheckBox>(w,"ShowTopBar").IsChecked=true;
+                Find<ListBox>(w,"TopBarMaterial").SelectedIndex=1;
+                Find<CheckBox>(w,"TopBarInput").IsChecked=false;
+                Find<CheckBox>(w,"TopBarTime").IsChecked=false;
+                Find<CheckBox>(w,"TopBarCpu").IsChecked=true;
+                Find<TextBox>(w,"TopBarCity").Text="  杭州  ";
+                Click(Find<Button>(w,"Apply"));
+            });
+            var saved=store.Load().Settings;
+            Assert(live()!=null && saved.ShowTopBar && saved.ClearTopBar && saved.TopBarCity=="杭州" &&
+                saved.BarItems==((TopBarItem.Default|TopBarItem.Cpu) & ~(TopBarItem.Input|TopBarItem.Time)),
+                "saved items persist independently of Dock visibility");
+            WithDialog(launcher.Main,"启格设置",open,w=>{
+                Find<CheckBox>(w,"ShowTopBar").IsChecked=false;
+                Assert(live()==null,"disabling the top bar removes it immediately");
+            });
+            Assert(live()!=null,"cancel restores the previously saved bar");
+        }
+        var view=new TopBarView();
+        view.Configure(Preferences.Default());
+        view.SetTime(new DateTime(2026,12,28,9,7,0));
+        view.SetLanguage(0x804);
+        view.SetStatus(new TopBarStatus { Connected=true,Volume=40,Battery=78,Charging=true });
+        Assert(((TextBlock)view.Root.FindName("Time")).Text=="09:07" &&
+            ((TextBlock)view.Root.FindName("Language")).Text=="中" &&
+            ((TextBlock)view.Root.FindName("BatteryPercent")).Text=="78%","time, input language and battery render");
+        view.SetLanguage(0x409);
+        view.SetStatus(new TopBarStatus { Volume=0,Muted=true });
+        Assert(((TextBlock)view.Root.FindName("Language")).Text=="EN" &&
+            ((StackPanel)view.Root.FindName("Battery")).Visibility==Visibility.Collapsed &&
+            ((FrameworkElement)view.Root.FindName("Offline")).Visibility==Visibility.Visible,
+            "language updates, offline is distinct and desktop PCs omit battery information");
+        view.Root.Measure(new Size(1100,34));
+        view.Root.Arrange(new Rect(0,0,1100,34));
+        view.Root.UpdateLayout();
+        var clockX=Canvas.GetLeft(view.Clock);
+        view.Cover(new Rect(360,0,380,128));
+        Assert(view.Clock.Opacity==0 && !view.Clock.IsHitTestVisible && view.Input.Opacity==1 &&
+            clockX==Canvas.GetLeft(view.Clock),"an overlaid island suppresses only the covered content without moving it");
+        view.Cover(new Rect(420,0,260,6));
+        Assert(view.Clock.Opacity==1 && view.Clock.IsHitTestVisible && clockX==Canvas.GetLeft(view.Clock),
+            "the tucked island leaves the clock visible at the same position");
+        view.Configure(new Preferences { TopBarItems=TopBarItem.Date|TopBarItem.Memory|TopBarItem.Volume });
+        Assert(((TextBlock)view.Root.FindName("Day")).Visibility==Visibility.Visible &&
+            ((TextBlock)view.Root.FindName("Time")).Visibility==Visibility.Collapsed &&
+            ((TextBlock)view.Root.FindName("Cpu")).Visibility==Visibility.Collapsed &&
+            ((TextBlock)view.Root.FindName("Memory")).Visibility==Visibility.Visible &&
+            ((FrameworkElement)view.Root.FindName("NetworkGroup")).Visibility==Visibility.Collapsed &&
+            ((TextBlock)view.Root.FindName("Sound")).Visibility==Visibility.Visible,
+            "date, memory and volume work on their own");
+        data.Settings.TopBarItems=TopBarItem.None;
+        store.Save(data);
+        Assert(store.Load().Settings.BarItems==TopBarItem.None,"explicitly clearing every item survives a restart");
+        var sample=new TopBarPerformance();
+        sample.Sample(TopBarItem.Cpu|TopBarItem.Memory);
+        Assert(sample.Cpu==-1 && sample.Memory>=0 && sample.Memory<=100,"CPU waits for a baseline, physical memory is available immediately");
+        sample.Sample(TopBarItem.None);
+        Assert(sample.Memory==-1 && sample.Cpu==-1,"disabled performance items discard samples");
+
+        int lookups=0,reads=0;
+        CancellationToken pending=CancellationToken.None;
+        var delayed=new TaskCompletionSource<string>();
+        var moment=DateTime.UtcNow.AddSeconds(3);
+        using(var feeds=new TopBarFeeds(()=>{},(city,token)=>{
+            lookups++;
+            if(city=="旧城市"){ pending=token;return delayed.Task; }
+            return Task.FromResult(city+"  20°C  晴");
+        },token=>{
+            reads++;
+            return Task.FromResult(new List<IslandHeadline>{
+                new IslandHeadline{Title="一",Link=new Uri("https://example.org/1")},
+                new IslandHeadline{Title="二",Link=new Uri("https://example.org/2")}});
+        }))
+        {
+            var prefs=new Preferences { TopBarCity="旧城市" };
+            feeds.Configure(prefs);
+            feeds.Tick(moment,false);
+            Assert(lookups==0 && reads==0,"no network requests for default items");
+            prefs.TopBarItems=TopBarItem.Weather|TopBarItem.News;
+            feeds.Configure(prefs);
+            feeds.Tick(moment,false);
+            feeds.Tick(moment,false);
+            Assert(lookups==1 && reads==1 && feeds.Headline=="一","pending and recently refreshed items are not fetched twice");
+            prefs.TopBarCity="杭州";
+            feeds.Configure(prefs);
+            feeds.Tick(moment.AddSeconds(40),true);
+            delayed.SetResult("stale");
+            Assert(pending.IsCancellationRequested && feeds.Forecast.StartsWith("杭州") && feeds.Headline=="一",
+                "changing city cancels stale work and hovering holds the headline still");
+            feeds.Tick(moment.AddSeconds(40),false);
+            Assert(feeds.Headline=="二" && feeds.Link.AbsolutePath=="/2","rotation updates the visible headline and target together");
+            feeds.Configure(new Preferences());
+            feeds.Tick(moment.AddHours(1),false);
+            Assert(lookups==2 && reads==1 && feeds.Link==null,"switching off both feeds stops future updates");
+        }
+        using(var offline=new TopBarFeeds(()=>{},(city,token)=>{throw new IOException();},token=>{throw new IOException();}))
+        {
+            offline.Configure(new Preferences { TopBarItems=TopBarItem.News|TopBarItem.Weather,TopBarCity="杭州" });
+            offline.Tick(moment,false);
+            Assert(offline.Forecast.Contains("暂不可用") && offline.Headline.Contains("暂不可用") && offline.Link==null,
+                "offline feeds show retryable text without a broken link");
+        }
     }
 
     static void CheckLiveSettingsPreview()

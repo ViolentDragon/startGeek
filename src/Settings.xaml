@@ -620,6 +620,69 @@
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>
                 <DockPanel>
+                  <CheckBox x:Name="ShowTopBar" Content="在主屏幕显示" DockPanel.Dock="Right" Style="{StaticResource SettingsSwitch}"/>
+                  <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE9E9;" Content="桌面顶栏"/>
+                </DockPanel>
+                <TextBlock Style="{StaticResource Hint}" Margin="0,3,0,0" Text="选择在桌面顶部显示的信息。灵动岛会叠在顶栏上，打开应用窗口时顶栏留在桌面。"/>
+                <StackPanel>
+                  <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsChecked,ElementName=ShowTopBar}" Value="False">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </StackPanel.Style>
+                  <Border Margin="0,12,0,8" CornerRadius="10" Background="{DynamicResource ScenicBackdrop}" IsHitTestVisible="False">
+                    <Border Background="#2523456A" CornerRadius="10" Padding="0,7">
+                      <ContentControl x:Name="TopBarPreview" Focusable="False" HorizontalContentAlignment="Stretch"
+                                      AutomationProperties.Name="桌面顶栏预览"/>
+                    </Border>
+                  </Border>
+                  <DockPanel>
+                    <Label Content="背景材质" Target="{Binding ElementName=TopBarMaterial}" Padding="0,0,20,0" VerticalAlignment="Center"/>
+                    <ListBox x:Name="TopBarMaterial" Style="{StaticResource Segments}" AutomationProperties.Name="顶栏背景材质"/>
+                  </DockPanel>
+                  <UniformGrid x:Name="TopBarItems" Columns="3" Margin="-13,9,-13,0">
+                    <UniformGrid.Resources>
+                      <Style TargetType="CheckBox" BasedOn="{StaticResource SettingsSwitch}">
+                        <Setter Property="Margin" Value="13,1"/>
+                      </Style>
+                    </UniformGrid.Resources>
+                    <CheckBox x:Name="TopBarApps" Content="应用入口" Tag="Apps"/>
+                    <CheckBox x:Name="TopBarDate" Content="日期" Tag="Date"/>
+                    <CheckBox x:Name="TopBarTime" Content="时间" Tag="Time"/>
+                    <CheckBox x:Name="TopBarCpu" Content="CPU 占用" Tag="Cpu"/>
+                    <CheckBox x:Name="TopBarMemory" Content="内存占用" Tag="Memory"/>
+                    <CheckBox x:Name="TopBarInput" Content="输入法" Tag="Input"/>
+                    <CheckBox x:Name="TopBarNetwork" Content="网络" Tag="Network"/>
+                    <CheckBox x:Name="TopBarVolume" Content="音量" Tag="Volume"/>
+                    <CheckBox x:Name="TopBarBattery" Content="电池电量" Tag="Battery" ToolTip="仅在设备有电池时显示"/>
+                    <CheckBox x:Name="TopBarQuick" Content="快捷设置" Tag="Quick"/>
+                    <CheckBox x:Name="TopBarWeather" Content="天气" Tag="Weather"/>
+                    <CheckBox x:Name="TopBarNews" Content="新闻" Tag="News" ToolTip="轮播 IT 之家最新标题，点击阅读原文"/>
+                  </UniformGrid>
+                  <DockPanel Margin="0,10,0,0">
+                    <DockPanel.Style>
+                      <Style TargetType="DockPanel">
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding IsChecked,ElementName=TopBarWeather}" Value="False">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </DockPanel.Style>
+                    <Label Content="天气城市" Target="{Binding ElementName=TopBarCity}" Padding="0,0,16,0" VerticalAlignment="Center"/>
+                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource Hint}" Margin="12,0,0,0" VerticalAlignment="Center" Text="数据来自 Open-Meteo"/>
+                    <TextBox x:Name="TopBarCity" MaxLength="80" MinHeight="36" AutomationProperties.Name="顶栏天气城市" ToolTip="输入城市名，例如杭州"/>
+                  </DockPanel>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
+              <StackPanel>
+                <DockPanel>
                   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <Border Style="{StaticResource KeyHint}"><TextBlock Text="F5" FontFamily="Segoe UI" FontSize="12" Foreground="#335583" FontWeight="SemiBold"/></Border>
                     <TextBlock Style="{StaticResource Hint}" VerticalAlignment="Center" Text="打开或关闭设置"/>

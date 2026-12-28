@@ -68,10 +68,23 @@ namespace Qige
             SetWindowLong(window,ExtendedStyle,GetWindowLong(window,ExtendedStyle) | ToolWindow | NoActivate);
         }
 
+        // Adjacent desktop widgets are peers. Avoid pushing each other down on every timer tick.
+        private static readonly Dictionary<IntPtr,IntPtr> desktopLayers=new Dictionary<IntPtr,IntPtr>();
+
         internal static void KeepOnDesktop(IntPtr window,IntPtr backdrop)
         {
+            desktopLayers[window]=backdrop;
             var desktop = DesktopSurface();
-            var previous = GetWindow(desktop,PreviousWindow);
+            // Without Explorer (including a shell restart), InsertionPoint targets HWND_BOTTOM.
+            const uint lastWindow=1;
+            var previous=desktop==IntPtr.Zero ? GetWindow(window,lastWindow) : GetWindow(desktop,PreviousWindow);
+            foreach(var pair in desktopLayers)
+            {
+                if(pair.Key==window) continue;
+                if(pair.Value!=IntPtr.Zero && previous==pair.Value && GetWindow(previous,PreviousWindow)==pair.Key)
+                    previous=pair.Key;
+                if(previous==pair.Key) previous=GetWindow(previous,PreviousWindow);
+            }
             if (backdrop == IntPtr.Zero ? previous == window :
                 previous == backdrop && GetWindow(backdrop,PreviousWindow) == window) return;
             const uint noMove=0x2, noSize=0x1, noActivate=0x10, noOwnerZOrder=0x200;
@@ -82,6 +95,7 @@ namespace Qige
 
         internal static IntPtr DesktopWindowMessage(IntPtr window,IntPtr backdrop,int message,IntPtr lParam,ref bool handled)
         {
+            if(message==0x0002) desktopLayers.Remove(window); // WM_DESTROY
             if (message == 0x0021) // WM_MOUSEACTIVATE
             {
                 handled=true;

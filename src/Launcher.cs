@@ -160,6 +160,7 @@ namespace Qige
         private DesktopIsland island;
         private DesktopDock dock;
         private DesktopTopBar topBar;
+        private TopBarSettings activeBarEditor;
         private readonly WindowsTaskbar taskbar=new WindowsTaskbar();
         private readonly DockWindowAnimations dockAnimations=new DockWindowAnimations();
         private bool dockStarted;
@@ -1360,9 +1361,21 @@ namespace Qige
                 if(topBar!=null) { topBar.Dispose(); topBar=null; }
                 return;
             }
-            if(topBar==null) topBar=new DesktopTopBar();
+            if(topBar==null) topBar=new DesktopTopBar(move:MoveTopBar);
             topBar.Apply(settings,preview);
             topBar.ObserveIsland(island==null ? null : island.HostWindow);
+        }
+
+        private void MoveTopBar(AppBarEdge edge)
+        {
+            if(activeBarEditor!=null)
+            {
+                activeBarEditor.SelectEdge(edge);
+                return;
+            }
+            var prefs=data.Settings.Copy();
+            prefs.TopBarEdge=edge;
+            if(Save(data.Entries,prefs)) ApplyTopBar(data.Settings);
         }
 
         private List<string> SuggestedDockPins()
@@ -1731,6 +1744,7 @@ namespace Qige
                 finishVisualPreview=null;
                 visualSettings=null;
                 activeDockEditor=null;
+                activeBarEditor=null;
                 activeAboutEditor=null;
                 if(finish!=null) finish();
                 settingsWindow=null;
@@ -1789,7 +1803,7 @@ namespace Qige
             var showSettingsButton=(CheckBox)w.FindName("ShowSettingsButton");
             showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
             TopBarSettings barEditor=null;
-            barEditor=new TopBarSettings(w,data.Settings,()=>{
+            activeBarEditor=barEditor=new TopBarSettings(w,data.Settings,()=>{
                 topBarEdited=true;
                 ApplyTopBar(CurrentVisualSettings,barEditor.Preview);
             });

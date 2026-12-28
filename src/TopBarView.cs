@@ -59,12 +59,13 @@ namespace Qige
     }
 
     // The live strip and settings preview share the same measurements and status samples.
-    internal sealed class TopBarView
+    internal sealed partial class TopBarView
     {
         internal readonly Canvas Root;
         internal readonly Button Apps,Date,Time,Input,Weather,News,Cpu,Memory,Network,Volume,Battery,Quick;
         internal readonly StackPanel Clock,Status,Performance;
         private readonly StackPanel calendarDate;
+        private readonly TextBlock railWeather,railNews;
         private readonly TextBlock day,lunarDate,time,language,sound,network,batteryIcon,percent,cpu,memory,forecast,headline;
         private readonly FrameworkElement offline;
         private TopBarItem items=TopBarItem.Default;
@@ -107,6 +108,8 @@ namespace Qige
             News=(Button)Root.FindName("News");
             forecast=(TextBlock)Root.FindName("Forecast");
             headline=(TextBlock)Root.FindName("Headline");
+            railWeather=(TextBlock)Root.FindName("RailWeather");
+            railNews=(TextBlock)Root.FindName("RailNews");
             cpu=(TextBlock)Root.FindName("Cpu");
             memory=(TextBlock)Root.FindName("Memory");
             calendarDate=(StackPanel)Root.FindName("CalendarDate");
@@ -123,8 +126,9 @@ namespace Qige
             foreach(FrameworkElement item in Root.Children) item.SizeChanged+=(s,e)=>Layout();
         }
 
-        internal void Configure(Preferences prefs)
+        internal void Configure(Preferences prefs,bool preview=false)
         {
+            SetOrientation(preview ? AppBarEdge.Top : prefs.BarEdge);
             Root.Background=SystemParameters.HighContrast ? SystemColors.WindowBrush :
                 prefs.ClearTopBar ? Brushes.Transparent : frost;
             foreach(var button in new[]{Apps,Weather,News,Date,Time,Cpu,Memory,Input,Network,Volume,Battery,Quick})
@@ -161,6 +165,7 @@ namespace Qige
         internal void SetFeeds(string weather,string news)
         {
             forecast.Text=weather;
+            railWeather.Text=Temperature(weather);
             AutomationProperties.SetName(Weather,"天气 · "+weather);
             headline.Text=news;
             AutomationProperties.SetName(News,"新闻 · "+news);
@@ -168,15 +173,19 @@ namespace Qige
 
         internal void SetTime(DateTime now)
         {
-            if(displayedDate!=now.Date)
-            {
-                displayedDate=now.Date;
-                day.Text=now.ToString("yyyy年M月d日",CultureInfo.InvariantCulture);
-                lunarDate.Text=FormatLunarDate(now);
-                lunarDate.Visibility=lunarDate.Text.Length==0 ? Visibility.Collapsed : Visibility.Visible;
-                AutomationProperties.SetName(Date,"日期 · "+day.Text+lunarDate.Text);
-            }
+            if(displayedDate!=now.Date) SetDate(now.Date);
             time.Text=now.ToString("HH:mm",CultureInfo.InvariantCulture);
+        }
+
+        private void SetDate(DateTime date)
+        {
+            displayedDate=date;
+            string solar=date.ToString("yyyy年M月d日",CultureInfo.InvariantCulture);
+            string lunar=FormatLunarDate(date);
+            day.Text=vertical ? solar.Replace("年","年\n") : solar;
+            lunarDate.Text=vertical ? lunar.Trim('（','）') : lunar;
+            lunarDate.Visibility=lunar.Length==0 ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetName(Date,"日期 · "+solar+lunar);
         }
 
         internal static string FormatLunarDate(DateTime date)
@@ -234,6 +243,7 @@ namespace Qige
         // The topmost island floats over this fixed desktop layer without changing its layout.
         private void Layout()
         {
+            if(vertical) { LayoutRail(); return; }
             double width=Root.ActualWidth;
             if(width<=16) return;
             Canvas.SetLeft(Apps,8);
@@ -294,6 +304,7 @@ namespace Qige
             {
                 double space=right-left-(News.Visibility!=Visibility.Collapsed && right-left>=88 ? 44 : 0);
                 Weather.MaxWidth=Math.Max(0,Math.Min(196,space));
+                FeedLabel(forecast,railWeather,space);
                 Weather.Visibility=space>=40 ? Visibility.Visible : Visibility.Hidden;
                 Canvas.SetLeft(Weather,left);
                 if(space>=40) left+=Weather.ActualWidth;
@@ -307,19 +318,21 @@ namespace Qige
         internal void Cover(Rect bounds)
         {
             cover=bounds;
-            if(News.Visibility!=Visibility.Collapsed)
+            if(!vertical && News.Visibility!=Visibility.Collapsed)
             {
                 double space=newsSpace;
                 if(bounds.Left>Canvas.GetLeft(News) && bounds.Bottom>7 && bounds.Top<Root.Height-7)
                     space=Math.Min(space,bounds.Left-Canvas.GetLeft(News));
                 News.MaxWidth=Math.Max(0,Math.Min(370,space));
+                FeedLabel(headline,railNews,space);
                 News.Visibility=space>=40 ? Visibility.Visible : Visibility.Hidden;
             }
             // Do not let a second clock show through the translucent island. Keep all slots fixed.
             foreach(FrameworkElement item in Root.Children)
             {
                 if(item.Visibility==Visibility.Collapsed) continue;
-                var overlap=Rect.Intersect(new Rect(Canvas.GetLeft(item),0,item.ActualWidth,Root.Height),bounds);
+                var overlap=Rect.Intersect(new Rect(Canvas.GetLeft(item),vertical ? Canvas.GetTop(item) : 0,
+                    item.ActualWidth,item.ActualHeight),bounds);
                 bool hidden=overlap.Height>7 && overlap.Width>7;
                 item.Opacity=hidden ? 0 : 1;
                 item.IsHitTestVisible=!hidden;

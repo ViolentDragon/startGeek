@@ -2701,8 +2701,86 @@ class Test
         Assert(clicks==3,"news, weather and quick settings context commands reuse the corresponding primary action");
     }
 
+    static void CheckTopBarEdges()
+    {
+        var prefs=new Preferences { TopBarItems=TopBarItem.Default|TopBarItem.Cpu|TopBarItem.Memory|TopBarItem.Weather|TopBarItem.News };
+        Assert(prefs.BarEdge==AppBarEdge.Top,"old preferences default to the top");
+        var view=new TopBarView();
+        view.SetTime(new DateTime(2026,12,28,18,36,0));
+        view.SetStatus(new TopBarStatus { Battery=100,Volume=42,Connected=true });
+        view.SetLanguage(0x804);
+        view.SetFeeds("杭州  20°","新闻标题");
+        view.SetPerformance(100,72);
+        int added=0,removed=0,placed=0;
+        var space=new AppBarSpace(AppBarEdge.Top,delegate(uint msg,ref AppBarSpace.AppBarData d){
+            if(msg==0) added++;
+            if(msg==1) removed++;
+            if(msg==2) { d.Left+=12; d.Top+=15; d.Right-=8; d.Bottom-=36; }
+            if(msg==3) placed++;
+            return new UIntPtr(1);
+        });
+        var screen=new System.Drawing.Rectangle(-1280,-100,1280,720);
+        var area=new Rect(-1268,-85,1260,669);
+        var originPoint=new Point(-650,220);
+        Assert(!TopBarPlacement.Drop(area,originPoint,originPoint).HasValue &&
+            !TopBarPlacement.Drop(area,originPoint,new Point(200,40)).HasValue,
+            "a click or a drop on a different display never changes the active edge");
+        foreach(var edge in new[]{AppBarEdge.Top,AppBarEdge.Right,AppBarEdge.Bottom,AppBarEdge.Left,AppBarEdge.Top})
+        {
+            prefs.TopBarEdge=edge;
+            var rect=TopBarPlacement.Bounds(area,edge);
+            var middle=new Point(rect.Left+rect.Width/2,rect.Top+rect.Height/2);
+            Assert(TopBarPlacement.Drop(area,originPoint,middle)==edge && area.Contains(rect),"drop and overlay agree at "+edge);
+            space.SetEdge(edge);
+            int thickness=(int)(TopBarPlacement.IsSide(edge) ? rect.Width : rect.Height);
+            var reserved=space.Reserve(new IntPtr(34),screen,thickness);
+            Assert(new Rect(reserved.X,reserved.Y,reserved.Width,reserved.Height)==rect &&
+                space.Reserve(new IntPtr(34),screen,thickness)==reserved,"one reservation tracks shell offsets at "+edge);
+            using(var stream=new MemoryStream())
+            {
+                var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(Preferences));
+                serializer.WriteObject(stream,prefs);
+                stream.Position=0;
+                Assert(((Preferences)serializer.ReadObject(stream)).BarEdge==edge,"remember "+edge+" after reload");
+            }
+            foreach(TopBarClockPosition slot in Enum.GetValues(typeof(TopBarClockPosition)))
+            {
+                prefs.TopBarClock=slot;
+                view.Configure(prefs);
+                var size=TopBarPlacement.IsSide(edge) && slot!=TopBarClockPosition.Center ?
+                    new Size(rect.Width,320) : rect.Size;
+                view.Root.Measure(size);
+                view.Root.Arrange(new Rect(size));
+                view.Root.UpdateLayout();
+                var slots=new List<Rect>();
+                foreach(FrameworkElement item in view.Root.Children)
+                {
+                    var box=new Rect(item.TranslatePoint(new Point(),view.Root),item.RenderSize);
+                    box.Inflate(-0.75,-0.75);
+                    Assert(item.Visibility==Visibility.Visible && !box.IsEmpty && new Rect(size).Contains(box) &&
+                        !slots.Any(r=>r.IntersectsWith(box)),edge+" "+slot+" keeps "+item.Name+" visible and separate");
+                    slots.Add(box);
+                }
+                var clock=new Rect(view.Clock.TranslatePoint(new Point(),view.Root),view.Clock.RenderSize);
+                var button=new Rect(view.Apps.TranslatePoint(new Point(),view.Root),view.Apps.RenderSize);
+                button.Offset(rect.Left,rect.Top);
+                var popup=new Size(290,260);
+                var origin=TopBarFlyouts.Position(button,popup,area,6,ToolTipService.GetPlacement(view.Apps));
+                Assert(area.Contains(new Rect(origin,popup)) && !rect.IntersectsWith(new Rect(origin,popup)),
+                    "panel opens toward the desktop from "+edge);
+                view.Cover(clock);
+                Assert(view.Clock.Opacity==0 && !view.Clock.IsHitTestVisible,"island suppresses the covered clock on "+edge);
+                view.Cover(Rect.Empty);
+                Assert(view.Clock.Opacity==1 && view.Clock.IsHitTestVisible,"uncovering restores clock on "+edge);
+            }
+        }
+        space.Release();
+        Assert(added==5 && removed==5 && placed==5,"switches release each old edge exactly once");
+    }
+
     static void CheckTopBarClock()
     {
+        CheckTopBarEdges();
         var view=new TopBarView();
         var solar=(TextBlock)view.Root.FindName("Day");
         var lunar=(TextBlock)view.Root.FindName("LunarDate");
@@ -2906,6 +2984,27 @@ class Test
             Assert(registrations==3 && placements==4,"restoring the switch registers once");
         }
         Assert(removals==3,"closing the top bar restores the work area");
+
+        var calls=new List<string>();
+        var fakeSpace=new AppBarSpace(AppBarEdge.Top,delegate(uint message,ref AppBarSpace.AppBarData d){
+            if(message==0 || message==1) calls.Add((message==0 ? "+" : "-")+(AppBarEdge)d.Edge);
+            return new UIntPtr(1);
+        });
+        using(var live=new DesktopTopBar(()=>{},space:fakeSpace))
+        {
+            var host=(Window)typeof(DesktopTopBar).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(live);
+            foreach(var edge in new[]{AppBarEdge.Top,AppBarEdge.Left,AppBarEdge.Right,AppBarEdge.Bottom})
+            {
+                prefs=prefs.Copy();
+                prefs.TopBarEdge=edge;
+                live.Apply(prefs,null);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Assert(TopBarPlacement.IsSide(edge) ? host.ActualHeight>host.ActualWidth :
+                    host.ActualWidth>host.ActualHeight,"live information bar changes orientation at "+edge);
+            }
+        }
+        Assert(String.Join(",",calls)=="+Top,-Top,+Left,-Left,+Right,-Right,+Bottom,-Bottom",
+            "live moves and exit leave no old reservation behind");
     }
 
     static void CheckTopBarPairs(Window window)

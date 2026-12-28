@@ -10,7 +10,8 @@ namespace Qige
     {
         private readonly CheckBox show,reserve;
         private readonly Dictionary<CheckBox,TopBarItem> items=new Dictionary<CheckBox,TopBarItem>();
-        private readonly ListBox material,clockPosition;
+        private readonly ListBox material,clockPosition,edge;
+        private static readonly AppBarEdge[] edges={AppBarEdge.Top,AppBarEdge.Bottom,AppBarEdge.Left,AppBarEdge.Right};
         private static readonly TopBarClockPosition[] positions={TopBarClockPosition.Left,TopBarClockPosition.Center,TopBarClockPosition.Right};
         private readonly TextBox city;
         internal readonly ContentControl Preview;
@@ -21,6 +22,8 @@ namespace Qige
             reserve=(CheckBox)window.FindName("ReserveTopBarSpace");
             material=(ListBox)window.FindName("TopBarMaterial");
             clockPosition=(ListBox)window.FindName("TopBarClockPosition");
+            edge=(ListBox)window.FindName("TopBarPosition");
+            edge.ItemsSource=new[]{"顶部","底部","左侧","右侧"};
             city=(TextBox)window.FindName("TopBarCity");
             Preview=(ContentControl)window.FindName("TopBarPreview");
             show.IsChecked=settings.ShowTopBar;
@@ -28,8 +31,8 @@ namespace Qige
             city.Text=settings.TopBarCity ?? settings.IslandCity ?? "";
             material.ItemsSource=new[]{"轻白毛玻璃","全透明"};
             material.SelectedIndex=settings.ClearTopBar ? 1 : 0;
-            clockPosition.ItemsSource=new[]{"左侧","居中","右侧"};
-            clockPosition.SelectedIndex=Array.IndexOf(positions,settings.TopBarClock);
+            SelectEdge(settings.BarEdge);
+            SetClockLabels(Array.IndexOf(positions,settings.TopBarClock));
             var grid=(UniformGrid)window.FindName("TopBarItems");
             // Keep a full switch, its gap and the longest caption together on narrow windows.
             grid.SizeChanged+=(s,e)=>{
@@ -51,13 +54,31 @@ namespace Qige
             reserve.Checked+=update;
             reserve.Unchecked+=update;
             material.SelectionChanged+=(s,e)=>changed();
-            clockPosition.SelectionChanged+=(s,e)=>changed();
+            edge.SelectionChanged+=(s,e)=>{
+                if(edge.SelectedIndex<0) return;
+                SetClockLabels(clockPosition.SelectedIndex);
+                changed();
+            };
+            clockPosition.SelectionChanged+=(s,e)=>{if(!changingLabels) changed();};
             city.TextChanged+=(s,e)=>changed();
+        }
+
+        internal void SelectEdge(AppBarEdge value) { edge.SelectedIndex=Array.IndexOf(edges,value); }
+
+        private bool changingLabels;
+        private void SetClockLabels(int selected)
+        {
+            changingLabels=true;
+            clockPosition.ItemsSource=TopBarPlacement.IsSide(edges[edge.SelectedIndex]) ?
+                new[]{"上方","居中","下方"} : new[]{"左侧","居中","右侧"};
+            clockPosition.SelectedIndex=selected<0 ? 1 : selected;
+            changingLabels=false;
         }
 
         internal void Read(Preferences draft)
         {
             draft.ShowTopBar=show.IsChecked==true;
+            if(edge.SelectedIndex>=0) draft.TopBarEdge=edges[edge.SelectedIndex];
             draft.OverlayTopBar=reserve.IsChecked!=true;
             draft.ClearTopBar=material.SelectedIndex==1;
             draft.TopBarClock=clockPosition.SelectedIndex<0 ? TopBarClockPosition.Center : positions[clockPosition.SelectedIndex];

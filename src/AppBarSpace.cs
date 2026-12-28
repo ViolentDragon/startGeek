@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace Qige
 {
-    internal enum AppBarEdge : uint { Top=1, Bottom=3 }
+    internal enum AppBarEdge : uint { Left=0, Top=1, Right=2, Bottom=3 }
 
     // Let Explorer share the selected monitor with the taskbar and other appbars.
     // All rectangles here are in physical screen pixels.
@@ -29,7 +29,7 @@ namespace Qige
         private const int Callback=0x8000+175,PositionChanged=1,FullscreenApp=2;
         private readonly int taskbarCreated=RegisterWindowMessage("TaskbarCreated");
         private readonly Send shell;
-        private readonly AppBarEdge edge;
+        private AppBarEdge edge;
         private IntPtr owner;
         private Rectangle requested,allocated;
 
@@ -44,10 +44,19 @@ namespace Qige
             return new AppBarData { Size=(uint)Marshal.SizeOf(typeof(AppBarData)),Window=window,Callback=Callback,Edge=(uint)edge };
         }
 
-        internal Rectangle Reserve(IntPtr window,Rectangle screen,int height)
+        internal void SetEdge(AppBarEdge next)
+        {
+            if(next==edge) return;
+            Release();
+            edge=next;
+        }
+
+        internal Rectangle Reserve(IntPtr window,Rectangle screen,int thickness)
         {
             if(owner!=window) Release();
-            if(window==IntPtr.Zero || height<=0 || screen.Height<=height || screen.Width<=0)
+            bool side=edge==AppBarEdge.Left || edge==AppBarEdge.Right;
+            if(window==IntPtr.Zero || thickness<=0 || screen.Width<=0 || screen.Height<=0 ||
+                (side ? screen.Width : screen.Height)<=thickness)
             {
                 Release();
                 return Rectangle.Empty;
@@ -64,10 +73,16 @@ namespace Qige
             data.Top=screen.Top;
             data.Right=screen.Right;
             data.Bottom=screen.Bottom;
-            if(shell(QueryPosition,ref data)!=UIntPtr.Zero && data.Right>data.Left && data.Bottom-data.Top>height)
+            if(shell(QueryPosition,ref data)!=UIntPtr.Zero && data.Right>data.Left && data.Bottom>data.Top &&
+                (side ? data.Right-data.Left : data.Bottom-data.Top)>thickness)
             {
-                if(edge==AppBarEdge.Bottom) data.Top=data.Bottom-height;
-                else data.Bottom=data.Top+height;
+                switch(edge)
+                {
+                    case AppBarEdge.Left: data.Right=data.Left+thickness; break;
+                    case AppBarEdge.Right: data.Left=data.Right-thickness; break;
+                    case AppBarEdge.Bottom: data.Top=data.Bottom-thickness; break;
+                    default: data.Bottom=data.Top+thickness; break;
+                }
                 // Setting the position can itself generate another work area notification.
                 var next=data.Bounds;
                 if(next==requested) return allocated;

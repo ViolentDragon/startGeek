@@ -260,6 +260,11 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool OverlayTopBar { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool ClearTopBar { get; set; }
         [DataMember(EmitDefaultValue=false)] public TopBarClockPosition TopBarClock { get; set; }
+        [DataMember(EmitDefaultValue=false)] internal AppBarEdge? TopBarEdge { get; set; }
+        internal AppBarEdge BarEdge
+        {
+            get { return TopBarEdge.HasValue && (uint)TopBarEdge.Value<=3 ? TopBarEdge.Value : AppBarEdge.Top; }
+        }
         [DataMember(EmitDefaultValue=false)] public TopBarItem? TopBarItems { get; set; }
         [DataMember(EmitDefaultValue=false)] public string TopBarCity { get; set; }
         internal TopBarItem BarItems { get { return TopBarItems ?? TopBarItem.Default; } }

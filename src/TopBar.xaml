@@ -71,6 +71,7 @@
   <Button x:Name="Weather" AutomationProperties.Name="天气" Visibility="Collapsed" ClipToBounds="True">
     <DockPanel>
       <TextBlock Text="&#xE753;" Style="{StaticResource Symbol}"/>
+      <TextBlock x:Name="RailWeather" Text="天气" Margin="5,0,0,0" Visibility="Collapsed"/>
       <TextBlock x:Name="Forecast" Margin="7,0,0,0" TextTrimming="CharacterEllipsis"/>
     </DockPanel>
   </Button>
@@ -79,6 +80,7 @@
       <Path Data="M1,1 H12 V12 Q12,14 14,14 H3 Q1,14 1,12 Z M14,14 Q16,14 16,12 V5 H12 M4,5 H9 M4,8 H9 M4,11 H7"
             Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}"
             StrokeThickness="1.25" StrokeLineJoin="Round" VerticalAlignment="Center"/>
+      <TextBlock x:Name="RailNews" Text="新闻" Margin="7,0,0,0" Visibility="Collapsed"/>
       <TextBlock x:Name="Headline" Margin="7,0,0,0" TextTrimming="CharacterEllipsis"/>
     </DockPanel>
   </Button>

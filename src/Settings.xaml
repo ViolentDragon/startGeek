@@ -669,7 +669,12 @@
                                       AutomationProperties.Name="桌面顶栏预览"/>
                     </Border>
                   </Border>
-                  <CheckBox x:Name="ReserveTopBarSpace" Content="为顶栏预留空间" Style="{StaticResource TopBarSwitch}"
+                  <DockPanel Margin="0,2,0,6">
+                    <Label Content="停靠位置" Target="{Binding ElementName=TopBarPosition}" Padding="0,0,20,0" VerticalAlignment="Center"/>
+                    <ListBox x:Name="TopBarPosition" Style="{StaticResource Segments}" AutomationProperties.Name="信息栏停靠位置"
+                             ToolTip="也可以按住桌面信息栏拖到主屏幕的任意一边"/>
+                  </DockPanel>
+                  <CheckBox x:Name="ReserveTopBarSpace" Content="为信息栏预留空间" Style="{StaticResource TopBarSwitch}"
                             HorizontalAlignment="Left" Padding="0,0,10,0" Margin="0,0,0,4"/>
                   <DockPanel>
                     <Label Content="背景材质" Target="{Binding ElementName=TopBarMaterial}" Padding="0,0,20,0" VerticalAlignment="Center"/>

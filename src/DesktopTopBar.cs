@@ -18,6 +18,7 @@ namespace Qige
         private readonly TopBarView bar=new TopBarView();
         private readonly DockBackdrop glass=new DockBackdrop();
         private readonly AppBarSpace space;
+        private readonly TopBarDrag drag;
         private readonly DispatcherTimer timer=new DispatcherTimer(DispatcherPriority.Background)
             { Interval=TimeSpan.FromSeconds(1) };
         private readonly Func<TopBarItem,TopBarStatus> readStatus;
@@ -36,12 +37,11 @@ namespace Qige
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,IntPtr process);
         [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
-        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
 
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr DefWindowProc(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam);
 
         internal DesktopTopBar(Action showStart=null,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
-            AppBarSpace space=null)
+            AppBarSpace space=null,Action<AppBarEdge> move=null)
         {
             this.space=space ?? new AppBarSpace(AppBarEdge.Top);
             this.readStatus=readStatus ?? TopBarStatus.Read;
@@ -51,9 +51,13 @@ namespace Qige
                 Title="启格桌面顶栏",Content=bar.Root,Height=bar.Root.Height,Width=SystemParameters.WorkArea.Width,
                 Left=SystemParameters.WorkArea.Left,Top=SystemParameters.WorkArea.Top,
                 ShowActivated=false,ShowInTaskbar=false,WindowStyle=WindowStyle.None,
-                // Keep the empty area of a clear layered window available for right-clicks.
+                // Even transparent gaps are draggable and accept the desktop strip menu.
                 ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=new SolidColorBrush(Color.FromArgb(1,255,255,255)),UseLayoutRounding=true
             };
+            drag=new TopBarDrag(window,edge=>{
+                if(!disposed && settings!=null && settings.BarEdge!=edge && move!=null) move(edge);
+            });
+            bar.Root.Cursor=System.Windows.Input.Cursors.SizeAll;
             window.SourceInitialized+=(s,e)=>{
                 handle=new WindowInteropHelper(window).Handle;
                 DockWindows.SetDesktopStyle(handle);
@@ -106,6 +110,7 @@ namespace Qige
                 refreshIn=0;
             flyouts.Close();
             settings=prefs;
+            space.SetEdge(settings.BarEdge);
             if(!settings.ShowTopBar || settings.OverlayTopBar) space.Release();
             if(previewHost!=previewTarget)
             {
@@ -118,12 +123,16 @@ namespace Qige
                 }
             }
             bar.Configure(settings);
-            if(preview!=null) preview.Configure(settings);
+            if(preview!=null) preview.Configure(settings,true);
             feeds.Configure(settings);
             minute=-1;
             language=-1;
             if(status!=null) ShowStatus();
-            if(!window.IsVisible) window.Show();
+            if(!window.IsVisible)
+            {
+                Position(TopBarPlacement.Bounds(SystemParameters.WorkArea,settings.BarEdge));
+                window.Show();
+            }
             QueuePosition();
             Tick();
             timer.Start();
@@ -251,6 +260,14 @@ namespace Qige
                 e.PropertyName=="PrimaryScreenHeight" || e.PropertyName=="HighContrast") QueuePosition();
         }
 
+        private void Position(Rect area)
+        {
+            window.Width=area.Width;
+            window.Height=area.Height;
+            window.Left=area.Left;
+            window.Top=area.Top;
+        }
+
         private void QueuePosition()
         {
             if(disposed || positionPending) return;
@@ -259,10 +276,7 @@ namespace Qige
             window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{
                 positionPending=false;
                 if(disposed || !window.IsVisible) return;
-                var area=Placement();
-                window.Left=area.Left;
-                window.Top=area.Top;
-                window.Width=area.Width;
+                Position(Placement());
                 bar.Configure(settings);
                 UpdateOverlap();
                 if(settings.ClearTopBar || SystemParameters.HighContrast) glass.Hide();
@@ -286,29 +300,19 @@ namespace Qige
                 if(monitor!=null && source!=null && source.CompositionTarget!=null)
                 {
                     var scale=source.CompositionTarget.TransformToDevice;
-                    var bounds=space.Reserve(handle,monitor.Bounds,(int)Math.Ceiling(bar.Root.Height*scale.M22));
+                    double thickness=TopBarPlacement.IsSide(settings.BarEdge) ?
+                        TopBarPlacement.RailWidth*scale.M11 : TopBarPlacement.StripHeight*scale.M22;
+                    var bounds=space.Reserve(handle,monitor.Bounds,(int)Math.Ceiling(thickness));
                     if(!bounds.IsEmpty)
                         return new Rect(bounds.Left/scale.M11,bounds.Top/scale.M22,bounds.Width/scale.M11,bounds.Height/scale.M22);
                 }
             }
-            return SystemParameters.WorkArea;
+            return TopBarPlacement.Bounds(SystemParameters.WorkArea,settings.BarEdge);
         }
 
         private IntPtr OnWindowMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
         {
             if(!disposed && space.OnMessage(message,wParam)) QueuePosition();
-            // Empty space still passes primary clicks to the desktop. Keep secondary
-            // clicks on the bar so its taskbar menu can open without activating it.
-            if(message==0x0084 && !disposed && GetAsyncKeyState(SystemParameters.SwapButtons ? 1 : 2)>=0)
-            {
-                long position=lParam.ToInt64();
-                var point=bar.Root.PointFromScreen(new Point(unchecked((short)position),unchecked((short)(position>>16))));
-                if(bar.Root.InputHitTest(point)==bar.Root)
-                {
-                    handled=true;
-                    return new IntPtr(-1);
-                }
-            }
             return DockWindows.DesktopWindowMessage(hwnd,glass.Handle,message,lParam,ref handled);
         }
 
@@ -321,6 +325,7 @@ namespace Qige
         {
             if(disposed) return;
             disposed=true;
+            drag.Cancel();
             flyouts.Close();
             space.Release();
             timer.Stop();

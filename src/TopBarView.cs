@@ -64,12 +64,20 @@ namespace Qige
         internal readonly Canvas Root;
         internal readonly Button Apps,Date,Time,Input,Weather,News,Cpu,Memory,Network,Volume,Battery,Quick;
         internal readonly StackPanel Clock,Status,Performance;
-        private readonly TextBlock day,time,language,sound,network,batteryIcon,percent,cpu,memory,forecast,headline;
+        private readonly StackPanel calendarDate;
+        private readonly TextBlock day,lunarDate,time,language,sound,network,batteryIcon,percent,cpu,memory,forecast,headline;
         private readonly FrameworkElement offline;
         private TopBarItem items=TopBarItem.Default;
         private TopBarClockPosition clockPosition;
         private TopBarStatus devices=new TopBarStatus();
-        private static readonly CultureInfo Chinese=CultureInfo.GetCultureInfo("zh-CN");
+        private static readonly ChineseLunisolarCalendar LunarCalendar=new ChineseLunisolarCalendar();
+        private static readonly string[] LunarMonths={"正月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","腊月"};
+        private static readonly string[] LunarDays={
+            "初一","初二","初三","初四","初五","初六","初七","初八","初九","初十",
+            "十一","十二","十三","十四","十五","十六","十七","十八","十九","二十",
+            "廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"
+        };
+        private DateTime? displayedDate;
         private static readonly Brush frost=new SolidColorBrush(Color.FromArgb(22,255,255,255));
         private Rect cover=Rect.Empty;
 
@@ -96,7 +104,9 @@ namespace Qige
             headline=(TextBlock)Root.FindName("Headline");
             cpu=(TextBlock)Root.FindName("Cpu");
             memory=(TextBlock)Root.FindName("Memory");
+            calendarDate=(StackPanel)Root.FindName("CalendarDate");
             day=(TextBlock)Root.FindName("Day");
+            lunarDate=(TextBlock)Root.FindName("LunarDate");
             time=(TextBlock)Root.FindName("Time");
             language=(TextBlock)Root.FindName("Language");
             network=(TextBlock)Root.FindName("Network");
@@ -151,8 +161,26 @@ namespace Qige
 
         internal void SetTime(DateTime now)
         {
-            day.Text=now.ToString("M月d日 ddd",Chinese);
+            if(displayedDate!=now.Date)
+            {
+                displayedDate=now.Date;
+                day.Text=now.ToString("yyyy年M月d日",CultureInfo.InvariantCulture);
+                lunarDate.Text=FormatLunarDate(now);
+                lunarDate.Visibility=lunarDate.Text.Length==0 ? Visibility.Collapsed : Visibility.Visible;
+                AutomationProperties.SetName(Date,"日期 · "+day.Text+lunarDate.Text);
+            }
             time.Text=now.ToString("HH:mm",CultureInfo.InvariantCulture);
+        }
+
+        private static string FormatLunarDate(DateTime date)
+        {
+            if(date<LunarCalendar.MinSupportedDateTime || date>LunarCalendar.MaxSupportedDateTime) return "";
+            int month=LunarCalendar.GetMonth(date);
+            int leap=LunarCalendar.GetLeapMonth(LunarCalendar.GetYear(date));
+            // The calendar numbers the inserted leap month and all subsequent months consecutively.
+            bool isLeap=month==leap;
+            if(leap!=0 && month>=leap) month--;
+            return "（农历"+(isLeap ? "闰" : "")+LunarMonths[month-1]+LunarDays[LunarCalendar.GetDayOfMonth(date)-1]+"）";
         }
 
         internal void SetLanguage(int id)
@@ -214,14 +242,25 @@ namespace Qige
                 Canvas.SetLeft(Input,right);
             }
             double beforeInput=right;
+            double timeWidth=Time.Visibility==Visibility.Visible ? Time.ActualWidth : 0;
+            const double compactDateWidth=78;
+            bool showDate=(items & TopBarItem.Date)!=0;
             if(Performance.Visibility!=Visibility.Collapsed)
             {
-                bool fits=right-left>=Performance.ActualWidth+(Clock.Visibility==Visibility.Collapsed ? 0 : 72);
+                bool fits=right-left>=Performance.ActualWidth+timeWidth+(showDate ? compactDateWidth : 0);
                 Performance.Visibility=fits ? Visibility.Visible : Visibility.Hidden;
                 if(fits) right-=Performance.ActualWidth;
             }
             double performanceLeft=right;
-            Date.Visibility=right-left<175 && Time.Visibility==Visibility.Visible ? Visibility.Collapsed : Show(TopBarItem.Date);
+            double dateSpace=Math.Floor(right-left-timeWidth);
+            Date.Visibility=showDate && dateSpace>=compactDateWidth ? Visibility.Visible : Visibility.Collapsed;
+            if(Date.Visibility==Visibility.Visible)
+            {
+                // Use the unscaled text widths so switching rows cannot cause layout oscillation.
+                double fullWidth=day.DesiredSize.Width+lunarDate.DesiredSize.Width+Date.Padding.Left+Date.Padding.Right;
+                calendarDate.Orientation=dateSpace<fullWidth ? Orientation.Vertical : Orientation.Horizontal;
+                Date.MaxWidth=dateSpace;
+            }
             if(Clock.Visibility!=Visibility.Collapsed)
                 Clock.Visibility=right-left<Clock.ActualWidth ? Visibility.Hidden : Visibility.Visible;
             if(Clock.Visibility==Visibility.Visible)

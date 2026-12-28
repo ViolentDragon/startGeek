@@ -77,8 +77,15 @@
     </DockPanel>
   </Button>
   <StackPanel x:Name="Clock" Orientation="Horizontal">
-    <Button x:Name="DateButton" Padding="7,0" AutomationProperties.Name="日期 · 日期和时间设置">
-      <TextBlock x:Name="Day"/>
+    <Button x:Name="DateButton" Padding="5,0,2,0" AutomationProperties.Name="日期 · 日期和时间设置">
+      <Viewbox StretchDirection="DownOnly">
+        <StackPanel x:Name="CalendarDate" Orientation="Horizontal">
+          <TextBlock x:Name="Day" HorizontalAlignment="Center" LineHeight="16" LineStackingStrategy="BlockLineHeight"
+                     Typography.NumeralAlignment="Tabular"/>
+          <TextBlock x:Name="LunarDate" HorizontalAlignment="Center" LineHeight="16" LineStackingStrategy="BlockLineHeight"
+                     FontSize="12" FontWeight="Normal"/>
+        </StackPanel>
+      </Viewbox>
     </Button>
     <Button x:Name="TimeButton" Padding="7,0" AutomationProperties.Name="时间 · 时钟">
       <TextBlock x:Name="Time" FontFamily="Segoe UI" FontSize="14" Typography.NumeralAlignment="Tabular"/>

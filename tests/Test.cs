@@ -2630,6 +2630,23 @@ class Test
     static void CheckTopBarClock()
     {
         var view=new TopBarView();
+        var solar=(TextBlock)view.Root.FindName("Day");
+        var lunar=(TextBlock)view.Root.FindName("LunarDate");
+        var time=(TextBlock)view.Root.FindName("Time");
+        view.SetTime(new DateTime(2025,7,25));
+        Assert(lunar.Text=="（农历闰六月初一）","the inserted leap month repeats the preceding month name");
+        view.SetTime(new DateTime(2025,8,23));
+        Assert(lunar.Text=="（农历七月初一）","ordinary months after a leap month are not shifted");
+        view.SetTime(new DateTime(2026,1,18,23,59,0));
+        Assert(lunar.Text=="（农历十一月三十）" && time.Text=="23:59","January uses the correct lunar year");
+        view.SetTime(new DateTime(2026,1,19,0,0,0));
+        Assert(lunar.Text=="（农历腊月初一）" && time.Text=="00:00","midnight refreshes the lunar month");
+        view.SetTime(new DateTime(2026,2,17,8,5,0));
+        Assert(solar.Text=="2026年2月17日" && lunar.Text=="（农历正月初一）" && time.Text=="08:05",
+            "the top bar shows the full date, lunar new year and zero-padded hours and minutes");
+        view.SetTime(new DateTime(2200,1,1));
+        Assert(solar.Text=="2200年1月1日" && lunar.Visibility==Visibility.Collapsed,
+            "a system date outside the lunar calendar range still shows the Gregorian date");
         var prefs=new Preferences { TopBarItems=TopBarItem.Default|TopBarItem.Cpu|TopBarItem.Weather|TopBarItem.News };
         view.SetTime(new DateTime(2026,12,28,18,36,0));
         view.SetLanguage(0x804);
@@ -2643,6 +2660,9 @@ class Test
         Func<FrameworkElement,double> end=b=>Canvas.GetLeft(b)+b.ActualWidth;
         Func<FrameworkElement,FrameworkElement,bool> adjacent=(a,b)=>Math.Abs(end(a)-Canvas.GetLeft(b))<0.01;
         layout();
+        Assert(solar.Text=="2026年12月28日" && lunar.Text=="（农历十一月二十）" && time.Text=="18:36" &&
+            lunar.Visibility==Visibility.Visible && AutomationProperties.GetName(view.Date).Contains(solar.Text+lunar.Text),
+            "the visible date and its hover name agree");
         Assert(Math.Abs(Canvas.GetLeft(view.Clock)+view.Clock.ActualWidth/2-640)<1,"clock stays centered by default");
         prefs.TopBarClock=TopBarClockPosition.Left;
         layout();
@@ -2656,6 +2676,16 @@ class Test
         layout();
         Assert(adjacent(view.Clock,view.Input) && adjacent(view.Performance,view.Clock),
             "right clock stays between system load and input method");
+        var dateLines=(StackPanel)view.Root.FindName("CalendarDate");
+        view.Root.Measure(new Size(480,34));
+        view.Root.Arrange(new Rect(0,0,480,34));
+        view.Root.UpdateLayout();
+        Assert(dateLines.Orientation==Orientation.Vertical && view.Clock.Visibility==Visibility.Visible &&
+            view.Date.Visibility==Visibility.Visible && view.Time.Visibility==Visibility.Visible &&
+            end(view.Clock)<=Canvas.GetLeft(view.Input)+1,"narrow previews stack the two dates and keep the time visible");
+        layout();
+        Assert(dateLines.Orientation==Orientation.Horizontal && adjacent(view.Clock,view.Input),
+            "resizing back restores a single clock line");
         prefs.TopBarItems=prefs.BarItems & ~(TopBarItem.Input|TopBarItem.Date);
         layout();
         Assert(adjacent(view.Clock,view.Status) && Canvas.GetLeft(view.Weather)==8,
@@ -2829,7 +2859,8 @@ class Test
                 Render(w,"settings-topbar");
                 Find<ListBox>(w,"TopBarMaterial").SelectedIndex=1;
                 Find<CheckBox>(w,"TopBarDate").IsChecked=false;
-                Assert(!((TextBlock)strip.FindName("Day")).IsVisible && ((TextBlock)strip.FindName("Time")).IsVisible,
+                Assert(!((TextBlock)strip.FindName("Day")).IsVisible && !((TextBlock)strip.FindName("LunarDate")).IsVisible &&
+                    ((TextBlock)strip.FindName("Time")).IsVisible,
                     "the time can stay visible without a date");
                 foreach(var item in new[]{"Time","Network","Battery","Volume","Quick"})
                     Find<CheckBox>(w,"TopBar"+item).IsChecked=false;

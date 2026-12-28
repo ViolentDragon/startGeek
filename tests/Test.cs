@@ -1045,6 +1045,7 @@ class Test
                 await CheckDesktopDock();
                 await CheckDockTray();
                 CheckLiveSettingsPreview();
+                await CheckTopBarSpace();
                 CheckDesktopTopBar();
                 ClickSettingsAction(w,"ExitButton");
             }
@@ -2426,6 +2427,52 @@ class Test
             "the native player receives duration, restore and open options with close disabled");
     }
 
+    static async Task CheckTopBarSpace()
+    {
+        int registrations=0,placements=0,removals=0,offset=35,callback=0;
+        var space=new TopBarSpace(delegate(uint message,ref TopBarSpace.AppBarData data){
+            if(message==0) { registrations++;callback=(int)data.Callback; }
+            if(message==1) removals++;
+            if(message==2)
+            {
+                if(data.Top!=0 || data.Edge!=1) throw new Exception("Expected the top edge of the primary screen");
+                data.Top=offset;
+            }
+            if(message==3) { placements++;data.Left+=16; }
+            return new UIntPtr(1);
+        });
+        var screen=new System.Drawing.Rectangle(0,0,2560,1440);
+        var owner=new IntPtr(123);
+        var first=space.Reserve(owner,screen,43);
+        Assert(first.Left==16 && first.Top==35 && first.Height==43 && first.Right==2560,
+            "top bar honors the shell rectangle and existing top toolbar at 125% scale");
+        Assert(space.OnMessage(callback,new IntPtr(1)) && space.Reserve(owner,screen,43)==first &&
+            registrations==1 && placements==1,"work area notifications do not stack reservations");
+        offset=0;
+        Assert(space.Reserve(owner,screen,51).Bottom==51 && placements==2,"DPI and taskbar changes resize the existing reservation");
+        space.Release();
+        space.Release();
+        Assert(removals==1,"releasing an appbar twice is harmless");
+        var denied=new TopBarSpace(delegate(uint message,ref TopBarSpace.AppBarData data){return UIntPtr.Zero;});
+        Assert(denied.Reserve(owner,screen,34).IsEmpty,"unavailable shell falls back to the desktop layout");
+
+        var prefs=new Preferences { ShowTopBar=true,ClearTopBar=true,TopBarItems=TopBarItem.Time };
+        using(var live=new DesktopTopBar(()=>{},space:space))
+        {
+            live.Apply(prefs,null);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(registrations==2 && placements==3,"visible top bar reserves space by default");
+            prefs.OverlayTopBar=true;
+            live.Apply(prefs,null);
+            Assert(removals==2,"overlay mode releases the reservation immediately");
+            prefs.OverlayTopBar=false;
+            live.Apply(prefs,null);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(registrations==3 && placements==4,"restoring the switch registers once");
+        }
+        Assert(removals==3,"closing the top bar restores the work area");
+    }
+
     static void CheckDesktopTopBar()
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -2433,6 +2480,8 @@ class Test
         var store=new LibraryStore(folder);
         var data=store.Load();
         Assert(!data.Settings.ShowTopBar,"existing installs start with the desktop top bar disabled");
+        // Keep the real Explorer work area untouched. CheckTopBarSpace uses an isolated shell delegate.
+        data.Settings.OverlayTopBar=true;
         data.Settings.HideDock=true;
         data.Settings.DisableAutoUsbMirror=true;
         store.Save(data);
@@ -2445,6 +2494,8 @@ class Test
                 Assert(live()==null && Find<CheckBox>(w,"ShowTopBar").IsVisible,"top bar switch is in Panel and Startup");
                 Find<CheckBox>(w,"ShowTopBar").IsChecked=true;
                 w.UpdateLayout();
+                Assert(Find<CheckBox>(w,"ReserveTopBarSpace").IsChecked==false &&
+                    Find<CheckBox>(w,"ReserveTopBarSpace").IsVisible,"the saved reservation switch is visible with the top bar");
                 var bar=(Window)typeof(DesktopTopBar).GetField("window",flags).GetValue(live());
                 Assert(bar.IsVisible && !bar.Topmost && !bar.ShowActivated && !bar.ShowInTaskbar &&
                     Math.Abs(bar.Top-SystemParameters.WorkArea.Top)<1 && Math.Abs(bar.Width-SystemParameters.WorkArea.Width)<1,
@@ -2483,7 +2534,7 @@ class Test
                 Click(Find<Button>(w,"Apply"));
             });
             var saved=store.Load().Settings;
-            Assert(live()!=null && saved.ShowTopBar && saved.ClearTopBar && saved.TopBarCity=="杭州" &&
+            Assert(live()!=null && saved.ShowTopBar && saved.OverlayTopBar && saved.ClearTopBar && saved.TopBarCity=="杭州" &&
                 saved.BarItems==((TopBarItem.Default|TopBarItem.Cpu) & ~(TopBarItem.Input|TopBarItem.Time)),
                 "saved items persist independently of Dock visibility");
             WithDialog(launcher.Main,"启格设置",open,w=>{

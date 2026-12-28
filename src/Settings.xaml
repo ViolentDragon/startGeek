@@ -623,7 +623,6 @@
                   <CheckBox x:Name="ShowTopBar" Content="在主屏幕显示" DockPanel.Dock="Right" Style="{StaticResource SettingsSwitch}"/>
                   <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE9E9;" Content="桌面顶栏"/>
                 </DockPanel>
-                <TextBlock Style="{StaticResource Hint}" Margin="0,3,0,0" Text="选择在桌面顶部显示的信息。灵动岛会叠在顶栏上，打开应用窗口时顶栏留在桌面。"/>
                 <StackPanel>
                   <StackPanel.Style>
                     <Style TargetType="StackPanel">
@@ -640,6 +639,7 @@
                                       AutomationProperties.Name="桌面顶栏预览"/>
                     </Border>
                   </Border>
+                  <CheckBox x:Name="ReserveTopBarSpace" Content="为顶栏预留空间" Style="{StaticResource SettingsSwitch}" Margin="0,0,0,8"/>
                   <DockPanel>
                     <Label Content="背景材质" Target="{Binding ElementName=TopBarMaterial}" Padding="0,0,20,0" VerticalAlignment="Center"/>
                     <ListBox x:Name="TopBarMaterial" Style="{StaticResource Segments}" AutomationProperties.Name="顶栏背景材质"/>

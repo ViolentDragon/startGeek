@@ -8,7 +8,7 @@ namespace Qige
 {
     internal sealed class TopBarSettings
     {
-        private readonly CheckBox show;
+        private readonly CheckBox show,reserve;
         private readonly Dictionary<CheckBox,TopBarItem> items=new Dictionary<CheckBox,TopBarItem>();
         private readonly ListBox material;
         private readonly TextBox city;
@@ -17,10 +17,12 @@ namespace Qige
         internal TopBarSettings(Window window,Preferences settings,Action changed)
         {
             show=(CheckBox)window.FindName("ShowTopBar");
+            reserve=(CheckBox)window.FindName("ReserveTopBarSpace");
             material=(ListBox)window.FindName("TopBarMaterial");
             city=(TextBox)window.FindName("TopBarCity");
             Preview=(ContentControl)window.FindName("TopBarPreview");
             show.IsChecked=settings.ShowTopBar;
+            reserve.IsChecked=!settings.OverlayTopBar;
             city.Text=settings.TopBarCity ?? settings.IslandCity ?? "";
             material.ItemsSource=new[]{"轻白毛玻璃","全透明"};
             material.SelectedIndex=settings.ClearTopBar ? 1 : 0;
@@ -36,6 +38,8 @@ namespace Qige
             grid.AddHandler(ToggleButton.UncheckedEvent,update);
             show.Checked+=update;
             show.Unchecked+=update;
+            reserve.Checked+=update;
+            reserve.Unchecked+=update;
             material.SelectionChanged+=(s,e)=>changed();
             city.TextChanged+=(s,e)=>changed();
         }
@@ -43,6 +47,7 @@ namespace Qige
         internal void Read(Preferences draft)
         {
             draft.ShowTopBar=show.IsChecked==true;
+            draft.OverlayTopBar=reserve.IsChecked!=true;
             draft.ClearTopBar=material.SelectedIndex==1;
             var enabled=TopBarItem.None;
             foreach(var pair in items)

@@ -18,6 +18,7 @@ namespace Qige
         private FrameworkElement islandSurface;
         private readonly TopBarView bar=new TopBarView();
         private readonly DockBackdrop glass=new DockBackdrop();
+        private readonly TopBarSpace space;
         private readonly DispatcherTimer timer=new DispatcherTimer(DispatcherPriority.Background)
             { Interval=TimeSpan.FromSeconds(1) };
         private readonly Func<TopBarItem,TopBarStatus> readStatus;
@@ -41,8 +42,10 @@ namespace Qige
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,IntPtr process);
         [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
 
-        internal DesktopTopBar(Action launcher,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null)
+        internal DesktopTopBar(Action launcher,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
+            TopBarSpace space=null)
         {
+            this.space=space ?? new TopBarSpace();
             this.readStatus=readStatus ?? TopBarStatus.Read;
             open=openSettings ?? OpenSettings;
             feeds=new TopBarFeeds(ShowFeeds);
@@ -60,6 +63,7 @@ namespace Qige
             window.DpiChanged+=(s,e)=>QueuePosition();
             window.SizeChanged+=(s,e)=>QueuePosition();
             window.LocationChanged+=(s,e)=>QueuePosition();
+            window.IsVisibleChanged+=(s,e)=>{ if(window.IsVisible) QueuePosition(); else this.space.Release(); };
             window.Closing+=(s,e)=>e.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
             bar.Apps.Click+=(s,e)=>{ CloseQuick();launcher(); };
             bar.Clock.Click+=(s,e)=>{ CloseQuick();open("ms-settings:dateandtime"); };
@@ -120,6 +124,7 @@ namespace Qige
             if(settings==null || ((settings.BarItems^prefs.BarItems) & TopBarItem.Devices)!=0)
                 refreshIn=0;
             settings=prefs;
+            if(!settings.ShowTopBar || settings.OverlayTopBar) space.Release();
             if((settings.BarItems & TopBarItem.Quick)==0 && quick!=null) quick.Close();
             if((settings.BarItems & TopBarItem.Input)==0 && inputPopup!=null) inputPopup.IsOpen=false;
             if(previewHost!=previewTarget)
@@ -272,7 +277,7 @@ namespace Qige
             window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{
                 positionPending=false;
                 if(disposed || !window.IsVisible) return;
-                var area=SystemParameters.WorkArea;
+                var area=Placement();
                 window.Left=area.Left;
                 window.Top=area.Top;
                 window.Width=area.Width;
@@ -290,8 +295,26 @@ namespace Qige
             }));
         }
 
+        private Rect Placement()
+        {
+            if(settings.ShowTopBar && !settings.OverlayTopBar)
+            {
+                var monitor=System.Windows.Forms.Screen.PrimaryScreen;
+                var source=PresentationSource.FromVisual(window);
+                if(monitor!=null && source!=null && source.CompositionTarget!=null)
+                {
+                    var scale=source.CompositionTarget.TransformToDevice;
+                    var bounds=space.Reserve(handle,monitor.Bounds,(int)Math.Ceiling(bar.Root.Height*scale.M22));
+                    if(!bounds.IsEmpty)
+                        return new Rect(bounds.Left/scale.M11,bounds.Top/scale.M22,bounds.Width/scale.M11,bounds.Height/scale.M22);
+                }
+            }
+            return SystemParameters.WorkArea;
+        }
+
         private IntPtr OnWindowMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
         {
+            if(!disposed && space.OnMessage(message,wParam)) QueuePosition();
             if(message==0x0084 && !disposed) // Let unoccupied parts of the strip pass desktop clicks.
             {
                 long position=lParam.ToInt64();
@@ -315,6 +338,7 @@ namespace Qige
         {
             if(disposed) return;
             disposed=true;
+            space.Release();
             timer.Stop();
             feeds.Dispose();
             ObserveIsland(null);

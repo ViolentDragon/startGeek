@@ -81,10 +81,17 @@ namespace Qige
             return input;
         }
 
+        private static IProfileManager OpenProfiles()
+        {
+            // WPF text boxes may already own the shared TSF object. Request the
+            // interface directly so its managed wrapper need not be our coclass.
+            return (IProfileManager)Activator.CreateInstance(ProfilesType);
+        }
+
         internal static DockInputMethod[] ListEnabled()
         {
             var profiles=new List<Profile>();
-            var manager=(IProfileManager)new InputProfiles();
+            var manager=OpenProfiles();
             IProfileEnumerator iterator=null;
             try
             {
@@ -128,7 +135,7 @@ namespace Qige
 
         private static Profile ActiveProfile()
         {
-            var manager=(IProfileManager)new InputProfiles();
+            var manager=OpenProfiles();
             try
             {
                 var category=Keyboard;
@@ -207,7 +214,7 @@ namespace Qige
                 if(requested.Type==Layout && GetKeyboardLayout(thread)==layout) return true;
             }
             // Different IMEs can share an HKL. Select the precise TSF profile too.
-            var manager=(IProfileManager)new InputProfiles();
+            var manager=OpenProfiles();
             try
             {
                 const uint forSession=0x20000000,allowLanguageChange=4;
@@ -280,7 +287,7 @@ namespace Qige
         }
         [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread,ref GuiThreadInfo info);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool PostMessage(IntPtr window,uint message,IntPtr wParam,IntPtr lParam);
-        [ComImport,Guid("33C53A50-F456-4884-B049-85FD643ECFED")] private class InputProfiles { }
+        private static readonly Type ProfilesType=Type.GetTypeFromCLSID(new Guid("33C53A50-F456-4884-B049-85FD643ECFED"));
         [ComImport,Guid("71C6E74C-0F28-11D8-A82A-00065B84435C"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IProfileManager
         {

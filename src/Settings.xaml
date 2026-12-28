@@ -947,7 +947,7 @@
                 <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击双开关图标，控制 Wi-Fi、蓝牙、亮度和音量。点击面板外或再次点击图标收起。"/>
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
                 <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="在 Dock 显示系统托盘"/>
-                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击上箭头展开启格托盘，悬停查看名称，单击图标打开应用。"/>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="托盘背景跟随 Dock。单击图标打开运行中的应用，右键管理窗口或查看可用的托盘菜单。"/>
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
                 <CheckBox x:Name="HideWindowsTaskbar" Style="{StaticResource SettingsSwitch}" Content="完全隐藏 Windows 任务栏"/>
                 <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"

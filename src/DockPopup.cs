@@ -18,6 +18,8 @@ namespace Qige
         private readonly Button anchor;
         private readonly Border[] surfaces;
         private readonly DockBackdrop[] glass;
+        private DockGlassEdge trayEdge;
+        private DockMaterial trayMaterial;
         private readonly DispatcherTimer outside=new DispatcherTimer(DispatcherPriority.Input) { Interval=TimeSpan.FromMilliseconds(16) };
         private IntPtr foreground;
         private int buttons;
@@ -47,9 +49,24 @@ namespace Qige
             card.SizeChanged+=(s,e)=>card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(PositionGlass));
             popup.Closed+=(s,e)=>{
                 outside.Stop();
-                for(int i=0;i<glass.Length;i++)
-                    if(glass[i]!=null) { glass[i].Dispose();glass[i]=null; }
+                ReleaseGlass();
             };
+        }
+
+        private void ReleaseGlass()
+        {
+            if(trayEdge!=null) trayEdge.Dispose();
+            for(int i=0;i<glass.Length;i++)
+                if(glass[i]!=null) { glass[i].Dispose();glass[i]=null; }
+        }
+
+        internal void SetTrayMaterial(DockMaterial material,DockGlassEdge edge)
+        {
+            trayMaterial=material;
+            trayEdge=edge;
+            if(material!=DockMaterial.Glass) ReleaseGlass();
+            DesktopDock.StylePlate(card,material,false);
+            PositionGlass();
         }
 
         private static int MouseButtons()
@@ -86,6 +103,7 @@ namespace Qige
 
         private void PositionGlass()
         {
+            if(trayEdge!=null && trayMaterial!=DockMaterial.Glass) return;
             if(!popup.IsOpen || !card.IsVisible || !GlassSurface.SupportsAcrylic) return;
             var source=PresentationSource.FromVisual(card) as HwndSource;
             if(source==null) return;
@@ -97,7 +115,19 @@ namespace Qige
                 var b=surface.PointToScreen(new Point(surface.ActualWidth,surface.ActualHeight));
                 var bounds=new Int32Rect((int)a.X,(int)a.Y,(int)Math.Round(b.X-a.X),(int)Math.Round(b.Y-a.Y));
                 if(glass[i]==null) glass[i]=new DockBackdrop();
-                glass[i].Show(source.Handle,bounds,(int)Math.Round(bounds.Width*surface.CornerRadius.TopLeft/surface.ActualWidth));
+                double scale=bounds.Width/surface.ActualWidth;
+                int radius=(int)Math.Round(scale*surface.CornerRadius.TopLeft);
+                bool applied=glass[i].Show(source.Handle,bounds,radius);
+                if(trayEdge!=null)
+                {
+                    DesktopDock.StylePlate(card,trayMaterial,applied);
+                    if(applied)
+                    {
+                        trayEdge.SetPlate(bounds,radius,scale);
+                        trayEdge.Refresh(source.Handle);
+                    }
+                    else trayEdge.Dispose();
+                }
             }
         }
 

@@ -1146,6 +1146,12 @@ class Test
                 "a transparent taskbar keeps its live tray window visible to Windows");
             var items=await Task.Run(()=>SystemTray.ReadFrom(handle));
             Assert(items.Pinned.Count==1 && items.Pinned[0].Name=="Fixture","the system overflow chevron is excluded from custom tray actions");
+            var runtimeId=await Task.Run(()=>AutomationElement.FromHandle(handle).FindFirst(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.NameProperty,"Fixture")).GetRuntimeId());
+            Assert(items.Pinned[0].ShowMenu!=null && await Task.Run(()=>TrayContextMenu.TryShow(handle,runtimeId,true)),
+                "the native menu bridge resolves the same tray item by its runtime ID");
+            runtimeId[runtimeId.Length-1]^=0x443322;
+            Assert(!await Task.Run(()=>TrayContextMenu.TryShow(handle,runtimeId,true)),"stale IDs cannot open a different menu");
             Assert(await Task.Run(items.Pinned[0].Activate),"the tray app supports invocation without pointer events");
             for(int i=0;i<100 && IsIconic(target.TargetWindow);i++) await Task.Delay(10);
             Assert(invoked==2,"only the chosen app is invoked, never the native overflow button");
@@ -1261,6 +1267,50 @@ class Test
             dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
             Assert(!panel.IsOpen && destinations.Count==0,"removing the Dock shortcut also closes its panel");
         }
+    }
+
+    static async Task CheckTrayActions(DockTrayPanel panel)
+    {
+        var model=new SystemTray();
+        var item=new SystemTray.Item {Name="文档编辑器",Path=@"C:\Editor.exe",Owner=11,ShowMenu=()=>false};
+        model.Pinned.Add(item);
+        var running=new SystemTray.Item {Name="Editor",Path=@"c:\editor.exe",Owner=15};
+        var calls=new List<string>();
+        foreach(string title in new[]{"文档 1","文档 2"})
+            running.Windows.Add(new TrayWindow {Title=title,Process=15,Minimized=title=="文档 2",
+                Run=command=>{calls.Add(title+command);return true;} });
+        var separate=new SystemTray.Item {Name="Editor",Path=@"D:\Editor.exe",Owner=16};
+        separate.Windows.Add(new TrayWindow {Title="其他程序",Process=16,Run=command=>true});
+        model.MergeWindows(new[]{running,separate});
+        Assert(model.Pinned.Count==2 && item.Windows.Count==2 && item.Activate() && calls.Single()=="文档 1Activate",
+            "tray merges windows by executable, preserving separate apps with similar names and default activation");
+        foreach(var material in new[]{DockMaterial.Solid,DockMaterial.Glass,DockMaterial.Clear})
+        {
+            panel.SetMaterial(material);
+            var expected=new Border();
+            DesktopDock.StylePlate(expected,material,material==DockMaterial.Glass && panel.Card.BorderBrush==Brushes.Transparent);
+            Assert(panel.Card.Background==expected.Background && panel.Card.BorderBrush==expected.BorderBrush &&
+                panel.Card.BorderThickness==expected.BorderThickness,"tray matches the Dock plate for "+material);
+        }
+        panel.SetMaterial(DockMaterial.Solid);
+        panel.ShowActions(item);
+        panel.Card.UpdateLayout();
+        Render(panel.Card,"tray-actions");
+        var group=(StackPanel)panel.Card.FindName("Actions");
+        var buttons=group.Children.OfType<Button>().ToList();
+        buttons.Single(b=>AutomationProperties.GetName(b)=="应用托盘菜单").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var status=(TextBlock)panel.Card.FindName("Status");
+        for(int i=0;i<100 && status.Visibility!=Visibility.Visible;i++) await Task.Delay(10);
+        Assert(panel.IsOpen && status.Text.Contains("托盘菜单") && calls.Count==1,"unsupported tray menu never invokes the default action");
+        item.ShowMenu=()=>true;
+        buttons.Single(b=>AutomationProperties.GetName(b)=="应用托盘菜单").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for(int i=0;i<120 && !status.Text.Contains("未弹出");i++) await Task.Delay(10);
+        Assert(panel.IsOpen && status.Text.Contains("未弹出") && calls.Count==1,
+            "a provider returning success without taking focus leaves the window controls available");
+        group.Children.OfType<StackPanel>().SelectMany(row=>row.Children.OfType<Button>())
+            .Single(b=>AutomationProperties.GetName(b)=="关闭窗口 · 文档 2").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for(int i=0;i<100 && panel.IsOpen;i++) await Task.Delay(10);
+        Assert(!panel.IsOpen && calls.Count==2 && calls.Last()=="文档 2Close","only the chosen window receives the close command");
     }
 
     static async Task CheckWindowsControls()
@@ -1383,6 +1433,10 @@ class Test
             action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for(int i=0;i<100 && panel.IsOpen;i++) await Task.Delay(10);
             Assert(opened==1 && !panel.IsOpen,"clicking an app closes only the custom tray and runs its action once");
+            await Task.Delay(180);
+            trayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<100 && grid.Children.Count==0;i++) await Task.Delay(10);
+            await CheckTrayActions(panel);
             await Task.Delay(180);
             tray.Pinned.Clear();
             tray.Pinned.Add(new SystemTray.Item {Name="低分辨率",Icon=tiny});

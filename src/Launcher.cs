@@ -1365,7 +1365,7 @@ namespace Qige
                 return;
             }
             if (dock == null) dock=new DesktopDock(OpenDockApp,PinDockAt,ReorderDock,dockAnimations,dataDirectory,
-                openDockSettings:()=>OpenSettingsPage("DockTab")) { OpenLauncher=()=>TogglePanel(true) };
+                openDockSettings:()=>OpenSettingsPage("DockTab")) { OpenLauncher=()=>TogglePanel(true),QuitLauncher=ExitLauncher };
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);

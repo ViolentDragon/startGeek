@@ -19,23 +19,35 @@ namespace Qige
         private readonly Border card;
         private readonly WrapPanel icons;
         private readonly TextBlock caption,count,status;
-        private readonly Button refresh;
+        private readonly Button refresh,back;
+        private readonly StackPanel actions;
+        private readonly ScrollViewer list;
+        private readonly DockGlassEdge edge=new DockGlassEdge { Margin=new Thickness(-1) };
+        private readonly DispatcherTimer poll=new DispatcherTimer(DispatcherPriority.Background) { Interval=TimeSpan.FromSeconds(5) };
         private readonly Func<SystemTray> read;
-        private readonly Action launcher;
+        private readonly Action launcher,settings,quit;
         private readonly DockPopup behavior;
         private readonly Button anchor;
         private int generation;
-        private bool dismissing;
+        private bool dismissing,busy;
         internal bool IsOpen { get { return popup.IsOpen; } }
         internal bool IsAnchor(Button button) { return button==anchor; }
         internal Border Card { get { return card; } }
 
-        internal DockTrayPanel(Button anchor,Func<SystemTray> read,Action launcher,Action settings)
+        internal DockTrayPanel(Button anchor,Func<SystemTray> read,Action launcher,Action settings,
+            DockMaterial material=DockMaterial.Solid,Action quit=null)
         {
             this.read=read;
             this.anchor=anchor;
             this.launcher=launcher;
+            this.settings=settings;
+            this.quit=quit;
             card=(Border)XamlReader.Parse(Layout);
+            ((Grid)card.FindName("Layers")).Children.Insert(0,edge);
+            actions=(StackPanel)card.FindName("Actions");
+            list=(ScrollViewer)card.FindName("List");
+            back=(Button)card.FindName("Back");
+            back.Click+=(s,e)=>{ ShowGrid();Refresh(); };
             icons=(WrapPanel)card.FindName("Icons");
             caption=(TextBlock)card.FindName("Caption");
             count=(TextBlock)card.FindName("Count");
@@ -51,7 +63,14 @@ namespace Qige
                 }
             };
             behavior=new DockPopup(popup,card);
+            SetMaterial(material);
+            poll.Tick+=(s,e)=>{
+                if(IsOpen && !busy && refresh.IsEnabled && actions.Visibility!=Visibility.Visible &&
+                    Mouse.LeftButton==MouseButtonState.Released && Mouse.RightButton==MouseButtonState.Released) Refresh(true);
+            };
+            popup.Opened+=(s,e)=>poll.Start();
             popup.Closed+=(s,e)=>{
+                poll.Stop();
                 generation++;
                 dismissing=true;
                 anchor.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>dismissing=false));
@@ -60,6 +79,13 @@ namespace Qige
 
         internal void ObserveOutside(IntPtr active,Point? press) { behavior.ObserveOutside(active,press); }
         internal void Close() { behavior.Close(); }
+        internal void SetMaterial(DockMaterial material)
+        {
+            behavior.SetTrayMaterial(material,edge);
+            var shadow=material==DockMaterial.Clear ? (System.Windows.Media.Effects.Effect)card.Resources["LabelShadow"] : null;
+            ((DockPanel)card.FindName("Header")).Effect=shadow;
+            actions.Effect=status.Effect=shadow;
+        }
 
         internal void Toggle()
         {
@@ -67,7 +93,11 @@ namespace Qige
             if(dismissing || !popup.PlacementTarget.IsVisible) return;
             icons.Children.Clear();
             count.Text="";
-            caption.Text="系统托盘";
+            busy=false;
+            back.IsEnabled=true;
+            gridOffset=0;
+            ShowGrid();
+            list.ScrollToTop();
             ShowStatus("正在读取托盘…");
             popup.IsOpen=true;
             Refresh();
@@ -79,7 +109,18 @@ namespace Qige
             status.Visibility=String.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        private async void Refresh()
+        private double gridOffset;
+        private void ShowGrid()
+        {
+            actions.Children.Clear();
+            actions.Visibility=back.Visibility=Visibility.Collapsed;
+            icons.Visibility=count.Visibility=refresh.Visibility=Visibility.Visible;
+            caption.Text="系统托盘";
+            ShowStatus("");
+            list.ScrollToVerticalOffset(gridOffset);
+        }
+
+        private async void Refresh(bool automatic=false)
         {
             int request=++generation;
             refresh.IsEnabled=false;
@@ -87,27 +128,126 @@ namespace Qige
             {
                 var tray=await Task.Run(read);
                 if(!IsOpen || request!=generation) return;
+                var apps=tray.Pinned.OrderByDescending(x=>x.IsLauncher)
+                    .ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
+                if(automatic && icons.Children.Count==apps.Count &&
+                    icons.Children.OfType<Button>().Select(x=>AutomationProperties.GetName(x)).SequenceEqual(apps.Select(x=>x.Name)))
+                {
+                    // Keep pointer capture and keyboard focus while replacing stale window handles.
+                    for(int i=0;i<apps.Count;i++) ((Button)icons.Children[i]).Tag=apps[i];
+                    return;
+                }
+                if(automatic && (Mouse.LeftButton==MouseButtonState.Pressed || Mouse.RightButton==MouseButtonState.Pressed)) return;
                 icons.Children.Clear();
                 caption.Text="系统托盘";
-                foreach(var app in tray.Pinned.OrderByDescending(x=>x.IsLauncher)
-                    .ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase))
-                    icons.Children.Add(Tile(app));
+                foreach(var app in apps) icons.Children.Add(Tile(app));
                 count.Text=icons.Children.Count.ToString();
                 ShowStatus(icons.Children.Count==0 ? "暂无托盘应用" : "");
             }
             catch(Exception error)
             {
                 System.Diagnostics.Trace.TraceWarning(error.Message);
-                if(request==generation) ShowStatus("暂时无法读取，点击刷新重试");
+                if(request==generation && !automatic) ShowStatus("暂时无法读取，点击刷新重试");
             }
             finally { if(request==generation) refresh.IsEnabled=true; }
+        }
+
+        private async void Execute(Func<bool> command,string errorText,bool externalMenu=false)
+        {
+            if(busy || !IsOpen) return;
+            busy=true;
+            int request=++generation;
+            refresh.IsEnabled=back.IsEnabled=false;
+            bool success=false;
+            try { success=command!=null && await Task.Run(command); }
+            catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+            // Some providers acknowledge ShowContextMenu without displaying a menu.
+            // A real menu normally takes focus or capture and dismisses this popup.
+            if(success && externalMenu) await Task.Delay(550);
+            if(request!=generation || !IsOpen) return;
+            busy=false;
+            refresh.IsEnabled=back.IsEnabled=true;
+            if(!success) ShowStatus(errorText);
+            else if(externalMenu) ShowStatus("若菜单未弹出，可在应用内查看选项");
+            else Close();
+        }
+
+        private void Open(SystemTray.Item item)
+        {
+            if(item.IsLauncher && launcher!=null) { Close();launcher();return; }
+            Execute(item.Activate,"此图标暂不支持打开，请刷新后重试");
+        }
+
+        private void AddAction(string label,Action click,bool destructive=false,string glyph=null)
+        {
+            var text=new TextBlock { Text=label,Width=188,FontSize=13,TextTrimming=TextTrimming.CharacterEllipsis };
+            var row=new StackPanel { Orientation=Orientation.Horizontal };
+            row.Children.Add(new TextBlock { Text=glyph,FontFamily=new FontFamily("Segoe MDL2 Assets"),Width=30,
+                FontSize=14,VerticalAlignment=VerticalAlignment.Center });
+            row.Children.Add(text);
+            if(destructive) text.Foreground=new SolidColorBrush(Color.FromRgb(255,188,184));
+            var button=new Button { Content=row,ToolTip=label,Width=252,Height=34 };
+            AutomationProperties.SetName(button,label);
+            button.Click+=(s,e)=>{ if(!busy) click(); };
+            actions.Children.Add(button);
+        }
+
+        internal void ShowActions(SystemTray.Item item)
+        {
+            if(busy || !IsOpen || actions.Visibility==Visibility.Visible) return;
+            ++generation;
+            gridOffset=list.VerticalOffset;
+            icons.Visibility=count.Visibility=refresh.Visibility=Visibility.Collapsed;
+            actions.Visibility=back.Visibility=Visibility.Visible;
+            back.IsEnabled=true;
+            caption.Text=item.Name.Split('\r','\n')[0];
+            ShowStatus("");
+            if(item.Windows.Count==0) AddAction("打开",()=>Open(item),glyph:"\uE8A7");
+            if(item.IsLauncher)
+            {
+                AddAction("设置",()=>{Close();settings();},glyph:"\uE713");
+                if(quit!=null) AddAction("退出启格",()=>{Close();quit();},true,"\uE7E8");
+            }
+            else if(item.ShowMenu!=null)
+                AddAction("应用托盘菜单",()=>Execute(item.ShowMenu,"此应用未提供可用的托盘菜单",true),glyph:"\uE700");
+            foreach(var window in item.Windows)
+            {
+                Action<TrayCommand> run=command=>Execute(()=>window.Run(command),"窗口已变化或无法操作，请返回刷新");
+                if(actions.Children.Count>0)
+                    actions.Children.Add(new Border { Height=1,Margin=new Thickness(10,3,10,3),Background=Brushes.White,Opacity=0.2 });
+                AddAction(window.Title,()=>run(TrayCommand.Activate),glyph:window.Minimized ? "\uE923" : "\uE8A7");
+                var controls=new StackPanel { Orientation=Orientation.Horizontal,Margin=new Thickness(5,0,0,0) };
+                Action<string,string,TrayCommand> add=(label,glyph,command)=>{
+                    var button=new Button { Content=glyph,FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=12,
+                        Width=77,Height=30,Margin=new Thickness(2,0,2,2),Background=new SolidColorBrush(Color.FromArgb(24,220,236,255)),
+                        ToolTip=label+" · "+window.Title };
+                    if(command==TrayCommand.Close) button.Foreground=new SolidColorBrush(Color.FromRgb(255,188,184));
+                    AutomationProperties.SetName(button,label+" · "+window.Title);
+                    button.Click+=(s,e)=>run(command);
+                    controls.Children.Add(button);
+                };
+                if(window.Minimized) add("还原","\uE923",TrayCommand.Restore);
+                else add("最小化","\uE921",TrayCommand.Minimize);
+                if(window.Maximized) add("还原","\uE923",TrayCommand.Restore);
+                else add("最大化","\uE922",TrayCommand.Maximize);
+                add("关闭窗口","\uE8BB",TrayCommand.Close);
+                actions.Children.Add(controls);
+            }
+            if(!String.IsNullOrEmpty(item.Path))
+                AddAction("打开文件所在位置",()=>Execute(()=>{
+                    if(!System.IO.File.Exists(item.Path)) return false;
+                    DesktopShell.OpenExplorer("/select,\""+item.Path+"\"");
+                    return true;
+                },"无法打开文件所在位置"),glyph:"\uE838");
+            list.ScrollToTop();
+            back.Focus();
         }
 
         private Button Tile(SystemTray.Item app)
         {
             string text=app.Name.Split('\r','\n')[0].Trim();
             if(text.Length==0) text="托盘应用";
-            var tile=new Button { Width=48, Height=48,Margin=new Thickness(2),ToolTip=app.Name };
+            var tile=new Button { Width=48, Height=48,Margin=new Thickness(2),ToolTip=app.Name+"\n右键查看操作",Tag=app };
             AutomationProperties.SetName(tile,app.Name);
             ToolTipService.SetInitialShowDelay(tile,450);
             double hoverScale=1.13;
@@ -139,20 +279,15 @@ namespace Qige
                 zoom.BeginAnimation(ScaleTransform.ScaleYProperty,easing);
             };
             tile.MouseEnter+=(s,e)=>{caption.Text=text;scale(hoverScale);};
-            tile.MouseLeave+=(s,e)=>{caption.Text="系统托盘";scale(1);};
+            tile.MouseLeave+=(s,e)=>{if(icons.IsVisible) caption.Text="系统托盘";scale(1);};
             tile.GotKeyboardFocus+=(s,e)=>caption.Text=text;
-            tile.LostKeyboardFocus+=(s,e)=>caption.Text="系统托盘";
-            tile.Click+=async (s,e)=>{
-                if(app.IsLauncher && launcher!=null) { Close();launcher();return; }
-                tile.IsEnabled=false;
-                int request=generation;
-                bool opened=false;
-                try { opened=app.Activate!=null && await Task.Run(app.Activate); }
-                catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
-                finally { tile.IsEnabled=true; }
-                if(request!=generation || !IsOpen) return;
-                if(opened) Close();
-                else ShowStatus("此图标暂不支持打开，请刷新后重试");
+            tile.LostKeyboardFocus+=(s,e)=>{if(icons.IsVisible) caption.Text="系统托盘";};
+            tile.Click+=(s,e)=>Open((SystemTray.Item)tile.Tag);
+            tile.MouseRightButtonUp+=(s,e)=>{ e.Handled=true;ShowActions((SystemTray.Item)tile.Tag); };
+            tile.PreviewKeyDown+=(s,e)=>{
+                if(e.Key!=Key.Apps && !(e.Key==Key.F10 && Keyboard.Modifiers==ModifierKeys.Shift)) return;
+                e.Handled=true;
+                ShowActions((SystemTray.Item)tile.Tag);
             };
             return tile;
         }
@@ -160,21 +295,11 @@ namespace Qige
         private const string Layout=@"
 <Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
         xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
-        Width=""294"" CornerRadius=""22"" Padding=""16,12,16,15"" BorderThickness=""1""
+        Width=""294"" CornerRadius=""22"" BorderThickness=""1""
         UseLayoutRounding=""True"" Focusable=""True"" TextElement.FontFamily=""Microsoft YaHei UI, Segoe UI""
         TextElement.Foreground=""#F6FAFF"" KeyboardNavigation.TabNavigation=""Cycle"" AutomationProperties.Name=""启格系统托盘"">
-  <Border.Background>
-    <LinearGradientBrush StartPoint=""0,0"" EndPoint=""0.6,1"">
-      <GradientStop Color=""#DA2A405F"" Offset=""0""/><GradientStop Color=""#E316253B"" Offset=""1""/>
-    </LinearGradientBrush>
-  </Border.Background>
-  <Border.BorderBrush>
-    <LinearGradientBrush StartPoint=""0,0"" EndPoint=""0.35,1"">
-      <GradientStop Color=""#C6E3F2FF"" Offset=""0""/><GradientStop Color=""#3FCEE5FF"" Offset=""0.5""/>
-      <GradientStop Color=""#70B1CDF3"" Offset=""1""/>
-    </LinearGradientBrush>
-  </Border.BorderBrush>
   <Border.Resources>
+    <DropShadowEffect x:Key=""LabelShadow"" BlurRadius=""5"" ShadowDepth=""1"" Opacity=""0.75""/>
     <Style TargetType=""Button"">
       <Setter Property=""Width"" Value=""30""/><Setter Property=""Height"" Value=""30""/>
       <Setter Property=""Cursor"" Value=""Hand""/><Setter Property=""Foreground"" Value=""#EAF4FF""/>
@@ -195,8 +320,11 @@ namespace Qige
       </ControlTemplate></Setter.Value></Setter>
     </Style>
   </Border.Resources>
-  <StackPanel>
-    <DockPanel Margin=""5,0,0,8"">
+  <Grid x:Name=""Layers"">
+  <StackPanel Margin=""16,12,16,15"">
+    <DockPanel x:Name=""Header"" Margin=""5,0,0,8"">
+      <Button x:Name=""Back"" DockPanel.Dock=""Left"" ToolTip=""返回"" AutomationProperties.Name=""返回""
+              FontFamily=""Segoe MDL2 Assets"" Content=""&#xE72B;"" Visibility=""Collapsed""/>
       <Button x:Name=""Settings"" DockPanel.Dock=""Right"" ToolTip=""Dock 设置"" AutomationProperties.Name=""Dock 设置""
               FontFamily=""Segoe MDL2 Assets"" FontSize=""16"" Content=""&#xE713;""/>
       <Button x:Name=""Refresh"" DockPanel.Dock=""Right"" ToolTip=""刷新"" AutomationProperties.Name=""刷新托盘""
@@ -207,11 +335,15 @@ namespace Qige
       </StackPanel>
     </DockPanel>
     <Border Height=""1"" Margin=""4,0,4,7"" Background=""#25D3E5FF""/>
-    <ScrollViewer MaxHeight=""208"" Margin=""-5,0,-11,0"" VerticalScrollBarVisibility=""Auto"" HorizontalScrollBarVisibility=""Disabled"" Focusable=""False"">
-      <WrapPanel x:Name=""Icons"" Width=""260"" Margin=""5,0,0,0"" HorizontalAlignment=""Left"" KeyboardNavigation.DirectionalNavigation=""Cycle""/>
+    <ScrollViewer x:Name=""List"" MaxHeight=""208"" Margin=""-5,0,-11,0"" VerticalScrollBarVisibility=""Auto"" HorizontalScrollBarVisibility=""Disabled"" Focusable=""False"">
+      <StackPanel>
+        <WrapPanel x:Name=""Icons"" Width=""260"" Margin=""5,0,0,0"" HorizontalAlignment=""Left"" KeyboardNavigation.DirectionalNavigation=""Cycle""/>
+        <StackPanel x:Name=""Actions"" Visibility=""Collapsed"" Margin=""5,0,0,0"" HorizontalAlignment=""Left""/>
+      </StackPanel>
     </ScrollViewer>
-    <TextBlock x:Name=""Status"" HorizontalAlignment=""Center"" FontSize=""12"" Margin=""0,12,0,10"" Foreground=""#C4DBF6""/>
+    <TextBlock x:Name=""Status"" HorizontalAlignment=""Center"" FontSize=""12"" Margin=""0,12,0,10""/>
   </StackPanel>
+  </Grid>
 </Border>";
     }
 }

@@ -13,7 +13,10 @@ namespace Qige
     {
         internal sealed class Item
         {
-            internal string Name,ProcessName;
+            internal string Name,ProcessName,Path;
+            internal uint Owner;
+            internal readonly List<TrayWindow> Windows=new List<TrayWindow>();
+            internal Func<bool> ShowMenu;
             internal BitmapSource Icon;
             internal bool IsLauncher;
             internal Func<bool> Activate;
@@ -48,7 +51,7 @@ namespace Qige
             return true;
         }
 
-        private void ReadButtons(AutomationElement root,bool legacy)
+        private void ReadButtons(IntPtr bar,AutomationElement root,bool legacy)
         {
             foreach(AutomationElement element in root.FindAll(TreeScope.Descendants,legacy ? Button : TrayButtons))
             {
@@ -57,7 +60,11 @@ namespace Qige
                 string name=(element.Current.Name ?? "").Trim();
                 if(IsChevron(type,name) || (legacy && type=="Button" && element.Current.NativeWindowHandle!=0)) continue;
                 if(name.Length>0 && element.Current.IsEnabled)
-                    Pinned.Add(new Item { Name=name,Activate=()=>Invoke(element) });
+                {
+                    var id=element.GetRuntimeId();
+                    Pinned.Add(new Item { Name=name,Activate=()=>Invoke(element),
+                        ShowMenu=()=>TrayContextMenu.TryShow(bar,id) });
+                }
             }
         }
 
@@ -75,7 +82,39 @@ namespace Qige
                 try { tray.Merge(ReadFrom(handle)); }
                 catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
             }
+            try { tray.MergeWindows(DockWindows.RunningTrayApps()); }
+            catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
             return tray;
+        }
+
+        internal void MergeWindows(IEnumerable<Item> apps)
+        {
+            foreach(var app in apps)
+            {
+                if(app.Windows.Count==0) continue;
+                // A shared host can present unrelated apps under one PID. They
+                // arrive separately and must keep their individual identities.
+                var match=Pinned.FirstOrDefault(x=>x.Windows.Count==0 && x.Owner!=0 && app.Windows.Any(w=>w.Process==x.Owner)) ??
+                    Pinned.FirstOrDefault(x=>x.Windows.Count==0 && app.Path!=null && String.Equals(x.Path,app.Path,StringComparison.OrdinalIgnoreCase));
+                if(match==null)
+                {
+                    var named=Pinned.Where(x=>x.Owner==0 && x.Windows.Count==0 &&
+                        (SameTitle(x.Name,app.Name) || SameTitle(x.Name,app.ProcessName))).Take(2).ToList();
+                    if(named.Count==1) match=named[0];
+                }
+                if(match==null)
+                {
+                    match=app;
+                    Pinned.Add(app);
+                }
+                else
+                {
+                    match.Windows.AddRange(app.Windows);
+                    match.Icon=match.Icon ?? app.Icon;
+                    match.Path=match.Path ?? app.Path;
+                }
+                match.Activate=()=>match.Windows[0].Run(TrayCommand.Activate);
+            }
         }
 
         private static bool SameTitle(string label,string other)
@@ -97,6 +136,7 @@ namespace Qige
                 }
                 if(match==null) { Pinned.Add(item);continue; }
                 match.Name=item.Name;
+                match.ShowMenu=item.ShowMenu;
                 var fallback=match.Activate;
                 match.Activate=()=>{
                     try { if(item.Activate()) return true; }
@@ -111,11 +151,11 @@ namespace Qige
         {
             var tray=new SystemTray();
             if(bar==IntPtr.Zero) return tray;
-            tray.ReadButtons(AutomationElement.FromHandle(bar),false);
+            tray.ReadButtons(bar,AutomationElement.FromHandle(bar),false);
             if(tray.Pinned.Count==0)
             {
                 var legacy=FindWindowEx(bar,IntPtr.Zero,"TrayNotifyWnd",null);
-                if(legacy!=IntPtr.Zero) tray.ReadButtons(AutomationElement.FromHandle(legacy),true);
+                if(legacy!=IntPtr.Zero) tray.ReadButtons(legacy,AutomationElement.FromHandle(legacy),true);
             }
             return tray;
         }

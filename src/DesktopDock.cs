@@ -39,8 +39,8 @@ namespace Qige
         private static readonly Brush lightKeyline=new SolidColorBrush(Color.FromArgb(211,239,248,255));
         private static readonly Brush solidPlate = GlassBrush(Color.FromRgb(47,67,93),Color.FromRgb(19,31,49));
         private static readonly Brush previewGlass = GlassBrush(Color.FromArgb(190,229,242,255),Color.FromArgb(203,110,135,172));
-        private readonly Brush glassPlate = GlassBrush(Color.FromArgb(116,55,76,106),Color.FromArgb(154,16,30,47));
-        private readonly Brush solidEdge = new SolidColorBrush(Color.FromArgb(130,202,219,241));
+        private static readonly Brush glassPlate = GlassBrush(Color.FromArgb(116,55,76,106),Color.FromArgb(154,16,30,47));
+        private static readonly Brush solidEdge = new SolidColorBrush(Color.FromArgb(130,202,219,241));
         private readonly System.Windows.Media.Effects.DropShadowEffect plateShadow = new System.Windows.Media.Effects.DropShadowEffect
             { Color=Color.FromRgb(9,17,33), BlurRadius=14, ShadowDepth=3, Opacity=0.32 };
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
@@ -362,6 +362,7 @@ namespace Qige
             if (!changed && !rebuild) return;
             bool stopHover=!settings.DisableMagnification && updated.DisableMagnification;
             settings=updated;
+            if(TrayPanel!=null) TrayPanel.SetMaterial(settings.Material);
             if (changed)
             {
                 double factor=settings.Scale/100.0;
@@ -582,6 +583,7 @@ namespace Qige
         }
 
         internal Action OpenLauncher { get; set; }
+        internal Action QuitLauncher { get; set; }
         internal DockTrayPanel TrayPanel { get; private set; }
 
         private Button SystemTrayTile()
@@ -601,11 +603,11 @@ namespace Qige
             Button button=null;
             button=Tile(null,content,()=>{
                 if(TrayPanel==null) TrayPanel=new DockTrayPanel(button,readTray,OpenLauncher,
-                    openDockSettings ?? (()=>openSystemPage("ms-settings:taskbar")));
+                    openDockSettings ?? (()=>openSystemPage("ms-settings:taskbar")),settings.Material,QuitLauncher);
                 TrayPanel.Toggle();
             },artwork,"系统托盘");
             button.Name="DockSystemTray";
-            AutomationProperties.SetHelpText(button,"在启格托盘中查看和打开后台应用");
+            AutomationProperties.SetHelpText(button,"查看运行中的应用和托盘图标，右键管理窗口");
             button.Unloaded+=(s,e)=>{ if(TrayPanel!=null) { TrayPanel.Close();TrayPanel=null; } };
             return button;
         }
@@ -995,6 +997,15 @@ namespace Qige
             QueueBackdropPosition();
         }
 
+        internal static void StylePlate(Border plate,DockMaterial material,bool glassReady)
+        {
+            bool clear=material==DockMaterial.Clear;
+            bool glass=material==DockMaterial.Glass && glassReady;
+            plate.BorderThickness=new Thickness(clear ? ClearOutlineWidth : 1);
+            plate.Background=clear ? clearHitSurface : glass ? glassPlate : solidPlate;
+            plate.BorderBrush=clear ? ClearOutline : glass ? Brushes.Transparent : solidEdge;
+        }
+
         private void UpdatePlateVisibility()
         {
             bool clear=settings.Material==DockMaterial.Clear;
@@ -1004,8 +1015,7 @@ namespace Qige
             if (surface.Visibility==Visibility.Visible && settings.Material==DockMaterial.Glass) return;
             backdrop.Hide();
             glassEdge.Dispose();
-            surface.Background=clear ? clearHitSurface : solidPlate;
-            surface.BorderBrush=clear ? ClearOutline : solidEdge;
+            StylePlate(surface,settings.Material,false);
         }
 
         private void QueueBackdropPosition()
@@ -1027,8 +1037,7 @@ namespace Qige
                 double scale=dpi.DpiScaleX*settings.Scale/100;
                 int radius=(int)Math.Round(PlateRadius*scale);
                 bool applied=backdrop.Show(new WindowInteropHelper(window).Handle,bounds,radius);
-                surface.Background=applied ? glassPlate : solidPlate;
-                surface.BorderBrush=applied ? Brushes.Transparent : solidEdge;
+                StylePlate(surface,settings.Material,applied);
                 if (applied)
                 {
                     if (!animating || glassEdge.Source==null) glassEdge.SetPlate(bounds,radius,scale);

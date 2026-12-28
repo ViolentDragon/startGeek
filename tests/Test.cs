@@ -1079,8 +1079,66 @@ class Test
         return GetLayeredWindowAttributes(window,out key,out opacity,out flags) && (flags & 2)!=0 && opacity==0;
     }
 
+    static void CheckTaskbarWorkAreas()
+    {
+        var primary=new IntPtr(1);
+        var secondary=new IntPtr(2);
+        var writes=new List<System.Drawing.Rectangle>();
+        var screen=new System.Drawing.Rectangle(0,0,2560,1440);
+        var work=new System.Drawing.Rectangle(0,0,2560,1380);
+        var bottom=new System.Drawing.Rectangle(0,1380,2560,60);
+        var leftScreen=new System.Drawing.Rectangle(-1920,0,1920,1080);
+        var leftWork=new System.Drawing.Rectangle(-1872,24,1872,1056);
+        var leftBar=new System.Drawing.Rectangle(-1920,0,48,1080);
+        var leftExpanded=new System.Drawing.Rectangle(-1920,24,1920,1056);
+
+        // Exercise the guard's geometry and restore logic without writing the real work area.
+        using(var areas=new TaskbarWorkAreas(area=>{writes.Add(area);return true;}))
+        {
+            areas.Update(primary,screen,work,bottom);
+            Assert(writes.Count==1 && writes[0]==screen,"release the 60px bottom strip at 2560x1440");
+            areas.Update(primary,screen,screen,bottom);
+            Assert(writes.Count==1,"a full work area is not broadcast again on every refresh");
+            areas.Update(secondary,leftScreen,leftWork,leftBar);
+            Assert(writes.Last()==leftExpanded,"preserve a top toolbar on a negative-coordinate secondary display");
+            areas.Update(primary,screen,work,bottom);
+            Assert(writes.Count==3 && writes.Last()==screen,"reclaim the taskbar strip if Explorer reserves it again");
+            areas.Restore(secondary,leftScreen,leftExpanded);
+            Assert(writes.Last()==leftWork,"restore a secondary monitor independently");
+            areas.Restore(primary,screen,new System.Drawing.Rectangle(0,30,2560,1410));
+            Assert(writes.Last()==new System.Drawing.Rectangle(0,30,2560,1350),
+                "restore only the bottom edge when another toolbar was added while hidden");
+
+            writes.Clear();
+            areas.Update(primary,screen,screen,bottom);
+            areas.Update(primary,screen,new System.Drawing.Rectangle(0,0,2560,1300),bottom);
+            areas.Restore(primary,screen,screen);
+            Assert(writes.Count==0,"leave auto-hidden bars and non-taskbar reservations alone");
+            var topWork=new System.Drawing.Rectangle(0,60,2560,1380);
+            areas.Update(primary,screen,topWork,new System.Drawing.Rectangle(0,0,2560,60));
+            areas.Restore(primary,screen,screen);
+            Assert(writes.SequenceEqual(new[]{screen,topWork}),"release and restore a top taskbar");
+            writes.Clear();
+            areas.Update(primary,screen,new System.Drawing.Rectangle(0,0,2500,1440),
+                new System.Drawing.Rectangle(2500,0,60,1440));
+            areas.Restore(primary,screen,new System.Drawing.Rectangle(0,0,2460,1440));
+            Assert(writes.SequenceEqual(new[]{screen}),"a new right-edge reservation wins over the guard");
+            areas.Update(primary,screen,work,bottom);
+            areas.Restore(primary,leftScreen,leftScreen);
+            Assert(writes.Count==2,"never restore stale screen coordinates after a display change");
+        }
+        writes.Clear();
+        using(var failed=new TaskbarWorkAreas(area=>{writes.Add(area);return false;}))
+        {
+            failed.Update(primary,screen,work,bottom);
+            failed.Restore(primary,screen,screen);
+            Assert(writes.Count==1,"a rejected work area update does not create a restore obligation");
+        }
+    }
+
     static void CheckTaskbarMask()
     {
+        CheckTaskbarWorkAreas();
         const int extended=-20,layered=0x80000,toolWindow=0x80;
         // A top-level WPF HwndSource vetoes changes to WS_EX_LAYERED.
         using(var primary=new System.Windows.Forms.Form { ShowInTaskbar=false,Width=300,Height=40 })

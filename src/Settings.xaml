@@ -951,7 +951,7 @@
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
                 <CheckBox x:Name="HideWindowsTaskbar" Style="{StaticResource SettingsSwitch}" Content="完全隐藏 Windows 任务栏"/>
                 <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
-                           Text="只让各屏幕的任务栏透明，保留系统自动隐藏设置和工作区。关闭此项或退出启格可恢复显示。"/>
+                           Text="隐藏任务栏并释放占用的空间，让最大化窗口贴到屏幕边缘。关闭此项或退出启格后恢复。"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">

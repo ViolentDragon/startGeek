@@ -68,11 +68,11 @@ namespace Qige
                     try { if(!single.WaitOne(1800)) return 1; } catch(AbandonedMutexException) { }
                     try
                     {
+                        TaskbarWorkAreas.UseMonitorPixels();
                         using(var mask=new TaskbarMask())
                         {
                             // At login Explorer may not yet have created any taskbars.
-                            mask.Refresh();
-                            output.WriteLine("ready");
+                            mask.Refresh(()=>output.WriteLine("ready"));
                             var closed=input.ReadLineAsync();
                             while(!closed.Wait(300)) mask.Refresh();
                         }
@@ -113,10 +113,11 @@ namespace Qige
         }
 
         private readonly Dictionary<IntPtr,Appearance> original=new Dictionary<IntPtr,Appearance>();
+        private readonly TaskbarWorkAreas workAreas=new TaskbarWorkAreas();
 
         internal static IntPtr Primary { get { return FindWindowEx(IntPtr.Zero,IntPtr.Zero,"Shell_TrayWnd",null); } }
 
-        internal void Refresh()
+        internal void Refresh(Action covered=null)
         {
             var bars=new HashSet<IntPtr>();
             var primary=Primary;
@@ -133,9 +134,13 @@ namespace Qige
                 }
             }
             Cover(bars);
+            // Release the launcher's UI thread before Windows broadcasts the
+            // work-area change to it and other already maximized applications.
+            if(covered!=null) covered();
+            workAreas.Refresh(bars);
         }
 
-        // Leave Explorer's auto-hide preference, work area, region and window
+        // Leave Explorer's auto-hide preference, window region and window
         // visibility intact. Tray controls must stay available for activation.
         internal void Cover(HashSet<IntPtr> bars)
         {
@@ -191,7 +196,8 @@ namespace Qige
 
         public void Dispose()
         {
-            foreach(var bar in new List<IntPtr>(original.Keys)) Restore(bar);
+            try { foreach(var bar in new List<IntPtr>(original.Keys)) Restore(bar); }
+            finally { workAreas.Dispose(); }
         }
     }
 }

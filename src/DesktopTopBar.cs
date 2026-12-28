@@ -27,6 +27,7 @@ namespace Qige
         private DockQuickSettings quick;
         private DockInputList inputList;
         private Popup inputPopup;
+        private DockPopup inputBehavior;
         private ContentControl previewHost;
         private TopBarView preview;
         private TopBarStatus status;
@@ -107,9 +108,9 @@ namespace Qige
                     Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{
                         new CustomPopupPlacement(new Point(target.Width-size.Width,target.Height+6),PopupPrimaryAxis.Horizontal)
                     } };
-                new DockPopup(inputPopup,inputList.Card);
+                inputBehavior=new DockPopup(inputPopup,inputList.Card);
             }
-            if(inputPopup.IsOpen) { inputPopup.IsOpen=false;return; }
+            if(!inputBehavior.BeginToggle()) return;
             inputList.Populate(DockInputMethod.Read());
             inputPopup.IsOpen=true;
         }

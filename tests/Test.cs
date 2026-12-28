@@ -1254,7 +1254,7 @@ class Test
         bool muted=false;
         DockQuickSettings panel=null;
         using(var animations=new DockWindowAnimations())
-        using(var dock=new DesktopDock((a,b)=>{},(a,b)=>{},order=>{},animations,root,destinations.Add,
+        using(var dock=new DesktopDock((a,b)=>{},(a,b)=>{},order=>{},animations,root,destinations.Add,readTray:()=>new SystemTray(),
             createQuickSettings:button=>panel=new DockQuickSettings(button,()=>radios,(value,silent)=>{
                 if(value.HasValue || silent.HasValue) writes++;
                 level=value ?? level;
@@ -1339,6 +1339,14 @@ class Test
             Assert(!panel.IsOpen && destinations.Count==0,"a second click on the same tile dismisses the panel");
             Click(quick);
             await Task.Delay(60);
+            // Capture can dismiss on down before WPF delivers the anchor's Click.
+            panel.ObserveOutside(IntPtr.Zero,quick.PointToScreen(new Point(20,24)));
+            popup.IsOpen=false;
+            Click(quick);
+            Assert(!panel.IsOpen,"releasing the quick settings tile after capture dismissal does not reopen it");
+            Click(quick);
+            await Task.Delay(60);
+            Assert(panel.IsOpen,"the next independent click reopens quick settings");
             panel.ObserveOutside(IntPtr.Zero,card.PointToScreen(new Point(-12,20)));
             Assert(!panel.IsOpen,"a click on another window or empty desktop closes quick settings");
             Click(quick);
@@ -1401,8 +1409,36 @@ class Test
             Assert(!brightness.IsEnabled && !((Button)card.FindName("DisplayHeader")).IsEnabled &&
                 ((TextBlock)card.FindName("BrightnessLabel")).Text.Contains("不支持"),"an unsupported display shows an explicit disabled state");
             style.HideQuickSettings=true;
+            style.HideSystemTray=false;
             dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
             Assert(!panel.IsOpen && destinations.Count==0,"removing the Dock shortcut also closes its panel");
+            window.UpdateLayout();
+            var trayButton=FindVisual<Button>(window,"DockSystemTray");
+            Click(trayButton);
+            await Task.Delay(180);
+            var tray=dock.TrayPanel;
+            Assert(tray.IsOpen,"the tray tile opens its panel");
+            Click(trayButton);
+            Assert(!tray.IsOpen,"clicking the tray tile again collapses the panel");
+            Click(trayButton);
+            await Task.Delay(180);
+            Assert(tray.IsOpen,"the tray can reopen immediately after a toggle");
+            tray.ObserveOutside(IntPtr.Zero,trayButton.PointToScreen(new Point(18,18)));
+            tray.Close();
+            Click(trayButton);
+            await Task.Delay(180);
+            Assert(!tray.IsOpen && destinations.Count==0,"a tray click that dismissed on down stays closed after release and fade");
+            Click(trayButton);
+            await Task.Delay(180);
+            Assert(tray.IsOpen,"another independent click opens the tray again");
+            tray.ObserveOutside(IntPtr.Zero,trayButton.PointToScreen(new Point(18,18)));
+            tray.Close();
+            await Task.Delay(180);
+            Click(trayButton);
+            await Task.Delay(180);
+            Assert(tray.IsOpen,"a cancelled tray press does not consume the next click");
+            tray.ObserveOutside(IntPtr.Zero,tray.Card.PointToScreen(new Point(-5,8)));
+            Assert(!tray.IsOpen,"outside dismissal still works after toggling the tray");
         }
         using(var top=new DesktopTopBar(()=>{},destinations.Add))
         {
@@ -1418,6 +1454,13 @@ class Test
                 "the top bar opens the input list without navigating to Settings");
             Click(view.Input);
             Assert(!popup.IsOpen,"pressing the top bar input button again dismisses the list");
+            Click(view.Input);
+            await Task.Delay(60);
+            var behavior=(DockPopup)typeof(DesktopTopBar).GetField("inputBehavior",fields).GetValue(top);
+            behavior.ObserveOutside(IntPtr.Zero,view.Input.PointToScreen(new Point(4,4)));
+            popup.IsOpen=false;
+            Click(view.Input);
+            Assert(!popup.IsOpen && destinations.Count==0,"the top bar does not reopen an input list dismissed by the same click");
             ApplicationCommands.Properties.Execute(null,view.Input);
             Assert(destinations.Count==1 && destinations[0].StartsWith("ms-settings:"),
                 "the top bar's context action opens input settings");

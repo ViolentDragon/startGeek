@@ -73,7 +73,7 @@ namespace Qige
         private readonly TextBlock percent,notice;
         private readonly Border card;
         private QuickRadio[] radios;
-        private bool updating,muted,dismissing;
+        private bool updating,muted;
         private int session;
 
         internal static ImageSource Icon()
@@ -147,20 +147,7 @@ namespace Qige
             brightness.ValueChanged+=(s,e)=>{
                 if(!syncingDisplay && IsOpen && brightness.IsEnabled) AdjustBrightness((int)Math.Round(brightness.Value));
             };
-            anchor.PreviewMouseDown+=(s,e)=>{
-                // Popup capture can dismiss on mouse-down, before the button's mouse-up click.
-                if(e.ChangedButton!=MouseButton.Left || (!dismissing && !IsOpen)) return;
-                e.Handled=true;
-                Close();
-            };
-            popup.Closed+=(s,e)=>{
-                if(IsOpen) return;
-                Reset();
-                if((Mouse.LeftButton!=MouseButtonState.Pressed && Mouse.RightButton!=MouseButtonState.Pressed) || !anchor.IsVisible ||
-                    !new Rect(anchor.RenderSize).Contains(Mouse.GetPosition(anchor))) return;
-                dismissing=true;
-                anchor.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>dismissing=false));
-            };
+            popup.Closed+=(s,e)=>{ if(!IsOpen) Reset(); };
             wifi.Click+=SwitchRadio;
             bluetooth.Click+=SwitchRadio;
             mute.Click+=(s,e)=>Sound(null,!muted);
@@ -278,8 +265,7 @@ namespace Qige
 
         internal async void Toggle()
         {
-            if(IsOpen) { Close();return; }
-            if(dismissing || !anchor.IsVisible) return;
+            if(!behavior.BeginToggle()) return;
             int opened=++session;
             var tip=anchor.ToolTip as ToolTip;
             if(tip!=null) tip.IsOpen=false;

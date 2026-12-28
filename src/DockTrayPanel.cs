@@ -31,7 +31,7 @@ namespace Qige
         private bool reading,refreshAgain,hasSnapshot;
         private DateTime lastRead;
         private int generation;
-        private bool dismissing,busy;
+        private bool busy;
         internal bool IsOpen { get { return popup.IsOpen; } }
         internal bool IsAnchor(Button button) { return button==anchor; }
         internal Border Card { get { return card; } }
@@ -73,10 +73,9 @@ namespace Qige
             popup.Opened+=(s,e)=>poll.Start();
             Warm();
             popup.Closed+=(s,e)=>{
+                if(IsOpen) return;
                 poll.Stop();
                 generation++;
-                dismissing=true;
-                anchor.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>dismissing=false));
             };
         }
 
@@ -92,8 +91,7 @@ namespace Qige
 
         internal void Toggle()
         {
-            if(IsOpen) { Close();return; }
-            if(dismissing || !popup.PlacementTarget.IsVisible) return;
+            if(!behavior.BeginToggle()) return;
             busy=false;
             refresh.IsEnabled=!reading;
             back.IsEnabled=true;

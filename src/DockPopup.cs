@@ -23,6 +23,7 @@ namespace Qige
         private readonly DispatcherTimer outside=new DispatcherTimer(DispatcherPriority.Input) { Interval=TimeSpan.FromMilliseconds(16) };
         private IntPtr foreground;
         private int buttons;
+        private bool anchorPressed;
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out System.Drawing.Point point);
@@ -35,11 +36,21 @@ namespace Qige
             this.surfaces=surfaces;
             glass=new DockBackdrop[surfaces.Length];
             card.PreviewKeyDown+=(s,e)=>{ if(e.Key==Key.Escape) { e.Handled=true;Close(); } };
+            // WPF can dismiss a captured popup on down, before the same press
+            // produces a Click on its anchor. Remember the press across dismissal.
+            Mouse.AddPreviewMouseDownOutsideCapturedElementHandler(popup,(s,e)=>{
+                if(e.ChangedButton==MouseButton.Left && popup.IsOpen && OverAnchor(e.GetPosition(anchor)))
+                    anchorPressed=true;
+            });
+            anchor.PreviewMouseDown+=(s,e)=>{
+                if(e.ChangedButton==MouseButton.Left && popup.IsOpen) anchorPressed=true;
+            };
             anchor.Unloaded+=(s,e)=>Close();
             anchor.IsVisibleChanged+=(s,e)=>{if(!anchor.IsVisible) Close();};
             outside.Tick+=(s,e)=>CheckOutside();
             popup.Opened+=(s,e)=>{
                 if(!popup.IsOpen) return;
+                anchorPressed=false;
                 PositionGlass();
                 card.Focus();
                 foreground=GetForegroundWindow();
@@ -48,9 +59,27 @@ namespace Qige
             };
             card.SizeChanged+=(s,e)=>card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(PositionGlass));
             popup.Closed+=(s,e)=>{
-                outside.Stop();
+                if(popup.IsOpen) return;
+                // A fade can finish during an unrelated, later press.
+                if(popup.PopupAnimation==PopupAnimation.None && Mouse.LeftButton==MouseButtonState.Pressed &&
+                    OverAnchor(Mouse.GetPosition(anchor)))
+                    anchorPressed=true;
+                if(!anchorPressed) outside.Stop();
                 ReleaseGlass();
             };
+        }
+
+        private bool OverAnchor(Point point)
+        {
+            return anchor.IsVisible && new Rect(anchor.RenderSize).Contains(point);
+        }
+
+        internal bool BeginToggle()
+        {
+            if(!popup.IsOpen && !anchorPressed) return anchor.IsVisible;
+            anchorPressed=false;
+            Close();
+            return false;
         }
 
         private void ReleaseGlass()
@@ -76,8 +105,16 @@ namespace Qige
 
         private void CheckOutside()
         {
-            if(!popup.IsOpen || !card.IsVisible) return;
+            // A drag off the button may never deliver a Click. Do not suppress
+            // the next independent press, even if this popup has already closed.
             int current=MouseButtons();
+            if(anchorPressed && !anchor.IsMouseCaptureWithin && (current & 1)==0) anchorPressed=false;
+            if(!popup.IsOpen)
+            {
+                if(!anchorPressed) outside.Stop();
+                return;
+            }
+            if(!card.IsVisible) return;
             bool pressed=(current & ~buttons)!=0;
             buttons=current;
             System.Drawing.Point cursor;
@@ -97,7 +134,11 @@ namespace Qige
             }
             if(!press.HasValue || !card.IsVisible || !anchor.IsVisible) return;
             // Hit-test only on the initial press. A slider drag may continue beyond the card.
-            if(new Rect(anchor.RenderSize).Contains(anchor.PointFromScreen(press.Value))) return;
+            if(OverAnchor(anchor.PointFromScreen(press.Value)))
+            {
+                anchorPressed=true;
+                return;
+            }
             if(card.InputHitTest(card.PointFromScreen(press.Value))==null) Close();
         }
 
@@ -135,6 +176,6 @@ namespace Qige
             }
         }
 
-        internal void Close() { outside.Stop();popup.IsOpen=false; }
+        internal void Close() { popup.IsOpen=false; }
     }
 }

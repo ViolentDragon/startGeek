@@ -170,7 +170,7 @@ namespace Qige
         private Window Owner { get { return settingsWindow ?? Main; } }
         private readonly DispatcherTimer debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
         private readonly DispatcherTimer checkIndex = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(6) };
+        private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(3) };
         private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
         private readonly HwndSource hotkeySource;
         private readonly ILoginTask loginTask;
@@ -383,6 +383,7 @@ namespace Qige
                 if (!window.IsVisible) continue;
                 if (island != null && island.CanTrimWorkingSet(window)) continue;
                 if (dock != null && dock.CanTrimWorkingSet(window)) continue;
+                if (topBar != null && topBar.CanTrimWorkingSet(window)) continue;
                 return false;
             }
             return true;

@@ -15,6 +15,11 @@ namespace Qige
         // Keep the PNG in its compact form while the launcher lives in the tray.
         // The on-disk JSON still uses the original Base64 field.
         private byte[] background;
+        internal byte[] WallpaperBytes
+        {
+            get { return background; }
+            set { background=value;decoded=null;unreadableBackground=null; }
+        }
         private string unreadableBackground;
         private WeakReference<BitmapSource> decoded;
         [DataMember(EmitDefaultValue=false)]
@@ -124,7 +129,7 @@ namespace Qige
             this.window = window;
             this.defaultWallpaper = defaultWallpaper;
             // A fixed desktop behind the panel makes changes in transparency visible.
-            window.Resources["ScenicBackdrop"] = new ImageBrush(defaultWallpaper()) { Stretch = Stretch.UniformToFill };
+            window.Resources["ScenicBackdrop"] = new ImageBrush(DefaultBackdrop.StarTide.SettingsPreview()) { Stretch = Stretch.UniformToFill };
             Find<ItemsControl>("SampleIcons").ItemsSource = Array.ConvertAll(
                 new[] { 0, 2, 3, 4, 7 }, i => new { BuiltInIcon.All[i].Name, BuiltInIcon.All[i].Image });
             backdrop = Find<Border>("BackdropPreview");

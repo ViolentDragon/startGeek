@@ -52,6 +52,11 @@ namespace Qige
         // The gallery is only realized on the Appearance page. Retain small thumbnails,
         // but let full-size images go once the panel and settings no longer use them.
         public BitmapSource Thumbnail { get { return thumbnail ?? (thumbnail = Read(240)); } }
+        internal BitmapSource SettingsPreview()
+        {
+            BitmapSource bitmap;
+            return decoded!=null && decoded.TryGetTarget(out bitmap) ? bitmap : Read(640);
+        }
         internal BitmapSource Image
         {
             get

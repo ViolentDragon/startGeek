@@ -618,6 +618,7 @@ class Test
             CheckTileOrder(data.Settings);
             await CheckDenseGrid(data.Settings);
             await CheckEdgeTabs(data.Settings);
+            CheckLowMemoryLibrary();
             CheckWallpaperGallery();
             await CheckLabelContrast();
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
@@ -1960,11 +1961,13 @@ class Test
             var savedTile=(Button)tiles.Children[0];
             var secondRunning=new DockApplication{Entry=second,Window=new IslandNotice()};
             showRunning(new List<DockApplication>{secondRunning});
-            Assert(tiles.Children.Count==1 && tiles.Children[0]==savedTile && markFor(savedTile)==null,
-                "opening unpinned software adds no tile, gap or separator and preserves the existing button");
+            var openRow=FindVisual<StackPanel>(window,"DockOpenRow");
+            Assert(tiles.Children.Count==1 && tiles.Children[0]==savedTile && markFor(savedTile)==null &&
+                openRow.Children.Count==1 && AutomationProperties.GetName(openRow.Children[0])==second.Name,
+                "opening an unpinned app adds one side tile and keeps the center pin in place");
             pin.Invoke(launcher,new object[]{second});
             window.UpdateLayout();
-            Assert(tiles.Children.Count==2 && markFor((Button)tiles.Children[1])!=null,
+            Assert(tiles.Children.Count==2 && markFor((Button)tiles.Children[1])!=null && openRow.Children.Count==0,
                 "pinning an already open app immediately lights its own icon");
             var livePin=(Button)tiles.Children[1];
             showRunning(new List<DockApplication>());
@@ -2984,6 +2987,58 @@ class Test
                 new AppearanceSettings {LabelSize=999}.LabelFontSize==14,"custom RGB and invalid caption preferences are handled");
         }
         finally {launcher.Dispose();w.Close();}
+    }
+
+    static void CheckLowMemoryLibrary()
+    {
+        string dir=Path.Combine(root,"lowMemory-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string file=Path.Combine(dir,"library.json");
+        var store=new LibraryStore(dir);
+        var data=store.Load();
+        data.CollectionVersion=1;
+        data.Settings.Appearance=new AppearanceSettings { Opacity=42,WallpaperId="StarTide.jpg" };
+        data.Settings.IslandTodos=new List<IslandTodo> {new IslandTodo { Text="读书 / \"测试\"\n🍂" }};
+        data.Settings.IslandSourceClearedThroughUtcTicks=new Dictionary<string,long> {{"示例:abc",639000111222333444L}};
+        data.Settings.Dock=new DockSettings { HideTrayApps=true,HideOpenApps=true };
+        data.CategoryOrder=new List<string>{"工具","示例/💡"};
+        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(LibraryData));
+        var random=new Random(42);
+        foreach(int size in new[]{131071,131072,131073,196608,245761,2300000})
+        {
+            var bytes=new byte[size];
+            random.NextBytes(bytes);
+            string expected=Convert.ToBase64String(bytes);
+            data.Settings.Appearance.BackgroundPng=expected;
+            using(var original=File.Create(file)) serializer.WriteObject(original,data);
+            var loaded=store.Load();
+            Assert(store.Warning==null && expected==loaded.Settings.Appearance.BackgroundPng,
+                "original escaped background reads byte-for-byte at "+size);
+            store.Save(loaded);
+            using(var legacy=File.OpenRead(file))
+            {
+                var decoded=(LibraryData)serializer.ReadObject(legacy);
+                Assert(expected==decoded.Settings.Appearance.BackgroundPng && decoded.Settings.Appearance.Opacity==42 &&
+                    decoded.Settings.IslandTodos[0].Text==data.Settings.IslandTodos[0].Text &&
+                    decoded.Settings.IslandSourceClearedThroughUtcTicks["示例:abc"]==639000111222333444L &&
+                    decoded.Settings.Dock.HideTrayApps && decoded.Settings.Dock.HideOpenApps &&
+                    decoded.CategoryOrder.SequenceEqual(data.CategoryOrder),"old reader accepts streamed wallpaper and metadata at "+size);
+            }
+            Assert(store.Load().Settings.Appearance.BackgroundPng==expected &&
+                loaded.Settings.Appearance.BackgroundPng==expected,"save leaves the original wallpaper intact");
+        }
+        File.WriteAllText(file,"{");
+        var recovered=store.Load();
+        Assert(store.Warning!=null && recovered.Settings.Appearance.BackgroundPng==data.Settings.Appearance.BackgroundPng,
+            "the previous self-contained library still recovers a large background");
+        string invalid="not-an-image!"+new string('a',150000);
+        data.Settings.Appearance.BackgroundPng=invalid;
+        store.Save(data);
+        Assert(store.Load().Settings.Appearance.BackgroundPng==invalid && store.Warning==null,
+            "large unreadable background strings survive unchanged");
+        var a=Discovery.ExecutableIcon(Assembly.GetExecutingAssembly().Location);
+        if(a!=null) Assert(a.IsFrozen && Object.ReferenceEquals(a,Discovery.ExecutableIcon(Assembly.GetExecutingAssembly().Location)),
+            "visible surfaces share a live, frozen executable icon");
     }
 
     static void CheckWallpaperGallery()

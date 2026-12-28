@@ -348,6 +348,7 @@ namespace Qige
     [DataContract]
     public sealed class LibraryData
     {
+        internal LibraryData Copy() { return (LibraryData)MemberwiseClone(); }
         [DataMember(EmitDefaultValue=false)] public int CollectionVersion { get; set; }
         [DataMember] public List<AppEntry> Entries { get; set; }
         [DataMember(EmitDefaultValue=false)] public List<AppEntry> LegacyUnconfirmed { get; set; }
@@ -432,7 +433,7 @@ namespace Qige
         {
             using (var stream = File.OpenRead(source))
             {
-                var data = serializer.ReadObject(stream) as LibraryData;
+                var data = LibraryWallpaper.Read(serializer,stream);
                 if (data == null || data.Entries == null) throw new SerializationException("收纳库格式不正确。");
                 data.Entries = data.Entries.Where(entry => entry != null && !String.IsNullOrWhiteSpace(entry.Target) &&
                     !String.IsNullOrWhiteSpace(entry.Name)).ToList();
@@ -468,7 +469,7 @@ namespace Qige
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
                 {
-                    serializer.WriteObject(stream, data);
+                    LibraryWallpaper.Write(serializer,stream,data);
                     stream.Flush(true);
                 }
                 string backup = recovered ? file + ".recovered-" + Guid.NewGuid().ToString("N") : file + ".bak";

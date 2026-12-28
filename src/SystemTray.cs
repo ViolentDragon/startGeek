@@ -19,6 +19,7 @@ namespace Qige
             internal Func<bool> ShowMenu;
             internal BitmapSource Icon;
             internal bool IsLauncher;
+            internal Func<bool> TrayActivate;
             internal Func<bool> Activate;
         }
 
@@ -81,6 +82,15 @@ namespace Qige
 
         internal static SystemTray Read()
         {
+            var tray=ReadIcons();
+            try { tray.MergeWindows(DockWindows.RunningTrayApps()); }
+            catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+            return tray;
+        }
+
+        // The Dock already has a live window list. Avoid a second enumeration and icon extraction.
+        internal static SystemTray ReadIcons()
+        {
             var tray=new SystemTray();
             try { tray.Pinned.AddRange(DockWindows.RegisteredIcons()); }
             catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
@@ -93,8 +103,6 @@ namespace Qige
                 try { tray.Merge(ReadFrom(handle)); }
                 catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
             }
-            try { tray.MergeWindows(DockWindows.RunningTrayApps()); }
-            catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
             return tray;
         }
 
@@ -120,6 +128,8 @@ namespace Qige
                 }
                 else
                 {
+                    // The same snapshot drives the popup and the tray-only side of the Dock.
+                    match.TrayActivate=match.Activate;
                     match.Windows.AddRange(app.Windows);
                     match.Icon=match.Icon ?? app.Icon;
                     match.Path=match.Path ?? app.Path;

@@ -33,6 +33,8 @@ namespace Qige
         private int generation;
         private bool busy;
         internal bool IsOpen { get { return popup.IsOpen; } }
+        internal event Action<SystemTray> SnapshotReady;
+        internal SystemTray Snapshot { get; private set; }
         internal bool IsAnchor(Button button) { return button==anchor; }
         internal Border Card { get { return card; } }
 
@@ -71,11 +73,13 @@ namespace Qige
                     Mouse.LeftButton==MouseButtonState.Released && Mouse.RightButton==MouseButtonState.Released) Refresh(true);
             };
             popup.Opened+=(s,e)=>poll.Start();
-            Warm();
+            // The Dock can be built before Application.Run installs a dispatcher context.
+            anchor.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(Warm));
             popup.Closed+=(s,e)=>{
                 if(IsOpen) return;
                 poll.Stop();
                 generation++;
+                actions.Children.Clear();
             };
         }
 
@@ -125,11 +129,20 @@ namespace Qige
             if(!IsOpen && (DateTime.UtcNow-lastRead).TotalSeconds>=2) Refresh(true);
         }
 
-        private static SystemTray RunningPreview()
+        private async Task<SystemTray> ReadWithPreview()
         {
-            var tray=new SystemTray();
-            tray.MergeWindows(DockWindows.RunningTrayApps());
-            return tray;
+            // Start both providers together and reuse the first window enumeration for the final list.
+            var iconsTask=Task.Run(()=>SystemTray.ReadIcons());
+            var preview=new SystemTray();
+            try
+            {
+                preview.MergeWindows(await Task.Run(()=>DockWindows.RunningTrayApps()));
+                if(!iconsTask.IsCompleted && preview.Pinned.Count>0) Present(preview);
+            }
+            catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+            var snapshot=await iconsTask;
+            snapshot.MergeWindows(preview.Pinned);
+            return snapshot;
         }
 
         private async void Refresh(bool automatic=false)
@@ -144,19 +157,10 @@ namespace Qige
             refresh.IsEnabled=false;
             try
             {
-                // A cold shell provider can take much longer than enumerating app
-                // windows. Prepare both off the UI thread, once per Dock anchor.
-                var full=Task.Run(read);
-                if(!hasSnapshot && read==SystemTray.Read)
-                {
-                    try
-                    {
-                        var preview=await Task.Run(()=>RunningPreview());
-                        if(!full.IsCompleted && preview.Pinned.Count>0) Present(preview);
-                    }
-                    catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
-                }
-                Present(await full);
+                var snapshot=await (!hasSnapshot && read==SystemTray.Read ? ReadWithPreview() : Task.Run(read));
+                Present(snapshot);
+                Snapshot=snapshot;
+                if(SnapshotReady!=null) SnapshotReady(snapshot);
             }
             catch(Exception error)
             {
@@ -192,6 +196,8 @@ namespace Qige
                     (prior.Icon==null)==(app.Icon==null))
                 {
                     // Keep the rendered button and focus, replace stale window actions.
+                    var image=button.Content as Image;
+                    if(image!=null && image.Source!=app.Icon) image.Source=app.Icon;
                     button.Tag=app;
                     continue;
                 }

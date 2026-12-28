@@ -1003,12 +1003,20 @@
                 </Border>
               </Canvas>
             </Grid>
+            <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
+              <StackPanel>
+                <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE8A9;" Content="Dock 两侧"/>
+                <CheckBox x:Name="DockTrayApps" Style="{StaticResource SettingsSwitch}" Content="左侧显示托盘程序"/>
+                <CheckBox x:Name="DockOpenApps" Style="{StaticResource SettingsSwitch}" Content="右侧显示未固定的运行软件"/>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="已固定的软件只在中间显示。两侧图标较多时，可用滚轮或箭头翻页。"/>
+              </StackPanel>
+            </Border>
             <Border x:Name="DockSystemGroup" Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>
                 <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE713;" Content="Windows 系统控制"/>
                 <CheckBox x:Name="ShowQuickSettings" Style="{StaticResource SettingsSwitch}" Content="在 Dock 右侧显示快捷设置"/>
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
-                <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="在 Dock 显示系统托盘"/>
+                <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="在 Dock 显示系统托盘入口"/>
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
                 <CheckBox x:Name="HideWindowsTaskbar" Style="{StaticResource SettingsSwitch}" Content="完全隐藏 Windows 任务栏"/>
                 <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"

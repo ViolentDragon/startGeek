@@ -223,11 +223,43 @@ namespace Qige
             finally { IconWorkers.Release(); }
         }
 
+        // Share the frozen default image between visible Dock, tray and launcher tiles.
+        // Do not keep pixels alive for applications that have left all three surfaces.
+        private static readonly Dictionary<string,Tuple<DateTime,WeakReference<BitmapSource>>> iconRefs=
+            new Dictionary<string,Tuple<DateTime,WeakReference<BitmapSource>>>(StringComparer.OrdinalIgnoreCase);
+
         internal static BitmapSource ExecutableIcon(string path,int index=0)
         {
+            DateTime stamp=DateTime.MinValue;
+            if(index==0 && !String.IsNullOrEmpty(path))
+            {
+                try { stamp=File.GetLastWriteTimeUtc(path); }
+                catch(IOException) { }
+                catch(UnauthorizedAccessException) { }
+                catch(ArgumentException) { }
+                catch(NotSupportedException) { }
+            }
+            if(stamp!=DateTime.MinValue)
+            {
+                Tuple<DateTime,WeakReference<BitmapSource>> cached;
+                BitmapSource image;
+                lock(iconRefs)
+                    if(iconRefs.TryGetValue(path,out cached) && stamp==cached.Item1 && cached.Item2.TryGetTarget(out image))
+                        return image;
+            }
             IntPtr icon;
             PrivateExtractIcons(path, index, 64, 64, out icon, IntPtr.Zero, 1, 0);
-            return icon==IntPtr.Zero ? null : FromIcon(icon);
+            if(icon==IntPtr.Zero) return null;
+            var result=FromIcon(icon);
+            if(stamp!=DateTime.MinValue)
+            {
+                lock(iconRefs)
+                {
+                    if(iconRefs.Count>=192) iconRefs.Clear();
+                    iconRefs[path]=Tuple.Create(stamp,new WeakReference<BitmapSource>(result));
+                }
+            }
+            return result;
         }
 
         private static BitmapSource ReadIcon(string path)

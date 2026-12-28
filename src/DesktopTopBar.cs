@@ -305,6 +305,12 @@ namespace Qige
             return DockWindows.DesktopWindowMessage(hwnd,glass.Handle,message,lParam,ref handled);
         }
 
+        internal bool CanTrimWorkingSet(Window candidate)
+        {
+            return candidate==window && !window.IsMouseOver && (quick==null || !quick.IsOpen) &&
+                (inputPopup==null || !inputPopup.IsOpen);
+        }
+
         public void Dispose()
         {
             if(disposed) return;

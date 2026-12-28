@@ -2245,9 +2245,26 @@ class Test
                         targetWindow.TargetWindow==handle && targetWindow.Title=="Dock window fixture" &&
                         DockWindows.PreviewTarget(handle,executable+".other")==null,
                         "Dock window previews resolve a minimized window by owner and path");
-                    Assert(DockWindowPreview.Show(tile,executable,new[]{handle,handle,IntPtr.Zero},null,
+                    Assert(DockWindowPreview.Show(tile,executable,new[]{IntPtr.Zero},null,
                         notice=>{throw new Exception("Unexpected preview selection");},()=>{})==null,
-                        "a single valid window retains the normal tooltip");
+                        "no valid window leaves the normal tooltip available");
+                    IslandNotice previewSelection=null;
+                    int dismissals=0;
+                    var singlePreview=DockWindowPreview.Show(tile,executable,new[]{handle,handle,IntPtr.Zero},null,
+                        notice=>previewSelection=notice,()=>dismissals++);
+                    Assert(singlePreview!=null,"one valid minimized window gets a preview");
+                    try
+                    {
+                        var strip=(StackPanel)((Border)singlePreview.Surface).Child;
+                        var cards=(StackPanel)strip.Children.Cast<UIElement>().Single();
+                        var card=cards.Children.OfType<Button>().Single();
+                        Assert(((IslandNotice)card.Tag).TargetWindow==handle && AutomationProperties.GetName(card)==targetWindow.Title,
+                            "duplicate and invalid handles leave one titled preview without paging arrows");
+                        card.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Assert(previewSelection!=null && previewSelection.TargetWindow==handle && dismissals==1,
+                            "clicking a single preview selects its window and dismisses the popup");
+                    }
+                    finally { singlePreview.Close(); }
                     var runningArtwork=FindVisual<Grid>(tile,"DockArtwork");
                     var iconSlots=tiles.Children.OfType<Button>().ToArray();
                     double pitch=iconSlots[0].ActualWidth+2;

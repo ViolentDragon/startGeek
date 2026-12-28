@@ -777,7 +777,7 @@ namespace Qige
                 ClosePreview();
                 string path=entry.DockTarget;
                 var app=running.FirstOrDefault(x=>x.Matches(path));
-                if(app==null || app.Handles.Count<2) return;
+                if(app==null) return;
                 var grid=openSide.GridOpen && openSide.Overflow.Owns(button) ? openSide.Overflow : null;
                 Image icon;
                 if(grid!=null) icon=((DockAppButton)button).Icon;

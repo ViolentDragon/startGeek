@@ -72,7 +72,7 @@ namespace Qige
         {
             if(!button.IsVisible || String.IsNullOrEmpty(path)) return null;
             var targets=windows.Distinct().Select(h=>DockWindows.PreviewTarget(h,path)).Where(t=>t!=null).ToList();
-            return targets.Count<2 ? null : new DockWindowPreview(button,path,targets,icon,select,dismissed);
+            return targets.Count==0 ? null : new DockWindowPreview(button,path,targets,icon,select,dismissed);
         }
 
         private DockWindowPreview(Button button,string path,List<IslandNotice> targets,ImageSource icon,

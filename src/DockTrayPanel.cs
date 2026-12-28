@@ -374,7 +374,7 @@ namespace Qige
                 if(busy || !IsOpen) { e.Handled=true;return; }
                 if(previews!=null) previews.Close();
                 var current=(SystemTray.Item)tile.Tag;
-                if(current.Windows.Count<2) return;
+                if(current.Windows.Count==0) return;
                 previews=DockWindowPreview.Show(tile,current.Path,current.Windows.Select(w=>w.Handle),current.Icon,
                     target=>{ Close();IslandNoticeActions.Open(target); },
                     ()=>{ previews=null;behavior.Flyout=null; });

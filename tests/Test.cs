@@ -3042,9 +3042,15 @@ class Test
             Action open=()=>typeof(Launcher).GetMethod("OpenSettingsPage",flags).Invoke(launcher,new object[]{"OptionsTab"});
             WithDialog(launcher.Main,"启格设置",open,w=>{
                 Assert(live()==null && Find<CheckBox>(w,"ShowTopBar").IsVisible,"top bar switch is in Panel and Startup");
+                var taskbar=Find<CheckBox>(w,"HideWindowsTaskbar");
+                Assert(taskbar.IsVisible && taskbar.IsEnabled && Find<ScrollViewer>(w,"OptionsPane").IsAncestorOf(taskbar),
+                    "taskbar hiding is available in Panel and Startup even with the top bar off");
                 Find<CheckBox>(w,"ShowTopBar").IsChecked=true;
                 w.UpdateLayout();
                 CheckTopBarPairs(w);
+                var items=Find<UniformGrid>(w,"TopBarItems");
+                Assert(taskbar.IsVisible && taskbar.TranslatePoint(new Point(),items).Y>=items.ActualHeight,
+                    "taskbar hiding follows the expanded top bar options");
                 Assert(Find<CheckBox>(w,"ReserveTopBarSpace").IsChecked==false &&
                     Find<CheckBox>(w,"ReserveTopBarSpace").IsVisible,"the saved reservation switch is visible with the top bar");
                 var bar=(Window)typeof(DesktopTopBar).GetField("window",flags).GetValue(live());

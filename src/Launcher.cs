@@ -159,6 +159,7 @@ namespace Qige
         private Preferences CurrentVisualSettings { get { return visualSettings==null ? data.Settings : visualSettings(); } }
         private DesktopIsland island;
         private DesktopDock dock;
+        private readonly WindowsTaskbar taskbar=new WindowsTaskbar();
         private readonly DockWindowAnimations dockAnimations=new DockWindowAnimations();
         private bool dockStarted;
         private AndroidPhoneUsbWatcher usbPhoneWatcher;
@@ -1328,6 +1329,11 @@ namespace Qige
         internal void StartDock()
         {
             dockStarted=true;
+            if(data.Settings.HideWindowsTaskbar)
+            {
+                try { taskbar.Apply(true); }
+                catch(Exception error) { Trace.TraceError(error.Message); }
+            }
             if (!data.Settings.HideDock && data.Settings.DockPins == null)
             {
                 var defaults=SuggestedDockPins();
@@ -1358,7 +1364,8 @@ namespace Qige
                 dockAnimations.Configure((settings.Dock ?? new DockSettings()).Normalized());
                 return;
             }
-            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDockAt,ReorderDock,dockAnimations,dataDirectory);
+            if (dock == null) dock=new DesktopDock(OpenDockApp,PinDockAt,ReorderDock,dockAnimations,dataDirectory,
+                openDockSettings:()=>OpenSettingsPage("DockTab"));
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
@@ -1763,7 +1770,8 @@ namespace Qige
             var islandAlwaysVisible=(CheckBox)w.FindName("IslandAlwaysVisible");
             islandAlwaysVisible.IsChecked=data.Settings.IslandAlwaysVisible;
             var dockEditor=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? SuggestedDockPins());
-            var taskbar=new WindowsTaskbar((CheckBox)w.FindName("AutoHideTaskbar"),(TextBlock)w.FindName("TaskbarHint"));
+            var hideTaskbar=(CheckBox)w.FindName("HideWindowsTaskbar");
+            hideTaskbar.IsChecked=data.Settings.HideWindowsTaskbar;
             var autoUsbMirror=(CheckBox)w.FindName("AutoUsbMirror");
             autoUsbMirror.IsChecked=!data.Settings.DisableAutoUsbMirror;
             var islandCity=(TextBox)w.FindName("IslandCity");
@@ -1900,7 +1908,7 @@ namespace Qige
                 foreach(var page in pages)
                     page.Value.Visibility=page.Key==selected?Visibility.Visible:Visibility.Collapsed;
                 ((TextBlock)w.FindName("PageTitle")).Text=(string)selected.Content;
-                bool pending=panelEdited || islandEdited || dockEdited || taskbar.Changed || animationsEdited || appearanceEdited ||
+                bool pending=panelEdited || islandEdited || dockEdited || hideTaskbar.IsChecked!=data.Settings.HideWindowsTaskbar || animationsEdited || appearanceEdited ||
                     shortcutKey!=data.Settings.Key || shortcutModifiers!=data.Settings.Modifiers ||
                     (autoStart.IsEnabled && (autoStart.IsChecked==true)!=scheduled) ||
                     (scope.SelectedIndex==1)!=data.Settings.SearchEntireIndex ||
@@ -2098,6 +2106,7 @@ namespace Qige
                     return;
                 }
                 var prefs=CurrentVisualSettings;
+                prefs.HideWindowsTaskbar=hideTaskbar.IsChecked==true;
                 if(appearanceEdited) prefs.Appearance=appearance.Settings.Copy();
                 prefs.Key=shortcutKey;prefs.Modifiers=shortcutModifiers;prefs.EverythingInstance=instance.Text.Trim();
                 prefs.SearchEntireIndex=scope.SelectedIndex==1;
@@ -2118,7 +2127,7 @@ namespace Qige
                 try
                 {
                     if(changeTask){loginTask.Configure(desired,prefs);appliedTask=true;}
-                    if(!taskbar.Save(()=>Save(data.Entries,prefs)))
+                    if(!WindowsTaskbar.Save(data.Settings.HideWindowsTaskbar,prefs.HideWindowsTaskbar,taskbar.Apply,()=>Save(data.Entries,prefs)))
                     {
                         if(appliedTask)loginTask.Configure(scheduled,data.Settings);
                         return;
@@ -2184,6 +2193,7 @@ namespace Qige
         public void Dispose()
         {
             disposed=true;revision++;exiting=true;debounce.Stop();checkIndex.Stop();releasePanel.Stop();
+            taskbar.Dispose();
             if(updateReminder!=null) updateReminder.Dispose();
             if(backgroundUpdate!=null) backgroundUpdate.Dispose();
             if(island != null) island.Dispose();

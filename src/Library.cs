@@ -250,6 +250,7 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool IslandAlwaysVisible { get; set; }
         [DataMember(EmitDefaultValue=false)] internal IslandAnchor IslandPosition { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideDock { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool HideWindowsTaskbar { get; set; }
         [DataMember(EmitDefaultValue=false)] public List<string> DockPins { get; set; }
         [DataMember(EmitDefaultValue=false)] public List<string> DockOrder { get; set; }
         [DataMember(EmitDefaultValue=false)] public DockSettings Dock { get; set; }

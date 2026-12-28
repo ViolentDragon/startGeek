@@ -52,6 +52,8 @@ namespace Qige
         private readonly DispatcherTimer desktopTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
         private readonly Action<AppEntry, IslandNotice> openApp;
         private readonly Action<string> openSystemPage;
+        private readonly Action openDockSettings;
+        private readonly Func<SystemTray> readTray;
         private readonly Action<List<string>> reorder;
         private readonly ControlTemplate tileTemplate;
         private readonly ControlTemplate nameTipTemplate;
@@ -83,11 +85,14 @@ namespace Qige
         private bool dragging, disposed, positioningBackdrop;
 
         internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry,int> pinApp,Action<List<string>> reorder,
-            DockWindowAnimations animations, string dataDirectory,Action<string> openSystemPage=null)
+            DockWindowAnimations animations, string dataDirectory,Action<string> openSystemPage=null,
+            Action openDockSettings=null,Func<SystemTray> readTray=null)
         {
             windowAnimations=animations;
             this.openApp = openApp;
             this.openSystemPage = openSystemPage ?? OpenSystemPage;
+            this.openDockSettings=openDockSettings;
+            this.readTray=readTray ?? SystemTray.Read;
             this.reorder = reorder;
             tileTemplate = (ControlTemplate)XamlReader.Parse(
                 @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
@@ -340,8 +345,9 @@ namespace Qige
             var updated=(preferences ?? new DockSettings()).Normalized();
             windowAnimations.Configure(updated);
             bool changed=!settings.Matches(updated);
-            bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color ||
-                settings.HideQuickSettings!=updated.HideQuickSettings || (!updated.HideQuickSettings && items.Children.Count==0);
+            int count=next.Count+(updated.HideQuickSettings ? 0 : 1)+(updated.HideSystemTray ? 0 : 1);
+            bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color || items.Children.Count!=count ||
+                settings.HideQuickSettings!=updated.HideQuickSettings || settings.HideSystemTray!=updated.HideSystemTray;
             if (!changed && !rebuild) return;
             bool stopHover=!settings.DisableMagnification && updated.DisableMagnification;
             settings=updated;
@@ -488,6 +494,7 @@ namespace Qige
             windowAnimations.Icons.Clear();
             for (int index=0;index<pins.Count;index++)
                 items.Children.Add(AppTile(pins[index],index,previousIcons));
+            if (!settings.HideSystemTray) items.Children.Add(SystemTrayTile());
             if (!settings.HideQuickSettings) items.Children.Add(QuickSettingsTile());
             UpdateRunningMarks();
             UpdateHoverPadding();
@@ -562,6 +569,83 @@ namespace Qige
             catch (System.ComponentModel.Win32Exception) { }
         }
 
+        private Button SystemTrayTile()
+        {
+            var content=new Grid { Width=43, Height=59 };
+            var artwork=new Border {
+                Width=IconSize,Height=IconSize,CornerRadius=new CornerRadius(12),Margin=new Thickness(0,1,0,0),
+                Background=GlassBrush(Color.FromRgb(91,118,156),Color.FromRgb(39,57,89)),
+                Child=new System.Windows.Shapes.Path {
+                    Data=Geometry.Parse("M2,12 L12,2 L22,12"), Stroke=Brushes.White,StrokeThickness=3,
+                    StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round,
+                    Width=23,Height=13,Stretch=Stretch.Uniform,HorizontalAlignment=HorizontalAlignment.Center,
+                    VerticalAlignment=VerticalAlignment.Center
+                }
+            };
+            content.Children.Add(artwork);
+            Button button=null;
+            button=Tile(null,content,()=>ShowTray(button,true),artwork,"系统托盘");
+            button.Name="DockSystemTray";
+            AutomationProperties.SetHelpText(button,"展开隐藏图标，右键查看常驻图标和设置");
+            button.ContextMenu=new ContextMenu();
+            button.ContextMenuOpening+=(s,e)=>{ e.Handled=true; ShowTray(button,false); };
+            return button;
+        }
+
+        private async void ShowTray(Button button,bool expand)
+        {
+            var menu=button.ContextMenu;
+            if(menu.IsOpen) { menu.IsOpen=false; return; }
+            if(menu.Tag!=null) return;
+            menu.Tag=true;
+            try
+            {
+                SystemTray tray=null;
+                try { tray=await Task.Run(readTray); }
+                catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+                if(disposed || !button.IsVisible) return;
+                if(expand && tray!=null && tray.Expand!=null && await TryTrayAction(tray.Expand)) return;
+                if(disposed || !button.IsVisible) return;
+                menu.Items.Clear();
+                if(!expand && tray!=null && tray.Expand!=null)
+                    AddTrayAction(menu,"展开隐藏图标",tray.Expand);
+                if(tray!=null)
+                    foreach(var item in tray.Pinned) AddTrayAction(menu,item.Name,item.Activate);
+                if(menu.Items.Count==0)
+                    menu.Items.Add(new MenuItem { Header=tray==null ? "暂时无法读取系统托盘" : "暂无可用的托盘图标", IsEnabled=false });
+                menu.Items.Add(new Separator());
+                var options=new MenuItem { Header="Windows 托盘设置" };
+                options.Click+=(s,e)=>openSystemPage("ms-settings:taskbar");
+                menu.Items.Add(options);
+                if(openDockSettings!=null)
+                {
+                    var settingsItem=new MenuItem { Header="启格 Dock 设置" };
+                    settingsItem.Click+=(s,e)=>openDockSettings();
+                    menu.Items.Add(settingsItem);
+                }
+                menu.PlacementTarget=button;
+                menu.Placement=PlacementMode.Top;
+                menu.IsOpen=true;
+            }
+            finally { menu.Tag=null; }
+        }
+
+        private static async Task<bool> TryTrayAction(Func<bool> action)
+        {
+            try { return await Task.Run(action); }
+            catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); return false; }
+        }
+
+        private static void AddTrayAction(ContextMenu menu,string text,Func<bool> action)
+        {
+            var item=new MenuItem { Header=new TextBlock { Text=text,MaxWidth=280,TextTrimming=TextTrimming.CharacterEllipsis } };
+            item.Click+=async (s,e)=>{
+                if(!await TryTrayAction(action))
+                    MessageBox.Show("此托盘图标暂时无法打开，请重新展开系统托盘。","启格 Dock");
+            };
+            menu.Items.Add(item);
+        }
+
         private Button QuickSettingsTile()
         {
             var content=new Grid { Width=43,Height=59 };
@@ -578,7 +662,7 @@ namespace Qige
             };
             content.Children.Add(artwork);
             var button=Tile(null,content,()=>openSystemPage(Environment.OSVersion.Version.Build>=22000 ?
-                "ms-actioncenter:controlcenter/" : "ms-actioncenter:"),artwork);
+                "ms-actioncenter:controlcenter/" : "ms-actioncenter:"),artwork,"快捷设置  ·  Win + A");
             button.Name="DockQuickSettings";
             AutomationProperties.SetHelpText(button,"打开 Windows 快捷设置，右键可直接打开 Wi-Fi、蓝牙或声音设置");
             var menu=new ContextMenu();
@@ -598,9 +682,9 @@ namespace Qige
             catch(Exception ex) { MessageBox.Show("无法打开 Windows 快捷设置。可按 Win + A 重试。\n"+ex.Message,"启格 Dock"); }
         }
 
-        private Button Tile(AppEntry entry,Grid content,Action action,FrameworkElement artwork)
+        private Button Tile(AppEntry entry,Grid content,Action action,FrameworkElement artwork,string label=null)
         {
-            string name=entry==null ? "快捷设置  ·  Win + A" : entry.Name;
+            string name=label ?? entry.Name;
             artwork.IsHitTestVisible=false;
             var button=new Button { Content=content, Width=TileWidth, Height=TileHeight, Margin=new Thickness(1,0,1,0),
                 Cursor=Cursors.Hand, Template=tileTemplate };

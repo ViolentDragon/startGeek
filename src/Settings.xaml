@@ -937,9 +937,12 @@
                 <CheckBox x:Name="ShowQuickSettings" Style="{StaticResource SettingsSwitch}" Content="在 Dock 右侧显示快捷设置"/>
                 <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击打开 Win + A 面板，右键直达 Wi-Fi、蓝牙和声音设置。"/>
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
-                <CheckBox x:Name="AutoHideTaskbar" Style="{StaticResource SettingsSwitch}" Content="自动隐藏 Windows 任务栏"/>
-                <TextBlock x:Name="TaskbarHint" Style="{StaticResource Hint}" TextWrapping="Wrap"
-                           Text="保存后更改系统设置。移到屏幕边缘可临时显示，关闭开关可恢复常显。"/>
+                <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="在 Dock 显示系统托盘"/>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击上箭头展开隐藏图标，右键查看常驻图标和托盘设置。"/>
+                <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
+                <CheckBox x:Name="HideWindowsTaskbar" Style="{StaticResource SettingsSwitch}" Content="完全隐藏 Windows 任务栏"/>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                           Text="保存后所有屏幕的任务栏都将隐藏，鼠标移到边缘也不显示。关闭此项或退出启格可恢复原状。"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">

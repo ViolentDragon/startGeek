@@ -1763,6 +1763,7 @@ namespace Qige
             var islandAlwaysVisible=(CheckBox)w.FindName("IslandAlwaysVisible");
             islandAlwaysVisible.IsChecked=data.Settings.IslandAlwaysVisible;
             var dockEditor=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? SuggestedDockPins());
+            var taskbar=new WindowsTaskbar((CheckBox)w.FindName("AutoHideTaskbar"),(TextBlock)w.FindName("TaskbarHint"));
             var autoUsbMirror=(CheckBox)w.FindName("AutoUsbMirror");
             autoUsbMirror.IsChecked=!data.Settings.DisableAutoUsbMirror;
             var islandCity=(TextBox)w.FindName("IslandCity");
@@ -1899,7 +1900,7 @@ namespace Qige
                 foreach(var page in pages)
                     page.Value.Visibility=page.Key==selected?Visibility.Visible:Visibility.Collapsed;
                 ((TextBlock)w.FindName("PageTitle")).Text=(string)selected.Content;
-                bool pending=panelEdited || islandEdited || dockEdited || animationsEdited || appearanceEdited ||
+                bool pending=panelEdited || islandEdited || dockEdited || taskbar.Changed || animationsEdited || appearanceEdited ||
                     shortcutKey!=data.Settings.Key || shortcutModifiers!=data.Settings.Modifiers ||
                     (autoStart.IsEnabled && (autoStart.IsChecked==true)!=scheduled) ||
                     (scope.SelectedIndex==1)!=data.Settings.SearchEntireIndex ||
@@ -2117,7 +2118,7 @@ namespace Qige
                 try
                 {
                     if(changeTask){loginTask.Configure(desired,prefs);appliedTask=true;}
-                    if(!Save(data.Entries,prefs))
+                    if(!taskbar.Save(()=>Save(data.Entries,prefs)))
                     {
                         if(appliedTask)loginTask.Configure(scheduled,data.Settings);
                         return;
@@ -2133,7 +2134,15 @@ namespace Qige
                     }
                     w.DialogResult=true;
                 }
-                catch(Exception ex){status.Text="保存启动设置失败。 "+ex.GetBaseException().Message;}
+                catch(Exception ex)
+                {
+                    if(appliedTask && !committed)
+                    {
+                        try { loginTask.Configure(scheduled,data.Settings); }
+                        catch(Exception rollback) { status.Text=ex.Message+" "+rollback.Message;return; }
+                    }
+                    status.Text="保存设置失败。 "+ex.GetBaseException().Message;
+                }
                 finally{if(rebind)UnregisterHotKey(hotkeySource.Handle,altId);}
             };
         }

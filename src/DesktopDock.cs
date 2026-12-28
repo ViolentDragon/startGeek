@@ -51,6 +51,7 @@ namespace Qige
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1250) };
         private readonly DispatcherTimer desktopTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
         private readonly Action<AppEntry, IslandNotice> openApp;
+        private readonly Action<string> openSystemPage;
         private readonly Action<List<string>> reorder;
         private readonly ControlTemplate tileTemplate;
         private readonly ControlTemplate nameTipTemplate;
@@ -82,10 +83,11 @@ namespace Qige
         private bool dragging, disposed, positioningBackdrop;
 
         internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry,int> pinApp,Action<List<string>> reorder,
-            DockWindowAnimations animations, string dataDirectory)
+            DockWindowAnimations animations, string dataDirectory,Action<string> openSystemPage=null)
         {
             windowAnimations=animations;
             this.openApp = openApp;
+            this.openSystemPage = openSystemPage ?? OpenSystemPage;
             this.reorder = reorder;
             tileTemplate = (ControlTemplate)XamlReader.Parse(
                 @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
@@ -338,7 +340,8 @@ namespace Qige
             var updated=(preferences ?? new DockSettings()).Normalized();
             windowAnimations.Configure(updated);
             bool changed=!settings.Matches(updated);
-            bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color;
+            bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color ||
+                settings.HideQuickSettings!=updated.HideQuickSettings || (!updated.HideQuickSettings && items.Children.Count==0);
             if (!changed && !rebuild) return;
             bool stopHover=!settings.DisableMagnification && updated.DisableMagnification;
             settings=updated;
@@ -404,6 +407,7 @@ namespace Qige
         {
             foreach (var motion in iconMotion)
             {
+                if (motion.Entry==null) continue;
                 string path=motion.Entry.DockTarget;
                 bool active=backgroundApps.Contains(path) || running.Any(app=>app.Matches(path));
                 var content=(Grid)motion.Button.Content;
@@ -484,6 +488,7 @@ namespace Qige
             windowAnimations.Icons.Clear();
             for (int index=0;index<pins.Count;index++)
                 items.Children.Add(AppTile(pins[index],index,previousIcons));
+            if (!settings.HideQuickSettings) items.Children.Add(QuickSettingsTile());
             UpdateRunningMarks();
             UpdateHoverPadding();
             UpdatePlateVisibility();
@@ -493,7 +498,7 @@ namespace Qige
                 foreach (var motion in iconMotion)
                 {
                     Point previous;
-                    if (releasedPositions.TryGetValue(motion.Path,out previous))
+                    if (motion.Entry!=null && releasedPositions.TryGetValue(motion.Path,out previous))
                         motion.ResumeFrom(previous.X-motion.RestCenter(layout),previous.Y);
                 }
                 releasedPositions=null;
@@ -557,15 +562,52 @@ namespace Qige
             catch (System.ComponentModel.Win32Exception) { }
         }
 
+        private Button QuickSettingsTile()
+        {
+            var content=new Grid { Width=43,Height=59 };
+            var artwork=new Border {
+                Width=IconSize,Height=IconSize,CornerRadius=new CornerRadius(12),Margin=new Thickness(0,1,0,0),
+                Background=GlassBrush(Color.FromRgb(71,153,255),Color.FromRgb(47,78,212)),
+                Child=new System.Windows.Shapes.Path {
+                    Data=Geometry.Parse("M1,5 H5 M11,5 H23 M1,17 H13 M19,17 H23 " +
+                        "M11,5 A3,3 0 1 1 5,5 A3,3 0 1 1 11,5 M19,17 A3,3 0 1 1 13,17 A3,3 0 1 1 19,17"),
+                    Stroke=Brushes.White,StrokeThickness=2.25,StrokeStartLineCap=PenLineCap.Round,
+                    StrokeEndLineCap=PenLineCap.Round,Width=24,Height=22,Stretch=Stretch.Uniform,
+                    HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center
+                }
+            };
+            content.Children.Add(artwork);
+            var button=Tile(null,content,()=>openSystemPage(Environment.OSVersion.Version.Build>=22000 ?
+                "ms-actioncenter:controlcenter/" : "ms-actioncenter:"),artwork);
+            button.Name="DockQuickSettings";
+            AutomationProperties.SetHelpText(button,"打开 Windows 快捷设置，右键可直接打开 Wi-Fi、蓝牙或声音设置");
+            var menu=new ContextMenu();
+            foreach(var page in new[]{new[]{"Wi-Fi","network-wifi"},new[]{"蓝牙","bluetooth"},new[]{"声音","sound"}})
+            {
+                var item=new MenuItem { Header=page[0] };
+                item.Click+=(s,e)=>openSystemPage("ms-settings:"+page[1]);
+                menu.Items.Add(item);
+            }
+            button.ContextMenu=menu;
+            return button;
+        }
+
+        private static void OpenSystemPage(string uri)
+        {
+            try { DesktopShell.Open(uri); }
+            catch(Exception ex) { MessageBox.Show("无法打开 Windows 快捷设置。可按 Win + A 重试。\n"+ex.Message,"启格 Dock"); }
+        }
+
         private Button Tile(AppEntry entry,Grid content,Action action,FrameworkElement artwork)
         {
+            string name=entry==null ? "快捷设置  ·  Win + A" : entry.Name;
             artwork.IsHitTestVisible=false;
             var button=new Button { Content=content, Width=TileWidth, Height=TileHeight, Margin=new Thickness(1,0,1,0),
                 Cursor=Cursors.Hand, Template=tileTemplate };
             var motion=new DockIconMotion(button,content,artwork,entry);
             iconMotion.Add(motion);
             button.Tag=motion.Scale;
-            AutomationProperties.SetName(button,entry.Name);
+            AutomationProperties.SetName(button,name);
             var nameTip=new ToolTip
             {
                 OverridesDefaultStyle=true, Template=nameTipTemplate, Focusable=false, IsHitTestVisible=false,
@@ -574,7 +616,7 @@ namespace Qige
                 {
                     new CustomPopupPlacement(new Point((target.Width-popup.Width)/2,-popup.Height-7),PopupPrimaryAxis.Horizontal)
                 },
-                Content=new TextBlock { Text=entry.Name, FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI"),
+                Content=new TextBlock { Text=name, FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI"),
                     FontSize=13, FontWeight=FontWeights.Normal, Foreground=new SolidColorBrush(Color.FromRgb(20,42,69)),
                     MaxWidth=260, TextWrapping=TextWrapping.Wrap, TextAlignment=TextAlignment.Center,
                     LineHeight=19, LineStackingStrategy=LineStackingStrategy.BlockLineHeight,
@@ -793,7 +835,7 @@ namespace Qige
                 if (source)
                 {
                     double x=dropSlot<0 ? motion.RestCenter(layout) :
-                        Math.Max(iconMotion[0].RestCenter(layout),Math.Min(point.X-grabOffset,iconMotion[iconMotion.Count-1].RestCenter(layout)));
+                        Math.Max(iconMotion[0].RestCenter(layout),Math.Min(point.X-grabOffset,iconMotion[pins.Count-1].RestCenter(layout)));
                     motion.FollowPointer(x-motion.RestCenter(layout));
                 }
                 else
@@ -819,7 +861,7 @@ namespace Qige
             // Use resting positions, so the moving neighbors cannot change the hit test mid-drag.
             dropSlot=0;
             double center=iconMotion[0].RestCenter(layout);
-            for (int i=1;i<iconMotion.Count;i++)
+            for (int i=1;i<pins.Count;i++)
             {
                 double next=iconMotion[i].RestCenter(layout);
                 if (point.X<(center+next)/2) break;
@@ -839,10 +881,10 @@ namespace Qige
             List<string> visible=null;
             if (dropSlot>=0 && dropSlot!=dragSource)
             {
-                visible=iconMotion.Select(motion=>motion.Path).ToList();
+                visible=pins.Select(pin=>pin.Target).ToList();
                 visible.RemoveAt(dragSource);
                 visible.Insert(dropSlot,iconMotion[dragSource].Path);
-                releasedPositions=iconMotion.ToDictionary(motion=>motion.Path,
+                releasedPositions=iconMotion.Take(pins.Count).ToDictionary(motion=>motion.Path,
                     motion=>new Point(motion.VisualCenter(layout),motion.Scale.ScaleX),Paths);
             }
             CancelPinDrag();

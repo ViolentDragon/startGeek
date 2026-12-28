@@ -21,6 +21,7 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public int BottomOffset { get; set; }
         [DataMember(EmitDefaultValue=false)] public string Monitor { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableMagnification { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool HideQuickSettings { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableGenie { get; set; }
         [DataMember(EmitDefaultValue=false)] public int AnimationDuration { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableOpenAnimation { get; set; }
@@ -44,7 +45,7 @@ namespace Qige
                 Material=Enum.IsDefined(typeof(DockMaterial),Material) ? Material : DockMaterial.Clear,
                 Alignment=Enum.IsDefined(typeof(DockAlignment),Alignment) ? Alignment : DockAlignment.Center,
                 BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), Monitor=Monitor ?? "",
-                DisableMagnification=DisableMagnification,
+                DisableMagnification=DisableMagnification, HideQuickSettings=HideQuickSettings,
                 DisableGenie=DisableGenie, AnimationDuration=AnimationDuration==0 ? DefaultDuration : ClampDuration(AnimationDuration),
                 DisableOpenAnimation=DisableOpenAnimation
             };
@@ -54,7 +55,7 @@ namespace Qige
         {
             return Scale == other.Scale && Material == other.Material && Alignment == other.Alignment &&
                 BottomOffset == other.BottomOffset && String.Equals(Monitor,other.Monitor,StringComparison.OrdinalIgnoreCase) &&
-                DisableMagnification == other.DisableMagnification &&
+                DisableMagnification == other.DisableMagnification && HideQuickSettings == other.HideQuickSettings &&
                 DisableGenie == other.DisableGenie && AnimationDuration == other.AnimationDuration &&
                 DisableOpenAnimation == other.DisableOpenAnimation;
         }
@@ -91,7 +92,7 @@ namespace Qige
 
     internal sealed class DockSettingsEditor
     {
-        private readonly CheckBox show, magnify;
+        private readonly CheckBox show, magnify, quickSettings;
         private readonly CheckBox genie, openAnimation;
         private readonly Slider duration;
         private readonly TextBox durationText;
@@ -123,6 +124,7 @@ namespace Qige
                     Scale=(int)scale.Value, Material=(DockMaterial)material.SelectedIndex,
                     Alignment=(DockAlignment)alignment.SelectedIndex, BottomOffset=(int)offset.Value,
                     Monitor=monitor.SelectedValue as string, DisableMagnification=magnify.IsChecked!=true,
+                    HideQuickSettings=quickSettings.IsChecked!=true,
                     DisableGenie=genie.IsChecked!=true,
                     AnimationDuration=ReadDuration(), DisableOpenAnimation=openAnimation.IsChecked!=true
                 }.Normalized();
@@ -132,6 +134,7 @@ namespace Qige
         internal DockSettingsEditor(Window window,Preferences preferences,IEnumerable<string> initialPins)
         {
             show=(CheckBox)window.FindName("ShowDock");
+            quickSettings=(CheckBox)window.FindName("ShowQuickSettings");
             magnify=(CheckBox)window.FindName("DockMagnify");
             genie=(CheckBox)window.FindName("DockGenie");
             openAnimation=(CheckBox)window.FindName("DockOpenAnimation");
@@ -172,9 +175,10 @@ namespace Qige
                 choices.Add(new DisplayChoice(settings.Monitor,"已选显示器（未连接）"));
             monitor.ItemsSource=choices;
             show.IsChecked=!preferences.HideDock;
+            quickSettings.IsChecked=!settings.HideQuickSettings;
             LoadStyle(settings);
             LoadAnimations(settings);
-            foreach(var check in new[]{ show,magnify })
+            foreach(var check in new[]{ show,magnify,quickSettings })
             {
                 check.Checked+=(s,e)=>UpdatePreview();
                 check.Unchecked+=(s,e)=>UpdatePreview();

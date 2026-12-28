@@ -1062,8 +1062,99 @@ class Test
         return false;
     }
 
+    static void CheckWindowsControls()
+    {
+        Window editor;
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
+            editor=(Window)System.Windows.Markup.XamlReader.Load(stream);
+        var toggle=Find<CheckBox>(editor,"AutoHideTaskbar");
+        var hint=Find<TextBlock>(editor,"TaskbarHint");
+        bool hidden=false;
+        int writes=0;
+        Func<bool?,bool?> access=value=>{
+            if(value.HasValue){writes++;hidden=value.Value;}
+            return hidden;
+        };
+        var taskbar=new WindowsTaskbar(toggle,hint,access);
+        Assert(toggle.IsChecked==false && !taskbar.Changed,"taskbar switch reflects Explorer's current state");
+        hidden=true;
+        Assert(taskbar.Save(()=>true) && writes==0 && hidden,"saving unrelated preferences preserves external taskbar changes");
+        taskbar=new WindowsTaskbar(toggle,hint,access);
+        toggle.IsChecked=false;
+        Assert(taskbar.Changed && hidden && writes==0,"taskbar preview does not change the system");
+        Assert(!taskbar.Save(()=>false) && hidden && writes==2,"failed library save restores the original taskbar state");
+        Assert(taskbar.Save(()=>true) && !hidden,"the switch restores an always-visible taskbar");
+        taskbar=new WindowsTaskbar(toggle,hint,access);
+        toggle.IsChecked=true;
+        Assert(taskbar.Save(()=>true) && hidden,"the switch enables auto-hide on save");
+        taskbar=new WindowsTaskbar(toggle,hint,value=>false);
+        toggle.IsChecked=true;
+        bool refused=false,saved=false;
+        try { taskbar.Save(()=>saved=true); }
+        catch(InvalidOperationException) { refused=true; }
+        Assert(refused && !saved,"a rejected taskbar change does not commit the rest of the draft");
+        new WindowsTaskbar(toggle,hint,value=>null);
+        Assert(!toggle.IsEnabled && hint.Text.Contains("未检测到"),"taskbar unavailable state has a readable explanation");
+        var prefs=Preferences.Default();
+        var draft=new DockSettingsEditor(editor,prefs,new string[0]);
+        var show=Find<CheckBox>(editor,"ShowQuickSettings");
+        int previews=0;
+        draft.Changed+=()=>previews++;
+        Assert(show.IsChecked==true && !draft.Settings.HideQuickSettings,"quick settings are available by default");
+        show.IsChecked=false;
+        Assert(previews==1 && draft.Settings.HideQuickSettings && draft.Pins.Count==0,"quick settings preview is independent of saved pins");
+        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
+        using(var buffer=new MemoryStream())
+        {
+            serializer.WriteObject(buffer,draft.Settings);
+            buffer.Position=0;
+            Assert(((DockSettings)serializer.ReadObject(buffer)).Normalized().HideQuickSettings,"quick settings visibility survives reopening");
+        }
+        editor.Close();
+        var destinations=new List<string>();
+        List<string> reordered=null;
+        using(var animations=new DockWindowAnimations())
+        using(var dock=new DesktopDock((entry,notice)=>{},(entry,index)=>{},order=>reordered=order,animations,root,destinations.Add))
+        {
+            var style=new DockSettings {DisableGenie=true};
+            var window=(Window)typeof(DesktopDock).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(dock);
+            dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
+            window.UpdateLayout();
+            var tiles=FindVisual<StackPanel>(window,"DockItems");
+            var quick=tiles.Children.OfType<Button>().Single();
+            Assert(quick.Name=="DockQuickSettings" && quick.IsVisible,"the system shortcut works without any app pins");
+            quick.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            foreach(var item in quick.ContextMenu.Items.OfType<MenuItem>()) item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(destinations.SequenceEqual(new[]{Environment.OSVersion.Version.Build>=22000 ?
+                "ms-actioncenter:controlcenter/" : "ms-actioncenter:","ms-settings:network-wifi","ms-settings:bluetooth","ms-settings:sound"}),
+                "quick settings and all three direct links dispatch to the expected system pages");
+            var pins=new[]{new AppEntry { Name="测试",Target="example.exe",IconPng=BuiltInIcon.All[0].Png }};
+            dock.Apply(pins,Colors.SkyBlue,style);
+            window.UpdateLayout();
+            Assert(tiles.Children.Count==2 && ((Button)tiles.Children[1]).Name=="DockQuickSettings" && animations.Icons.Count==1,
+                "quick settings remain at the right and do not enter the app animation map");
+            Render((Grid)window.Content,"dock-system-controls");
+            style.HideQuickSettings=true;
+            dock.Apply(pins,Colors.SkyBlue,style);
+            Assert(tiles.Children.Count==1 && AutomationProperties.GetName(tiles.Children[0])=="测试","hiding the system shortcut keeps the pin");
+            style.HideQuickSettings=false;
+            dock.Apply(pins,Colors.SkyBlue,style);
+            Assert(tiles.Children.Count==2,"showing the shortcut again does not duplicate a tile");
+            var second=new AppEntry { Name="第二个",Target="two.exe",IconPng=BuiltInIcon.All[0].Png };
+            dock.Apply(new[]{pins[0],second},Colors.SkyBlue,style);
+            window.UpdateLayout();
+            var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            typeof(DesktopDock).GetField("dragSource",flags).SetValue(dock,0);
+            typeof(DesktopDock).GetField("dragging",flags).SetValue(dock,true);
+            var last=((Button)tiles.Children[2]).TranslatePoint(new Point(25,30),(Grid)window.Content);
+            typeof(DesktopDock).GetMethod("FinishPinDrag",flags).Invoke(dock,new object[]{last});
+            Assert(reordered!=null && reordered.SequenceEqual(new[]{second.Target,pins[0].Target}),
+                "dropping a pin on quick settings moves it to the last app slot only");
+        }
+    }
     static async Task CheckDesktopDock()
     {
+        CheckWindowsControls();
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var materialSerializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
         using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"Scale\":125}")))
@@ -1092,6 +1183,7 @@ class Test
         var second=new AppEntry { Name="图像工具", Target=Path.Combine(dir,"PortableStudio.exe"), Category="测试",
             KeepOnPanel=true, IconPng=BuiltInIcon.All[1].Png, LastOpenedUtcTicks=1 };
         data.Settings.DockOrder=new List<string>{"old-running.exe",second.Target,first.Target};
+        data.Settings.Dock=new DockSettings {HideQuickSettings=true};
         using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{\"Scale\":110,\"HideRunningApps\":true}")))
             Assert(((DockSettings)materialSerializer.ReadObject(legacy)).Scale==110,
                 "old running-section preferences do not affect the saved Dock style");
@@ -1494,7 +1586,7 @@ class Test
                 },(entry,index)=>{},order=>{},animations,root))
                 {
                     dock.Apply(new[]{AppEntry.FromFile(path,"")},Colors.AliceBlue,
-                        new DockSettings { DisableGenie=true });
+                        new DockSettings { DisableGenie=true, HideQuickSettings=true });
                     var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="启格 Dock");
                     window.UpdateLayout();
                     var items=FindVisual<StackPanel>(window,"DockItems");

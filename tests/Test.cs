@@ -1552,6 +1552,64 @@ class Test
         Assert(!panel.IsOpen && calls.Count==2 && calls.Last()=="文档 2Close","only the chosen window receives the close command");
     }
 
+    static async Task CheckDockRunningGrid(Button anchor)
+    {
+        var apps=Enumerable.Range(1,51).Select(i=>new AppEntry { Name="应用 "+i,Target="tool"+i+".exe",
+            IconPng=BuiltInIcon.All[0].Png }).ToList();
+        var settings=new DockSettings { Material=DockMaterial.Clear };
+        AppEntry selected=null;
+        var side=new DockSide(anchor.Template,app=>selected=app,()=>{},(button,entry)=>{});
+        var host=new Window { Content=side.Plate,ShowActivated=false,ShowInTaskbar=false,
+            Width=400,Height=130,WindowStyle=WindowStyle.None,Top=SystemParameters.WorkArea.Bottom-140 };
+        try
+        {
+            side.Set(apps.Take(6).ToList(),440,settings);
+            host.Show();
+            Assert(side.Row.Children.Count==6 && side.Overflow==null,"six running apps need no overflow");
+            side.Set(apps.Take(7).ToList(),440,settings);
+            host.UpdateLayout();
+            var grid=side.Overflow;
+            Func<string> badge=()=>((TextBlock)((Viewbox)grid.Anchor.Content).Child).Text;
+            Assert(badge()=="+1" && side.Images.Count==6,"the badge counts only off-page apps");
+            Action<UIElement,RoutedEvent> mouse=(target,evt)=>target.RaiseEvent(
+                new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){ RoutedEvent=evt });
+            mouse(grid.Anchor,Mouse.MouseEnterEvent);
+            for(int i=0;i<60 && !grid.IsOpen;i++) await Task.Delay(10);
+            grid.Card.UpdateLayout();
+            var icons=FindVisual<UniformGrid>(grid.Card,"RunningIcons");
+            Assert(grid.IsOpen && icons.Children.Count==7,"hover opens a grid including the six visible icons");
+            mouse(grid.Anchor,Mouse.MouseLeaveEvent);
+            mouse(grid.Card,Mouse.MouseEnterEvent);
+            await Task.Delay(330);
+            side.Set(apps.Take(16).ToList(),440,settings);
+            side.Turn(1);
+            side.Turn(1);
+            Assert(grid.IsOpen && badge()=="+10" && icons.Children.OfType<Button>().Select(b=>b.Tag).SequenceEqual(apps.Take(16)),
+                "moving onto the popup and paging preserve all 16 apps and the hidden count");
+            var stale=(Button)icons.Children[2];
+            side.Set(apps,440,settings);
+            await Task.Delay(70);
+            Assert(icons.Children.Count==51 && ((DockAppButton)icons.Children[50]).LoadIcon!=null,
+                "large grids defer decoding off-screen icons");
+            stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(selected==null && grid.IsOpen,"an obsolete grid button cannot switch windows");
+            var last=(DockAppButton)icons.Children[50];
+            last.BringIntoView();
+            for(int i=0;i<50 && last.LoadIcon!=null;i++) await Task.Delay(10);
+            Assert(last.LoadIcon==null,"scrolling to the last row loads its icons");
+            last.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(40);
+            Assert(selected==apps.Last() && !grid.IsOpen && icons.Children.Count==0,"selection closes the grid and releases its tiles");
+            side.Set(apps.Take(5).ToList(),174,settings);
+            host.UpdateLayout();
+            grid.Anchor.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(grid.IsOpen && badge()=="+2" && side.Space<=174,"a narrow Dock reserves space for the badge");
+            side.Set(apps.Take(3).ToList(),174,settings);
+            Assert(!grid.IsOpen && side.Overflow==null && side.Row.Children.Count==3,"the grid closes once all apps fit");
+        }
+        finally { host.Close(); }
+    }
+
     static async Task CheckTrayExit(Button anchor)
     {
         var tray=new SystemTray();
@@ -1823,6 +1881,7 @@ class Test
             Assert(!delayedPanel.IsOpen,"a late tray response cannot reopen the popup after clicking elsewhere");
             await CheckInstantTray(trayButton,sharp);
             await CheckTrayExit(trayButton);
+            await CheckDockRunningGrid(trayButton);
             var pins=new[]{new AppEntry { Name="测试",Target="example.exe",IconPng=BuiltInIcon.All[0].Png }};
             dock.Apply(pins,Colors.SkyBlue,style);
             window.UpdateLayout();

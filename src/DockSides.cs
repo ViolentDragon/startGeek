@@ -23,11 +23,14 @@ namespace Qige
         private readonly Action<Button,AppEntry> attachPreview;
         private readonly Action changed;
         private List<AppEntry> entries=new List<AppEntry>();
-        private int page,capacity=6;
+        private int page,pageSize=6;
         private bool magnify;
         private string visibleKey;
+        internal DockRunningGrid Overflow { get; private set; }
+        internal Func<bool> CanPreview;
+        internal bool GridOpen { get { return Overflow!=null && Overflow.IsOpen; } }
         internal readonly Dictionary<string,Image> Images=new Dictionary<string,Image>(StringComparer.OrdinalIgnoreCase);
-        internal double Space { get { return entries.Count==0 ? 0 : Padding+Gap+Pitch*Math.Min(entries.Count,capacity); } }
+        internal double Space { get { return entries.Count==0 ? 0 : Padding+Gap+Pitch*Math.Min(entries.Count,pageSize+1); } }
 
         internal DockSide(ControlTemplate template,Action<AppEntry> activate,Action changed,Action<Button,AppEntry> attachPreview)
         {
@@ -42,7 +45,7 @@ namespace Qige
                 Visibility=Visibility.Collapsed,RenderTransform=shift,Name="DockOpenSide" };
             AutomationProperties.SetName(Plate,"未固定的运行软件");
             Plate.PreviewMouseWheel+=(s,e)=>{
-                if(entries.Count<=capacity) return;
+                if(Pages==1) return;
                 Turn(e.Delta<0 ? 1 : -1);
                 e.Handled=true;
             };
@@ -56,17 +59,25 @@ namespace Qige
 
         internal void Set(List<AppEntry> next,double available,DockSettings settings)
         {
-            capacity=Math.Max(2,Math.Min(7,(int)((available-Padding-Gap)/Pitch)));
+            // Keep one full hit target for +N when more than six apps are open.
+            int slots=Math.Max(2,(int)((available-Padding-Gap)/Pitch));
+            pageSize=Math.Min(6,slots-(next.Count>slots ? 1 : 0));
             entries=next;
             magnify=!settings.DisableMagnification && SystemParameters.ClientAreaAnimation;
+            if(Pages>1)
+            {
+                if(Overflow==null)
+                    Overflow=new DockRunningGrid(Button(),app=>Tile(app,true),()=>CanPreview==null || CanPreview());
+                Overflow.Update(entries,entries.Count-pageSize,settings);
+            }
+            else if(Overflow!=null) { Overflow.Close();Overflow=null; }
             Plate.Visibility=entries.Count==0 ? Visibility.Collapsed : Visibility.Visible;
             Plate.Width=Math.Max(0,Space-Gap);
             DesktopDock.StylePlate(Plate,settings.Material,settings.Material==DockMaterial.Glass);
             Render();
         }
 
-        private int PageSize { get { return entries.Count<=capacity ? capacity : capacity-1; } }
-        private int Pages { get { return Math.Max(1,(entries.Count+PageSize-1)/PageSize); } }
+        private int Pages { get { return Math.Max(1,(entries.Count+pageSize-1)/pageSize); } }
 
         internal void Turn(int direction)
         {
@@ -78,25 +89,22 @@ namespace Qige
         private void Render()
         {
             page=Math.Min(page,Pages-1);
-            var shown=entries.Skip(page*PageSize).Take(PageSize).ToList();
+            // Keep the count and its position stable on a partial last page.
+            int start=Math.Min(page*pageSize,Math.Max(0,entries.Count-pageSize));
+            var shown=entries.Skip(start).Take(pageSize).ToList();
             var key=String.Join("\n",shown.Select(x=>x.Target))+"\n"+page+"/"+Pages;
             if(key!=visibleKey)
             {
-                Row.Children.Clear();
+                // Retain the anchor while its popup is open, even if an app starts or exits.
+                var more=Pages>1 ? Overflow.Anchor : null;
+                bool keep=more!=null && more.Parent==Row;
+                int remove=Row.Children.Count-(keep ? 1 : 0);
+                if(remove>0) Row.Children.RemoveRange(0,remove);
                 Images.Clear();
                 visibleKey=key;
-                foreach(var item in shown) Row.Children.Add(Tile(item));
-                if(Pages>1)
-                {
-                    var next=Button();
-                    next.Name="MoreOpenApps";
-                    next.Content=Symbol("\uE76C",13);
-                    string label="下一页  "+(page+1)+" / "+Pages;
-                    next.ToolTip=label;
-                    AutomationProperties.SetName(next,label);
-                    next.Click+=(s,e)=>Turn(1);
-                    Row.Children.Add(next);
-                }
+                int index=0;
+                foreach(var item in shown) Row.Children.Insert(index++,Tile(item,false));
+                if(more!=null && !keep) Row.Children.Add(more);
             }
             for(int i=0;i<shown.Count;i++)
             {
@@ -108,9 +116,9 @@ namespace Qige
             }
         }
 
-        private Button Button()
+        private DockAppButton Button()
         {
-            return new Button { Width=Pitch,Height=42,Template=template,Cursor=Cursors.Hand,
+            return new DockAppButton { Width=Pitch,Height=42,Template=template,Cursor=Cursors.Hand,
                 VerticalAlignment=VerticalAlignment.Center,Foreground=Brushes.White };
         }
 
@@ -121,18 +129,39 @@ namespace Qige
                     ShadowDepth=1,BlurRadius=3,Color=Color.FromRgb(8,19,40),Opacity=0.95 } };
         }
 
-        private Button Tile(AppEntry item)
+        private DockAppButton Tile(AppEntry item,bool grid)
         {
             var button=Button();
-            var art=new Grid { Width=29,Height=29 };
+            double side=grid ? 36 : 29;
+            var art=new Grid { Width=side,Height=side };
             var placeholder=Symbol("\uE756",22);
-            var icon=new Image { Width=29,Height=29,Stretch=Stretch.Uniform,Tag=item };
+            var icon=new Image { Width=side,Height=side,Stretch=Stretch.Uniform,Tag=item };
+            button.Icon=icon;
             RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
             art.Children.Add(placeholder);
             art.Children.Add(icon);
-            Images[item.Target]=icon;
-            DesktopDock.LoadIcon(item,icon,placeholder);
-            button.Content=art;
+            if(grid)
+            {
+                button.Width=DockRunningGrid.CellWidth;
+                button.Height=DockRunningGrid.CellHeight;
+                button.Tag=item;
+                button.ToolTip=item.Name;
+                AutomationProperties.SetName(button,item.Name);
+                var content=new StackPanel { Width=button.Width-6 };
+                content.Children.Add(art);
+                content.Children.Add(new TextBlock { Text=item.Name,TextAlignment=TextAlignment.Center,
+                    FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI"),FontSize=12,
+                    Foreground=Brushes.White,TextTrimming=TextTrimming.CharacterEllipsis,Margin=new Thickness(0,7,0,0) });
+                button.Content=content;
+                // Off-screen rows wait until they scroll into view.
+                button.LoadIcon=()=>DesktopDock.LoadIcon(item,icon,placeholder);
+            }
+            else
+            {
+                Images[item.Target]=icon;
+                DesktopDock.LoadIcon(item,icon,placeholder);
+                button.Content=art;
+            }
             var zoom=new ScaleTransform();
             art.RenderTransform=zoom;
             art.RenderTransformOrigin=new Point(.5,.5);
@@ -144,9 +173,14 @@ namespace Qige
             };
             button.MouseEnter+=(s,e)=>{ if(magnify) scale(1.22); };
             button.MouseLeave+=(s,e)=>{ if(zoom.ScaleX!=1) scale(1); };
-            button.Click+=(s,e)=>activate((AppEntry)button.Tag);
+            button.Click+=(s,e)=>{
+                e.Handled=true;
+                if(grid && (Overflow==null || !Overflow.Owns(button))) return;
+                if(Overflow!=null) Overflow.Close();
+                activate((AppEntry)button.Tag);
+            };
             attachPreview(button,item);
-            ToolTipService.SetInitialShowDelay(button,160);
+            ToolTipService.SetInitialShowDelay(button,grid ? 300 : 160);
             ToolTipService.SetPlacement(button,PlacementMode.Top);
             return button;
         }

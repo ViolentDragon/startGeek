@@ -1055,7 +1055,7 @@
               <StackPanel>
                 <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE8A9;" Content="运行中的软件"/>
                 <CheckBox x:Name="DockOpenApps" Style="{StaticResource SettingsSwitch}" Content="在右侧显示有窗口的未固定软件"/>
-                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="最小化后保留图标，收回托盘后隐藏。图标较多时可用滚轮或箭头翻页。"/>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="最小化后保留图标，收回托盘后隐藏。悬停「+N」查看全部未固定的运行软件，也可滚轮翻页。"/>
               </StackPanel>
             </Border>
             <Border x:Name="DockSystemGroup" Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">

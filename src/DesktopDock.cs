@@ -182,6 +182,7 @@ namespace Qige
             layout.Children.Add(plateLayer);
             layout.Children.Add(body);
             openSide=new DockSide(tileTemplate,OpenSideItem,SyncSideIcons,AttachWindowPreview);
+            openSide.CanPreview=CanPreviewApps;
             layout.Children.Add(openSide.Plate);
             var overlay = new Canvas { IsHitTestVisible=false };
             Canvas.SetTop(dropMarker,HoverSpace+(TileHeight-dropMarker.Height)/2);
@@ -219,6 +220,7 @@ namespace Qige
             window.PreviewMouseDown += (sender,args) =>
             {
                 ClosePreview();
+                if(openSide.GridOpen && !openSide.Overflow.Anchor.IsMouseOver) openSide.Overflow.Close();
                 if(TrayPanel!=null && TrayPanel.IsOpen)
                     TrayPanel.ObserveOutside(IntPtr.Zero,window.PointToScreen(args.GetPosition(window)));
                 if(quickSettings!=null && quickSettings.IsOpen)
@@ -378,6 +380,7 @@ namespace Qige
             bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color || items.Children.Count!=count ||
                 settings.HideQuickSettings!=updated.HideQuickSettings || settings.HideSystemTray!=updated.HideSystemTray;
             if (!changed && !rebuild) return;
+            if(openSide.Overflow!=null) openSide.Overflow.Close();
             ClosePreview();
             bool stopHover=!settings.DisableMagnification && updated.DisableMagnification;
             settings=updated;
@@ -408,7 +411,7 @@ namespace Qige
         {
             return window == candidate && !window.IsMouseOver && !window.IsMouseCaptureWithin &&
                 !window.IsKeyboardFocusWithin && !animating && !dragging && dragSource < 0 &&
-                (quickSettings==null || !quickSettings.IsOpen) && (TrayPanel==null || !TrayPanel.IsOpen);
+                !openSide.GridOpen && (quickSettings==null || !quickSettings.IsOpen) && (TrayPanel==null || !TrayPanel.IsOpen);
         }
 
         internal void BeginLaunch(AppEntry entry)
@@ -753,25 +756,40 @@ namespace Qige
             previews=null;
         }
 
+        private bool CanPreviewApps()
+        {
+            return !disposed && !dragging && dragSource<0 && (TrayPanel==null || !TrayPanel.IsOpen) &&
+                (quickSettings==null || !quickSettings.IsOpen);
+        }
+
         private void AttachWindowPreview(Button button,AppEntry entry)
         {
             button.ToolTipOpening+=(s,e)=>{
-                if(disposed || dragging || dragSource>=0 || (TrayPanel!=null && TrayPanel.IsOpen) ||
-                    (quickSettings!=null && quickSettings.IsOpen)) { e.Handled=true;return; }
+                if(!CanPreviewApps()) { e.Handled=true;return; }
                 ClosePreview();
                 string path=entry.DockTarget;
                 var app=running.FirstOrDefault(x=>x.Matches(path));
                 if(app==null || app.Handles.Count<2) return;
+                var grid=openSide.GridOpen && openSide.Overflow.Owns(button) ? openSide.Overflow : null;
                 Image icon;
-                windowAnimations.Icons.TryGetValue(path,out icon);
+                if(grid!=null) icon=((DockAppButton)button).Icon;
+                else windowAnimations.Icons.TryGetValue(path,out icon);
                 previews=DockWindowPreview.Show(button,app.Entry.Target,app.Handles,icon==null ? null : icon.Source,target=>{
+                    if(grid!=null) grid.Close();
                     if(disposed) return;
                     windowToggle.Clear();
                     if(DockWindows.IsIconic(target.TargetWindow)) windowAnimations.Activate(path,target.TargetWindow);
                     // Selecting a preview must never toggle, minimize, or launch a replacement process.
                     IslandNoticeActions.Open(target);
-                },()=>previews=null);
-                if(previews!=null) e.Handled=true;
+                },()=>{
+                    previews=null;
+                    if(grid!=null) grid.SetPreview(null);
+                });
+                if(previews!=null)
+                {
+                    if(grid!=null) grid.SetPreview(previews);
+                    e.Handled=true;
+                }
             };
         }
 

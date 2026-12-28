@@ -1466,27 +1466,40 @@ class Test
             Click(trayButton);
             Assert(!tray.IsOpen && !panel.IsOpen,"the same tile still closes after switching");
         }
-        using(var top=new DesktopTopBar(()=>{},destinations.Add))
+        CheckTopBarActions();
+    }
+
+    static void CheckTopBarActions()
+    {
+        int starts=0;
+        var destinations=new List<string>();
+        using(var top=new DesktopTopBar(()=>starts++,destinations.Add))
         {
-            top.Apply(new Preferences {TopBarItems=TopBarItem.Input},null);
-            var view=(TopBarView)typeof(DesktopTopBar).GetField("bar",fields).GetValue(top);
+            var view=(TopBarView)typeof(DesktopTopBar).GetField("bar",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(top);
+            view.Configure(new Preferences{TopBarItems=TopBarItem.Default|TopBarItem.Cpu|TopBarItem.Memory|TopBarItem.Weather|TopBarItem.News});
             view.SetLanguage(0x804);
-            Assert(view.Input.ToolTip==null && !String.IsNullOrEmpty(AutomationProperties.GetName(view.Input)),
-                "the top bar input button exposes its name without a hover tip");
-            Click(view.Input);
-            await Task.Delay(60);
-            var popup=(Popup)typeof(DesktopTopBar).GetField("inputPopup",fields).GetValue(top);
-            Assert(popup.IsOpen && popup.PlacementTarget==view.Input && destinations.Count==0,
-                "the top bar opens the input list without navigating to Settings");
-            Click(view.Input);
-            Assert(!popup.IsOpen,"pressing the top bar input button again dismisses the list");
-            Click(view.Input);
-            await Task.Delay(60);
-            var behavior=(DockPopup)typeof(DesktopTopBar).GetField("inputBehavior",fields).GetValue(top);
-            behavior.ObserveOutside(IntPtr.Zero,view.Input.PointToScreen(new Point(4,4)));
-            popup.IsOpen=false;
-            Click(view.Input);
-            Assert(!popup.IsOpen && destinations.Count==0,"the top bar does not reopen an input list dismissed by the same click");
+            view.SetStatus(new TopBarStatus{Connected=true,Volume=40,Battery=76});
+            view.SetFeeds("杭州  20°","测试标题");
+            var buttons=new[]{view.Apps,view.Date,view.Time,view.Input,view.Network,view.Volume,view.Battery,
+                view.Quick,view.Cpu,view.Memory,view.Weather,view.News};
+            var names=new[]{"应用","日期","时间","输入法","网络","音量","电池电量","快捷设置","CPU 占用","内存占用","天气","新闻"};
+            for(int n=0;n<buttons.Length;n++)
+                Assert(((string)buttons[n].ToolTip??"").StartsWith(names[n]) &&
+                    AutomationProperties.GetName(buttons[n]).StartsWith(names[n]),"top bar hover and accessible name for "+names[n]);
+            foreach(var button in buttons) Click(button);
+            Assert(starts==1 && destinations.Count==11 && destinations[0]=="ms-settings:dateandtime" &&
+                new[]{"ms-clock:","ms-settings:dateandtime"}.Contains(destinations[1]) && destinations[2]=="ms-settings:typing" &&
+                new[]{"ms-availablenetworks:","ms-settings:network-status"}.Contains(destinations[3]) &&
+                destinations[4]=="ms-settings:sound" && destinations[5]=="ms-settings:powersleep" &&
+                new[]{"ms-controlcenter:","ms-actioncenter:"}.Contains(destinations[6]) &&
+                Path.GetFileName(destinations[7])=="Taskmgr.exe" && destinations[7]==destinations[8] &&
+                new[]{"bingweather:","ms-widgetboard:","ms-widgets:",null}.Contains(destinations[9]) &&
+                new[]{"bingnews:","ms-widgetboard:","ms-widgets:",null}.Contains(destinations[10]),
+                "each top bar button requests its Windows component without opening the Qige panel");
+            view.Configure(new Preferences{TopBarItems=TopBarItem.Volume});
+            Assert(view.Volume.IsEnabled && view.Volume.Visibility==Visibility.Visible && view.Quick.Visibility==Visibility.Collapsed,
+                "hiding quick settings keeps the volume button active");
+            destinations.Clear();
             ApplicationCommands.Properties.Execute(null,view.Input);
             Assert(destinations.Count==1 && destinations[0].StartsWith("ms-settings:"),
                 "the top bar's context action opens input settings");
@@ -2516,8 +2529,8 @@ class Test
             view.Root.Arrange(new Rect(0,0,1280,34));
             view.Root.UpdateLayout();
         };
-        Func<Button,double> end=b=>Canvas.GetLeft(b)+b.ActualWidth;
-        Func<Button,Button,bool> adjacent=(a,b)=>Math.Abs(end(a)-Canvas.GetLeft(b))<0.01;
+        Func<FrameworkElement,double> end=b=>Canvas.GetLeft(b)+b.ActualWidth;
+        Func<FrameworkElement,FrameworkElement,bool> adjacent=(a,b)=>Math.Abs(end(a)-Canvas.GetLeft(b))<0.01;
         layout();
         Assert(Math.Abs(Canvas.GetLeft(view.Clock)+view.Clock.ActualWidth/2-640)<1,"clock stays centered by default");
         prefs.TopBarClock=TopBarClockPosition.Left;
@@ -2584,6 +2597,22 @@ class Test
         Assert(removals==3,"closing the top bar restores the work area");
     }
 
+    static void CheckTopBarPairs(Window window)
+    {
+        var grid=Find<UniformGrid>(window,"TopBarItems");
+        Assert(grid.Children.Count==12 && grid.Columns>=2 && grid.Columns<=4,"the top bar grid keeps all twelve switches");
+        foreach(CheckBox check in grid.Children)
+        {
+            var track=(Border)check.Template.FindName("Track",check);
+            var caption=(ContentPresenter)check.Template.FindName("Caption",check);
+            double left=caption.TranslatePoint(new Point(),check).X;
+            double gap=left-track.TranslatePoint(new Point(track.ActualWidth,0),check).X;
+            Assert(Math.Abs(gap-10)<=1.1 && left+caption.ActualWidth<=check.ActualWidth+1 &&
+                check.ActualHeight>=43 && ((string)check.ToolTip).StartsWith((string)check.Content),
+                "compact top bar switch with its own label and hover name: "+check.Tag);
+        }
+    }
+
     static void CheckDesktopTopBar()
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -2605,6 +2634,7 @@ class Test
                 Assert(live()==null && Find<CheckBox>(w,"ShowTopBar").IsVisible,"top bar switch is in Panel and Startup");
                 Find<CheckBox>(w,"ShowTopBar").IsChecked=true;
                 w.UpdateLayout();
+                CheckTopBarPairs(w);
                 Assert(Find<CheckBox>(w,"ReserveTopBarSpace").IsChecked==false &&
                     Find<CheckBox>(w,"ReserveTopBarSpace").IsVisible,"the saved reservation switch is visible with the top bar");
                 var bar=(Window)typeof(DesktopTopBar).GetField("window",flags).GetValue(live());
@@ -2619,7 +2649,7 @@ class Test
                 Find<CheckBox>(w,"TopBarWeather").IsChecked=true;
                 w.UpdateLayout();
                 Assert(Find<TextBox>(w,"TopBarCity").IsVisible && ((Button)strip.FindName("Weather")).IsVisible &&
-                    ((Button)strip.FindName("Performance")).IsVisible,"optional widgets and city field appear in the live preview");
+                    ((StackPanel)strip.FindName("Performance")).IsVisible,"optional widgets and city field appear in the live preview");
                 Find<CheckBox>(w,"TopBarWeather").BringIntoView();
                 w.UpdateLayout();
                 Render(w,"settings-topbar");
@@ -2630,7 +2660,7 @@ class Test
                 foreach(var item in new[]{"Time","Network","Battery","Volume","Quick"})
                     Find<CheckBox>(w,"TopBar"+item).IsChecked=false;
                 Assert((SystemParameters.HighContrast || ((SolidColorBrush)strip.Background).Color.A==0) &&
-                    !((Button)strip.FindName("Clock")).IsVisible && !((Button)strip.FindName("Status")).IsVisible &&
+                    !((StackPanel)strip.FindName("Clock")).IsVisible && !((StackPanel)strip.FindName("Status")).IsVisible &&
                     ((Button)strip.FindName("Input")).IsVisible,"clear background and independent items preview immediately");
                 Assert(!store.Load().Settings.ShowTopBar,"preview does not write to the library");
             });
@@ -2668,7 +2698,7 @@ class Test
         view.SetLanguage(0x409);
         view.SetStatus(new TopBarStatus { Volume=0,Muted=true });
         Assert(((TextBlock)view.Root.FindName("Language")).Text=="EN" &&
-            ((StackPanel)view.Root.FindName("Battery")).Visibility==Visibility.Collapsed &&
+            view.Battery.Visibility==Visibility.Collapsed &&
             ((FrameworkElement)view.Root.FindName("Offline")).Visibility==Visibility.Visible,
             "language updates, offline is distinct and desktop PCs omit battery information");
         view.Root.Measure(new Size(1100,34));
@@ -2682,12 +2712,9 @@ class Test
         Assert(view.Clock.Opacity==1 && view.Clock.IsHitTestVisible && clockX==Canvas.GetLeft(view.Clock),
             "the tucked island leaves the clock visible at the same position");
         view.Configure(new Preferences { TopBarItems=TopBarItem.Date|TopBarItem.Memory|TopBarItem.Volume });
-        Assert(((TextBlock)view.Root.FindName("Day")).Visibility==Visibility.Visible &&
-            ((TextBlock)view.Root.FindName("Time")).Visibility==Visibility.Collapsed &&
-            ((TextBlock)view.Root.FindName("Cpu")).Visibility==Visibility.Collapsed &&
-            ((TextBlock)view.Root.FindName("Memory")).Visibility==Visibility.Visible &&
-            ((FrameworkElement)view.Root.FindName("NetworkGroup")).Visibility==Visibility.Collapsed &&
-            ((TextBlock)view.Root.FindName("Sound")).Visibility==Visibility.Visible,
+        Assert(view.Date.Visibility==Visibility.Visible && view.Time.Visibility==Visibility.Collapsed &&
+            view.Cpu.Visibility==Visibility.Collapsed && view.Memory.Visibility==Visibility.Visible &&
+            view.Network.Visibility==Visibility.Collapsed && view.Volume.Visibility==Visibility.Visible,
             "date, memory and volume work on their own");
         data.Settings.TopBarItems=TopBarItem.None;
         store.Save(data);

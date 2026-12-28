@@ -62,10 +62,10 @@ namespace Qige
     internal sealed class TopBarView
     {
         internal readonly Canvas Root;
-        internal readonly Button Apps,Clock,Input,Status,Performance,Weather,News;
-        private readonly TextBlock day,time,language,sound,network,batteryIcon,percent,quick,cpu,memory,forecast,headline;
-        private readonly StackPanel battery;
-        private readonly FrameworkElement offline,networkGroup;
+        internal readonly Button Apps,Date,Time,Input,Weather,News,Cpu,Memory,Network,Volume,Battery,Quick;
+        internal readonly StackPanel Clock,Status,Performance;
+        private readonly TextBlock day,time,language,sound,network,batteryIcon,percent,cpu,memory,forecast,headline;
+        private readonly FrameworkElement offline;
         private TopBarItem items=TopBarItem.Default;
         private TopBarClockPosition clockPosition;
         private TopBarStatus devices=new TopBarStatus();
@@ -78,49 +78,54 @@ namespace Qige
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("TopBar.xaml"))
                 Root=(Canvas)XamlReader.Load(stream);
             Apps=(Button)Root.FindName("Apps");
-            Clock=(Button)Root.FindName("Clock");
+            Clock=(StackPanel)Root.FindName("Clock");
+            Date=(Button)Root.FindName("DateButton");
+            Time=(Button)Root.FindName("TimeButton");
             Input=(Button)Root.FindName("Input");
-            Status=(Button)Root.FindName("Status");
-            Performance=(Button)Root.FindName("Performance");
+            Status=(StackPanel)Root.FindName("Status");
+            Network=(Button)Root.FindName("NetworkButton");
+            Volume=(Button)Root.FindName("VolumeButton");
+            Battery=(Button)Root.FindName("BatteryButton");
+            Quick=(Button)Root.FindName("QuickButton");
+            Performance=(StackPanel)Root.FindName("Performance");
+            Cpu=(Button)Root.FindName("CpuButton");
+            Memory=(Button)Root.FindName("MemoryButton");
             Weather=(Button)Root.FindName("Weather");
             News=(Button)Root.FindName("News");
             forecast=(TextBlock)Root.FindName("Forecast");
             headline=(TextBlock)Root.FindName("Headline");
             cpu=(TextBlock)Root.FindName("Cpu");
             memory=(TextBlock)Root.FindName("Memory");
-            quick=(TextBlock)Root.FindName("Quick");
-            networkGroup=(FrameworkElement)Root.FindName("NetworkGroup");
             day=(TextBlock)Root.FindName("Day");
             time=(TextBlock)Root.FindName("Time");
             language=(TextBlock)Root.FindName("Language");
             network=(TextBlock)Root.FindName("Network");
             offline=(FrameworkElement)Root.FindName("Offline");
             sound=(TextBlock)Root.FindName("Sound");
-            battery=(StackPanel)Root.FindName("Battery");
             batteryIcon=(TextBlock)Root.FindName("BatteryIcon");
             percent=(TextBlock)Root.FindName("BatteryPercent");
             Root.SizeChanged+=(s,e)=>Layout();
-            foreach(Button item in Root.Children) item.SizeChanged+=(s,e)=>Layout();
+            foreach(FrameworkElement item in Root.Children) item.SizeChanged+=(s,e)=>Layout();
         }
 
         internal void Configure(Preferences prefs)
         {
             Root.Background=SystemParameters.HighContrast ? SystemColors.WindowBrush :
                 prefs.ClearTopBar ? Brushes.Transparent : frost;
-            foreach(Button item in Root.Children)
-                item.Foreground=SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.White;
+            foreach(var button in new[]{Apps,Weather,News,Date,Time,Cpu,Memory,Input,Network,Volume,Battery,Quick})
+                button.Foreground=SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.White;
             items=prefs.BarItems;
             clockPosition=prefs.TopBarClock;
             Apps.Visibility=Show(TopBarItem.Apps);
             Weather.Visibility=Show(TopBarItem.Weather);
             News.Visibility=Show(TopBarItem.News);
             Clock.Visibility=Show(TopBarItem.Time|TopBarItem.Date);
-            time.Visibility=Show(TopBarItem.Time);
-            day.Visibility=Show(TopBarItem.Date);
+            Time.Visibility=Show(TopBarItem.Time);
+            Date.Visibility=Show(TopBarItem.Date);
             Input.Visibility=Show(TopBarItem.Input);
             Performance.Visibility=Show(TopBarItem.Cpu|TopBarItem.Memory);
-            cpu.Visibility=Show(TopBarItem.Cpu);
-            memory.Visibility=Show(TopBarItem.Memory);
+            Cpu.Visibility=Show(TopBarItem.Cpu);
+            Memory.Visibility=Show(TopBarItem.Memory);
             SetStatus(devices);
             Layout();
         }
@@ -139,9 +144,9 @@ namespace Qige
         internal void SetFeeds(string weather,string news)
         {
             forecast.Text=weather;
-            Weather.ToolTip=weather+"\nOpen-Meteo";
+            AutomationProperties.SetName(Weather,"天气 · "+weather);
             headline.Text=news;
-            News.ToolTip=news+"\nIT 之家";
+            AutomationProperties.SetName(News,"新闻 · "+news);
         }
 
         internal void SetTime(DateTime now)
@@ -152,13 +157,13 @@ namespace Qige
 
         internal void SetLanguage(int id)
         {
-            string label="输入法",description="切换输入法";
+            string label="输入法",description="输入法";
             try
             {
                 var culture=CultureInfo.GetCultureInfo(id);
                 var code=culture.TwoLetterISOLanguageName;
                 label=code=="zh" ? "中" : code.ToUpperInvariant();
-                description+="，"+culture.DisplayName;
+                description+=" · "+culture.DisplayName;
             }
             catch(CultureNotFoundException) { }
             language.Text=label;
@@ -171,31 +176,24 @@ namespace Qige
             var visibleDevices=items & (TopBarItem.Devices|TopBarItem.Quick);
             if(value.Battery<0) visibleDevices &= ~TopBarItem.Battery;
             Status.Visibility=visibleDevices==0 ? Visibility.Collapsed : Visibility.Visible;
-            networkGroup.Visibility=Show(TopBarItem.Network);
-            sound.Visibility=Show(TopBarItem.Volume);
-            sound.Margin=new Thickness((items & TopBarItem.Network)!=0 ? 14 : 0,0,0,0);
-            battery.Margin=new Thickness((items & (TopBarItem.Volume|TopBarItem.Network))!=0 ? 14 : 0,0,0,0);
-            quick.Visibility=Show(TopBarItem.Quick);
-            Status.IsEnabled=quick.Visibility==Visibility.Visible;
-            Status.Cursor=Status.IsEnabled ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
-            quick.Margin=new Thickness((visibleDevices & TopBarItem.Devices)!=0 ? 9 : 0,0,0,0);
+            Network.Visibility=Show(TopBarItem.Network);
+            Volume.Visibility=Show(TopBarItem.Volume);
+            Quick.Visibility=Show(TopBarItem.Quick);
             network.Opacity=value.Connected ? 1 : 0.55;
             offline.Visibility=value.Connected ? Visibility.Collapsed : Visibility.Visible;
-            string level=value.Volume<0 ? "无音频设备" : value.Muted ? "已静音" : "音量 "+value.Volume+"%";
+            string level=value.Volume<0 ? "无音频设备" : value.Muted ? "已静音" : value.Volume+"%";
             sound.Text=value.Volume<=0 || value.Muted ? "\uE74F" : value.Volume<=33 ? "\uE993" :
                 value.Volume<=66 ? "\uE994" : "\uE995";
             sound.Opacity=value.Volume<0 ? 0.55 : 1;
-            battery.Visibility=value.Battery<0 ? Visibility.Collapsed : Show(TopBarItem.Battery);
+            AutomationProperties.SetName(Network,value.Connected ? "网络 · 已连接" : "网络 · 未连接");
+            AutomationProperties.SetName(Volume,"音量 · "+level);
+            Battery.Visibility=value.Battery<0 ? Visibility.Collapsed : Show(TopBarItem.Battery);
             if(value.Battery>=0)
             {
                 batteryIcon.Text=value.BatteryGlyph;
                 percent.Text=value.Battery+"%";
+                AutomationProperties.SetName(Battery,"电池电量 · "+percent.Text+(value.Charging ? " · 充电中" : ""));
             }
-            var details=new System.Collections.Generic.List<string>();
-            if((items & TopBarItem.Network)!=0) details.Add(value.Connected ? "已连接网络" : "无网络连接");
-            if((items & TopBarItem.Volume)!=0) details.Add(level);
-            if((visibleDevices & TopBarItem.Battery)!=0) details.Add((value.Charging ? "充电中 " : "电量 ")+percent.Text);
-            Status.ToolTip=details.Count==0 ? null : String.Join("  ·  ",details);
         }
 
         // The topmost island floats over this fixed desktop layer without changing its layout.
@@ -223,8 +221,7 @@ namespace Qige
                 if(fits) right-=Performance.ActualWidth;
             }
             double performanceLeft=right;
-            day.Visibility=right-left<175 && time.Visibility==Visibility.Visible ? Visibility.Collapsed : Show(TopBarItem.Date);
-            time.Margin=new Thickness(day.Visibility==Visibility.Visible ? 10 : 0,0,0,0);
+            Date.Visibility=right-left<175 && Time.Visibility==Visibility.Visible ? Visibility.Collapsed : Show(TopBarItem.Date);
             if(Clock.Visibility!=Visibility.Collapsed)
                 Clock.Visibility=right-left<Clock.ActualWidth ? Visibility.Hidden : Visibility.Visible;
             if(Clock.Visibility==Visibility.Visible)
@@ -273,11 +270,11 @@ namespace Qige
                 News.Visibility=space>=40 ? Visibility.Visible : Visibility.Hidden;
             }
             // Do not let a second clock show through the translucent island. Keep all slots fixed.
-            foreach(Button item in Root.Children)
+            foreach(FrameworkElement item in Root.Children)
             {
                 if(item.Visibility==Visibility.Collapsed) continue;
                 var overlap=Rect.Intersect(new Rect(Canvas.GetLeft(item),0,item.ActualWidth,Root.Height),bounds);
-                bool hidden=overlap.Height>7 && overlap.Width>item.Padding.Left;
+                bool hidden=overlap.Height>7 && overlap.Width>7;
                 item.Opacity=hidden ? 0 : 1;
                 item.IsHitTestVisible=!hidden;
             }

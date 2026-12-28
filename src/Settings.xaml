@@ -244,6 +244,36 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="TopBarSwitch" TargetType="CheckBox" BasedOn="{StaticResource SettingsSwitch}">
+      <Setter Property="MinHeight" Value="44"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Border x:Name="Surface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                    CornerRadius="8" Padding="{TemplateBinding Padding}">
+              <DockPanel VerticalAlignment="Center">
+                <Border x:Name="Track" Width="36" Height="20" CornerRadius="10" Padding="3"
+                        Background="#7B8EA9" Margin="0,0,10,0" VerticalAlignment="Center">
+                  <Ellipse x:Name="Knob" Fill="White" Width="14" Height="14" HorizontalAlignment="Left"/>
+                </Border>
+                <ContentPresenter x:Name="Caption" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Track" Property="Background" Value="{StaticResource SettingsAccent}"/>
+                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#EAF2FF"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#DCEAFF"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource SettingsAccent}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="SettingsNavigation" TargetType="RadioButton">
       <Setter Property="Foreground" Value="#D2DEEF"/>
       <Setter Property="FontSize" Value="14"/>
@@ -633,13 +663,14 @@
                       </Style.Triggers>
                     </Style>
                   </StackPanel.Style>
-                  <Border Margin="0,12,0,8" CornerRadius="10" Background="{DynamicResource ScenicBackdrop}" IsHitTestVisible="False">
+                  <Border Margin="0,12,0,8" CornerRadius="10" Background="{DynamicResource ScenicBackdrop}">
                     <Border Background="#2523456A" CornerRadius="10" Padding="0,7">
                       <ContentControl x:Name="TopBarPreview" Focusable="False" HorizontalContentAlignment="Stretch"
                                       AutomationProperties.Name="桌面顶栏预览"/>
                     </Border>
                   </Border>
-                  <CheckBox x:Name="ReserveTopBarSpace" Content="为顶栏预留空间" Style="{StaticResource SettingsSwitch}" Margin="0,0,0,8"/>
+                  <CheckBox x:Name="ReserveTopBarSpace" Content="为顶栏预留空间" Style="{StaticResource TopBarSwitch}"
+                            HorizontalAlignment="Left" Padding="0,0,10,0" Margin="0,0,0,4"/>
                   <DockPanel>
                     <Label Content="背景材质" Target="{Binding ElementName=TopBarMaterial}" Padding="0,0,20,0" VerticalAlignment="Center"/>
                     <ListBox x:Name="TopBarMaterial" Style="{StaticResource Segments}" AutomationProperties.Name="顶栏背景材质"/>
@@ -648,25 +679,28 @@
                     <Label Content="时间位置" Target="{Binding ElementName=TopBarClockPosition}" Padding="0,0,20,0" VerticalAlignment="Center"/>
                     <ListBox x:Name="TopBarClockPosition" Style="{StaticResource Segments}" AutomationProperties.Name="顶栏日期和时间位置"/>
                   </DockPanel>
-                  <UniformGrid x:Name="TopBarItems" Columns="3" Margin="-13,9,-13,0">
-                    <UniformGrid.Resources>
-                      <Style TargetType="CheckBox" BasedOn="{StaticResource SettingsSwitch}">
-                        <Setter Property="Margin" Value="13,1"/>
-                      </Style>
-                    </UniformGrid.Resources>
-                    <CheckBox x:Name="TopBarApps" Content="应用" Tag="Apps" AutomationProperties.Name="显示顶栏左侧的应用按钮"/>
-                    <CheckBox x:Name="TopBarDate" Content="日期" Tag="Date"/>
-                    <CheckBox x:Name="TopBarTime" Content="时间" Tag="Time"/>
-                    <CheckBox x:Name="TopBarCpu" Content="CPU 占用" Tag="Cpu"/>
-                    <CheckBox x:Name="TopBarMemory" Content="内存占用" Tag="Memory"/>
-                    <CheckBox x:Name="TopBarInput" Content="输入法" Tag="Input"/>
-                    <CheckBox x:Name="TopBarNetwork" Content="网络" Tag="Network"/>
-                    <CheckBox x:Name="TopBarVolume" Content="音量" Tag="Volume"/>
-                    <CheckBox x:Name="TopBarBattery" Content="电池电量" Tag="Battery" ToolTip="仅在设备有电池时显示"/>
-                    <CheckBox x:Name="TopBarQuick" Content="快捷设置" Tag="Quick"/>
-                    <CheckBox x:Name="TopBarWeather" Content="天气" Tag="Weather"/>
-                    <CheckBox x:Name="TopBarNews" Content="新闻" Tag="News"/>
-                  </UniformGrid>
+                  <Border Margin="0,12,0,0" Background="#F5F8FD" CornerRadius="10" Padding="5,4">
+                    <UniformGrid x:Name="TopBarItems" Columns="4" AutomationProperties.Name="顶栏显示项目">
+                      <UniformGrid.Resources>
+                        <Style TargetType="CheckBox" BasedOn="{StaticResource TopBarSwitch}">
+                          <Setter Property="ToolTip" Value="{Binding Content,RelativeSource={RelativeSource Self}}"/>
+                          <Setter Property="ToolTipService.InitialShowDelay" Value="300"/>
+                        </Style>
+                      </UniformGrid.Resources>
+                      <CheckBox x:Name="TopBarApps" Content="应用" Tag="Apps" AutomationProperties.Name="显示顶栏左侧的应用按钮"/>
+                      <CheckBox x:Name="TopBarDate" Content="日期" Tag="Date"/>
+                      <CheckBox x:Name="TopBarTime" Content="时间" Tag="Time"/>
+                      <CheckBox x:Name="TopBarInput" Content="输入法" Tag="Input"/>
+                      <CheckBox x:Name="TopBarNetwork" Content="网络" Tag="Network"/>
+                      <CheckBox x:Name="TopBarVolume" Content="音量" Tag="Volume"/>
+                      <CheckBox x:Name="TopBarBattery" Content="电池电量" Tag="Battery" ToolTip="电池电量 · 仅在设备有电池时显示"/>
+                      <CheckBox x:Name="TopBarQuick" Content="快捷设置" Tag="Quick"/>
+                      <CheckBox x:Name="TopBarCpu" Content="CPU 占用" Tag="Cpu"/>
+                      <CheckBox x:Name="TopBarMemory" Content="内存占用" Tag="Memory"/>
+                      <CheckBox x:Name="TopBarWeather" Content="天气" Tag="Weather"/>
+                      <CheckBox x:Name="TopBarNews" Content="新闻" Tag="News"/>
+                    </UniformGrid>
+                  </Border>
                   <DockPanel Margin="0,10,0,0">
                     <DockPanel.Style>
                       <Style TargetType="DockPanel">

@@ -31,6 +31,12 @@ namespace Qige
             clockPosition.ItemsSource=new[]{"左侧","居中","右侧"};
             clockPosition.SelectedIndex=Array.IndexOf(positions,settings.TopBarClock);
             var grid=(UniformGrid)window.FindName("TopBarItems");
+            // Keep a full switch, its gap and the longest caption together on narrow windows.
+            grid.SizeChanged+=(s,e)=>{
+                if(!e.WidthChanged) return;
+                double slot=10+36+10+4.5*window.FontSize+10;
+                grid.Columns=e.NewSize.Width>=4*slot ? 4 : e.NewSize.Width>=3*slot ? 3 : 2;
+            };
             foreach(CheckBox check in grid.Children)
             {
                 var item=(TopBarItem)Enum.Parse(typeof(TopBarItem),(string)check.Tag);

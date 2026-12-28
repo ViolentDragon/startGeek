@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -25,10 +24,6 @@ namespace Qige
         private readonly TopBarPerformance performance=new TopBarPerformance();
         private readonly TopBarFeeds feeds;
         private readonly Action<string> open;
-        private DockQuickSettings quick;
-        private DockInputList inputList;
-        private Popup inputPopup;
-        private DockPopup inputBehavior;
         private ContentControl previewHost;
         private TopBarView preview;
         private TopBarStatus status;
@@ -42,7 +37,9 @@ namespace Qige
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,IntPtr process);
         [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
 
-        internal DesktopTopBar(Action launcher,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr DefWindowProc(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam);
+
+        internal DesktopTopBar(Action showStart=null,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
             TopBarSpace space=null)
         {
             this.space=space ?? new TopBarSpace();
@@ -65,23 +62,23 @@ namespace Qige
             window.LocationChanged+=(s,e)=>QueuePosition();
             window.IsVisibleChanged+=(s,e)=>{ if(window.IsVisible) QueuePosition(); else this.space.Release(); };
             window.Closing+=(s,e)=>e.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
-            bar.Apps.Click+=(s,e)=>{ CloseQuick();launcher(); };
-            bar.Clock.Click+=(s,e)=>{ CloseQuick();open("ms-settings:dateandtime"); };
-            bar.Performance.Click+=(s,e)=>{ CloseQuick();open(System.IO.Path.Combine(Environment.SystemDirectory,"Taskmgr.exe")); };
-            bar.Weather.Click+=(s,e)=>{ CloseQuick();feeds.RefreshWeather(); };
-            bar.News.Click+=(s,e)=>{
-                CloseQuick();
-                if(feeds.Link!=null) open(feeds.Link.AbsoluteUri);
-                else feeds.RefreshNews();
+            bar.Apps.Click+=(s,e)=>{
+                if(showStart!=null) showStart();
+                else DefWindowProc(handle,0x0112,new IntPtr(0xF130),IntPtr.Zero); // WM_SYSCOMMAND, SC_TASKLIST
             };
-            bar.Input.Click+=(s,e)=>ToggleInput();
-            DockInputList.BindSettings(bar.Input,()=>{ CloseQuick();open(DockInputMethod.Read().Settings); });
-            bar.Status.Click+=(s,e)=>{
-                if((settings.BarItems & TopBarItem.Quick)==0) return;
-                if(inputPopup!=null) inputPopup.IsOpen=false;
-                if(quick==null) quick=new DockQuickSettings(bar.Status,openSettings:open,fromTopBar:true);
-                quick.Toggle();
-            };
+            bar.Date.Click+=(s,e)=>open("ms-settings:dateandtime");
+            bar.Time.Click+=(s,e)=>open(SystemPage("ms-settings:dateandtime","ms-clock"));
+            RoutedEventHandler taskManager=(s,e)=>open(System.IO.Path.Combine(Environment.SystemDirectory,"Taskmgr.exe"));
+            bar.Cpu.Click+=taskManager;
+            bar.Memory.Click+=taskManager;
+            bar.Weather.Click+=(s,e)=>open(SystemPage(null,"bingweather","ms-widgetboard","ms-widgets"));
+            bar.News.Click+=(s,e)=>open(SystemPage(null,"bingnews","ms-widgetboard","ms-widgets"));
+            bar.Input.Click+=(s,e)=>open("ms-settings:typing");
+            DockInputList.BindSettings(bar.Input,()=>open(DockInputMethod.Read().Settings));
+            bar.Network.Click+=(s,e)=>open(SystemPage("ms-settings:network-status","ms-availablenetworks"));
+            bar.Volume.Click+=(s,e)=>open("ms-settings:sound");
+            bar.Battery.Click+=(s,e)=>open("ms-settings:powersleep");
+            bar.Quick.Click+=(s,e)=>open(SystemPage("ms-actioncenter:","ms-controlcenter"));
             timer.Tick+=(s,e)=>{
                 Tick();
                 feeds.Tick(DateTime.UtcNow,bar.News.IsMouseOver);
@@ -91,32 +88,28 @@ namespace Qige
 
         private static void OpenSettings(string uri)
         {
+            if(uri==null)
+            {
+                MessageBox.Show("未找到对应的系统应用或 Windows 小组件。","启格桌面顶栏");
+                return;
+            }
             try { DesktopShell.Open(uri); }
             catch(Exception ex) { MessageBox.Show("无法打开该项目。\n"+ex.Message,"启格桌面顶栏"); }
         }
 
-        private void CloseQuick()
+        private static string SystemPage(string fallback,params string[] protocols)
         {
-            if(quick!=null && quick.IsOpen) quick.Close();
-            if(inputPopup!=null) inputPopup.IsOpen=false;
-        }
-
-        private void ToggleInput()
-        {
-            if(quick!=null) quick.Close();
-            if(inputPopup==null)
+            foreach(string protocol in protocols)
             {
-                inputList=new DockInputList(choice=>{ inputPopup.IsOpen=false;language=-1;Tick(); },
-                    uri=>{ inputPopup.IsOpen=false;open(uri); });
-                inputPopup=new Popup { Child=inputList.Card,PlacementTarget=bar.Input,StaysOpen=false,AllowsTransparency=true,
-                    Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{
-                        new CustomPopupPlacement(new Point(target.Width-size.Width,target.Height+6),PopupPrimaryAxis.Horizontal)
-                    } };
-                inputBehavior=new DockPopup(inputPopup,inputList.Card);
+                try
+                {
+                    using(var key=Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(protocol))
+                        if(key!=null && key.GetValue("URL Protocol")!=null) return protocol+":";
+                }
+                catch(UnauthorizedAccessException) { }
+                catch(System.Security.SecurityException) { }
             }
-            if(!inputBehavior.BeginToggle()) return;
-            inputList.Populate(DockInputMethod.Read());
-            inputPopup.IsOpen=true;
+            return fallback;
         }
 
         internal void Apply(Preferences prefs,ContentControl previewTarget)
@@ -125,8 +118,6 @@ namespace Qige
                 refreshIn=0;
             settings=prefs;
             if(!settings.ShowTopBar || settings.OverlayTopBar) space.Release();
-            if((settings.BarItems & TopBarItem.Quick)==0 && quick!=null) quick.Close();
-            if((settings.BarItems & TopBarItem.Input)==0 && inputPopup!=null) inputPopup.IsOpen=false;
             if(previewHost!=previewTarget)
             {
                 DetachPreview();
@@ -188,8 +179,6 @@ namespace Qige
             var start=bar.Root.PointFromScreen(body.PointToScreen(new Point()));
             var end=bar.Root.PointFromScreen(body.PointToScreen(new Point(body.ActualWidth,body.ActualHeight)));
             bar.Cover(new Rect(start,end));
-            if(!bar.Status.IsHitTestVisible && quick!=null) quick.Close();
-            if(!bar.Input.IsHitTestVisible && inputPopup!=null) inputPopup.IsOpen=false;
         }
 
         private void DetachPreview()
@@ -230,7 +219,7 @@ namespace Qige
             }
             if((items & TopBarItem.Devices)!=0 && !reading && --refreshIn<=0)
             {
-                refreshIn=quick!=null && quick.IsOpen ? 1 : 5;
+                refreshIn=5;
                 // Start on the WPF dispatcher even on login, before Application.Run has started.
                 window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(RefreshStatus));
             }
@@ -330,8 +319,7 @@ namespace Qige
 
         internal bool CanTrimWorkingSet(Window candidate)
         {
-            return candidate==window && !window.IsMouseOver && (quick==null || !quick.IsOpen) &&
-                (inputPopup==null || !inputPopup.IsOpen);
+            return candidate==window && !window.IsMouseOver;
         }
 
         public void Dispose()
@@ -343,7 +331,6 @@ namespace Qige
             feeds.Dispose();
             ObserveIsland(null);
             SystemParameters.StaticPropertyChanged-=ParametersChanged;
-            CloseQuick();
             DetachPreview();
             glass.Dispose();
             window.Close();

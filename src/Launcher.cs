@@ -1360,7 +1360,7 @@ namespace Qige
                 if(topBar!=null) { topBar.Dispose(); topBar=null; }
                 return;
             }
-            if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true));
+            if(topBar==null) topBar=new DesktopTopBar();
             topBar.Apply(settings,preview);
             topBar.ObserveIsland(island==null ? null : island.HostWindow);
         }

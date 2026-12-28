@@ -87,116 +87,111 @@ namespace Qige
 
     internal sealed class TaskbarMask : IDisposable
     {
-        private const uint GetState=4, SetState=10, AutoHide=1;
-        private const int EmptyRegion=1;
-        [StructLayout(LayoutKind.Sequential)]
-        private struct AppBarData
-        {
-            internal uint Size;
-            internal IntPtr Window;
-            internal uint Callback, Edge;
-            internal int Left, Top, Right, Bottom;
-            internal IntPtr Param;
-        }
+        private const int ExtendedStyle=-20, Layered=0x80000;
+        private const uint Alpha=2;
 
-        [DllImport("shell32.dll")] private static extern UIntPtr SHAppBarMessage(uint message,ref AppBarData data);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]
         private static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string className,string title);
-        [DllImport("user32.dll")] private static extern int GetWindowRgn(IntPtr window,IntPtr region);
-        [DllImport("user32.dll")] private static extern int GetWindowRgnBox(IntPtr window,out System.Drawing.Rectangle bounds);
-        [DllImport("user32.dll")] private static extern int SetWindowRgn(IntPtr window,IntPtr region,bool redraw);
+        [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
-        [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left,int top,int right,int bottom);
-        [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr region);
+        [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr window,int index);
+        [DllImport("user32.dll")] private static extern int SetWindowLongW(IntPtr window,int index,int value);
+        [DllImport("user32.dll")] private static extern bool GetLayeredWindowAttributes(IntPtr window,out uint key,out byte opacity,out uint flags);
+        [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr window,uint key,byte opacity,uint flags);
 
-        private readonly Dictionary<IntPtr,IntPtr> original=new Dictionary<IntPtr,IntPtr>();
-        private bool restoreAlwaysVisible;
-        private IntPtr lastPrimary;
-
-        // The shell's auto-hide setting only releases the work area. An empty
-        // window region removes both painting and hit testing at the screen edge,
-        // while keeping the notification area alive for accessibility actions.
-        private static bool SetAutoHide(IntPtr primary,bool hide)
+        private sealed class Appearance
         {
-            var data=new AppBarData { Size=(uint)Marshal.SizeOf(typeof(AppBarData)),Window=primary };
-            uint state=SHAppBarMessage(GetState,ref data).ToUInt32();
-            if(((state & AutoHide)!=0)==hide) return false;
-            data.Param=new IntPtr((int)(hide ? state|AutoHide : state & ~AutoHide));
-            return SHAppBarMessage(SetState,ref data)!=UIntPtr.Zero;
+            internal uint Process,Thread,Key,Flags;
+            internal byte Opacity;
+            internal bool WasLayered;
+
+            internal bool Owns(IntPtr window)
+            {
+                uint process;
+                return GetWindowThreadProcessId(window,out process)==Thread && process==Process;
+            }
         }
+
+        private readonly Dictionary<IntPtr,Appearance> original=new Dictionary<IntPtr,Appearance>();
 
         internal static IntPtr Primary { get { return FindWindowEx(IntPtr.Zero,IntPtr.Zero,"Shell_TrayWnd",null); } }
 
-        private static HashSet<IntPtr> Taskbars(IntPtr primary)
-        {
-            var bars=new HashSet<IntPtr>();
-            uint pid;
-            if(primary==IntPtr.Zero || GetWindowThreadProcessId(primary,out pid)==0) return bars;
-            bars.Add(primary);
-            IntPtr bar=IntPtr.Zero;
-            while((bar=FindWindowEx(IntPtr.Zero,bar,"Shell_SecondaryTrayWnd",null))!=IntPtr.Zero)
-            {
-                uint owner;
-                if(GetWindowThreadProcessId(bar,out owner)!=0 && owner==pid) bars.Add(bar);
-            }
-            return bars;
-        }
-
         internal void Refresh()
         {
+            var bars=new HashSet<IntPtr>();
             var primary=Primary;
-            if(primary==IntPtr.Zero) { lastPrimary=IntPtr.Zero; return; }
-            if(primary!=lastPrimary)
-                restoreAlwaysVisible |= SetAutoHide(primary,true);
-            lastPrimary=primary;
-            Cover(Taskbars(primary));
+            uint shell,pid;
+            if(primary!=IntPtr.Zero && GetWindowThreadProcessId(GetShellWindow(),out shell)!=0 &&
+                GetWindowThreadProcessId(primary,out pid)!=0 && pid==shell)
+            {
+                bars.Add(primary);
+                IntPtr bar=IntPtr.Zero;
+                while((bar=FindWindowEx(IntPtr.Zero,bar,"Shell_SecondaryTrayWnd",null))!=IntPtr.Zero)
+                {
+                    uint owner;
+                    if(GetWindowThreadProcessId(bar,out owner)!=0 && owner==pid) bars.Add(bar);
+                }
+            }
+            Cover(bars);
         }
 
+        // Leave Explorer's auto-hide preference, work area, region and window
+        // visibility intact. Tray controls must stay available for activation.
         internal void Cover(HashSet<IntPtr> bars)
         {
             foreach(var old in new List<IntPtr>(original.Keys))
-            {
-                if(bars.Contains(old)) continue;
-                if(original[old]!=IntPtr.Zero) DeleteObject(original[old]);
-                original.Remove(old);
-            }
+                if(!bars.Contains(old)) Restore(old);
+
             foreach(var bar in bars)
             {
-                System.Drawing.Rectangle bounds;
-                if(GetWindowRgnBox(bar,out bounds)==EmptyRegion) continue;
-                if(!original.ContainsKey(bar))
+                uint process;
+                uint thread=GetWindowThreadProcessId(bar,out process);
+                if(thread==0) continue;
+                Appearance saved;
+                if(original.TryGetValue(bar,out saved) && (saved.Thread!=thread || saved.Process!=process))
                 {
-                    var region=CreateRectRgn(0,0,0,0);
-                    if(region==IntPtr.Zero) throw new InvalidOperationException("无法创建任务栏区域。");
-                    if(GetWindowRgn(bar,region)==0) { DeleteObject(region); region=IntPtr.Zero; }
-                    original.Add(bar,region);
+                    original.Remove(bar);
+                    saved=null;
                 }
-                var empty=CreateRectRgn(0,0,0,0);
-                if(empty==IntPtr.Zero || SetWindowRgn(bar,empty,true)==0)
+                int style=GetWindowLongW(bar,ExtendedStyle);
+                bool layered=(style & Layered)!=0;
+                uint key=0,flags=0;
+                byte opacity=255;
+                if(layered)
                 {
-                    if(empty!=IntPtr.Zero) DeleteObject(empty);
-                    uint owner;
-                    if(GetWindowThreadProcessId(bar,out owner)==0) continue;
+                    // Per-pixel layered surfaces cannot be safely converted and restored.
+                    if(!GetLayeredWindowAttributes(bar,out key,out opacity,out flags))
+                        throw new InvalidOperationException("无法读取任务栏原有的透明度。");
+                    if((flags & Alpha)!=0 && opacity==0) continue;
+                }
+                if(saved==null)
+                {
+                    saved=new Appearance { Process=process,Thread=thread,WasLayered=layered,
+                        Key=key,Opacity=opacity,Flags=flags };
+                    original.Add(bar,saved);
+                }
+                if(!layered) SetWindowLongW(bar,ExtendedStyle,style|Layered);
+                if(!SetLayeredWindowAttributes(bar,key,0,flags|Alpha) && saved.Owns(bar))
                     throw new InvalidOperationException("无法隐藏任务栏。");
-                }
             }
         }
 
-        internal void Release(HashSet<IntPtr> bars)
+        private void Restore(IntPtr window)
         {
-            foreach(var pair in original)
-            {
-                if(bars.Contains(pair.Key) && SetWindowRgn(pair.Key,pair.Value,true)!=0) continue;
-                if(pair.Value!=IntPtr.Zero) DeleteObject(pair.Value);
-            }
-            original.Clear();
+            var saved=original[window];
+            original.Remove(window);
+            if(!saved.Owns(window)) return;
+            int style=GetWindowLongW(window,ExtendedStyle);
+            if((style & Layered)==0) return;
+            if(saved.WasLayered)
+                SetLayeredWindowAttributes(window,saved.Key,saved.Opacity,saved.Flags);
+            else
+                SetWindowLongW(window,ExtendedStyle,style & ~Layered);
         }
 
         public void Dispose()
         {
-            var primary=Primary;
-            Release(Taskbars(primary));
-            if(restoreAlwaysVisible && primary!=IntPtr.Zero) SetAutoHide(primary,false);
+            foreach(var bar in new List<IntPtr>(original.Keys)) Restore(bar);
         }
     }
 }

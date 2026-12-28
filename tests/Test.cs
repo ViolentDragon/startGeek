@@ -1066,26 +1066,51 @@ class Test
     [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr window,IntPtr region,bool redraw);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int left,int top,int right,int bottom);
 
+    [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr window,int index);
+    [DllImport("user32.dll")] static extern int SetWindowLongW(IntPtr window,int index,int value);
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr window,out uint key,out byte opacity,out uint flags);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr window,uint key,byte opacity,uint flags);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+
+    static bool IsTransparent(IntPtr window)
+    {
+        uint key,flags;
+        byte opacity;
+        return GetLayeredWindowAttributes(window,out key,out opacity,out flags) && (flags & 2)!=0 && opacity==0;
+    }
+
     static void CheckTaskbarMask()
     {
-        using(var primary=new HwndSource(new HwndSourceParameters("Taskbar fixture") { WindowStyle=0, Width=300,Height=40 }))
-        using(var secondary=new HwndSource(new HwndSourceParameters("Secondary fixture") { WindowStyle=0,Width=200,Height=40 }))
+        const int extended=-20,layered=0x80000,toolWindow=0x80;
+        // A top-level WPF HwndSource vetoes changes to WS_EX_LAYERED.
+        using(var primary=new System.Windows.Forms.Form { ShowInTaskbar=false,Width=300,Height=40 })
+        using(var secondary=new System.Windows.Forms.Form { ShowInTaskbar=false,Width=200,Height=40 })
         {
             var bars=new HashSet<IntPtr>{primary.Handle,secondary.Handle};
-            var mask=new TaskbarMask();
             System.Drawing.Rectangle box;
+            int initial=GetWindowLongW(primary.Handle,extended);
+            SetWindowLongW(secondary.Handle,extended,GetWindowLongW(secondary.Handle,extended)|layered);
+            Assert(SetLayeredWindowAttributes(secondary.Handle,0x120034,164,3),"secondary has a custom color key and opacity");
             Assert(SetWindowRgn(secondary.Handle,CreateRectRgn(0,0,190,35),false)!=0,"secondary fixture has a custom region");
-            try
+            using(var mask=new TaskbarMask())
             {
                 mask.Cover(bars);
-                Assert(bars.All(bar=>GetWindowRgnBox(bar,out box)==1),"both taskbar fixtures have empty drawing and hit regions");
-                SetWindowRgn(primary.Handle,IntPtr.Zero,false);
+                Assert(bars.All(IsTransparent) && bars.All(IsWindowEnabled),"both taskbars are transparent and enabled");
+                Assert(GetWindowRgnBox(primary.Handle,out box)==0 && GetWindowRgnBox(secondary.Handle,out box)==2 &&
+                    box.Width==190 && box.Height==35,"neither taskbar's native region is replaced while transparent");
+                SetWindowLongW(primary.Handle,extended,initial|toolWindow);
                 mask.Cover(bars);
-                Assert(GetWindowRgnBox(primary.Handle,out box)==1,"shell region reset is covered again");
+                Assert(IsTransparent(primary.Handle),"reapply transparency after the shell resets the layer");
+                mask.Cover(new HashSet<IntPtr>{secondary.Handle});
+                Assert(GetWindowLongW(primary.Handle,extended)==(initial|toolWindow) && IsTransparent(secondary.Handle),
+                    "restore only the removed monitor without undoing unrelated style changes");
+                mask.Cover(bars);
             }
-            finally { mask.Release(bars); }
-            Assert(GetWindowRgnBox(primary.Handle,out box)==0 && GetWindowRgnBox(secondary.Handle,out box)==2 &&
-                box.Width==190 && box.Height==35,"restoring taskbars preserves both default and custom regions");
+            uint key,flags;
+            byte opacity;
+            Assert(GetWindowLongW(primary.Handle,extended)==(initial|toolWindow) &&
+                GetLayeredWindowAttributes(secondary.Handle,out key,out opacity,out flags) &&
+                key==0x120034 && opacity==164 && flags==3,"disposing restores the original layering on each monitor");
         }
     }
 
@@ -1100,23 +1125,33 @@ class Test
             button.Click+=(s,e)=>invoked+=name=="Fixture" ? 2 : 1;
             row.Children.Add(button);
         }
-        var fixture=new Window { Width=330,Height=130,ShowActivated=false,ShowInTaskbar=false,Content=row };
-        var mask=new TaskbarMask();
-        var windows=new HashSet<IntPtr>();
-        try
+        using(var fixture=new System.Windows.Forms.Form { Width=330,Height=130,ShowInTaskbar=false })
+        using(var running=new System.Windows.Forms.Form { ShowInTaskbar=false,WindowState=System.Windows.Forms.FormWindowState.Minimized })
+        using(var process=Process.GetCurrentProcess())
+        using(var buttons=new HwndSource(new HwndSourceParameters("Tray buttons") {
+            ParentWindow=fixture.Handle,WindowStyle=0x50000000,Width=300,Height=90 }))
+        using(var mask=new TaskbarMask())
         {
+            running.Show();
+            var target=new IslandNotice { TargetWindow=running.Handle,TargetProcess=(uint)process.Id,
+                TargetProcessName=process.ProcessName,TargetProcessStarted=process.StartTime };
+            Assert(IsIconic(target.TargetWindow),"the running app starts minimized");
+            ((Button)row.Children[1]).Click+=(s,e)=>IslandNoticeActions.Open(target);
+            buttons.RootVisual=row;
             fixture.Show();
-            fixture.UpdateLayout();
-            var handle=new WindowInteropHelper(fixture).Handle;
-            windows.Add(handle);
-            mask.Cover(windows);
+            row.UpdateLayout();
+            var handle=fixture.Handle;
+            mask.Cover(new HashSet<IntPtr>{handle});
+            Assert(IsTransparent(handle) && DockWindows.IsWindowVisible(handle) && IsWindowEnabled(handle),
+                "a transparent taskbar keeps its live tray window visible to Windows");
             var items=await Task.Run(()=>SystemTray.ReadFrom(handle));
             Assert(items.Pinned.Count==1 && items.Pinned[0].Name=="Fixture","the system overflow chevron is excluded from custom tray actions");
             Assert(await Task.Run(items.Pinned[0].Activate),"the tray app supports invocation without pointer events");
-            for(int i=0;i<100 && invoked==0;i++) await Task.Delay(10);
+            for(int i=0;i<100 && IsIconic(target.TargetWindow);i++) await Task.Delay(10);
             Assert(invoked==2,"only the chosen app is invoked, never the native overflow button");
+            Assert(running.Handle==target.TargetWindow && DockWindows.IsWindowVisible(running.Handle) && !IsIconic(running.Handle),
+                "invoking a transparent taskbar's tray item restores the same running window");
         }
-        finally { mask.Release(windows); fixture.Close(); }
     }
 
     static async Task CheckQuickPanel()

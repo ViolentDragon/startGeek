@@ -149,7 +149,8 @@ function Publish-Changes([switch]$OnlyIfChanged) {
     # Never include an independently staged file outside this project's publication paths.
     $staged = @(Invoke-Git diff --cached --no-renames --name-only)
     foreach ($file in $staged) {
-        if (($paths -cnotcontains $file) -and $file -cnotmatch '^(src|tests)/[^/]+\.(cs|ps1|xaml|manifest|ico|png|jpe?g|md)$') {
+        if (($paths -cnotcontains $file) -and $file -cne 'src/CursorThemes.zip' -and
+            $file -cnotmatch '^(src|tests)/[^/]+\.(cs|ps1|xaml|manifest|ico|png|jpe?g|md)$') {
             throw "Unexpected staged path: $file"
         }
     }

@@ -440,12 +440,14 @@
             </Button>
           </StackPanel>
         </Border>
+        <ScrollViewer x:Name="SettingsNavigationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
         <StackPanel Margin="12,1,12,0" KeyboardNavigation.DirectionalNavigation="Cycle">
           <RadioButton x:Name="LibraryTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE8A9;" Content="软件管理" IsChecked="True"/>
           <RadioButton x:Name="OptionsTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE765;" Content="面板与启动"/>
           <RadioButton x:Name="IslandTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE7F4;" Content="灵动岛"/>
           <RadioButton x:Name="DockTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xECA5;" Content="Dock"/>
           <RadioButton x:Name="AppearanceTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE790;" Content="外观"/>
+          <RadioButton x:Name="CursorTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE962;" Content="鼠标美化"/>
           <Border Height="1" Background="#2F4662" Margin="6,11"/>
           <Grid>
             <RadioButton x:Name="AboutTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE946;" Content="关于"/>
@@ -453,6 +455,7 @@
                      Margin="0,0,14,0" Fill="#FF5056" Stroke="#D9FFFFFF" Visibility="Collapsed" IsHitTestVisible="False"/>
           </Grid>
         </StackPanel>
+        </ScrollViewer>
       </DockPanel>
     </Grid>
     <Border Grid.Column="1" Padding="22,0">
@@ -481,6 +484,12 @@
                     Visibility="{Binding Visibility,ElementName=DockPane}" VerticalAlignment="Center"/>
           <Button x:Name="ResetAppearance" Content="恢复默认外观" Tag="&#xE777;" DockPanel.Dock="Right" VerticalAlignment="Center"
                   Style="{StaticResource Action}" Visibility="{Binding Visibility,ElementName=AppearancePane}"/>
+          <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center"
+                      Visibility="{Binding Visibility,ElementName=CursorPane}">
+            <Button x:Name="RestoreCursor" Content="恢复原方案" Style="{StaticResource Action}" Tag="&#xE777;" IsEnabled="False"
+                    ToolTip="恢复首次应用启格光标之前的 Windows 指针" Margin="0,0,8,0"/>
+            <Button x:Name="ApplyCursor" Content="应用到系统" Style="{StaticResource Confirm}" IsEnabled="False"/>
+          </StackPanel>
         </DockPanel>
         <Grid Grid.Row="1" x:Name="LibraryPane" Background="Transparent">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -1178,6 +1187,85 @@
             </Border>
           </StackPanel>
         </ScrollViewer>
+        <DockPanel Grid.Row="1" x:Name="CursorPane" Visibility="Collapsed">
+            <Border DockPanel.Dock="Top" Style="{StaticResource SettingsGroup}" Padding="16,12">
+              <StackPanel>
+                <DockPanel>
+                  <TextBlock x:Name="CursorCurrent" DockPanel.Dock="Right" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                  <TextBlock x:Name="CursorName" FontWeight="SemiBold" FontSize="17" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="CursorAuthor" Margin="10,0,0,0" FontSize="12" Foreground="#526983"
+                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <ItemsControl x:Name="CursorSamples" Margin="-3,10,-3,8" AutomationProperties.Name="移入各区域试用对应的指针">
+                  <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border x:Name="Pad" Background="#EDF3FC" CornerRadius="9" Padding="2,6" Margin="3,0" Cursor="{Binding Pointer}">
+                        <StackPanel>
+                          <Image Source="{Binding Icon}" Width="28" Height="28" Margin="0,4" Stretch="Uniform"/>
+                          <TextBlock Text="{Binding Label}" FontSize="12" Foreground="#354F70" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                        </StackPanel>
+                      </Border>
+                      <DataTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Pad" Property="Background" Value="#DCE9FC"/></Trigger>
+                      </DataTemplate.Triggers>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock x:Name="CursorFeedback" Style="{StaticResource Hint}" AutomationProperties.Name="光标应用状态"/>
+              </StackPanel>
+            </Border>
+            <DockPanel DockPanel.Dock="Top" Margin="0,15,0,6">
+              <TextBlock x:Name="CursorCount" DockPanel.Dock="Right" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
+              <TextBlock Text="选择主题" FontSize="16" FontWeight="SemiBold"/>
+            </DockPanel>
+          <ScrollViewer x:Name="CursorGalleryScroll" Style="{StaticResource SettingsScroll}" Visibility="Visible" Margin="-4,0,-14,0">
+            <ListBox x:Name="CursorList" Margin="0,0,10,0" SelectionMode="Single" AutomationProperties.Name="光标主题"
+                     KeyboardNavigation.DirectionalNavigation="Contained" KeyboardNavigation.TabNavigation="Once">
+              <ListBox.Template><ControlTemplate TargetType="ListBox"><ItemsPresenter/></ControlTemplate></ListBox.Template>
+              <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+              <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                  <Setter Property="AutomationProperties.Name" Value="{Binding Label}"/>
+                  <Setter Property="ToolTip" Value="{Binding Credit}"/>
+                  <Setter Property="Cursor" Value="{Binding Pointer}"/>
+                  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                    <Border x:Name="Tile" Background="White" BorderBrush="{StaticResource SettingsLine}" BorderThickness="1"
+                            CornerRadius="11" Margin="4" Padding="4,6">
+                      <Grid>
+                        <StackPanel VerticalAlignment="Center">
+                          <Image Source="{Binding Icon}" Width="28" Height="28" Margin="0,4" Stretch="Uniform"/>
+                          <TextBlock x:Name="Title" Text="{Binding Label}" HorizontalAlignment="Center" Foreground="#203E60"
+                                     FontSize="13" Margin="0,4,0,0"/>
+                        </StackPanel>
+                        <TextBlock x:Name="Mark" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                   FontFamily="Segoe MDL2 Assets" Text="&#xE73E;" Margin="0,2,5,0" Foreground="{StaticResource SettingsAccent}"/>
+                      </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Tile" Property="BorderBrush" Value="#80B2FB"/>
+                        <Setter TargetName="Tile" Property="Background" Value="#F6FAFF"/>
+                      </Trigger>
+                      <Trigger Property="IsSelected" Value="True">
+                        <Setter TargetName="Tile" Property="BorderBrush" Value="{StaticResource SettingsAccent}"/>
+                        <Setter TargetName="Tile" Property="Background" Value="#E8F1FF"/>
+                        <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                        <Setter TargetName="Title" Property="Foreground" Value="#134DAA"/>
+                        <Setter TargetName="Title" Property="FontWeight" Value="SemiBold"/>
+                      </Trigger>
+                      <Trigger Property="IsKeyboardFocused" Value="True">
+                        <Setter TargetName="Tile" Property="BorderThickness" Value="2"/>
+                        <Setter TargetName="Tile" Property="Padding" Value="3,5"/>
+                        <Setter TargetName="Tile" Property="BorderBrush" Value="#104DB6"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate></Setter.Value></Setter>
+                </Style>
+              </ListBox.ItemContainerStyle>
+            </ListBox>
+          </ScrollViewer>
+        </DockPanel>
         <ScrollViewer Grid.Row="1" x:Name="AboutPane" Style="{StaticResource SettingsScroll}">
           <StackPanel Margin="0,0,14,0">
             <Border Height="146" CornerRadius="15" Background="{DynamicResource ScenicBackdrop}">

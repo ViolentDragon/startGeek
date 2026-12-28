@@ -12,6 +12,7 @@
 !/src/*.xaml
 !/src/*.ps1
 !/src/*.ico
+!/src/CursorThemes.zip
 !/src/*.png
 !/src/*.jpg
 !/src/*.jpeg

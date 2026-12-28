@@ -1730,6 +1730,8 @@ namespace Qige
             ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
             ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
             var entries=(ListBox)w.FindName("Entries");
+            foreach(var scroll in new[]{"SettingsNavigationScroll","CursorGalleryScroll"})
+                ((ScrollViewer)w.FindName(scroll)).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");
             ((Button)w.FindName("ClearFilter")).Click+=(s,e)=>{filter.Clear();filter.Focus();};
@@ -1886,6 +1888,8 @@ namespace Qige
             var options=(RadioButton)w.FindName("OptionsTab");
             var islandTab=(RadioButton)w.FindName("IslandTab");
             var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
+            var cursorTab=(RadioButton)w.FindName("CursorTab");
+            var cursorEditor=new CursorSettings(w);
             var dockTab=(RadioButton)w.FindName("DockTab");
             var aboutTab=(RadioButton)w.FindName("AboutTab");
             activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder,backgroundUpdate);
@@ -1901,6 +1905,7 @@ namespace Qige
                 {islandTab, (ScrollViewer)w.FindName("IslandPane")},
                 {dockTab, (ScrollViewer)w.FindName("DockPane")},
                 {appearanceTab, (ScrollViewer)w.FindName("AppearancePane")},
+                {cursorTab, (DockPanel)w.FindName("CursorPane")},
                 {aboutTab, (ScrollViewer)w.FindName("AboutPane")}
             };
             RoutedEventHandler showTab=(sender,args)=>{
@@ -1914,7 +1919,8 @@ namespace Qige
                     (scope.SelectedIndex==1)!=data.Settings.SearchEntireIndex ||
                     (autoUsbMirror.IsChecked!=true)!=data.Settings.DisableAutoUsbMirror ||
                     instance.Text.Trim()!=(data.Settings.EverythingInstance ?? "");
-                apply.Visibility=(selected==library || selected==aboutTab) && !pending ? Visibility.Collapsed : Visibility.Visible;
+                apply.Visibility=(selected==library || selected==aboutTab || selected==cursorTab) && !pending ? Visibility.Collapsed : Visibility.Visible;
+                if(selected==cursorTab)cursorEditor.Open();
                 if(selected==options)indexState();
                 if(selected==dockTab)dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
                 if(selected!=islandTab && island!=null) island.EndWidgetPreview();

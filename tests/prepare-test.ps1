@@ -66,6 +66,7 @@ $arguments += "/resource:$source\DockQuickSettings.xaml,DockQuickSettings.xaml"
 $arguments += "/resource:$source\UpgradeAssistant.xaml,UpgradeAssistant.xaml"
 $arguments += "/resource:$source\AndroidPhone.xaml,AndroidPhone.xaml"
 $arguments += "/resource:$source\QigeLogo.xaml,QigeLogo.xaml"
+$arguments += "/resource:$source\CursorThemes.zip,CursorThemes.zip"
 $arguments += & (Join-Path $source 'phone-resources.ps1')
 $arguments += '/r:'+(Join-Path $framework 'System.IO.Compression.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationProvider.dll')

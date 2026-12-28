@@ -2279,7 +2279,7 @@ class Test
     static void CheckSettingsLayout(Window dialog)
     {
         var title=Find<TextBlock>(dialog,"PageTitle");
-        var tabs=new[]{"LibraryTab","OptionsTab","IslandTab","DockTab","AppearanceTab","AboutTab"}
+        var tabs=new[]{"LibraryTab","OptionsTab","IslandTab","DockTab","AppearanceTab","CursorTab","AboutTab"}
             .Select(id=>Find<RadioButton>(dialog,id)).ToArray();
         double previousBottom=0;
         foreach(var tab in tabs)
@@ -2290,9 +2290,20 @@ class Test
             previousBottom=origin.Y+tab.ActualHeight;
         }
 
+        var pointers=Find<ListBox>(dialog,"CursorList");
+        Assert(pointers.Items.Count==0,"the cursor gallery stays unloaded until first use");
+        Find<RadioButton>(dialog,"CursorTab").IsChecked=true;
+        dialog.UpdateLayout();
+        Assert(title.Text=="鼠标美化" && pointers.IsVisible && pointers.Items.Count==16 &&
+            Find<ItemsControl>(dialog,"CursorSamples").Items.Count==6 &&
+            Find<Button>(dialog,"ApplyCursor").IsVisible && Find<Button>(dialog,"RestoreCursor").IsVisible &&
+            !Find<Button>(dialog,"ResetAppearance").IsVisible,"the cursor page has local previews and separate system actions");
+        Render(dialog,"settings-cursors");
         var islandTab=Find<RadioButton>(dialog,"IslandTab");
         islandTab.IsChecked=true;
         dialog.UpdateLayout();
+        Assert(!pointers.IsVisible && !Find<Button>(dialog,"ApplyCursor").IsVisible,
+            "cursor actions leave the header on tab change");
         var islandControls=new[]{"ShowIsland","IslandAlwaysVisible","IslandWidgetChoice","IslandCity","IslandMascotChoice","ImportIslandGif",
             "IslandPetPreview","IslandMusicChoice","PickIslandMusic","AutoUsbMirror"}
             .Select(id=>Find<FrameworkElement>(dialog,id)).ToArray();

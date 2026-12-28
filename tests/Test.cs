@@ -1080,66 +1080,77 @@ class Test
         return GetLayeredWindowAttributes(window,out key,out opacity,out flags) && (flags & 2)!=0 && opacity==0;
     }
 
-    static void CheckTaskbarWorkAreas()
+    static void CheckTaskbarRecovery()
     {
         var primary=new IntPtr(1);
-        var secondary=new IntPtr(2);
-        var writes=new List<System.Drawing.Rectangle>();
-        var screen=new System.Drawing.Rectangle(0,0,2560,1440);
-        var work=new System.Drawing.Rectangle(0,0,2560,1380);
-        var bottom=new System.Drawing.Rectangle(0,1380,2560,60);
-        var leftScreen=new System.Drawing.Rectangle(-1920,0,1920,1080);
-        var leftWork=new System.Drawing.Rectangle(-1872,24,1872,1056);
-        var leftBar=new System.Drawing.Rectangle(-1920,0,48,1080);
-        var leftExpanded=new System.Drawing.Rectangle(-1920,24,1920,1056);
-
-        // Exercise the guard's geometry and restore logic without writing the real work area.
-        using(var areas=new TaskbarWorkAreas(area=>{writes.Add(area);return true;}))
-        {
-            areas.Update(primary,screen,work,bottom);
-            Assert(writes.Count==1 && writes[0]==screen,"release the 60px bottom strip at 2560x1440");
-            areas.Update(primary,screen,screen,bottom);
-            Assert(writes.Count==1,"a full work area is not broadcast again on every refresh");
-            areas.Update(secondary,leftScreen,leftWork,leftBar);
-            Assert(writes.Last()==leftExpanded,"preserve a top toolbar on a negative-coordinate secondary display");
-            areas.Update(primary,screen,work,bottom);
-            Assert(writes.Count==3 && writes.Last()==screen,"reclaim the taskbar strip if Explorer reserves it again");
-            areas.Restore(secondary,leftScreen,leftExpanded);
-            Assert(writes.Last()==leftWork,"restore a secondary monitor independently");
-            areas.Restore(primary,screen,new System.Drawing.Rectangle(0,30,2560,1410));
-            Assert(writes.Last()==new System.Drawing.Rectangle(0,30,2560,1350),
-                "restore only the bottom edge when another toolbar was added while hidden");
-
-            writes.Clear();
-            areas.Update(primary,screen,screen,bottom);
-            areas.Update(primary,screen,new System.Drawing.Rectangle(0,0,2560,1300),bottom);
-            areas.Restore(primary,screen,screen);
-            Assert(writes.Count==0,"leave auto-hidden bars and non-taskbar reservations alone");
-            var topWork=new System.Drawing.Rectangle(0,60,2560,1380);
-            areas.Update(primary,screen,topWork,new System.Drawing.Rectangle(0,0,2560,60));
-            areas.Restore(primary,screen,screen);
-            Assert(writes.SequenceEqual(new[]{screen,topWork}),"release and restore a top taskbar");
-            writes.Clear();
-            areas.Update(primary,screen,new System.Drawing.Rectangle(0,0,2500,1440),
-                new System.Drawing.Rectangle(2500,0,60,1440));
-            areas.Restore(primary,screen,new System.Drawing.Rectangle(0,0,2460,1440));
-            Assert(writes.SequenceEqual(new[]{screen}),"a new right-edge reservation wins over the guard");
-            areas.Update(primary,screen,work,bottom);
-            areas.Restore(primary,leftScreen,leftScreen);
-            Assert(writes.Count==2,"never restore stale screen coordinates after a display change");
-        }
+        uint shellFlags=2;
+        var writes=new List<uint>();
+        Func<IntPtr,uint?,uint> shell=(window,value)=>{
+            if(value.HasValue) { shellFlags=value.Value; writes.Add(shellFlags); }
+            return shellFlags;
+        };
+        var state=new TaskbarState();
+        var policy=new TaskbarAutoHide(state,shell);
+        policy.EnableOnce(IntPtr.Zero);
+        Assert(writes.Count==0,"wait for Explorer at sign-in");
+        for(int i=0;i<100;i++) policy.EnableOnce(primary);
+        Assert(writes.SequenceEqual(new uint[]{3}),"one native auto-hide change, never resize the work area in a loop");
+        shellFlags=0;
+        for(int i=0;i<100;i++) policy.EnableOnce(primary);
+        Assert(writes.Count==1,"do not fight later changes by Explorer or the user");
+        policy.Restore(primary);
+        Assert(writes.Count==1 && !state.UndoAutoHide,"no redundant restore if already visible");
         writes.Clear();
-        using(var failed=new TaskbarWorkAreas(area=>{writes.Add(area);return false;}))
+        shellFlags=1;
+        policy=new TaskbarAutoHide(state,shell);
+        policy.EnableOnce(primary);
+        policy.Restore(primary);
+        Assert(writes.Count==0 && shellFlags==1,"leave an existing auto-hide preference untouched");
+
+        string file=Path.Combine(Path.GetTempPath(),"Qige-taskbar-"+Guid.NewGuid().ToString("N")+".json");
+        try
         {
-            failed.Update(primary,screen,work,bottom);
-            failed.Restore(primary,screen,screen);
-            Assert(writes.Count==1,"a rejected work area update does not create a restore obligation");
+            shellFlags=0;
+            new TaskbarAutoHide(TaskbarState.Load(file),shell).EnableOnce(primary);
+            var recovered=TaskbarState.Load(file);
+            Assert(recovered.UndoAutoHide && shellFlags==1,"record original visibility before changing Explorer");
+            var next=new TaskbarAutoHide(recovered,shell);
+            next.Restore(IntPtr.Zero);
+            Assert(recovered.UndoAutoHide,"keep recovery pending when Explorer is temporarily absent");
+            shellFlags=3;
+            next.Restore(primary);
+            next.Restore(primary);
+            recovered.Save();
+            Assert(writes.SequenceEqual(new uint[]{1,2}) && !File.Exists(file),
+                "a fresh process restores auto-hide once and preserves unrelated shell flags");
+
+            using(var first=new System.Windows.Forms.Form { ShowInTaskbar=false })
+            using(var second=new System.Windows.Forms.Form { ShowInTaskbar=false })
+            {
+                const int extended=-20,layered=0x80000;
+                int before=GetWindowLongW(first.Handle,extended);
+                SetWindowLongW(second.Handle,extended,GetWindowLongW(second.Handle,extended)|layered);
+                Assert(SetLayeredWindowAttributes(second.Handle,0,190,2),"fixture has custom transparency");
+                var bars=new HashSet<IntPtr>{first.Handle,second.Handle};
+                // Simulate a lost helper by dropping the mask without running Dispose.
+                new TaskbarMask(TaskbarState.Load(file)).Cover(bars);
+                Assert(bars.All(IsTransparent) && File.Exists(file),"record both bars before masking");
+                var pending=TaskbarState.Load(file);
+                Assert(pending.Windows.Count==2 && !pending.UndoAutoHide,"reload the previous helper's two original appearances");
+                using(var recovery=new TaskbarMask(pending)) recovery.Cover(bars);
+                uint key,flags;
+                byte opacity;
+                Assert(!File.Exists(file) && GetWindowLongW(first.Handle,extended)==before &&
+                    GetLayeredWindowAttributes(second.Handle,out key,out opacity,out flags) && opacity==190 && flags==2,
+                    "exit restores both opaque and custom-opacity taskbars after an interrupted session");
+            }
         }
+        finally { File.Delete(file); File.Delete(file+".tmp"); }
     }
 
     static void CheckTaskbarMask()
     {
-        CheckTaskbarWorkAreas();
+        CheckTaskbarRecovery();
         const int extended=-20,layered=0x80000,toolWindow=0x80;
         // A top-level WPF HwndSource vetoes changes to WS_EX_LAYERED.
         using(var primary=new System.Windows.Forms.Form { ShowInTaskbar=false,Width=300,Height=40 })

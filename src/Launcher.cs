@@ -1240,6 +1240,7 @@ namespace Qige
         private void ExitLauncher()
         {
             exiting = true;
+            taskbar.Dispose();
             Application.Current.Shutdown();
         }
 
@@ -1335,6 +1336,7 @@ namespace Qige
                 try { taskbar.Apply(true); }
                 catch(Exception error) { Trace.TraceError(error.Message); }
             }
+            else WindowsTaskbar.Recover();
             ApplyTopBar(data.Settings);
             if (!data.Settings.HideDock && data.Settings.DockPins == null)
             {

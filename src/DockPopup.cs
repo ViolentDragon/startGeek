@@ -25,6 +25,7 @@ namespace Qige
         private IntPtr foreground;
         private int buttons;
         private bool anchorPressed;
+        internal FrameworkElement Flyout { get; set; }
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out System.Drawing.Point point);
@@ -127,6 +128,12 @@ namespace Qige
         internal void ObserveOutside(IntPtr active,Point? press)
         {
             if(!popup.IsOpen) return;
+            if(Flyout!=null && Flyout.IsVisible)
+            {
+                var child=PresentationSource.FromVisual(Flyout) as HwndSource;
+                if(child!=null && active==child.Handle) foreground=active;
+                if(child!=null && press.HasValue && Flyout.InputHitTest(Flyout.PointFromScreen(press.Value))!=null) return;
+            }
             if(active!=IntPtr.Zero && active!=foreground)
             {
                 var source=PresentationSource.FromVisual(card) as HwndSource;

@@ -23,7 +23,6 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool DisableMagnification { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideQuickSettings { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideSystemTray { get; set; }
-        [DataMember(EmitDefaultValue=false)] public bool HideTrayApps { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideOpenApps { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableGenie { get; set; }
         [DataMember(EmitDefaultValue=false)] public int AnimationDuration { get; set; }
@@ -49,7 +48,7 @@ namespace Qige
                 Alignment=Enum.IsDefined(typeof(DockAlignment),Alignment) ? Alignment : DockAlignment.Center,
                 BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), Monitor=Monitor ?? "",
                 DisableMagnification=DisableMagnification, HideQuickSettings=HideQuickSettings, HideSystemTray=HideSystemTray,
-                HideTrayApps=HideTrayApps, HideOpenApps=HideOpenApps,
+                HideOpenApps=HideOpenApps,
                 DisableGenie=DisableGenie, AnimationDuration=AnimationDuration==0 ? DefaultDuration : ClampDuration(AnimationDuration),
                 DisableOpenAnimation=DisableOpenAnimation
             };
@@ -60,8 +59,7 @@ namespace Qige
             return Scale == other.Scale && Material == other.Material && Alignment == other.Alignment &&
                 BottomOffset == other.BottomOffset && String.Equals(Monitor,other.Monitor,StringComparison.OrdinalIgnoreCase) &&
                 DisableMagnification == other.DisableMagnification && HideQuickSettings == other.HideQuickSettings &&
-                HideSystemTray == other.HideSystemTray && HideTrayApps == other.HideTrayApps &&
-                HideOpenApps == other.HideOpenApps &&
+                HideSystemTray == other.HideSystemTray && HideOpenApps == other.HideOpenApps &&
                 DisableGenie == other.DisableGenie && AnimationDuration == other.AnimationDuration &&
                 DisableOpenAnimation == other.DisableOpenAnimation;
         }
@@ -98,7 +96,7 @@ namespace Qige
 
     internal sealed class DockSettingsEditor
     {
-        private readonly CheckBox show, magnify, quickSettings, systemTray, trayApps, openApps;
+        private readonly CheckBox show, magnify, quickSettings, systemTray, openApps;
         private readonly CheckBox genie, openAnimation;
         private readonly Slider duration;
         private readonly TextBox durationText;
@@ -132,7 +130,6 @@ namespace Qige
                     Monitor=monitor.SelectedValue as string, DisableMagnification=magnify.IsChecked!=true,
                     HideQuickSettings=quickSettings.IsChecked!=true,
                     HideSystemTray=systemTray.IsChecked!=true,
-                    HideTrayApps=trayApps.IsChecked!=true,
                     HideOpenApps=openApps.IsChecked!=true,
                     DisableGenie=genie.IsChecked!=true,
                     AnimationDuration=ReadDuration(), DisableOpenAnimation=openAnimation.IsChecked!=true
@@ -145,7 +142,6 @@ namespace Qige
             show=(CheckBox)window.FindName("ShowDock");
             quickSettings=(CheckBox)window.FindName("ShowQuickSettings");
             systemTray=(CheckBox)window.FindName("ShowSystemTray");
-            trayApps=(CheckBox)window.FindName("DockTrayApps");
             openApps=(CheckBox)window.FindName("DockOpenApps");
             magnify=(CheckBox)window.FindName("DockMagnify");
             genie=(CheckBox)window.FindName("DockGenie");
@@ -189,11 +185,10 @@ namespace Qige
             show.IsChecked=!preferences.HideDock;
             quickSettings.IsChecked=!settings.HideQuickSettings;
             systemTray.IsChecked=!settings.HideSystemTray;
-            trayApps.IsChecked=!settings.HideTrayApps;
             openApps.IsChecked=!settings.HideOpenApps;
             LoadStyle(settings);
             LoadAnimations(settings);
-            foreach(var check in new[]{ show,magnify,quickSettings,systemTray,trayApps,openApps })
+            foreach(var check in new[]{ show,magnify,quickSettings,systemTray,openApps })
             {
                 check.Checked+=(s,e)=>UpdatePreview();
                 check.Unchecked+=(s,e)=>UpdatePreview();

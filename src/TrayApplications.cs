@@ -81,9 +81,12 @@ namespace Qige
                             catch(ArgumentException) { }
                         }
                         app=new SystemTray.Item { Name=name,ProcessName=info.Item1,Owner=pid,
-                            Path=hosted ? null : info.Item2, Icon=TrayIcon(pid,null) };
+                            Path=hosted ? null : info.Item2, Icon=TrayIcon(pid,null),
+                            Exit=hosted ? null : TrayExit(pid,info.Item3,info.Item2) };
                         result.Add(key,app);
                     }
+                    // One tile can group different instances. Offer only per-window controls then.
+                    if(app.Owner!=pid) app.Exit=null;
                     app.Windows.Add(new TrayWindow {
                         Title=title.ToString(),Handle=handle,Process=pid,Minimized=IsIconic(handle),Maximized=IsZoomed(handle),
                         Run=command=>RunWindowCommand(target,command)

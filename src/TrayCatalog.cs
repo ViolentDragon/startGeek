@@ -137,9 +137,13 @@ namespace Qige
                             var bytes=key.GetValue("IconSnapshot") as byte[];
                             DateTime started;
                             using(var process=Process.GetProcessById((int)owner)) started=process.StartTime;
+                            var image=ProcessImage(owner);
+                            // A GUID by itself does not tell us which same-name process owns it.
+                            bool unique=id.Window!=IntPtr.Zero || owners.Count==1;
                             result.Add(new SystemTray.Item {
                                 Name=tip.Length>0 ? tip : name, ProcessName=name, IsLauncher=owner==CurrentPid,
-                                Owner=owner, Path=ProcessImage(owner),
+                                Owner=owner, Path=image,
+                                Exit=unique ? TrayExit(owner,started,image,()=>Registered(id)) : null,
                                 Icon=TrayIcon(owner,bytes!=null && bytes.Length<=1048576 ? CustomIcons.ReadBytes(bytes) : null),
                                 Activate=()=>Registered(id) && ActivateTrayOwner(owner,started,name)
                             });

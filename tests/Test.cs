@@ -1537,6 +1537,58 @@ class Test
         Assert(!panel.IsOpen && calls.Count==2 && calls.Last()=="文档 2Close","only the chosen window receives the close command");
     }
 
+    static async Task CheckTrayExit(Button anchor)
+    {
+        var tray=new SystemTray();
+        var item=new SystemTray.Item { Name="示例软件",Path=@"C:\Apps\Example.exe",Owner=7349 };
+        tray.Pinned.Add(item);
+        var panel=new DockTrayPanel(anchor,()=>tray,null,()=>{});
+        var actions=(StackPanel)panel.Card.FindName("Actions");
+        Func<string,Button> find=name=>actions.Children.OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetName(b)==name);
+        Action<string> press=name=>find(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        int graceful=0,forced=0;
+        item.Exit=force=>{
+            if(force) { Interlocked.Increment(ref forced);return TrayExitResult.Exited; }
+            Interlocked.Increment(ref graceful);
+            return TrayExitResult.StillRunning;
+        };
+        try
+        {
+            panel.Toggle();
+            panel.ShowActions(item);
+            Assert(find("退出程序")!=null && find("强制结束")==null && find("确认结束")==null,
+                "tray actions offer graceful exit first");
+            press("退出程序");
+            for(int i=0;i<150 && find("强制结束")==null;i++) await Task.Delay(10);
+            Assert(graceful==1 && forced==0 && find("强制结束")!=null,"a failed close only offers a force option");
+            press("强制结束");
+            var stale=find("确认结束");
+            Assert(stale!=null && forced==0 && actions.Children.OfType<TextBlock>().Any(t=>t.Text.Contains("7349") && t.Text.Contains("Example.exe")),
+                "force confirmation identifies the exact target before ending it");
+            Render(panel.Card,"tray-exit-confirm");
+            press("取消");
+            stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(forced==0 && find("退出程序")!=null && find("确认结束")==null,"cancel invalidates the old confirmation");
+            press("退出程序");
+            for(int i=0;i<150 && find("强制结束")==null;i++) await Task.Delay(10);
+            press("强制结束");
+            press("确认结束");
+            for(int i=0;i<150 && panel.IsOpen;i++) await Task.Delay(10);
+            Assert(!panel.IsOpen && graceful==2 && forced==1,"only explicit confirmation ends the selected program once");
+            await Task.Delay(100);
+            item.Exit=force=>{ if(force) Interlocked.Increment(ref forced);return TrayExitResult.Exited; };
+            panel.Toggle();
+            panel.ShowActions(item);
+            press("退出程序");
+            for(int i=0;i<150 && panel.IsOpen;i++) await Task.Delay(10);
+            Assert(!panel.IsOpen && forced==1,"normal exit never escalates");
+            Assert(DockWindows.TrayExit(0,DateTime.Now,item.Path)==null &&
+                DockWindows.TrayExit(10,DateTime.Now,@"C:\Windows\explorer.exe")==null,
+                "invalid owners and Explorer cannot be ended from the tray");
+        }
+        finally { panel.Close(); }
+    }
+
     static async Task CheckInstantTray(Button anchor,BitmapSource image)
     {
         var cached=new SystemTray();
@@ -1624,13 +1676,24 @@ class Test
         Assert(showTray.IsChecked==true && !draft.Settings.HideSystemTray,"tray is enabled independently of quick settings");
         showTray.IsChecked=false;
         Assert(previews==2 && draft.Settings.HideSystemTray,"tray visibility has a live preview");
+        var openApps=Find<CheckBox>(editor,"DockOpenApps");
+        Assert(editor.FindName("DockTrayApps")==null && openApps.IsChecked==true,
+            "only open windows have a Dock strip setting");
+        openApps.IsChecked=false;
+        Assert(previews==3 && draft.Settings.HideOpenApps,"running-app visibility updates immediately");
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
+        using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{\"HideTrayApps\":true,\"Scale\":120}")))
+        {
+            var restored=((DockSettings)serializer.ReadObject(legacy)).Normalized();
+            Assert(restored.Scale==120 && !restored.HideOpenApps && !restored.HideSystemTray,
+                "an old left-strip preference does not hide the tray popup or the running group");
+        }
         using(var buffer=new MemoryStream())
         {
             serializer.WriteObject(buffer,draft.Settings);
             buffer.Position=0;
             var restored=((DockSettings)serializer.ReadObject(buffer)).Normalized();
-            Assert(restored.HideQuickSettings && restored.HideSystemTray,"system button visibility survives reopening");
+            Assert(restored.HideQuickSettings && restored.HideSystemTray && restored.HideOpenApps,"system button visibility survives reopening");
         }
         editor.Close();
         var destinations=new List<string>();
@@ -1670,6 +1733,8 @@ class Test
             var grid=(WrapPanel)panel.Card.FindName("Icons");
             for(int i=0;i<100 && grid.Children.Count==0;i++) await Task.Delay(10);
             Assert(panel.IsOpen && grid.Children.Count==1 && trayButton.ContextMenu==null,"click displays a custom Qige popup without native overflow");
+            Assert(FindVisual<Border>(window,"DockTraySide")==null && FindVisual<Border>(window,"DockOpenSide")!=null,
+                "tray items do not create a second Dock strip");
             var quick=(Button)tiles.Children[1];
             Assert(quick.Name=="DockQuickSettings" && quick.IsVisible,"the system shortcut works without any app pins");
             var refresh=(Button)panel.Card.FindName("Refresh");
@@ -1737,6 +1802,7 @@ class Test
             await Task.Delay(180);
             Assert(!delayedPanel.IsOpen,"a late tray response cannot reopen the popup after clicking elsewhere");
             await CheckInstantTray(trayButton,sharp);
+            await CheckTrayExit(trayButton);
             var pins=new[]{new AppEntry { Name="测试",Target="example.exe",IconPng=BuiltInIcon.All[0].Png }};
             dock.Apply(pins,Colors.SkyBlue,style);
             window.UpdateLayout();
@@ -2037,6 +2103,15 @@ class Test
                     pin.Invoke(launcher,new object[]{AppEntry.FromFile(Assembly.GetExecutingAssembly().Location,"")});
                     window.UpdateLayout();
                     var tile=tiles.Children.OfType<Button>().Single(isFixture);
+                    var executable=Assembly.GetExecutingAssembly().Location;
+                    var targetWindow=DockWindows.PreviewTarget(handle,executable);
+                    Assert(targetWindow!=null && targetWindow.TargetProcess==fixture.Id &&
+                        targetWindow.TargetWindow==handle && targetWindow.Title=="Dock window fixture" &&
+                        DockWindows.PreviewTarget(handle,executable+".other")==null,
+                        "Dock window previews resolve a minimized window by owner and path");
+                    Assert(DockWindowPreview.Show(tile,executable,new[]{handle,handle,IntPtr.Zero},null,
+                        notice=>{throw new Exception("Unexpected preview selection");},()=>{})==null,
+                        "a single valid window retains the normal tooltip");
                     var runningArtwork=FindVisual<Grid>(tile,"DockArtwork");
                     var iconSlots=tiles.Children.OfType<Button>().ToArray();
                     double pitch=iconSlots[0].ActualWidth+2;
@@ -3113,7 +3188,7 @@ class Test
         data.Settings.Appearance=new AppearanceSettings { Opacity=42,WallpaperId="StarTide.jpg" };
         data.Settings.IslandTodos=new List<IslandTodo> {new IslandTodo { Text="读书 / \"测试\"\n🍂" }};
         data.Settings.IslandSourceClearedThroughUtcTicks=new Dictionary<string,long> {{"示例:abc",639000111222333444L}};
-        data.Settings.Dock=new DockSettings { HideTrayApps=true,HideOpenApps=true };
+        data.Settings.Dock=new DockSettings { HideSystemTray=true,HideOpenApps=true };
         data.CategoryOrder=new List<string>{"工具","示例/💡"};
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(LibraryData));
         var random=new Random(42);
@@ -3134,7 +3209,7 @@ class Test
                 Assert(expected==decoded.Settings.Appearance.BackgroundPng && decoded.Settings.Appearance.Opacity==42 &&
                     decoded.Settings.IslandTodos[0].Text==data.Settings.IslandTodos[0].Text &&
                     decoded.Settings.IslandSourceClearedThroughUtcTicks["示例:abc"]==639000111222333444L &&
-                    decoded.Settings.Dock.HideTrayApps && decoded.Settings.Dock.HideOpenApps &&
+                    decoded.Settings.Dock.HideSystemTray && decoded.Settings.Dock.HideOpenApps &&
                     decoded.CategoryOrder.SequenceEqual(data.CategoryOrder),"old reader accepts streamed wallpaper and metadata at "+size);
             }
             Assert(store.Load().Settings.Appearance.BackgroundPng==expected &&

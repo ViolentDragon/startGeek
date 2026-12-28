@@ -27,14 +27,14 @@ namespace Qige
         private readonly Func<SystemTray> read;
         private readonly Action launcher,settings,quit;
         private readonly DockPopup behavior;
+        private DockWindowPreview previews;
         private readonly Button anchor;
         private bool reading,refreshAgain,hasSnapshot;
         private DateTime lastRead;
         private int generation;
         private bool busy;
         internal bool IsOpen { get { return popup.IsOpen; } }
-        internal event Action<SystemTray> SnapshotReady;
-        internal SystemTray Snapshot { get; private set; }
+        internal Func<SystemTray.Item,bool> OpenFromTray { get; set; }
         internal bool IsAnchor(Button button) { return button==anchor; }
         internal Border Card { get { return card; } }
 
@@ -77,6 +77,7 @@ namespace Qige
             anchor.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(Warm));
             popup.Closed+=(s,e)=>{
                 if(IsOpen) return;
+                if(previews!=null) previews.Close();
                 poll.Stop();
                 generation++;
                 actions.Children.Clear();
@@ -159,8 +160,6 @@ namespace Qige
             {
                 var snapshot=await (!hasSnapshot && read==SystemTray.Read ? ReadWithPreview() : Task.Run(read));
                 Present(snapshot);
-                Snapshot=snapshot;
-                if(SnapshotReady!=null) SnapshotReady(snapshot);
             }
             catch(Exception error)
             {
@@ -182,7 +181,7 @@ namespace Qige
 
         private void Present(SystemTray tray)
         {
-            if(IsOpen && (busy || actions.Visibility==Visibility.Visible)) return;
+            if(IsOpen && (busy || previews!=null || actions.Visibility==Visibility.Visible)) return;
             if(IsOpen && hasSnapshot && (Mouse.LeftButton==MouseButtonState.Pressed || Mouse.RightButton==MouseButtonState.Pressed)) return;
             var apps=tray.Pinned.OrderByDescending(x=>x.IsLauncher)
                 .ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -240,10 +239,11 @@ namespace Qige
         private void Open(SystemTray.Item item)
         {
             if(item.IsLauncher && launcher!=null) { Close();launcher();return; }
-            Execute(item.Activate,"暂时无法打开");
+            if(item.Windows.Count==0 && OpenFromTray!=null) Execute(()=>OpenFromTray(item),"暂时无法打开");
+            else Execute(item.Activate,"暂时无法打开");
         }
 
-        private void AddAction(string label,Action click,bool destructive=false,string glyph=null)
+        private Button AddAction(string label,Action click,bool destructive=false,string glyph=null)
         {
             var text=new TextBlock { Text=label,Width=188,FontSize=13,TextTrimming=TextTrimming.CharacterEllipsis };
             var row=new StackPanel { Orientation=Orientation.Horizontal };
@@ -253,13 +253,66 @@ namespace Qige
             if(destructive) text.Foreground=new SolidColorBrush(Color.FromRgb(255,188,184));
             var button=new Button { Content=row,ToolTip=label,Width=252,Height=34 };
             AutomationProperties.SetName(button,label);
-            button.Click+=(s,e)=>{ if(!busy) click(); };
+            button.Click+=(s,e)=>{ if(!busy && IsOpen && actions.Children.Contains(button)) click(); };
             actions.Children.Add(button);
+            return button;
+        }
+
+        private async void ExitApp(SystemTray.Item item,bool force)
+        {
+            if(busy || !IsOpen || item.Exit==null || item.IsLauncher) return;
+            int request=++generation;
+            busy=true;
+            back.IsEnabled=refresh.IsEnabled=false;
+            ShowStatus(force ? "正在结束程序…" : "正在请求退出…");
+            var result=TrayExitResult.Unavailable;
+            try { result=await Task.Run(()=>item.Exit(force)); }
+            catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+            if(request!=generation || !IsOpen) return;
+            busy=false;
+            back.IsEnabled=true;
+            refresh.IsEnabled=!reading;
+            if(result==TrayExitResult.Exited)
+            {
+                Close();
+                Refresh(true);
+                return;
+            }
+            if(!force && result==TrayExitResult.StillRunning)
+            {
+                ShowExitOptions(item,false);
+                return;
+            }
+            ShowStatus("无法结束程序，请返回刷新或在应用内退出");
+        }
+
+        private void ShowExitOptions(SystemTray.Item item,bool confirm)
+        {
+            actions.Children.Clear();
+            ShowStatus("");
+            list.ScrollToTop();
+            caption.Text=confirm ? "确认强制结束？" : "程序仍在运行";
+            string file=System.IO.Path.GetFileName(item.Path);
+            var target=new TextBlock { Text="PID "+item.Owner+"  ·  "+file,ToolTip=item.Path,Width=232,
+                Margin=new Thickness(10,4,10,0),FontSize=13,TextTrimming=TextTrimming.CharacterEllipsis };
+            actions.Children.Add(target);
+            actions.Children.Add(new TextBlock { Width=232,Margin=new Thickness(10,5,10,9),FontSize=12,Opacity=.85,
+                TextWrapping=TextWrapping.Wrap,Text=confirm ? "强制结束可能丢失未保存的内容。" :
+                "请先检查应用是否在等待保存。" });
+            var cancel=AddAction("取消",()=>{ ShowGrid();ShowActions(item); },glyph:"\uE711");
+            if(confirm)
+            {
+                var end=AddAction("确认结束",()=>ExitApp(item,true),true,"\uE7E8");
+                end.PreviewMouseLeftButtonDown+=(s,e)=>{ if(e.ClickCount>1) e.Handled=true; };
+            }
+            else AddAction("强制结束",()=>ShowExitOptions(item,true),true,"\uE7E8");
+            cancel.Focus();
         }
 
         internal void ShowActions(SystemTray.Item item)
         {
             if(busy || !IsOpen || actions.Visibility==Visibility.Visible) return;
+            if(previews!=null) previews.Close();
             ++generation;
             gridOffset=list.VerticalOffset;
             icons.Visibility=count.Visibility=refresh.Visibility=Visibility.Collapsed;
@@ -275,6 +328,8 @@ namespace Qige
             }
             else if(item.ShowMenu!=null)
                 AddAction("应用托盘菜单",()=>Execute(item.ShowMenu,"此应用未提供可用的托盘菜单",true),glyph:"\uE700");
+            if(!item.IsLauncher && item.Exit!=null)
+                AddAction("退出程序",()=>ExitApp(item,false),true,"\uE7E8");
             foreach(var window in item.Windows)
             {
                 Action<TrayCommand> run=command=>Execute(()=>window.Run(command),"窗口已变化或无法操作，请返回刷新");
@@ -315,6 +370,16 @@ namespace Qige
             var tile=new Button { Width=48, Height=48,Margin=new Thickness(2),ToolTip=app.Name,Tag=app };
             AutomationProperties.SetName(tile,app.Name);
             ToolTipService.SetInitialShowDelay(tile,450);
+            tile.ToolTipOpening+=(s,e)=>{
+                if(busy || !IsOpen) { e.Handled=true;return; }
+                if(previews!=null) previews.Close();
+                var current=(SystemTray.Item)tile.Tag;
+                if(current.Windows.Count<2) return;
+                previews=DockWindowPreview.Show(tile,current.Path,current.Windows.Select(w=>w.Handle),current.Icon,
+                    target=>{ Close();IslandNoticeActions.Open(target); },
+                    ()=>{ previews=null;behavior.Flyout=null; });
+                if(previews!=null) { behavior.Flyout=previews.Surface;e.Handled=true; }
+            };
             double hoverScale=1.13;
             if(app.Icon!=null)
             {
@@ -406,7 +471,7 @@ namespace Qige
         <StackPanel x:Name=""Actions"" Visibility=""Collapsed"" Margin=""5,0,0,0"" HorizontalAlignment=""Left""/>
       </StackPanel>
     </ScrollViewer>
-    <TextBlock x:Name=""Status"" HorizontalAlignment=""Center"" FontSize=""12"" Margin=""0,12,0,10""/>
+    <TextBlock x:Name=""Status"" HorizontalAlignment=""Center"" TextWrapping=""Wrap"" TextAlignment=""Center"" FontSize=""12"" Margin=""0,12,0,10""/>
   </StackPanel>
   </Grid>
 </Border>";

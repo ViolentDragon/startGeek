@@ -28,6 +28,8 @@ namespace Qige
         private readonly Action launcher,settings,quit;
         private readonly DockPopup behavior;
         private readonly Button anchor;
+        private bool reading,refreshAgain,hasSnapshot;
+        private DateTime lastRead;
         private int generation;
         private bool dismissing,busy;
         internal bool IsOpen { get { return popup.IsOpen; } }
@@ -57,7 +59,7 @@ namespace Qige
             ((Button)card.FindName("Settings")).Click+=(s,e)=>{ Close();settings(); };
             popup=new Popup {
                 PlacementTarget=anchor,Child=card,StaysOpen=false,AllowsTransparency=true,
-                PopupAnimation=SystemParameters.ClientAreaAnimation ? PopupAnimation.Fade : PopupAnimation.None,
+                PopupAnimation=PopupAnimation.None,
                 Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{
                     new CustomPopupPlacement(new Point((target.Width-size.Width)/2,-size.Height-14),PopupPrimaryAxis.Horizontal)
                 }
@@ -69,6 +71,7 @@ namespace Qige
                     Mouse.LeftButton==MouseButtonState.Released && Mouse.RightButton==MouseButtonState.Released) Refresh(true);
             };
             popup.Opened+=(s,e)=>poll.Start();
+            Warm();
             popup.Closed+=(s,e)=>{
                 poll.Stop();
                 generation++;
@@ -91,16 +94,15 @@ namespace Qige
         {
             if(IsOpen) { Close();return; }
             if(dismissing || !popup.PlacementTarget.IsVisible) return;
-            icons.Children.Clear();
-            count.Text="";
             busy=false;
+            refresh.IsEnabled=!reading;
             back.IsEnabled=true;
             gridOffset=0;
             ShowGrid();
             list.ScrollToTop();
-            ShowStatus("正在读取托盘…");
+            if(hasSnapshot && icons.Children.Count==0) ShowStatus("暂无托盘应用");
             popup.IsOpen=true;
-            Refresh();
+            Refresh(true);
         }
 
         private void ShowStatus(string message)
@@ -120,36 +122,94 @@ namespace Qige
             list.ScrollToVerticalOffset(gridOffset);
         }
 
+        internal void Warm()
+        {
+            if(!IsOpen && (DateTime.UtcNow-lastRead).TotalSeconds>=2) Refresh(true);
+        }
+
+        private static SystemTray RunningPreview()
+        {
+            var tray=new SystemTray();
+            tray.MergeWindows(DockWindows.RunningTrayApps());
+            return tray;
+        }
+
         private async void Refresh(bool automatic=false)
         {
-            int request=++generation;
+            if(reading)
+            {
+                if(!automatic) refreshAgain=true;
+                return;
+            }
+            reading=true;
+            lastRead=DateTime.UtcNow;
             refresh.IsEnabled=false;
             try
             {
-                var tray=await Task.Run(read);
-                if(!IsOpen || request!=generation) return;
-                var apps=tray.Pinned.OrderByDescending(x=>x.IsLauncher)
-                    .ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
-                if(automatic && icons.Children.Count==apps.Count &&
-                    icons.Children.OfType<Button>().Select(x=>AutomationProperties.GetName(x)).SequenceEqual(apps.Select(x=>x.Name)))
+                // A cold shell provider can take much longer than enumerating app
+                // windows. Prepare both off the UI thread, once per Dock anchor.
+                var full=Task.Run(read);
+                if(!hasSnapshot && read==SystemTray.Read)
                 {
-                    // Keep pointer capture and keyboard focus while replacing stale window handles.
-                    for(int i=0;i<apps.Count;i++) ((Button)icons.Children[i]).Tag=apps[i];
-                    return;
+                    try
+                    {
+                        var preview=await Task.Run(()=>RunningPreview());
+                        if(!full.IsCompleted && preview.Pinned.Count>0) Present(preview);
+                    }
+                    catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
                 }
-                if(automatic && (Mouse.LeftButton==MouseButtonState.Pressed || Mouse.RightButton==MouseButtonState.Pressed)) return;
-                icons.Children.Clear();
-                caption.Text="系统托盘";
-                foreach(var app in apps) icons.Children.Add(Tile(app));
-                count.Text=icons.Children.Count.ToString();
-                ShowStatus(icons.Children.Count==0 ? "暂无托盘应用" : "");
+                Present(await full);
             }
             catch(Exception error)
             {
                 System.Diagnostics.Trace.TraceWarning(error.Message);
-                if(request==generation && !automatic) ShowStatus("暂时无法读取");
+                if(IsOpen && !busy && actions.Visibility!=Visibility.Visible && (!automatic || !hasSnapshot))
+                    ShowStatus("暂时无法读取");
             }
-            finally { if(request==generation) refresh.IsEnabled=true; }
+            finally
+            {
+                reading=false;
+                refresh.IsEnabled=!busy;
+                if(refreshAgain)
+                {
+                    refreshAgain=false;
+                    if(IsOpen && !busy && actions.Visibility!=Visibility.Visible) Refresh();
+                }
+            }
+        }
+
+        private void Present(SystemTray tray)
+        {
+            if(IsOpen && (busy || actions.Visibility==Visibility.Visible)) return;
+            if(IsOpen && hasSnapshot && (Mouse.LeftButton==MouseButtonState.Pressed || Mouse.RightButton==MouseButtonState.Pressed)) return;
+            var apps=tray.Pinned.OrderByDescending(x=>x.IsLauncher)
+                .ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
+            bool changed=false;
+            for(int i=0;i<apps.Count;i++)
+            {
+                var app=apps[i];
+                var button=i<icons.Children.Count ? (Button)icons.Children[i] : null;
+                var prior=button==null ? null : (SystemTray.Item)button.Tag;
+                if(prior!=null && prior.Name==app.Name && prior.Owner==app.Owner && prior.Path==app.Path &&
+                    (prior.Icon==null)==(app.Icon==null))
+                {
+                    // Keep the rendered button and focus, replace stale window actions.
+                    button.Tag=app;
+                    continue;
+                }
+                if(button!=null) icons.Children.RemoveAt(i);
+                icons.Children.Insert(i,Tile(app));
+                changed=true;
+            }
+            if(icons.Children.Count>apps.Count)
+            {
+                icons.Children.RemoveRange(apps.Count,icons.Children.Count-apps.Count);
+                changed=true;
+            }
+            hasSnapshot=true;
+            count.Text=apps.Count.ToString();
+            ShowStatus(apps.Count==0 ? "暂无托盘应用" : "");
+            if(changed && !IsOpen) card.Measure(new Size(card.Width,double.PositiveInfinity));
         }
 
         private async void Execute(Func<bool> command,string errorText,bool externalMenu=false)
@@ -166,7 +226,8 @@ namespace Qige
             if(success && externalMenu) await Task.Delay(550);
             if(request!=generation || !IsOpen) return;
             busy=false;
-            refresh.IsEnabled=back.IsEnabled=true;
+            refresh.IsEnabled=!reading;
+            back.IsEnabled=true;
             if(!success) ShowStatus(errorText);
             else if(externalMenu) ShowStatus("若菜单未弹出，可在应用内查看选项");
             else Close();
@@ -253,7 +314,7 @@ namespace Qige
             double hoverScale=1.13;
             if(app.Icon!=null)
             {
-                var source=PresentationSource.FromVisual(card);
+                var source=PresentationSource.FromVisual(card) ?? PresentationSource.FromVisual(anchor);
                 double dpi=source==null ? 1 : source.CompositionTarget.TransformToDevice.M11;
                 double pixels=Math.Min(app.Icon.PixelWidth,app.Icon.PixelHeight);
                 double side=Math.Min(28,pixels/dpi);

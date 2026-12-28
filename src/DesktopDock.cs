@@ -407,6 +407,9 @@ namespace Qige
             var background=new HashSet<string>(Paths);
             var next=await Task.Run(()=>DockWindows.Read(previous,recent,background));
             if (disposed) return;
+            if(TrayPanel!=null && !TrayPanel.IsOpen &&
+                (previous.Count!=next.Count || !new HashSet<IntPtr>(previous.SelectMany(x=>x.Handles)).SetEquals(next.SelectMany(x=>x.Handles))))
+                TrayPanel.Warm();
             running=next;
             backgroundApps=background;
             if (trayOrigins.Count>0)
@@ -601,15 +604,15 @@ namespace Qige
                 }
             };
             content.Children.Add(artwork);
-            Button button=null;
-            button=Tile(null,content,()=>{
-                if(TrayPanel==null) TrayPanel=new DockTrayPanel(button,readTray,OpenLauncher,
-                    openDockSettings ?? (()=>openSystemPage("ms-settings:taskbar")),settings.Material,QuitLauncher);
-                TrayPanel.Toggle();
-            },artwork,"系统托盘");
+            DockTrayPanel panel=null;
+            var button=Tile(null,content,()=>panel.Toggle(),artwork,"系统托盘");
+            panel=new DockTrayPanel(button,readTray,OpenLauncher,
+                openDockSettings ?? (()=>openSystemPage("ms-settings:taskbar")),settings.Material,QuitLauncher);
+            TrayPanel=panel;
+            button.MouseEnter+=(s,e)=>panel.Warm();
             button.Name="DockSystemTray";
             AutomationProperties.SetHelpText(button,"查看运行中的应用和托盘图标，右键管理窗口");
-            button.Unloaded+=(s,e)=>{ if(TrayPanel!=null) { TrayPanel.Close();TrayPanel=null; } };
+            button.Unloaded+=(s,e)=>{ panel.Close();if(TrayPanel==panel) TrayPanel=null; };
             return button;
         }
 

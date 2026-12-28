@@ -1468,6 +1468,44 @@ class Test
         Assert(!panel.IsOpen && calls.Count==2 && calls.Last()=="文档 2Close","only the chosen window receives the close command");
     }
 
+    static async Task CheckInstantTray(Button anchor,BitmapSource image)
+    {
+        var cached=new SystemTray();
+        cached.Pinned.Add(new SystemTray.Item { Name="缓存应用",Icon=image });
+        var blocked=new TaskCompletionSource<SystemTray>();
+        int reads=0;
+        var panel=new DockTrayPanel(anchor,()=>Interlocked.Increment(ref reads)==1 ? cached : blocked.Task.Result,null,()=>{});
+        var grid=(WrapPanel)panel.Card.FindName("Icons");
+        var status=(TextBlock)panel.Card.FindName("Status");
+        var refresh=(Button)panel.Card.FindName("Refresh");
+        try
+        {
+            for(int i=0;i<200 && grid.Children.Count==0;i++) await Task.Delay(10);
+            Assert(!panel.IsOpen && grid.Children.Count==1,"tray prebuilds its tiles before the first click");
+            var first=grid.Children[0];
+            var clock=Stopwatch.StartNew();
+            panel.Toggle();
+            clock.Stop();
+            Console.WriteLine("Prepared tray open: "+clock.Elapsed.TotalMilliseconds.ToString("F1")+" ms");
+            Assert(panel.IsOpen && grid.Children[0]==first && status.Visibility==Visibility.Collapsed &&
+                ((Popup)typeof(DockTrayPanel).GetField("popup",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(panel)).PopupAnimation==PopupAnimation.None,
+                "first click shows prepared software synchronously without loading text or fade");
+            panel.Close();
+            await Task.Delay(80);
+            panel.Toggle();
+            Assert(panel.IsOpen && grid.Children[0]==first && !blocked.Task.IsCompleted && status.Visibility==Visibility.Collapsed,
+                "reopening during a slow refresh keeps the cached grid");
+            var latest=new SystemTray();
+            latest.Pinned.Add(new SystemTray.Item { Name="缓存应用",Icon=image,Activate=()=>true });
+            latest.Pinned.Add(new SystemTray.Item { Name="缓存应用 2",Icon=image });
+            blocked.SetResult(latest);
+            for(int i=0;i<200 && !refresh.IsEnabled;i++) await Task.Delay(10);
+            Assert(reads==2 && grid.Children.Count==2 && grid.Children[0]==first && ((Button)first).Tag==latest.Pinned[0],
+                "one shared refresh updates actions without replacing unchanged buttons");
+        }
+        finally { blocked.TrySetResult(cached);panel.Close(); }
+    }
+
     static async Task CheckWindowsControls()
     {
         await CheckQuickPanel();
@@ -1557,6 +1595,7 @@ class Test
             var tiles=FindVisual<StackPanel>(window,"DockItems");
             var trayButton=(Button)tiles.Children[0];
             Assert(trayButton.Name=="DockSystemTray" && trayButton.IsVisible,"tray is immediately before quick settings");
+            Assert(dock.TrayPanel!=null && !dock.TrayPanel.IsOpen,"Dock prepares the tray while it is closed");
             trayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var panel=dock.TrayPanel;
             var grid=(WrapPanel)panel.Card.FindName("Icons");
@@ -1607,7 +1646,7 @@ class Test
             tray.Pinned.Clear();
             tray.Pinned.Add(new SystemTray.Item {Name="低分辨率",Icon=tiny});
             trayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            for(int i=0;i<100 && grid.Children.Count==0;i++) await Task.Delay(10);
+            for(int i=0;i<100 && !refresh.IsEnabled;i++) await Task.Delay(10);
             var smallImage=(Image)((Button)grid.Children[0]).Content;
             Assert(smallImage.Width*PresentationSource.FromVisual(panel.Card).CompositionTarget.TransformToDevice.M11<=16.01,
                 "a fallback bitmap is not enlarged beyond its native physical pixel size");
@@ -1628,6 +1667,7 @@ class Test
             paused.SetResult(tray);
             await Task.Delay(180);
             Assert(!delayedPanel.IsOpen,"a late tray response cannot reopen the popup after clicking elsewhere");
+            await CheckInstantTray(trayButton,sharp);
             var pins=new[]{new AppEntry { Name="测试",Target="example.exe",IconPng=BuiltInIcon.All[0].Png }};
             dock.Apply(pins,Colors.SkyBlue,style);
             window.UpdateLayout();

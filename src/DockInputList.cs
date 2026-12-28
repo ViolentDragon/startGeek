@@ -14,7 +14,6 @@ namespace Qige
     {
         internal readonly Border Card;
         private readonly StackPanel rows;
-        private readonly TextBlock hint;
         private readonly Action<DockInputMethod> selected;
         private readonly Action<string> settings;
         private readonly Func<DockInputMethod[]> available;
@@ -28,7 +27,6 @@ namespace Qige
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("DockInputList.xaml"))
                 Card=(Border)XamlReader.Load(stream);
             rows=(StackPanel)Card.FindName("Choices");
-            hint=(TextBlock)Card.FindName("Hint");
             Card.IsVisibleChanged+=(s,e)=>{ if(!Card.IsVisible) generation++; };
         }
 
@@ -54,7 +52,6 @@ namespace Qige
             generation++;
             rows.Children.Clear();
             rows.IsEnabled=true;
-            hint.Text="右键打开设置";
             ((ScrollViewer)Card.FindName("Scroller")).ScrollToTop();
             try
             {
@@ -62,33 +59,35 @@ namespace Qige
                 {
                     bool current=active.Matches(choice);
                     string caption=choice.Name+" · "+choice.Language;
-                    var button=new Button { DataContext=choice,Tag=current ? "Current" : null,ToolTip=caption };
+                    var button=new Button { DataContext=choice,Tag=current ? "Current" : null };
                     AutomationProperties.SetName(button,caption+(current ? "，当前输入法" : ""));
-                    button.Click+=(s,e)=>Choose(choice,current);
+                    button.Click+=(s,e)=>Choose(button,choice,current);
                     BindSettings(button,()=>settings(choice.Settings));
                     rows.Children.Add(button);
                 }
             }
             catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
             if(rows.Children.Count==0)
-                rows.Children.Add(new TextBlock { Text="未能读取输入法，请重新展开",FontSize=13,
-                    HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,22,0,0) });
+                rows.Children.Add(new TextBlock { Text="未能读取输入法",FontSize=13,
+                    HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,45,0,0) });
         }
 
-        private async void Choose(DockInputMethod choice,bool current)
+        private async void Choose(Button button,DockInputMethod choice,bool current)
         {
             if(!rows.IsEnabled || !Card.IsVisible) return;
             if(current) { selected(choice);return; }
             int request=generation;
             rows.IsEnabled=false;
-            hint.Text="切换中…";
+            foreach(Button row in rows.Children)
+                if((string)row.Tag=="Failed") row.Tag=null;
+            button.Tag="Switching";
             bool changed=false;
             try { changed=choice.Switch!=null && await choice.Switch(); }
             catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
             if(request!=generation || !Card.IsVisible) return;
             rows.IsEnabled=true;
             if(changed) selected(choice);
-            else hint.Text="切换未生效，请重试";
+            else button.Tag="Failed";
         }
     }
 }

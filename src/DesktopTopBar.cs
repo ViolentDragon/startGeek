@@ -232,8 +232,8 @@ namespace Qige
 
         private void ShowFeeds()
         {
-            bar.SetFeeds(feeds.Forecast,feeds.Headline,feeds.Link!=null);
-            if(preview!=null) preview.SetFeeds(feeds.Forecast,feeds.Headline,feeds.Link!=null);
+            bar.SetFeeds(feeds.Forecast,feeds.Headline);
+            if(preview!=null) preview.SetFeeds(feeds.Forecast,feeds.Headline);
         }
 
         private async void RefreshStatus()

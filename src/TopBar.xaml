@@ -36,7 +36,7 @@
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
   </Canvas.Resources>
-  <Button x:Name="Apps" ToolTip="显示或隐藏启格" AutomationProperties.Name="显示或隐藏启格">
+  <Button x:Name="Apps" AutomationProperties.Name="显示或隐藏启格">
     <StackPanel Orientation="Horizontal">
       <Path Data="M0,0 H6 V6 H0 Z M8,0 H14 V6 H8 Z M0,8 H6 V14 H0 Z M8,8 H14 V14 H8 Z"
             Fill="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center"/>
@@ -63,19 +63,19 @@
       <TextBlock x:Name="Time" Margin="10,0,0,0" FontFamily="Segoe UI" FontSize="14" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
     </StackPanel>
   </Button>
-  <Button x:Name="Performance" ToolTip="打开任务管理器" AutomationProperties.Name="系统占用与任务管理器" Visibility="Collapsed">
+  <Button x:Name="Performance" AutomationProperties.Name="系统占用与任务管理器" Visibility="Collapsed">
     <StackPanel Orientation="Horizontal">
       <TextBlock x:Name="Cpu" Width="70" Text="CPU  —" Typography.NumeralAlignment="Tabular"/>
       <TextBlock x:Name="Memory" Width="70" Text="内存  —" Typography.NumeralAlignment="Tabular"/>
     </StackPanel>
   </Button>
-  <Button x:Name="Input" ToolTip="单击切换输入法，右键打开设置" AutomationProperties.Name="切换输入法">
+  <Button x:Name="Input" AutomationProperties.Name="切换输入法">
     <StackPanel Orientation="Horizontal">
       <TextBlock Text="&#xE765;" Style="{StaticResource Symbol}" Margin="0,0,6,0"/>
       <TextBlock x:Name="Language" VerticalAlignment="Center"/>
     </StackPanel>
   </Button>
-  <Button x:Name="Status" ToolTip="快捷设置" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="系统状态与快捷设置">
+  <Button x:Name="Status" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="系统状态与快捷设置">
     <StackPanel Orientation="Horizontal">
       <Grid x:Name="NetworkGroup" VerticalAlignment="Center">
         <TextBlock x:Name="Network" Style="{StaticResource Symbol}" Text="&#xE774;"/>

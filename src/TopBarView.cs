@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -133,12 +134,12 @@ namespace Qige
             memory.Text="内存  "+(load<0 ? "—" : load+"%");
         }
 
-        internal void SetFeeds(string weather,string news,bool linked)
+        internal void SetFeeds(string weather,string news)
         {
             forecast.Text=weather;
-            Weather.ToolTip=weather+"\nOpen-Meteo · 点击刷新";
+            Weather.ToolTip=weather+"\nOpen-Meteo";
             headline.Text=news;
-            News.ToolTip=news+(linked ? "\nIT 之家 · 点击阅读原文" : "\nIT 之家 · 点击刷新");
+            News.ToolTip=news+"\nIT 之家";
         }
 
         internal void SetTime(DateTime now)
@@ -149,17 +150,17 @@ namespace Qige
 
         internal void SetLanguage(int id)
         {
-            string label="输入法",description="输入法";
+            string label="输入法",description="切换输入法";
             try
             {
                 var culture=CultureInfo.GetCultureInfo(id);
                 var code=culture.TwoLetterISOLanguageName;
                 label=code=="zh" ? "中" : code.ToUpperInvariant();
-                description=culture.DisplayName;
+                description+="，"+culture.DisplayName;
             }
             catch(CultureNotFoundException) { }
             language.Text=label;
-            Input.ToolTip=description+" · 单击切换输入法，右键打开设置";
+            AutomationProperties.SetName(Input,description);
         }
 
         internal void SetStatus(TopBarStatus value)
@@ -192,7 +193,7 @@ namespace Qige
             if((items & TopBarItem.Network)!=0) details.Add(value.Connected ? "已连接网络" : "无网络连接");
             if((items & TopBarItem.Volume)!=0) details.Add(level);
             if((visibleDevices & TopBarItem.Battery)!=0) details.Add((value.Charging ? "充电中 " : "电量 ")+percent.Text);
-            Status.ToolTip=String.Join("  ·  ",details)+(Status.IsEnabled ? (details.Count==0 ? "" : "\n")+"打开快捷设置" : "");
+            Status.ToolTip=details.Count==0 ? null : String.Join("  ·  ",details);
         }
 
         // The topmost island floats over this fixed desktop layer without changing its layout.

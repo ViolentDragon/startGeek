@@ -1348,6 +1348,9 @@ class Test
                 Math.Abs(card.ActualHeight-196)<3 && destinations.Count==0 && switches==0,
                 "left click opens the inline list without navigating or enlarging the panel");
             Assert((string)((Button)choices.Children[0]).Tag=="Current","the current input method is marked");
+            Assert(inputButton.ToolTip==null && inputCard.FindName("Hint")==null &&
+                choices.Children.Cast<Button>().All(row=>row.ToolTip==null && !String.IsNullOrEmpty(AutomationProperties.GetName(row))),
+                "input controls keep accessible names without instruction labels or hover tips");
             Click(inputButton);
             Assert(!inputCard.IsVisible && panel.IsOpen && volume.IsVisible,"clicking the icon again restores the sliders");
             Click(inputButton);
@@ -1357,9 +1360,12 @@ class Test
                 "selection switches once and refreshes the icon without opening Settings");
             Click(inputButton);
             Assert(((Button)choices.Children[0]).DataContext==alternate,"the new current method appears first");
-            Click((Button)choices.Children[1]);
-            Assert(inputCard.IsVisible && input==alternate && switches==2 && ((TextBlock)inputCard.FindName("Hint")).Text.Contains("重试"),
-                "a rejected switch retains the selection and offers a retry");
+            inputCard.UpdateLayout();
+            var failed=(Button)choices.Children[1];
+            Click(failed);
+            Assert(inputCard.IsVisible && input==alternate && switches==2 && (string)((Button)choices.Children[0]).Tag=="Current" &&
+                ((TextBlock)failed.Template.FindName("Detail",failed)).Text=="切换失败",
+                "a rejected switch retains the selection and shows failure only in the attempted row");
             ApplicationCommands.Properties.Execute(null,(Button)choices.Children[1]);
             Assert(!panel.IsOpen && destinations.SequenceEqual(new[]{initial.Settings}),"the context action opens the selected row's settings");
             destinations.Clear();
@@ -1391,6 +1397,9 @@ class Test
         {
             top.Apply(new Preferences {TopBarItems=TopBarItem.Input},null);
             var view=(TopBarView)typeof(DesktopTopBar).GetField("bar",fields).GetValue(top);
+            view.SetLanguage(0x804);
+            Assert(view.Input.ToolTip==null && !String.IsNullOrEmpty(AutomationProperties.GetName(view.Input)),
+                "the top bar input button exposes its name without a hover tip");
             Click(view.Input);
             await Task.Delay(60);
             var popup=(Popup)typeof(DesktopTopBar).GetField("inputPopup",fields).GetValue(top);

@@ -147,7 +147,7 @@ namespace Qige
             catch(Exception error)
             {
                 System.Diagnostics.Trace.TraceWarning(error.Message);
-                if(request==generation && !automatic) ShowStatus("暂时无法读取，点击刷新重试");
+                if(request==generation && !automatic) ShowStatus("暂时无法读取");
             }
             finally { if(request==generation) refresh.IsEnabled=true; }
         }
@@ -175,7 +175,7 @@ namespace Qige
         private void Open(SystemTray.Item item)
         {
             if(item.IsLauncher && launcher!=null) { Close();launcher();return; }
-            Execute(item.Activate,"此图标暂不支持打开，请刷新后重试");
+            Execute(item.Activate,"暂时无法打开");
         }
 
         private void AddAction(string label,Action click,bool destructive=false,string glyph=null)
@@ -247,7 +247,7 @@ namespace Qige
         {
             string text=app.Name.Split('\r','\n')[0].Trim();
             if(text.Length==0) text="托盘应用";
-            var tile=new Button { Width=48, Height=48,Margin=new Thickness(2),ToolTip=app.Name+"\n右键查看操作",Tag=app };
+            var tile=new Button { Width=48, Height=48,Margin=new Thickness(2),ToolTip=app.Name,Tag=app };
             AutomationProperties.SetName(tile,app.Name);
             ToolTipService.SetInitialShowDelay(tile,450);
             double hoverScale=1.13;

@@ -205,9 +205,7 @@ namespace Qige
             currentInput=method;
             inputIcon.Source=currentInput.Icon;
             inputIcon.Visibility=currentInput.Icon==null ? Visibility.Collapsed : Visibility.Visible;
-            string label=currentInput.Name+" · 单击切换，右键设置";
-            input.ToolTip=label;
-            AutomationProperties.SetName(input,label);
+            AutomationProperties.SetName(input,currentInput.Name);
         }
 
         private void ConfigureLevels(string name,Slider slider)

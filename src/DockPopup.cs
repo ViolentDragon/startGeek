@@ -1,5 +1,7 @@
 using System;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows.Markup;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -11,7 +13,6 @@ namespace Qige
 {
     // The Dock handles presses on its own tiles and watches for outside presses.
     // Capturing the mouse here would swallow the first click on the other tile.
-    // Top bar popups still use WPF capture.
     internal sealed class DockPopup
     {
         private readonly Popup popup;
@@ -29,6 +30,17 @@ namespace Qige
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out System.Drawing.Point point);
+
+        internal static Border LoadQuickSurface(string resource)
+        {
+            var assembly=Assembly.GetExecutingAssembly();
+            Border card;
+            using(var stream=assembly.GetManifestResourceStream(resource))
+                card=(Border)XamlReader.Load(stream);
+            using(var stream=assembly.GetManifestResourceStream("QuickGlass.xaml"))
+                card.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(stream));
+            return card;
+        }
 
         internal DockPopup(Popup popup,params Border[] surfaces)
         {

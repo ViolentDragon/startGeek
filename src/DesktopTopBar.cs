@@ -23,7 +23,7 @@ namespace Qige
         private readonly Func<TopBarItem,TopBarStatus> readStatus;
         private readonly TopBarPerformance performance=new TopBarPerformance();
         private readonly TopBarFeeds feeds;
-        private readonly Action<string> open;
+        private readonly TopBarFlyouts flyouts;
         private ContentControl previewHost;
         private TopBarView preview;
         private TopBarStatus status;
@@ -45,7 +45,7 @@ namespace Qige
         {
             this.space=space ?? new AppBarSpace(AppBarEdge.Top);
             this.readStatus=readStatus ?? TopBarStatus.Read;
-            open=openSettings ?? OpenSettings;
+            Action<string> open=openSettings ?? OpenSettings;
             feeds=new TopBarFeeds(ShowFeeds);
             window=new Window {
                 Title="启格桌面顶栏",Content=bar.Root,Height=bar.Root.Height,Width=SystemParameters.WorkArea.Width,
@@ -64,26 +64,12 @@ namespace Qige
             window.LocationChanged+=(s,e)=>QueuePosition();
             window.IsVisibleChanged+=(s,e)=>{ if(window.IsVisible) QueuePosition(); else this.space.Release(); };
             window.Closing+=(s,e)=>e.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
-            bar.Apps.Click+=(s,e)=>{
-                if(showStart!=null) showStart();
-                else DefWindowProc(handle,0x0112,new IntPtr(0xF130),IntPtr.Zero); // WM_SYSCOMMAND, SC_TASKLIST
-            };
-            bar.Date.Click+=(s,e)=>open("ms-settings:dateandtime");
-            bar.Time.Click+=(s,e)=>open(SystemPage("ms-settings:dateandtime","ms-clock"));
-            RoutedEventHandler taskManager=(s,e)=>open(System.IO.Path.Combine(Environment.SystemDirectory,"Taskmgr.exe"));
-            bar.Cpu.Click+=taskManager;
-            bar.Memory.Click+=taskManager;
-            bar.Weather.Click+=(s,e)=>open(SystemPage(null,"bingweather","ms-widgetboard","ms-widgets"));
-            bar.News.Click+=(s,e)=>open(SystemPage(null,"bingnews","ms-widgetboard","ms-widgets"));
-            bar.Input.Click+=(s,e)=>open("ms-settings:typing");
-            new TopBarMenus(bar,open);
-            bar.Network.Click+=(s,e)=>open(SystemPage("ms-settings:network-status","ms-availablenetworks"));
-            bar.Volume.Click+=(s,e)=>open("ms-settings:sound");
-            bar.Battery.Click+=(s,e)=>open("ms-settings:powersleep");
-            bar.Quick.Click+=(s,e)=>open(SystemPage("ms-actioncenter:","ms-controlcenter"));
+            // WM_SYSCOMMAND, SC_TASKLIST opens the Windows Start menu.
+            flyouts=new TopBarFlyouts(bar,showStart ?? (()=>DefWindowProc(handle,0x0112,new IntPtr(0xF130),IntPtr.Zero)),open);
+            new TopBarMenus(bar,open,launch:flyouts.Launch);
             timer.Tick+=(s,e)=>{
                 Tick();
-                feeds.Tick(DateTime.UtcNow,bar.News.IsMouseOver);
+                feeds.Tick(DateTime.UtcNow,bar.News.IsMouseOver || flyouts.Anchor==bar.News);
             };
             SystemParameters.StaticPropertyChanged+=ParametersChanged;
         }
@@ -118,6 +104,7 @@ namespace Qige
         {
             if(settings==null || ((settings.BarItems^prefs.BarItems) & TopBarItem.Devices)!=0)
                 refreshIn=0;
+            flyouts.Close();
             settings=prefs;
             if(!settings.ShowTopBar || settings.OverlayTopBar) space.Release();
             if(previewHost!=previewTarget)
@@ -219,6 +206,7 @@ namespace Qige
                 bar.SetPerformance(performance.Cpu,performance.Memory);
                 if(preview!=null) preview.SetPerformance(performance.Cpu,performance.Memory);
             }
+            flyouts.RefreshClockAndLoad(now);
             if((items & TopBarItem.Devices)!=0 && !reading && --refreshIn<=0)
             {
                 refreshIn=5;
@@ -230,6 +218,7 @@ namespace Qige
         private void ShowFeeds()
         {
             bar.SetFeeds(feeds.Forecast,feeds.Headline);
+            flyouts.RefreshFeeds();
             if(preview!=null) preview.SetFeeds(feeds.Forecast,feeds.Headline);
         }
 
@@ -252,6 +241,7 @@ namespace Qige
         private void ShowStatus()
         {
             bar.SetStatus(status);
+            flyouts.RefreshDevices();
             if(preview!=null) preview.SetStatus(status);
         }
 
@@ -264,6 +254,7 @@ namespace Qige
         private void QueuePosition()
         {
             if(disposed || positionPending) return;
+            flyouts.Close();
             positionPending=true;
             window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{
                 positionPending=false;
@@ -323,13 +314,14 @@ namespace Qige
 
         internal bool CanTrimWorkingSet(Window candidate)
         {
-            return candidate==window && !window.IsMouseOver;
+            return candidate==window && !window.IsMouseOver && !flyouts.IsOpen;
         }
 
         public void Dispose()
         {
             if(disposed) return;
             disposed=true;
+            flyouts.Close();
             space.Release();
             timer.Stop();
             feeds.Dispose();

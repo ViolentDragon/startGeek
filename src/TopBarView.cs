@@ -70,6 +70,11 @@ namespace Qige
         private TopBarItem items=TopBarItem.Default;
         private TopBarClockPosition clockPosition;
         private TopBarStatus devices=new TopBarStatus();
+        internal TopBarStatus Devices { get { return devices; } }
+        internal string Forecast { get { return forecast.Text; } }
+        internal string Headline { get { return headline.Text; } }
+        internal int CpuLoad { get; private set; }
+        internal int MemoryLoad { get; private set; }
         private static readonly ChineseLunisolarCalendar LunarCalendar=new ChineseLunisolarCalendar();
         private static readonly string[] LunarMonths={"正月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","腊月"};
         private static readonly string[] LunarDays={
@@ -147,6 +152,8 @@ namespace Qige
 
         internal void SetPerformance(int usage,int load)
         {
+            CpuLoad=usage;
+            MemoryLoad=load;
             cpu.Text="CPU  "+(usage<0 ? "—" : usage+"%");
             memory.Text="内存  "+(load<0 ? "—" : load+"%");
         }
@@ -172,7 +179,7 @@ namespace Qige
             time.Text=now.ToString("HH:mm",CultureInfo.InvariantCulture);
         }
 
-        private static string FormatLunarDate(DateTime date)
+        internal static string FormatLunarDate(DateTime date)
         {
             if(date<LunarCalendar.MinSupportedDateTime || date>LunarCalendar.MaxSupportedDateTime) return "";
             int month=LunarCalendar.GetMonth(date);

@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -10,7 +9,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -105,8 +103,7 @@ namespace Qige
             this.audio=audio ?? IslandAudioOutput.MasterVolume;
             this.display=display ?? DockBrightness.Adjust;
             this.readInput=readInput ?? DockInputMethod.Read;
-            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("DockQuickSettings.xaml"))
-                card=(Border)XamlReader.Load(stream);
+            card=DockPopup.LoadQuickSurface("DockQuickSettings.xaml");
             ((FrameworkElement)card.Child).LayoutTransform=panelScale;
             popup=new Popup { Child=card,PlacementTarget=anchor,StaysOpen=!fromTopBar,AllowsTransparency=true,
                 Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{

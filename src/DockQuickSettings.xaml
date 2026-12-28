@@ -7,22 +7,8 @@
       <Setter Property="CornerRadius" Value="30"/>
       <Setter Property="Height" Value="60"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="BorderBrush">
-        <Setter.Value>
-          <LinearGradientBrush StartPoint="0.13,0" EndPoint="0.87,1">
-            <GradientStop Color="#CEF4FAFF" Offset="0"/><GradientStop Color="#38EAF2FF" Offset="0.2"/>
-            <GradientStop Color="#30CFDDFF" Offset="0.72"/><GradientStop Color="#ADF8FAFF" Offset="1"/>
-          </LinearGradientBrush>
-        </Setter.Value>
-      </Setter>
-      <Setter Property="Background">
-        <Setter.Value>
-          <LinearGradientBrush StartPoint="0,0" EndPoint="0.14,1">
-            <GradientStop Color="#88505260" Offset="0"/><GradientStop Color="#911C1B27" Offset="0.45"/>
-            <GradientStop Color="#98232231" Offset="1"/>
-          </LinearGradientBrush>
-        </Setter.Value>
-      </Setter>
+      <Setter Property="BorderBrush" Value="{DynamicResource QuickGlassEdge}"/>
+      <Setter Property="Background" Value="{DynamicResource QuickGlassFill}"/>
     </Style>
     <Style TargetType="Button">
       <Setter Property="Cursor" Value="Hand"/>

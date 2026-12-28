@@ -29,6 +29,12 @@
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hover" Property="Background" Value="#38132640"/></Trigger>
+            <Trigger Property="Tag" Value="PanelOpen">
+              <Setter TargetName="Hover" Property="Background" Value="#B52C496C"/>
+              <Setter TargetName="Hover" Property="BorderBrush" Value="#879CD5FF"/>
+              <Setter TargetName="Hover" Property="BorderThickness" Value="1"/>
+              <Setter Property="ToolTipService.IsEnabled" Value="False"/>
+            </Trigger>
             <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hover" Property="Background" Value="#68132640"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

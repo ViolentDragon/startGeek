@@ -1,0 +1,11 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <LinearGradientBrush x:Key="QuickGlassEdge" StartPoint="0.13,0" EndPoint="0.87,1">
+    <GradientStop Color="#CEF4FAFF" Offset="0"/><GradientStop Color="#38EAF2FF" Offset="0.2"/>
+    <GradientStop Color="#30CFDDFF" Offset="0.72"/><GradientStop Color="#ADF8FAFF" Offset="1"/>
+  </LinearGradientBrush>
+  <LinearGradientBrush x:Key="QuickGlassFill" StartPoint="0,0" EndPoint="0.14,1">
+    <GradientStop Color="#88505260" Offset="0"/><GradientStop Color="#911C1B27" Offset="0.45"/>
+    <GradientStop Color="#98232231" Offset="1"/>
+  </LinearGradientBrush>
+</ResourceDictionary>

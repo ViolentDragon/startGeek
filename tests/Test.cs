@@ -1488,7 +1488,64 @@ class Test
             for(int n=0;n<buttons.Length;n++)
                 Assert(((string)buttons[n].ToolTip??"").StartsWith(names[n]) &&
                     AutomationProperties.GetName(buttons[n]).StartsWith(names[n]),"top bar hover and accessible name for "+names[n]);
-            foreach(var button in buttons) Click(button);
+            var fields=BindingFlags.Instance|BindingFlags.NonPublic;
+            var panels=(TopBarFlyouts)typeof(DesktopTopBar).GetField("flyouts",fields).GetValue(top);
+            var window=(Window)typeof(DesktopTopBar).GetField("window",fields).GetValue(top);
+            window.Content=null;
+            var host=new Window { Content=view.Root,Width=1110,Height=34,Left=0,Top=0,ShowActivated=false,
+                WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false };
+            Action settle=()=>host.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+            try
+            {
+                host.Show();
+                settle();
+                Click(view.Network);
+                settle();
+                Assert(panels.Anchor==view.Network && !top.CanTrimWorkingSet(window),"network opens at its own button and keeps the popup active");
+                var surface=(Border)typeof(TopBarFlyouts).GetField("card",fields).GetValue(panels);
+                var quick=(Border)DockPopup.LoadQuickSurface("DockQuickSettings.xaml").FindName("WifiGlass");
+                Func<Brush,Brush,bool> sameGlass=(a,b)=>{
+                    var x=a as LinearGradientBrush;
+                    var y=b as LinearGradientBrush;
+                    return x!=null && y!=null && x.StartPoint==y.StartPoint && x.EndPoint==y.EndPoint &&
+                        x.GradientStops.Select(stop=>new {stop.Offset,stop.Color}).SequenceEqual(
+                        y.GradientStops.Select(stop=>new {stop.Offset,stop.Color}));
+                };
+                Assert(sameGlass(surface.Background,quick.Background) && sameGlass(surface.BorderBrush,quick.BorderBrush),
+                    "top bar panels use the same translucent fill and rim as Dock quick settings");
+                Click(view.Volume);
+                settle();
+                Assert(panels.Anchor==view.Volume && view.Network.Tag==null,"one click switches the popup and clears the previous highlight");
+                Click(view.Volume);
+                settle();
+                Assert(!panels.IsOpen && starts==0 && destinations.Count==0,"repeat click closes without opening Windows settings");
+                for(int i=0;i<buttons.Length;i++)
+                {
+                    Click(buttons[i]);
+                    settle();
+                    var popup=(Popup)typeof(TopBarFlyouts).GetField("current",fields).GetValue(panels);
+                    var card=(Border)((Border)popup.Child).Child;
+                    Assert(popup.IsOpen && popup.PlacementTarget==buttons[i] && AutomationProperties.GetName(card)==names[i] &&
+                        !ToolTipService.GetIsEnabled(buttons[i]) && starts+destinations.Count==i,
+                        names[i]+" opens its anchored panel before any system component");
+                    Click((Button)((StackPanel)card.FindName("Actions")).Children[0]);
+                    settle();
+                    Assert(!panels.IsOpen && ToolTipService.GetIsEnabled(buttons[i]),"system action closes "+names[i]+" and restores hover");
+                }
+                Click(view.Network);
+                settle();
+                view.Cover(new Rect(0,0,host.Width,host.Height));
+                settle();
+                Assert(!panels.IsOpen,"island overlap dismisses the hidden anchor's panel");
+                view.Cover(Rect.Empty);
+            }
+            finally { host.Close(); }
+            var screen=new Rect(-1440,42,1440,820);
+            var size=new Size(395,230);
+            Assert(TopBarFlyouts.Position(new Rect(-720,0,40,42),size,screen,9)==new Point(-897.5,51) &&
+                TopBarFlyouts.Position(new Rect(-1440,0,40,42),size,screen,9)==new Point(-1431,51) &&
+                TopBarFlyouts.Position(new Rect(-40,820,40,42),size,screen,9)==new Point(-404,581),
+                "flyouts center below, clamp at both edges and flip above on a scaled monitor");
             Assert(starts==1 && destinations.Count==11 && destinations[0]=="ms-settings:dateandtime" &&
                 new[]{"ms-clock:","ms-settings:dateandtime"}.Contains(destinations[1]) && destinations[2]=="ms-settings:typing" &&
                 new[]{"ms-availablenetworks:","ms-settings:network-status"}.Contains(destinations[3]) &&
@@ -1497,7 +1554,7 @@ class Test
                 Path.GetFileName(destinations[7])=="Taskmgr.exe" && destinations[7]==destinations[8] &&
                 new[]{"bingweather:","ms-widgetboard:","ms-widgets:",null}.Contains(destinations[9]) &&
                 new[]{"bingnews:","ms-widgetboard:","ms-widgets:",null}.Contains(destinations[10]),
-                "each top bar button requests its Windows component without opening the Qige panel");
+                "each top bar panel launches its own Windows component");
             view.Configure(new Preferences{TopBarItems=TopBarItem.Volume});
             Assert(view.Volume.IsEnabled && view.Volume.Visibility==Visibility.Visible && view.Quick.Visibility==Visibility.Collapsed,
                 "hiding quick settings keeps the volume button active");

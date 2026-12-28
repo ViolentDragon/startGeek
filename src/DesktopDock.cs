@@ -26,6 +26,9 @@ namespace Qige
         private static readonly Brush runningGreen = new SolidColorBrush(Color.FromRgb(34,221,105));
         private readonly Window window;
         private readonly AppBarSpace space;
+        private readonly Func<System.Drawing.Rectangle,bool> hasMaximizedOrFullscreenWindow;
+        private System.Drawing.Rectangle reservationScreen;
+        private bool reservationSuspended;
         private readonly Grid layout = new Grid();
         private readonly Canvas plateLayer = new Canvas();
         private readonly Border surface;
@@ -94,9 +97,10 @@ namespace Qige
         internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry,int> pinApp,Action<List<string>> reorder,
             DockWindowAnimations animations, string dataDirectory,Action<string> openSystemPage=null,
             Action openDockSettings=null,Func<SystemTray> readTray=null,Func<Button,DockQuickSettings> createQuickSettings=null,
-            AppBarSpace.Send appBar=null)
+            AppBarSpace.Send appBar=null,Func<System.Drawing.Rectangle,bool> hasMaximizedOrFullscreenWindow=null)
         {
             space=new AppBarSpace(AppBarEdge.Bottom,appBar);
+            this.hasMaximizedOrFullscreenWindow=hasMaximizedOrFullscreenWindow ?? DockWindows.HasMaximizedOrFullscreenWindow;
             windowAnimations=animations;
             this.openApp = openApp;
             this.openSystemPage = openSystemPage ?? OpenSystemPage;
@@ -301,6 +305,10 @@ namespace Qige
             desktopTimer.Tick += (sender,args) =>
             {
                 DockWindows.KeepOnDesktop(handle,backdrop.Handle);
+                // Removing an appbar also stops its shell notifications, so keep
+                // watching for restore or minimize while the reservation is suspended.
+                if(window.IsVisible && !reservationScreen.IsEmpty && !workAreaQueued &&
+                    this.hasMaximizedOrFullscreenWindow(reservationScreen)!=reservationSuspended) QueueWorkArea();
                 if (!animating) glassEdge.Refresh(handle);
             };
             ResizeForWorkArea();
@@ -1141,13 +1149,16 @@ namespace Qige
                 Forms.Screen.AllScreens.FirstOrDefault(candidate=>Paths.Equals(candidate.DeviceName,settings.Monitor)) ?? Forms.Screen.PrimaryScreen;
             var dpi=VisualTreeHelper.GetDpi(window);
             var bounds=System.Drawing.Rectangle.Empty;
-            if(screen!=null && window.IsVisible && !settings.OverlayDock && (surface.IsVisible || openSide.Plate.IsVisible))
+            reservationScreen=screen!=null && window.IsVisible && !settings.OverlayDock &&
+                (surface.IsVisible || openSide.Plate.IsVisible) ? screen.Bounds : System.Drawing.Rectangle.Empty;
+            reservationSuspended=!reservationScreen.IsEmpty && hasMaximizedOrFullscreenWindow(reservationScreen);
+            if(!reservationScreen.IsEmpty && !reservationSuspended)
             {
                 // Keep the hover allowance stable while icons animate. Without magnification
                 // the transparent margin above the icons can remain usable by other windows.
                 double unused=settings.DisableMagnification ? HoverSpace*settings.Scale/100.0 : 0;
                 int pixels=(int)Math.Ceiling((DockFootprint-unused)*dpi.DpiScaleY);
-                bounds=space.Reserve(handle,screen.Bounds,pixels);
+                bounds=space.Reserve(handle,reservationScreen,pixels);
             }
             else space.Release();
             workArea=screen==null || screen.Primary ? SystemParameters.WorkArea : ToWorkArea(screen.WorkingArea,dpi);

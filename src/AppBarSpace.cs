@@ -26,7 +26,7 @@ namespace Qige
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int RegisterWindowMessage(string name);
 
         private const uint Register=0,Remove=1,QueryPosition=2,SetPosition=3,Activate=6,WindowPosChanged=9;
-        private const int Callback=0x8000+175,PositionChanged=1;
+        private const int Callback=0x8000+175,PositionChanged=1,FullscreenApp=2;
         private readonly int taskbarCreated=RegisterWindowMessage("TaskbarCreated");
         private readonly Send shell;
         private readonly AppBarEdge edge;
@@ -91,9 +91,10 @@ namespace Qige
                 requested=allocated=Rectangle.Empty;
                 return true;
             }
-            if(owner==IntPtr.Zero) return false;
-            if(message==Callback) return parameter==new IntPtr(PositionChanged);
             if(message==0x007E) { requested=Rectangle.Empty; return true; } // WM_DISPLAYCHANGE
+            if(owner==IntPtr.Zero) return false;
+            if(message==Callback) return parameter==new IntPtr(PositionChanged) ||
+                (edge==AppBarEdge.Bottom && parameter==new IntPtr(FullscreenApp));
             if(message==0x0006 || message==0x0047) // WM_ACTIVATE / WM_WINDOWPOSCHANGED
             {
                 var data=Data(owner);

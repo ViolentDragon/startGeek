@@ -2712,6 +2712,12 @@ class Test
         var space=new AppBarSpace(AppBarEdge.Bottom,shell);
         var owner=new IntPtr(234);
         var screen=new System.Drawing.Rectangle(-1920,0,1920,1080);
+        var work=new System.Drawing.Rectangle(-1920,34,1920,880);
+        Assert(DockWindows.UsesWholeScreen(screen,screen,false) && DockWindows.UsesWholeScreen(screen,work,true),
+            "fullscreen and ordinary maximization both suspend Dock space even above the current reservation");
+        Assert(!DockWindows.UsesWholeScreen(screen,work,false) &&
+            !DockWindows.UsesWholeScreen(screen,new System.Drawing.Rectangle(0,0,1920,1080),true),
+            "restored windows and a maximized window on a different monitor leave the Dock alone");
         var first=space.Reserve(owner,screen,120);
         Assert(first.Left==-1920 && first.Right==0 && first.Bottom==1032 && first.Top==912,
             "Dock reserves space above an existing taskbar on the selected monitor");
@@ -2720,8 +2726,11 @@ class Test
             last.Left==0 && registrations==1 && placements==2,"moving the Dock reuses the same shell registration");
         space.Release();
         registrations=placements=removals=0;
+        bool maximized=false,fullscreen=false;
         using(var animations=new DockWindowAnimations())
-        using(var dock=new DesktopDock((a,b)=>{},(a,b)=>{},order=>{},animations,root,readTray:()=>new SystemTray(),appBar:shell))
+        using(var dock=new DesktopDock((a,b)=>{},(a,b)=>{},order=>{},animations,root,readTray:()=>new SystemTray(),appBar:shell,
+            hasMaximizedOrFullscreenWindow:monitor=>DockWindows.UsesWholeScreen(monitor,
+                fullscreen ? monitor : System.Drawing.Rectangle.Inflate(monitor,-8,-80),maximized)))
         {
             var style=new DockSettings {DisableGenie=true,HideSystemTray=true,HideOpenApps=true};
             var window=(Window)typeof(DesktopDock).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(dock);
@@ -2751,8 +2760,32 @@ class Test
             style.HideQuickSettings=false;
             apply();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            int expectedHeight=last.Height;
+            maximized=true;
+            for(int i=0;i<30 && removals<3;i++) await Task.Delay(25);
+            Assert(removals==3 && registrations==3,"maximizing releases bottom space without editing the preference");
+            maximized=false;
+            fullscreen=true;
+            style.BottomOffset+=10;
+            apply();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(registrations==3,"switching from maximized to fullscreen and changing the offset keeps the space free");
+            fullscreen=false;
+            for(int i=0;i<30 && registrations<4;i++) await Task.Delay(25);
+            Assert(registrations==4 && last.Height>expectedHeight,"restoring resumes the Dock with the latest offset");
+            fullscreen=true;
+            for(int i=0;i<30 && removals<4;i++) await Task.Delay(25);
+            Assert(removals==4,"entering fullscreen directly also releases the Dock strip");
+            style.OverlayDock=true;
+            apply();
+            fullscreen=false;
+            await Task.Delay(175);
+            Assert(registrations==4,"leaving fullscreen respects an explicitly disabled reservation");
+            style.OverlayDock=false;
+            apply();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         }
-        Assert(removals==3 && registrations==3,"closing Dock releases its reservation");
+        Assert(removals==5 && registrations==5,"closing Dock releases its reservation");
     }
 
     static async Task CheckTopBarSpace()

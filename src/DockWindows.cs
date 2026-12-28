@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using Drawing = System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -27,6 +28,58 @@ namespace Qige
     {
         private const int ExtendedStyle=-20, Topmost=0x8, ToolWindow=0x80, NoActivate=0x08000000;
         private const uint PreviousWindow=3, NoZOrder=0x4;
+
+        // WINDOWINFO reports the client rectangle in screen coordinates, without
+        // the title bar and invisible resize borders of a maximized window.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowInfo
+        {
+            internal int Size;
+            internal int Left,Top,Right,Bottom,ClientLeft,ClientTop,ClientRight,ClientBottom;
+            internal int Style,ExStyle,Status,BorderWidth,BorderHeight;
+            internal ushort Type,Version;
+            internal Drawing.Rectangle Client { get { return Drawing.Rectangle.FromLTRB(ClientLeft,ClientTop,ClientRight,ClientBottom); } }
+        }
+
+        [DllImport("user32.dll")] private static extern bool GetWindowInfo(IntPtr window,ref WindowInfo info);
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Drawing.Point point);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window,uint flags);
+        private static readonly int infoSize=Marshal.SizeOf(typeof(WindowInfo));
+
+        internal static bool HasMaximizedOrFullscreenWindow(Drawing.Rectangle screen)
+        {
+            const int maximized=0x01000000; // WS_MAXIMIZE
+            var window=GetForegroundWindow();
+            var info=new WindowInfo { Size=infoSize };
+            if(window==IntPtr.Zero || !GetWindowInfo(window,ref info) ||
+                !screen.IntersectsWith(info.Client) || IsIconic(window))
+            {
+                // A video on the Dock monitor can remain fullscreen while the
+                // user works on a second monitor.
+                var center=new Drawing.Point(screen.Left+screen.Width/2,screen.Top+screen.Height/2);
+                window=GetAncestor(WindowFromPoint(center),2); // GA_ROOT
+                if(window==IntPtr.Zero || !GetWindowInfo(window,ref info)) return false;
+            }
+            if(!UsesWholeScreen(screen,info.Client,(info.Style & maximized)!=0) || (info.ExStyle & NoActivate)!=0 ||
+                window==GetShellWindow() || !IsWindowVisible(window) || IsIconic(window)) return false;
+            int cloaked;
+            if(DwmGetWindowAttribute(window,14,out cloaked,sizeof(int))==0 && cloaked!=0) return false;
+            var name=new StringBuilder(32);
+            GetClassName(window,name,name.Capacity);
+            switch(name.ToString())
+            {
+                case "WorkerW": case "Progman": case "Shell_TrayWnd": case "Shell_SecondaryTrayWnd": return false;
+                default: return true;
+            }
+        }
+
+        internal static bool UsesWholeScreen(Drawing.Rectangle screen,Drawing.Rectangle client,bool maximized)
+        {
+            // A maximized window initially stops at our own reservation. Its state
+            // remains stable when Explorer resizes it after we release the strip.
+            return client.Contains(screen) || (maximized && client.Width>0 && client.Height>0 &&
+                screen.Contains(client.Left+client.Width/2,client.Top+client.Height/2));
+        }
 
         // Track only the last target during the restore animation. Each click
         // uses the live foreground window, including after a taskbar or Alt+Tab switch.

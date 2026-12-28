@@ -41,6 +41,7 @@ namespace Qige
         private readonly ScaleTransform[] musicBars;
         private readonly IslandMascot mascot;
         private readonly IslandPetDrag petDrag;
+        private readonly PetWallpaper wallpaper;
         private readonly IslandPlacement placement;
         private readonly Func<bool,bool> saveAlwaysVisible;
         private readonly IslandNoticePrompt noticePrompt;
@@ -82,7 +83,7 @@ namespace Qige
             Action<string> openUsbFolder = null, Action showPhone = null, string noticeDirectory = null,
             Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null, Func<DateTime> localNow = null,
             Action openUpdate = null, Action downloadUpdate = null, Func<bool,bool> saveAlwaysVisible = null,
-            Func<IslandAnchor,bool> savePosition = null)
+            Func<IslandAnchor,bool> savePosition = null, PetWallpaper wallpaper = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             this.saveAlwaysVisible = saveAlwaysVisible;
@@ -126,7 +127,8 @@ namespace Qige
             musicBars = new[]{"MusicBarStart","MusicBarLeft","MusicBarCenter","MusicBarRight","MusicBarEnd"}
                 .Select(name => (ScaleTransform)Find<Border>(name).RenderTransform).ToArray();
             mascot = new IslandMascot(Find<ContentControl>("IslandMascot"));
-            petDrag = new IslandPetDrag(window,ToggleDisplayMode,ToggleDetails);
+            this.wallpaper = wallpaper;
+            petDrag = new IslandPetDrag(window,ToggleDisplayMode,ClickPet);
             placement = new IslandPlacement(window,savePosition,() => {
                 RefreshPosition();
                 if (!disposed && window.IsVisible && !window.IsMouseOver) collapse.Start();
@@ -225,6 +227,11 @@ namespace Qige
             musicCard.Apply(settings.IslandMusicTarget);
             mascot.Apply(settings.IslandMascot,settings.IslandMascotGif);
             SetAlwaysVisible(settings.IslandAlwaysVisible);
+            if(wallpaper!=null)
+            {
+                wallpaper.Enable(!settings.HideIsland && !settings.DisablePetWallpaper);
+                petDrag.WallpaperEnabled=wallpaper.Enabled;
+            }
             string nextCity = (settings.IslandCity ?? "").Trim();
             if (city != nextCity || widgets.Mode != settings.EffectiveWidget)
             {
@@ -356,6 +363,15 @@ namespace Qige
             date.Text = now.ToString("dddd",locale);
             noticeOpenStatus.Visibility = Visibility.Collapsed;
             UpdateCombinedNotifications();
+        }
+
+        private async void ClickPet()
+        {
+            if(wallpaper==null || !wallpaper.Enabled) { ToggleDetails();return; }
+            if(!wallpaper.Ready) petDrag.Message("正在获取在线壁纸…");
+            var changed=await wallpaper.Change();
+            if(!disposed && changed.HasValue && wallpaper.Enabled)
+                petDrag.Message(changed.Value ? "已更换桌面壁纸" : "暂时无法更换壁纸\n请稍后再试");
         }
 
         private void ToggleDetails()
@@ -733,6 +749,7 @@ namespace Qige
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged;
             placement.Cancel();
             petDrag.Reset();
+            if(wallpaper!=null) wallpaper.Dispose();
             mascot.Dispose();
             glass.Dispose();
             window.Close();

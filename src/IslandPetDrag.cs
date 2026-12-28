@@ -18,6 +18,12 @@ namespace Qige
         private readonly DispatcherTimer hover = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         private Point start;
         private bool moved, ready;
+        private bool wallpaperEnabled;
+        private string dragHint;
+        internal bool WallpaperEnabled
+        {
+            set { wallpaperEnabled=value;UpdateHint(); }
+        }
 
         internal bool Pressed { get; private set; }
         internal bool AlwaysVisible { get; private set; }
@@ -82,8 +88,21 @@ namespace Qige
             bar.FlowDirection = value ? FlowDirection.LeftToRight : FlowDirection.RightToLeft;
             mark.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             Menu.Header = value ? "贴边隐藏" : "始终显示灵动岛";
-            hint.Text = value ? "把我拖到右边，我就贴边藏好\n拖回左边，我会一直显示" :
+            dragHint = value ? "把我拖到右边，我就贴边藏好\n拖回左边，我会一直显示" :
                 "把我拖到左边，我会一直显示\n拖回右边，我就贴边藏好";
+            UpdateHint();
+        }
+
+        private void UpdateHint()
+        {
+            hint.Text = wallpaperEnabled ? "单击换桌面壁纸\n左拖常驻，右拖贴边" : dragHint;
+        }
+
+        internal void Message(string text)
+        {
+            if(!handle.IsMouseOver || Pressed || !handle.IsVisible) return;
+            hint.Text=text;
+            ShowHint();
         }
 
         private void ShowHint()
@@ -140,10 +159,10 @@ namespace Qige
         {
             if (!Pressed) return;
             Move(point);
-            bool commit = ready, toggleDetails = !moved;
+            bool commit = ready, clicked = !moved;
             Reset();
             if (commit) changeMode();
-            else if (toggleDetails) click();
+            else if (clicked) click();
         }
 
         internal void Reset()
@@ -155,6 +174,7 @@ namespace Qige
             handle.Cursor = Cursors.Hand;
             offset.X = 0;
             bubble.Visibility = track.Visibility = Visibility.Collapsed;
+            UpdateHint();
             actions.Visibility = Visibility.Visible;
             toggle.Opacity = 1;
             toggle.IsHitTestVisible = true;

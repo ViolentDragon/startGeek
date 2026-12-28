@@ -804,6 +804,16 @@
                 </StackPanel>
               </Grid>
             </Border>
+            <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0" Padding="18,12">
+              <CheckBox x:Name="PetClickWallpaper" Style="{StaticResource SettingsSwitch}"
+                        IsEnabled="{Binding IsChecked,ElementName=ShowIsland}" AutomationProperties.Name="点击桌宠随机换壁纸">
+                <StackPanel>
+                  <TextBlock Text="点击桌宠随机换壁纸" FontWeight="SemiBold" Foreground="#142C49"/>
+                  <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0" TextWrapping="Wrap"
+                             Text="预取哲风壁纸或 Wallpaper Engine 社区的静态图。关闭后，单击桌宠可展开或收起灵动岛。"/>
+                </StackPanel>
+              </CheckBox>
+            </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>
                 <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE8A9;" Content="展开内容"/>

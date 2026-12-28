@@ -265,6 +265,7 @@ namespace Qige
         internal TopBarItem BarItems { get { return TopBarItems ?? TopBarItem.Default; } }
         [DataMember(EmitDefaultValue=false)] public bool HideIsland { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool IslandAlwaysVisible { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool DisablePetWallpaper { get; set; }
         [DataMember(EmitDefaultValue=false)] internal IslandAnchor IslandPosition { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideDock { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideWindowsTaskbar { get; set; }

@@ -2986,7 +2986,7 @@ class Test
         Assert(!pointers.IsVisible && !Find<Button>(dialog,"ApplyCursor").IsVisible,
             "cursor actions leave the header on tab change");
         var islandControls=new[]{"ShowIsland","IslandAlwaysVisible","IslandWidgetChoice","IslandCity","IslandMascotChoice","ImportIslandGif",
-            "IslandPetPreview","IslandMusicChoice","PickIslandMusic","AutoUsbMirror"}
+            "IslandPetPreview","PetClickWallpaper","IslandMusicChoice","PickIslandMusic","AutoUsbMirror"}
             .Select(id=>Find<FrameworkElement>(dialog,id)).ToArray();
         Assert(title.Text=="灵动岛" && Find<ScrollViewer>(dialog,"IslandPane").IsVisible &&
             islandControls.All(control=>control.IsVisible) && !Find<ScrollViewer>(dialog,"OptionsPane").IsVisible &&
@@ -4146,8 +4146,78 @@ class Test
             Assert(edge.IsVisible && !store.Load().Settings.IslandAlwaysVisible,"turning off always visible restores edge hiding");
         }
     }
+    static async Task CheckPetWallpaper()
+    {
+        const string jpg="https://img.haowallpaper.com/pre_cache_file/2026_12_10_file/20172004102394944.png";
+        const string photo="{\"@type\":\"ImageObject\",\"contentUrl\":\""+jpg+"\"}";
+        const string steam="https://images.steamusercontent.com/ugc/123/ABCDEF/?imw=1920&ima=fit";
+        const string card="<img class=\"apphub_CardContentPreviewImage\" width=\"1024\" height=\"576\" srcset=\""+steam+" 1920w\">";
+        Assert(OnlineWallpaper.HaoPhoto(photo)==jpg && OnlineWallpaper.HaoPhoto(photo.Replace("ImageObject","VideoObject"))=="" &&
+            OnlineWallpaper.HaoPhoto(photo.Replace("img.","other."))=="","Hao accepts only static photos from the public image host");
+        Assert(OnlineWallpaper.SteamImages(card+card.Replace("1024","512")+card.Replace("steamusercontent","invalid")).Single()==steam,
+            "Wallpaper Engine community accepts landscape images and rejects unrelated hosts");
+
+        int attempts=0,unexpected=0;
+        using(var unavailable=new PetWallpaper(token=>{ Interlocked.Increment(ref attempts);throw new IOException(); },
+            (bytes,token)=>Interlocked.Increment(ref unexpected)))
+        {
+            unavailable.Enable(true);
+            Assert((await unavailable.Change())==false && (await unavailable.Change())==false && attempts>=2 && unexpected==0,
+                "network errors can be retried on click without using a built-in image");
+        }
+
+        var folder=Path.Combine(root,"pet-wall-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        var prefs=data.Settings;
+        prefs.IslandAlwaysVisible=true;
+        prefs.IslandWidgetMode=IslandWidget.Off;
+        Assert(!prefs.DisablePetWallpaper,"pet wallpaper is enabled by default");
+        int downloads=0,sets=0;
+        var slow=new TaskCompletionSource<byte[]>();
+        var service=new PetWallpaper(token=>Interlocked.Increment(ref downloads)==1 ? Task.FromResult(new byte[]{1}) : slow.Task,
+            (bytes,token)=>Interlocked.Increment(ref sets));
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        using(var island=new DesktopIsland(()=>{},(key,time)=>null,null,readUsb:()=>new UsbVolume[0],wallpaper:service))
+        {
+            typeof(DesktopIsland).GetField("reading",members).SetValue(island,true);
+            island.Apply(prefs);
+            var w=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
+            var drag=(IslandPetDrag)typeof(DesktopIsland).GetField("petDrag",members).GetValue(island);
+            var details=Find<StackPanel>(w,"IslandDetails");
+            w.UpdateLayout();
+            for(int i=0;i<100 && !service.Ready;i++) await Task.Delay(10);
+            var start=new Point(25,20);
+            drag.Begin(start);
+            drag.End(new Point(45,20));
+            Assert(service.Ready && downloads==1 && sets==0 && Find<TextBlock>(w,"PetHint").Text.Contains("壁纸"),
+                "preloading and dragging the pet do not replace the desktop");
+            var before=details.Visibility;
+            drag.Begin(start);
+            drag.End(start);
+            for(int i=0;i<100 && downloads<2;i++) await Task.Delay(10);
+            Assert(sets==1 && downloads==2 && details.Visibility==before,"one click applies exactly one image and prepares another");
+            drag.Begin(start);
+            drag.End(new Point(500,20));
+            Assert(!drag.AlwaysVisible && sets==1,"a committed drag switches mode without changing the wallpaper");
+            var pending=service.Change();
+            Assert((await service.Change())==null,"rapid pet clicks share the pending change");
+            prefs.DisablePetWallpaper=true;
+            island.Apply(prefs);
+            slow.SetResult(new byte[]{2});
+            Assert((await pending)==null && !service.Enabled && sets==1,"disabling cancels the pending wallpaper");
+            before=details.Visibility;
+            drag.Begin(start);
+            drag.End(start);
+            Assert(details.Visibility!=before && sets==1,"disabled pet clicks return to toggling details");
+            store.Save(data);
+            Assert(store.Load().Settings.DisablePetWallpaper,"the pet wallpaper switch survives relaunch");
+        }
+    }
+
     static async Task CheckIslandPetDrag()
     {
+        await CheckPetWallpaper();
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var prefs=Preferences.Default();
         prefs.IslandAlwaysVisible=true;

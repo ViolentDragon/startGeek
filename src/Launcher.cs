@@ -1535,6 +1535,7 @@ namespace Qige
                     prefs.IslandTodos = todos;
                     return Save(data.Entries,prefs);
                 }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory,
+                    wallpaper: new PetWallpaper(dataDirectory),
                     openUpdate: () => OpenSettingsPage("AboutTab"),downloadUpdate: DownloadUpdate,
                     saveAlwaysVisible: value =>
                     {
@@ -1796,6 +1797,8 @@ namespace Qige
             showIsland.IsChecked=!data.Settings.HideIsland;
             var islandAlwaysVisible=(CheckBox)w.FindName("IslandAlwaysVisible");
             islandAlwaysVisible.IsChecked=data.Settings.IslandAlwaysVisible;
+            var petWallpaper=(CheckBox)w.FindName("PetClickWallpaper");
+            petWallpaper.IsChecked=!data.Settings.DisablePetWallpaper;
             var dockEditor=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? SuggestedDockPins());
             var hideTaskbar=(CheckBox)w.FindName("HideWindowsTaskbar");
             hideTaskbar.IsChecked=data.Settings.HideWindowsTaskbar;
@@ -2018,6 +2021,7 @@ namespace Qige
                 {
                     draft.HideIsland=showIsland.IsChecked!=true;
                     draft.IslandAlwaysVisible=islandAlwaysVisible.IsChecked==true;
+                    draft.DisablePetWallpaper=petWallpaper.IsChecked!=true;
                     draft.IslandCity=islandCity.Text.Trim();
                     draft.IslandWidgetMode=(IslandWidget)widgetChoice.SelectedIndex;
                     if(islandMascot.SelectedIndex!=IslandMascot.GifChoice || !String.IsNullOrEmpty(mascotGif))
@@ -2073,6 +2077,8 @@ namespace Qige
             showIsland.Unchecked+=(s,e)=>previewIsland(false);
             islandAlwaysVisible.Checked+=(s,e)=>previewIsland(false);
             islandAlwaysVisible.Unchecked+=(s,e)=>previewIsland(false);
+            petWallpaper.Checked+=(s,e)=>previewIsland(false);
+            petWallpaper.Unchecked+=(s,e)=>previewIsland(false);
             widgetChoice.SelectionChanged+=(s,e)=>previewIsland(true);
             islandMascot.SelectionChanged+=(s,e)=>previewIsland(false);
             islandMusic.SelectionChanged+=(s,e)=>previewIsland(false);

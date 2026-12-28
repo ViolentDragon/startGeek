@@ -25,6 +25,7 @@ namespace Qige
         private const double IconSize = 41;
         private static readonly Brush runningGreen = new SolidColorBrush(Color.FromRgb(34,221,105));
         private readonly Window window;
+        private readonly AppBarSpace space;
         private readonly Grid layout = new Grid();
         private readonly Canvas plateLayer = new Canvas();
         private readonly Border surface;
@@ -88,12 +89,14 @@ namespace Qige
         private bool windowRefreshQueued;
         private DockSettings settings = new DockSettings().Normalized();
         private Rect workArea;
-        private bool dragging, disposed, positioningBackdrop;
+        private bool dragging, disposed, positioningBackdrop,workAreaQueued;
 
         internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry,int> pinApp,Action<List<string>> reorder,
             DockWindowAnimations animations, string dataDirectory,Action<string> openSystemPage=null,
-            Action openDockSettings=null,Func<SystemTray> readTray=null,Func<Button,DockQuickSettings> createQuickSettings=null)
+            Action openDockSettings=null,Func<SystemTray> readTray=null,Func<Button,DockQuickSettings> createQuickSettings=null,
+            AppBarSpace.Send appBar=null)
         {
+            space=new AppBarSpace(AppBarEdge.Bottom,appBar);
             windowAnimations=animations;
             this.openApp = openApp;
             this.openSystemPage = openSystemPage ?? OpenSystemPage;
@@ -197,15 +200,20 @@ namespace Qige
                 HwndSource.FromHwnd(handle).AddHook(DesktopWindowMessage);
                 shellMessage=DesktopShell.ListenForWindowEvents(handle);
             };
-            window.SizeChanged += (sender,args) => Position();
+            window.SizeChanged += (sender,args) => {
+                Position();
+                if(args.HeightChanged) QueueWorkArea();
+            };
             window.LocationChanged += (sender,args) => QueueBackdropPosition();
-            window.DpiChanged += (sender,args) => QueueBackdropPosition();
+            window.DpiChanged += (sender,args) => QueueWorkArea();
+            surface.IsVisibleChanged += (sender,args) => QueueWorkArea();
+            openSide.Plate.IsVisibleChanged += (sender,args) => QueueWorkArea();
             surface.SizeChanged += (sender,args) => QueueBackdropPosition();
             plateLayer.SizeChanged += (sender,args) => UpdateMagnifiedLayout();
             window.IsVisibleChanged += (sender,args) =>
             {
-                if (window.IsVisible) QueueBackdropPosition();
-                else { CancelPinDrag(); ResetHover(); backdrop.Hide(); glassEdge.Dispose(); }
+                if (window.IsVisible) QueueWorkArea();
+                else { space.Release(); CancelPinDrag(); ResetHover(); backdrop.Hide(); glassEdge.Dispose(); }
             };
             window.MouseLeave += (sender,args) => SetHover(null);
             window.PreviewMouseDown += (sender,args) =>
@@ -245,6 +253,7 @@ namespace Qige
             window.Closed += (sender,args) =>
             {
                 disposed=true;
+                space.Release();
                 ClosePreview();
                 if(quickSettings!=null) quickSettings.Close();
                 if (shellMessage!=0) DesktopShell.DeregisterShellHookWindow(handle);
@@ -305,6 +314,7 @@ namespace Qige
 
         private IntPtr DesktopWindowMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
         {
+            if(!disposed && space.OnMessage(message,wParam)) QueueWorkArea();
             const int shellWindowCreated=1, shellWindowDestroyed=2;
             if (shellMessage!=0 && message==shellMessage && !disposed && !windowRefreshQueued &&
                 (pins.Count>0 || !settings.HideOpenApps) &&
@@ -377,7 +387,8 @@ namespace Qige
                 double factor=settings.Scale/100.0;
                 layout.LayoutTransform=new ScaleTransform(factor,factor);
                 UpdatePlateVisibility();
-                ResizeForWorkArea();
+                if(settings.OverlayDock) space.Release();
+                QueueWorkArea();
                 if(quickSettings!=null && !rebuild) quickSettings.SetScale(settings.Scale);
             }
             if(stopHover) SetHover(null);
@@ -1092,28 +1103,54 @@ namespace Qige
             if (args.PropertyName != "WorkArea" && args.PropertyName != "HighContrast" &&
                 args.PropertyName != "VirtualScreenWidth" && args.PropertyName != "VirtualScreenHeight" &&
                 args.PropertyName != "VirtualScreenLeft" && args.PropertyName != "VirtualScreenTop") return;
-            window.Dispatcher.BeginInvoke(new Action(() =>
+            QueueWorkArea();
+        }
+
+        private void QueueWorkArea()
+        {
+            if(disposed || workAreaQueued) return;
+            workAreaQueued=true;
+            window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(() =>
             {
-                if (!disposed) ResizeForWorkArea();
+                workAreaQueued=false;
+                if (!disposed && window.IsVisible) ResizeForWorkArea();
             }));
         }
 
         private void ResizeForWorkArea()
         {
-            workArea=SystemParameters.WorkArea;
-            if (!String.IsNullOrEmpty(settings.Monitor))
+            var screen=String.IsNullOrEmpty(settings.Monitor) ? Forms.Screen.PrimaryScreen :
+                Forms.Screen.AllScreens.FirstOrDefault(candidate=>Paths.Equals(candidate.DeviceName,settings.Monitor)) ?? Forms.Screen.PrimaryScreen;
+            var dpi=VisualTreeHelper.GetDpi(window);
+            var bounds=System.Drawing.Rectangle.Empty;
+            if(screen!=null && window.IsVisible && !settings.OverlayDock && (surface.IsVisible || openSide.Plate.IsVisible))
             {
-                var screen=Forms.Screen.AllScreens.FirstOrDefault(candidate=>String.Equals(candidate.DeviceName,settings.Monitor,StringComparison.OrdinalIgnoreCase));
-                if(screen!=null && !screen.Primary)
-                {
-                    var bounds=screen.WorkingArea;
-                    var dpi=VisualTreeHelper.GetDpi(window);
-                    workArea=new Rect(bounds.Left/dpi.DpiScaleX,bounds.Top/dpi.DpiScaleY,
-                        bounds.Width/dpi.DpiScaleX,bounds.Height/dpi.DpiScaleY);
-                }
+                // Keep the hover allowance stable while icons animate. Without magnification
+                // the transparent margin above the icons can remain usable by other windows.
+                double unused=settings.DisableMagnification ? HoverSpace*settings.Scale/100.0 : 0;
+                int pixels=(int)Math.Ceiling((DockFootprint-unused)*dpi.DpiScaleY);
+                bounds=space.Reserve(handle,screen.Bounds,pixels);
             }
+            else space.Release();
+            workArea=screen==null || screen.Primary ? SystemParameters.WorkArea : ToWorkArea(screen.WorkingArea,dpi);
+            // Explorer's work area now excludes the strip. Place the Dock inside its
+            // allocation, above the taskbar, without subtracting the reservation twice.
+            if(!bounds.IsEmpty)
+                workArea=new Rect(bounds.Left/dpi.DpiScaleX,workArea.Top,bounds.Width/dpi.DpiScaleX,
+                    Math.Max(0,bounds.Bottom/dpi.DpiScaleY-workArea.Top));
             UpdateOpenApps();
             Position();
+        }
+
+        private static Rect ToWorkArea(System.Drawing.Rectangle bounds,DpiScale dpi)
+        {
+            return new Rect(bounds.Left/dpi.DpiScaleX,bounds.Top/dpi.DpiScaleY,
+                bounds.Width/dpi.DpiScaleX,bounds.Height/dpi.DpiScaleY);
+        }
+
+        private double DockFootprint
+        {
+            get { return Math.Max((TileHeight+HoverSpace+10)*settings.Scale/100.0,window.ActualHeight)+2+settings.BottomOffset; }
         }
 
         private void Position()
@@ -1121,8 +1158,7 @@ namespace Qige
             double free=Math.Max(0,workArea.Width-window.ActualWidth);
             double distance=settings.Alignment==DockAlignment.Left ? 0 : settings.Alignment==DockAlignment.Right ? free : free/2;
             window.Left=workArea.Left+distance;
-            double height=Math.Max((TileHeight+HoverSpace+10)*settings.Scale/100,window.ActualHeight);
-            window.Top=Math.Max(workArea.Top,workArea.Bottom-height-2-settings.BottomOffset);
+            window.Top=Math.Max(workArea.Top,workArea.Bottom-DockFootprint);
             QueueBackdropPosition();
         }
 
@@ -1179,6 +1215,7 @@ namespace Qige
         {
             if (disposed) return;
             disposed=true;
+            space.Release();
             window.Close();
         }
     }

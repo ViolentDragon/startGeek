@@ -17,7 +17,7 @@ namespace Qige
         private FrameworkElement islandSurface;
         private readonly TopBarView bar=new TopBarView();
         private readonly DockBackdrop glass=new DockBackdrop();
-        private readonly TopBarSpace space;
+        private readonly AppBarSpace space;
         private readonly DispatcherTimer timer=new DispatcherTimer(DispatcherPriority.Background)
             { Interval=TimeSpan.FromSeconds(1) };
         private readonly Func<TopBarItem,TopBarStatus> readStatus;
@@ -36,13 +36,14 @@ namespace Qige
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,IntPtr process);
         [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
 
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr DefWindowProc(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam);
 
         internal DesktopTopBar(Action showStart=null,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
-            TopBarSpace space=null)
+            AppBarSpace space=null)
         {
-            this.space=space ?? new TopBarSpace();
+            this.space=space ?? new AppBarSpace(AppBarEdge.Top);
             this.readStatus=readStatus ?? TopBarStatus.Read;
             open=openSettings ?? OpenSettings;
             feeds=new TopBarFeeds(ShowFeeds);
@@ -50,7 +51,8 @@ namespace Qige
                 Title="启格桌面顶栏",Content=bar.Root,Height=bar.Root.Height,Width=SystemParameters.WorkArea.Width,
                 Left=SystemParameters.WorkArea.Left,Top=SystemParameters.WorkArea.Top,
                 ShowActivated=false,ShowInTaskbar=false,WindowStyle=WindowStyle.None,
-                ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,UseLayoutRounding=true
+                // Keep the empty area of a clear layered window available for right-clicks.
+                ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=new SolidColorBrush(Color.FromArgb(1,255,255,255)),UseLayoutRounding=true
             };
             window.SourceInitialized+=(s,e)=>{
                 handle=new WindowInteropHelper(window).Handle;
@@ -74,7 +76,7 @@ namespace Qige
             bar.Weather.Click+=(s,e)=>open(SystemPage(null,"bingweather","ms-widgetboard","ms-widgets"));
             bar.News.Click+=(s,e)=>open(SystemPage(null,"bingnews","ms-widgetboard","ms-widgets"));
             bar.Input.Click+=(s,e)=>open("ms-settings:typing");
-            DockInputList.BindSettings(bar.Input,()=>open(DockInputMethod.Read().Settings));
+            new TopBarMenus(bar,open);
             bar.Network.Click+=(s,e)=>open(SystemPage("ms-settings:network-status","ms-availablenetworks"));
             bar.Volume.Click+=(s,e)=>open("ms-settings:sound");
             bar.Battery.Click+=(s,e)=>open("ms-settings:powersleep");
@@ -97,7 +99,7 @@ namespace Qige
             catch(Exception ex) { MessageBox.Show("无法打开该项目。\n"+ex.Message,"启格桌面顶栏"); }
         }
 
-        private static string SystemPage(string fallback,params string[] protocols)
+        internal static string SystemPage(string fallback,params string[] protocols)
         {
             foreach(string protocol in protocols)
             {
@@ -304,7 +306,9 @@ namespace Qige
         private IntPtr OnWindowMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
         {
             if(!disposed && space.OnMessage(message,wParam)) QueuePosition();
-            if(message==0x0084 && !disposed) // Let unoccupied parts of the strip pass desktop clicks.
+            // Empty space still passes primary clicks to the desktop. Keep secondary
+            // clicks on the bar so its taskbar menu can open without activating it.
+            if(message==0x0084 && !disposed && GetAsyncKeyState(SystemParameters.SwapButtons ? 1 : 2)>=0)
             {
                 long position=lParam.ToInt64();
                 var point=bar.Root.PointFromScreen(new Point(unchecked((short)position),unchecked((short)(position>>16))));

@@ -1046,6 +1046,8 @@ class Test
                 await CheckDockTray();
                 CheckLiveSettingsPreview();
                 CheckTopBarClock();
+                CheckTopBarMenus();
+                await CheckDockSpace();
                 await CheckTopBarSpace();
                 CheckDesktopTopBar();
                 ClickSettingsAction(w,"ExitButton");
@@ -1267,7 +1269,7 @@ class Test
                 if(!supported) return null;
                 if(value.HasValue) { light=value.Value;Interlocked.Increment(ref displayWrites); }
                 return light;
-            },destinations.Add,()=>input,availableInputs:()=>new[]{initial,alternate})))
+            },destinations.Add,()=>input,availableInputs:()=>new[]{initial,alternate}),appBar:IgnoreAppBar))
         {
             var style=new DockSettings { DisableGenie=true,HideSystemTray=true };
             var window=(Window)typeof(DesktopDock).GetField("window",fields).GetValue(dock);
@@ -1694,6 +1696,10 @@ class Test
             "only open windows have a Dock strip setting");
         openApps.IsChecked=false;
         Assert(previews==3 && draft.Settings.HideOpenApps,"running-app visibility updates immediately");
+        var reserveDock=Find<CheckBox>(editor,"ReserveDockSpace");
+        Assert(reserveDock.IsChecked==true && !draft.Settings.OverlayDock,"Dock space is reserved by default");
+        reserveDock.IsChecked=false;
+        Assert(previews==4 && draft.Settings.OverlayDock,"disabling Dock space updates the preview");
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
         using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{\"HideTrayApps\":true,\"Scale\":120}")))
         {
@@ -1706,7 +1712,8 @@ class Test
             serializer.WriteObject(buffer,draft.Settings);
             buffer.Position=0;
             var restored=((DockSettings)serializer.ReadObject(buffer)).Normalized();
-            Assert(restored.HideQuickSettings && restored.HideSystemTray && restored.HideOpenApps,"system button visibility survives reopening");
+            Assert(restored.HideQuickSettings && restored.HideSystemTray && restored.HideOpenApps && restored.OverlayDock,
+                "system button visibility and Dock space survive reopening");
         }
         editor.Close();
         var destinations=new List<string>();
@@ -1731,7 +1738,7 @@ class Test
             "an unavailable process retains the snapshot and a high-resolution snapshot is preserved");
         tray.Pinned.Add(new SystemTray.Item { Name="常驻测试",Icon=sharp,Activate=()=>{Interlocked.Increment(ref opened);return true;} });
         using(var animations=new DockWindowAnimations())
-        using(var dock=new DesktopDock((entry,notice)=>{},(entry,index)=>{},order=>reordered=order,animations,root,destinations.Add,()=>destinations.Add("dock"),()=>tray))
+        using(var dock=new DesktopDock((entry,notice)=>{},(entry,index)=>{},order=>reordered=order,animations,root,destinations.Add,()=>destinations.Add("dock"),()=>tray,appBar:IgnoreAppBar))
         {
             var style=new DockSettings {DisableGenie=true};
             var window=(Window)typeof(DesktopDock).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(dock);
@@ -2286,7 +2293,7 @@ class Test
                 using(var dock=new DesktopDock((entry,notice)=>{
                     if (notice==null) { wakes++; if (!fixture.HasExited) ShowWindowAsync(handle,9); }
                     else IslandNoticeActions.Open(notice);
-                },(entry,index)=>{},order=>{},animations,root))
+                },(entry,index)=>{},order=>{},animations,root,appBar:IgnoreAppBar))
                 {
                     dock.Apply(new[]{AppEntry.FromFile(path,"")},Colors.AliceBlue,
                         new DockSettings { DisableGenie=true, HideQuickSettings=true,HideSystemTray=true });
@@ -2516,6 +2523,51 @@ class Test
             "the native player receives duration, restore and open options with close disabled");
     }
 
+    static void CheckTopBarMenus()
+    {
+        var pages=new List<string>();
+        var commands=new List<TopBarMenus.Command>();
+        var bar=new TopBarView();
+        new TopBarMenus(bar,pages.Add,commands.Add);
+        Action<ContextMenu,string> select=(menu,label)=>{
+            var item=menu.Items.OfType<MenuItem>().Single(m=>(string)m.Header==label);
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        };
+        select(bar.Root.ContextMenu,"任务栏设置");
+        select(bar.Time.ContextMenu,"调整日期和时间");
+        select(bar.Network.ContextMenu,"网络和 Internet 设置");
+        select(bar.Volume.ContextMenu,"打开音量合成器");
+        select(bar.Battery.ContextMenu,"电源和电池设置");
+        select(bar.Input.ContextMenu,"语言和区域");
+        Assert(pages.SequenceEqual(new[]{"ms-settings:taskbar","ms-settings:dateandtime","ms-settings:network-status",
+            "ms-settings:apps-volume","ms-settings:powersleep","ms-settings:regionlanguage"}),
+            "top bar menus route each status icon to its own Windows settings");
+        select(bar.Apps.ContextMenu,"设备管理器");
+        select(bar.Cpu.ContextMenu,"任务管理器");
+        Assert(Path.GetFileName(pages[6])=="devmgmt.msc" && Path.GetFileName(pages[7])=="Taskmgr.exe",
+            "quick links and performance menu use Windows management tools");
+        select(bar.Apps.ContextMenu,"运行");
+        select(bar.Apps.ContextMenu,"桌面");
+        Assert(commands.SequenceEqual(new[]{TopBarMenus.Command.Run,TopBarMenus.Command.Desktop}) &&
+            bar.Apps.ContextMenu.Items.OfType<MenuItem>().Single(m=>m.HasItems).Items.Count>=4,
+            "Win+X desktop actions and power submenu are independent of primary clicks");
+        Assert(bar.Date.ContextMenu==bar.Time.ContextMenu && bar.Memory.ContextMenu==bar.Cpu.ContextMenu &&
+            bar.Quick.ContextMenu!=null && bar.News.ContextMenu!=null && bar.Weather.ContextMenu!=null &&
+            new TopBarView().Apps.ContextMenu==null,"menus are limited to live controls and stay out of the preview");
+        select(bar.Network.ContextMenu,"诊断网络问题");
+        select(bar.Volume.ContextMenu,"解决声音问题");
+        Assert(pages.Skip(8).SequenceEqual(new[]{"ms-settings:troubleshoot","ms-settings:troubleshoot"}) ||
+            pages.Skip(8).SequenceEqual(new[]{"ms-contact-support://smc-to-emerald/NetworkAndInternetTroubleshooter",
+            "ms-contact-support://smc-to-emerald/AudioTroubleshooter"}),"diagnostic entries use Get Help or the Windows troubleshooter page");
+        int clicks=0;
+        foreach(var button in new[]{bar.News,bar.Weather,bar.Quick})
+        {
+            button.Click+=(s,e)=>clicks++;
+            ((MenuItem)button.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        Assert(clicks==3,"news, weather and quick settings context commands reuse the corresponding primary action");
+    }
+
     static void CheckTopBarClock()
     {
         var view=new TopBarView();
@@ -2551,10 +2603,73 @@ class Test
             "right clock moves next to status when input is hidden");
     }
 
+    static UIntPtr IgnoreAppBar(uint message,ref AppBarSpace.AppBarData data) { return UIntPtr.Zero; }
+
+    static async Task CheckDockSpace()
+    {
+        int registrations=0,placements=0,removals=0;
+        var last=System.Drawing.Rectangle.Empty;
+        AppBarSpace.Send shell=delegate(uint message,ref AppBarSpace.AppBarData data){
+            if(message==0) registrations++;
+            if(message==1) removals++;
+            if(message==2)
+            {
+                if(data.Edge!=3) throw new Exception("Expected the bottom edge");
+                data.Bottom-=48;
+            }
+            if(message==3) { last=data.Bounds; placements++; }
+            return new UIntPtr(1);
+        };
+        var space=new AppBarSpace(AppBarEdge.Bottom,shell);
+        var owner=new IntPtr(234);
+        var screen=new System.Drawing.Rectangle(-1920,0,1920,1080);
+        var first=space.Reserve(owner,screen,120);
+        Assert(first.Left==-1920 && first.Right==0 && first.Bottom==1032 && first.Top==912,
+            "Dock reserves space above an existing taskbar on the selected monitor");
+        Assert(space.Reserve(owner,screen,120)==first && placements==1,"repeated notifications do not stack Dock space");
+        Assert(space.Reserve(owner,new System.Drawing.Rectangle(0,0,2560,1440),140).Top==1252 &&
+            last.Left==0 && registrations==1 && placements==2,"moving the Dock reuses the same shell registration");
+        space.Release();
+        registrations=placements=removals=0;
+        using(var animations=new DockWindowAnimations())
+        using(var dock=new DesktopDock((a,b)=>{},(a,b)=>{},order=>{},animations,root,readTray:()=>new SystemTray(),appBar:shell))
+        {
+            var style=new DockSettings {DisableGenie=true,HideSystemTray=true,HideOpenApps=true};
+            var window=(Window)typeof(DesktopDock).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(dock);
+            Action apply=()=>dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
+            apply();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var dpi=VisualTreeHelper.GetDpi(window);
+            Assert(registrations==1 && Math.Abs(window.Top*dpi.DpiScaleY-last.Top)<2,
+                "Dock sits inside its own bottom strip without an extra gap");
+            int height=last.Height;
+            style.Scale=125;
+            style.BottomOffset=20;
+            apply();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(last.Height>height+19*dpi.DpiScaleY && registrations==1,"scale and bottom offset resize the reservation");
+            style.OverlayDock=true;
+            apply();
+            Assert(removals==1,"turning off Dock reservation releases space immediately");
+            style.OverlayDock=false;
+            apply();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(registrations==2,"enabling reservation again registers once");
+            style.HideQuickSettings=true;
+            apply();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(removals==2,"empty Dock does not take up desktop space");
+            style.HideQuickSettings=false;
+            apply();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        }
+        Assert(removals==3 && registrations==3,"closing Dock releases its reservation");
+    }
+
     static async Task CheckTopBarSpace()
     {
         int registrations=0,placements=0,removals=0,offset=35,callback=0;
-        var space=new TopBarSpace(delegate(uint message,ref TopBarSpace.AppBarData data){
+        var space=new AppBarSpace(AppBarEdge.Top,delegate(uint message,ref AppBarSpace.AppBarData data){
             if(message==0) { registrations++;callback=(int)data.Callback; }
             if(message==1) removals++;
             if(message==2)
@@ -2577,7 +2692,7 @@ class Test
         space.Release();
         space.Release();
         Assert(removals==1,"releasing an appbar twice is harmless");
-        var denied=new TopBarSpace(delegate(uint message,ref TopBarSpace.AppBarData data){return UIntPtr.Zero;});
+        var denied=new AppBarSpace(AppBarEdge.Top,IgnoreAppBar);
         Assert(denied.Reserve(owner,screen,34).IsEmpty,"unavailable shell falls back to the desktop layout");
 
         var prefs=new Preferences { ShowTopBar=true,ClearTopBar=true,TopBarItems=TopBarItem.Time };

@@ -4,9 +4,11 @@ using System.Runtime.InteropServices;
 
 namespace Qige
 {
-    // Let Explorer share the primary monitor with the taskbar and other appbars.
+    internal enum AppBarEdge : uint { Top=1, Bottom=3 }
+
+    // Let Explorer share the selected monitor with the taskbar and other appbars.
     // All rectangles here are in physical screen pixels.
-    internal sealed class TopBarSpace
+    internal sealed class AppBarSpace
     {
         [StructLayout(LayoutKind.Sequential)]
         internal struct AppBarData
@@ -27,23 +29,29 @@ namespace Qige
         private const int Callback=0x8000+175,PositionChanged=1;
         private readonly int taskbarCreated=RegisterWindowMessage("TaskbarCreated");
         private readonly Send shell;
+        private readonly AppBarEdge edge;
         private IntPtr owner;
         private Rectangle requested,allocated;
 
-        internal TopBarSpace(Send shell=null)
+        internal AppBarSpace(AppBarEdge edge,Send shell=null)
         {
+            this.edge=edge;
             this.shell=shell ?? SHAppBarMessage;
         }
 
-        private static AppBarData Data(IntPtr window)
+        private AppBarData Data(IntPtr window)
         {
-            return new AppBarData { Size=(uint)Marshal.SizeOf(typeof(AppBarData)),Window=window,Callback=Callback,Edge=1 };
+            return new AppBarData { Size=(uint)Marshal.SizeOf(typeof(AppBarData)),Window=window,Callback=Callback,Edge=(uint)edge };
         }
 
         internal Rectangle Reserve(IntPtr window,Rectangle screen,int height)
         {
             if(owner!=window) Release();
-            if(window==IntPtr.Zero || height<=0 || screen.Height<=height || screen.Width<=0) return Rectangle.Empty;
+            if(window==IntPtr.Zero || height<=0 || screen.Height<=height || screen.Width<=0)
+            {
+                Release();
+                return Rectangle.Empty;
+            }
             var data=Data(window);
             if(owner==IntPtr.Zero)
             {
@@ -51,14 +59,15 @@ namespace Qige
                 owner=window;
             }
 
-            // Starting at WorkArea.Top would count our own reservation again.
+            // Starting at the work area edge would count our own reservation again.
             data.Left=screen.Left;
             data.Top=screen.Top;
             data.Right=screen.Right;
             data.Bottom=screen.Bottom;
-            if(shell(QueryPosition,ref data)!=UIntPtr.Zero && data.Right>data.Left)
+            if(shell(QueryPosition,ref data)!=UIntPtr.Zero && data.Right>data.Left && data.Bottom-data.Top>height)
             {
-                data.Bottom=data.Top+height;
+                if(edge==AppBarEdge.Bottom) data.Top=data.Bottom-height;
+                else data.Bottom=data.Top+height;
                 // Setting the position can itself generate another work area notification.
                 var next=data.Bounds;
                 if(next==requested) return allocated;

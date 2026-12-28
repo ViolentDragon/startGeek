@@ -36,6 +36,9 @@ namespace Qige
             Open(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), arguments, style: style);
         }
 
+        internal static void ShowRunDialog() { WithExplorer(shell=>shell.FileRun()); }
+        internal static void ToggleDesktop() { WithExplorer(shell=>shell.ToggleDesktop()); }
+
         internal static bool OpenRegisteredApp(string id)
         {
             bool found = false;

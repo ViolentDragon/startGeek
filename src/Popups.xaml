@@ -15,9 +15,10 @@
     <Setter Property="FontSize" Value="14"/>
     <Setter Property="UseLayoutRounding" Value="True"/>
     <Setter Property="HasDropShadow" Value="False"/>
+    <Setter Property="MaxHeight" Value="428"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
       <Border Style="{StaticResource MenuSurface}">
-        <ScrollViewer MaxHeight="416" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       Focusable="False" CanContentScroll="False">
           <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
         </ScrollViewer>

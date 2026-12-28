@@ -935,7 +935,7 @@
               <StackPanel>
                 <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE713;" Content="Windows 系统控制"/>
                 <CheckBox x:Name="ShowQuickSettings" Style="{StaticResource SettingsSwitch}" Content="在 Dock 右侧显示快捷设置"/>
-                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击打开 Win + A 面板，右键直达 Wi-Fi、蓝牙和声音设置。"/>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击展开启格快捷面板，控制 Wi-Fi、蓝牙和音量。再次单击收起。"/>
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
                 <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="在 Dock 显示系统托盘"/>
                 <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击上箭头展开启格托盘，悬停查看名称，单击图标打开应用。"/>

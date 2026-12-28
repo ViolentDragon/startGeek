@@ -54,6 +54,8 @@ namespace Qige
         private readonly Action<string> openSystemPage;
         private readonly Action openDockSettings;
         private readonly Func<SystemTray> readTray;
+        private readonly Func<Button,DockQuickSettings> createQuickSettings;
+        private DockQuickSettings quickSettings;
         private readonly Action<List<string>> reorder;
         private readonly ControlTemplate tileTemplate;
         private readonly ControlTemplate nameTipTemplate;
@@ -86,13 +88,14 @@ namespace Qige
 
         internal DesktopDock(Action<AppEntry,IslandNotice> openApp,Action<AppEntry,int> pinApp,Action<List<string>> reorder,
             DockWindowAnimations animations, string dataDirectory,Action<string> openSystemPage=null,
-            Action openDockSettings=null,Func<SystemTray> readTray=null)
+            Action openDockSettings=null,Func<SystemTray> readTray=null,Func<Button,DockQuickSettings> createQuickSettings=null)
         {
             windowAnimations=animations;
             this.openApp = openApp;
             this.openSystemPage = openSystemPage ?? OpenSystemPage;
             this.openDockSettings=openDockSettings;
             this.readTray=readTray ?? SystemTray.Read;
+            this.createQuickSettings=createQuickSettings ?? (button=>new DockQuickSettings(button));
             this.reorder = reorder;
             tileTemplate = (ControlTemplate)XamlReader.Parse(
                 @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
@@ -229,6 +232,7 @@ namespace Qige
             window.Closed += (sender,args) =>
             {
                 disposed=true;
+                if(quickSettings!=null) quickSettings.Close();
                 if (shellMessage!=0) DesktopShell.DeregisterShellHookWindow(handle);
                 timer.Stop();
                 desktopTimer.Stop();
@@ -487,6 +491,7 @@ namespace Qige
         private void Rebuild()
         {
             if (disposed) return;
+            if(quickSettings!=null) { quickSettings.Close();quickSettings=null; }
             ResetHover();
             iconMotion.Clear();
             items.Children.Clear();
@@ -601,37 +606,24 @@ namespace Qige
         private Button QuickSettingsTile()
         {
             var content=new Grid { Width=43,Height=59 };
-            var artwork=new Border {
-                Width=IconSize,Height=IconSize,CornerRadius=new CornerRadius(12),Margin=new Thickness(0,1,0,0),
-                Background=GlassBrush(Color.FromRgb(71,153,255),Color.FromRgb(47,78,212)),
-                Child=new System.Windows.Shapes.Path {
-                    Data=Geometry.Parse("M1,5 H5 M11,5 H23 M1,17 H13 M19,17 H23 " +
-                        "M11,5 A3,3 0 1 1 5,5 A3,3 0 1 1 11,5 M19,17 A3,3 0 1 1 13,17 A3,3 0 1 1 19,17"),
-                    Stroke=Brushes.White,StrokeThickness=2.25,StrokeStartLineCap=PenLineCap.Round,
-                    StrokeEndLineCap=PenLineCap.Round,Width=24,Height=22,Stretch=Stretch.Uniform,
-                    HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center
-                }
-            };
+            var artwork=new Image { Width=IconSize,Height=IconSize,Margin=new Thickness(0,1,0,0),Source=DockQuickSettings.Icon() };
             content.Children.Add(artwork);
-            var button=Tile(null,content,()=>openSystemPage(Environment.OSVersion.Version.Build>=22000 ?
-                "ms-actioncenter:controlcenter/" : "ms-actioncenter:"),artwork,"快捷设置  ·  Win + A");
+            Button button=null;
+            Action toggle=()=>{
+                if(quickSettings==null) quickSettings=createQuickSettings(button);
+                quickSettings.Toggle();
+            };
+            button=Tile(null,content,toggle,artwork,"快捷设置");
             button.Name="DockQuickSettings";
-            AutomationProperties.SetHelpText(button,"打开 Windows 快捷设置，右键可直接打开 Wi-Fi、蓝牙或声音设置");
-            var menu=new ContextMenu();
-            foreach(var page in new[]{new[]{"Wi-Fi","network-wifi"},new[]{"蓝牙","bluetooth"},new[]{"声音","sound"}})
-            {
-                var item=new MenuItem { Header=page[0] };
-                item.Click+=(s,e)=>openSystemPage("ms-settings:"+page[1]);
-                menu.Items.Add(item);
-            }
-            button.ContextMenu=menu;
+            AutomationProperties.SetHelpText(button,"展开或收起启格的 Wi-Fi、蓝牙和音量控制面板");
+            button.MouseRightButtonUp+=(s,e)=>{ e.Handled=true;toggle(); };
             return button;
         }
 
         private static void OpenSystemPage(string uri)
         {
             try { DesktopShell.Open(uri); }
-            catch(Exception ex) { MessageBox.Show("无法打开 Windows 快捷设置。可按 Win + A 重试。\n"+ex.Message,"启格 Dock"); }
+            catch(Exception ex) { MessageBox.Show("无法打开系统设置。\n"+ex.Message,"启格 Dock"); }
         }
 
         private Button Tile(AppEntry entry,Grid content,Action action,FrameworkElement artwork,string label=null)

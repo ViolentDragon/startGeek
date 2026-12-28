@@ -7,6 +7,31 @@ namespace Qige
     internal static class IslandAudioOutput
     {
         internal struct Level { public bool Active; public float Peak; }
+        internal struct Volume { public int Percent; public bool Muted; }
+
+        // Reopen the current output for each operation: headphones can change while the panel is open.
+        internal static Volume MasterVolume(int? percent,bool? muted)
+        {
+            IDeviceEnumerator enumerator=null;
+            IDevice output=null;
+            object controller=null;
+            try
+            {
+                enumerator=(IDeviceEnumerator)new DeviceEnumerator();
+                const int Render=0,Multimedia=1,AllContexts=23;
+                enumerator.GetDefaultAudioEndpoint(Render,Multimedia,out output);
+                var id=typeof(IEndpointVolume).GUID;
+                output.Activate(ref id,AllContexts,IntPtr.Zero,out controller);
+                var volume=(IEndpointVolume)controller;
+                if(percent.HasValue) volume.SetMasterVolumeLevelScalar(Math.Max(0,Math.Min(100,percent.Value))/100f,IntPtr.Zero);
+                if(muted.HasValue) volume.SetMute(muted.Value,IntPtr.Zero);
+                float value; bool silent;
+                volume.GetMasterVolumeLevelScalar(out value);
+                volume.GetMute(out silent);
+                return new Volume { Percent=(int)Math.Round(value*100),Muted=silent };
+            }
+            finally { Release(controller);Release(output);Release(enumerator); }
+        }
 
         internal static Level Read(int[] processIds)
         {
@@ -95,6 +120,25 @@ namespace Qige
         private interface IDeviceEnumerator
         {
             void EnumAudioEndpoints(int flow,int stateMask,out IDeviceCollection devices);
+            void GetDefaultAudioEndpoint(int flow,int role,out IDevice output);
+        }
+
+        [ComImport,Guid("5CDF2C82-841E-4546-9722-0CF74078229A"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IEndpointVolume
+        {
+            void RegisterControlChangeNotify(IntPtr callback);
+            void UnregisterControlChangeNotify(IntPtr callback);
+            void GetChannelCount(out uint count);
+            void SetMasterVolumeLevel(float level,IntPtr context);
+            void SetMasterVolumeLevelScalar(float level,IntPtr context);
+            void GetMasterVolumeLevel(out float level);
+            void GetMasterVolumeLevelScalar(out float level);
+            void SetChannelVolumeLevel(uint channel,float level,IntPtr context);
+            void SetChannelVolumeLevelScalar(uint channel,float level,IntPtr context);
+            void GetChannelVolumeLevel(uint channel,out float level);
+            void GetChannelVolumeLevelScalar(uint channel,out float level);
+            void SetMute([MarshalAs(UnmanagedType.Bool)]bool muted,IntPtr context);
+            void GetMute([MarshalAs(UnmanagedType.Bool)]out bool muted);
         }
 
         [ComImport,Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

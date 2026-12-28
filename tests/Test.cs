@@ -1119,8 +1119,75 @@ class Test
         finally { mask.Release(windows); fixture.Close(); }
     }
 
+    static async Task CheckQuickPanel()
+    {
+        const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
+        var destinations=new List<string>();
+        bool connected=true;
+        var devices=new[] {
+            new QuickRadio { Kind="WiFi",State=()=>connected ? "On" : "Off",
+                Switch=value=>{ connected=value;return Task.FromResult(true); } },
+            new QuickRadio { Kind="Bluetooth",State=()=>"Off",Switch=value=>Task.FromResult(false) }
+        };
+        var radios=Task.FromResult(devices);
+        int level=62,writes=0;
+        bool muted=false;
+        DockQuickSettings panel=null;
+        using(var animations=new DockWindowAnimations())
+        using(var dock=new DesktopDock((a,b)=>{},(a,b)=>{},order=>{},animations,root,destinations.Add,
+            createQuickSettings:button=>panel=new DockQuickSettings(button,()=>radios,(value,silent)=>{
+                if(value.HasValue || silent.HasValue) writes++;
+                level=value ?? level;
+                muted=silent ?? muted;
+                return new IslandAudioOutput.Volume { Percent=level,Muted=muted };
+            })))
+        {
+            var style=new DockSettings { DisableGenie=true,HideSystemTray=true };
+            var window=(Window)typeof(DesktopDock).GetField("window",fields).GetValue(dock);
+            dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
+            window.UpdateLayout();
+            var quick=FindVisual<Button>(window,"DockQuickSettings");
+            Assert(quick!=null && AutomationProperties.GetName(quick)=="快捷设置" && quick.ContextMenu==null &&
+                ((Grid)quick.Content).Children.OfType<Image>().Single().Source is DrawingImage,"quick settings has its own scalable control icon");
+            Render((Grid)quick.Content,"quick-icon");
+            Click(quick);
+            await Task.Delay(80);
+            var popup=(Popup)typeof(DockQuickSettings).GetField("popup",fields).GetValue(panel);
+            var card=(Border)popup.Child;
+            var volume=(Slider)card.FindName("Volume");
+            Assert(panel.IsOpen && popup.PlacementTarget==quick && !popup.StaysOpen && card.IsVisible && destinations.Count==0 &&
+                writes==0 && volume.Value==62,"the custom panel opens over the tile without invoking Windows or changing sound");
+            Render(card,"quick-panel");
+            Click((Button)card.FindName("Wifi"));
+            Assert(!connected && ((TextBlock)card.FindName("WifiState")).Text=="已关闭","Wi-Fi button changes the device state");
+            Click((Button)card.FindName("Bluetooth"));
+            Assert(((TextBlock)card.FindName("Notice")).IsVisible && ((TextBlock)card.FindName("BluetoothState")).Text=="已关闭",
+                "denied radio changes retain the device state and give inline feedback");
+            Click((Button)card.FindName("Mute"));
+            Assert(muted && writes==1,"the speaker toggles mute once");
+            volume.Value=33;
+            Assert(!muted && level==33 && writes==2,"volume changes unmute without recursive writes");
+            Click(quick);
+            Assert(!panel.IsOpen && destinations.Count==0,"a second click on the same tile dismisses the panel");
+            var slow=new TaskCompletionSource<QuickRadio[]>();
+            radios=slow.Task;
+            Click(quick);
+            Click(quick);
+            radios=Task.FromResult(new QuickRadio[0]);
+            Click(quick);
+            slow.SetResult(devices);
+            await Task.Delay(80);
+            Assert(panel.IsOpen && !((Button)card.FindName("Wifi")).IsEnabled &&
+                ((TextBlock)card.FindName("WifiState")).Text=="未检测到","a stale response cannot repopulate a reopened panel");
+            style.HideQuickSettings=true;
+            dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
+            Assert(!panel.IsOpen && destinations.Count==0,"removing the Dock shortcut also closes its panel");
+        }
+    }
+
     static async Task CheckWindowsControls()
     {
+        await CheckQuickPanel();
         CheckTaskbarMask();
         await CheckTrayAutomation();
         Window editor;
@@ -1194,11 +1261,6 @@ class Test
             Assert(panel.IsOpen && grid.Children.Count==1 && trayButton.ContextMenu==null,"click displays a custom Qige popup without native overflow");
             var quick=(Button)tiles.Children[1];
             Assert(quick.Name=="DockQuickSettings" && quick.IsVisible,"the system shortcut works without any app pins");
-            quick.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            foreach(var item in quick.ContextMenu.Items.OfType<MenuItem>()) item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            Assert(destinations.SequenceEqual(new[]{Environment.OSVersion.Version.Build>=22000 ?
-                "ms-actioncenter:controlcenter/" : "ms-actioncenter:","ms-settings:network-wifi","ms-settings:bluetooth","ms-settings:sound"}),
-                "quick settings and all three direct links dispatch to the expected system pages");
             var refresh=(Button)panel.Card.FindName("Refresh");
             for(int i=0;i<9;i++) tray.Pinned.Add(new SystemTray.Item { Name="示例 "+i,Icon=CustomIcons.Read(BuiltInIcon.All[i%BuiltInIcon.All.Count()].Png) });
             refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

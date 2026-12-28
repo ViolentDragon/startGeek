@@ -1796,6 +1796,7 @@ class Test
             !SystemTray.IsShellControl("Button","电脑管家"),
             "similar names and missing artwork do not hide applications");
         var draft=new DockSettingsEditor(editor,prefs,new string[0]);
+        CheckDockControlVisibility(editor,draft);
         var show=Find<CheckBox>(editor,"ShowQuickSettings");
         int previews=0;
         draft.Changed+=()=>previews++;
@@ -1950,7 +1951,8 @@ class Test
             Assert(tiles.Children.Count==2 && ((Button)tiles.Children[1]).Name=="DockSystemTray","tray works with quick settings switched off");
             style.HideSystemTray=true;
             dock.Apply(pins,Colors.SkyBlue,style);
-            Assert(tiles.Children.Count==1 && AutomationProperties.GetName(tiles.Children[0])=="测试","hiding the system shortcut keeps the pin");
+            Assert(tiles.Children.Count==1 && dock.TrayPanel==null && AutomationProperties.GetName(tiles.Children[0])=="测试",
+                "hiding system controls releases the tray and keeps the pin");
             style.HideQuickSettings=false;
             dock.Apply(pins,Colors.SkyBlue,style);
             Assert(tiles.Children.Count==2,"showing the shortcut again does not duplicate a tile");
@@ -2396,6 +2398,37 @@ class Test
             File.WriteAllText(Path.Combine(dir,"工具","opened.ok"),"");
             Click(restoredTiles.Children.OfType<Button>().Single(item=>AutomationProperties.GetName(item)==profile.Name));
             await CheckExternalLaunch(Path.Combine(dir,"工具"),"Dock shortcut","--workspace","test");
+        }
+    }
+
+    static void CheckDockControlVisibility(Window editor,DockSettingsEditor draft)
+    {
+        var header=Find<StackPanel>(editor,"DockVisibility");
+        var tray=Find<CheckBox>(editor,"ShowSystemTray");
+        var quick=Find<CheckBox>(editor,"ShowQuickSettings");
+        var trayIcon=Find<Viewbox>(editor,"DockTrayPreview");
+        var quickIcon=Find<Image>(editor,"DockQuickPreview");
+        Assert(header.Children.Contains(tray) && header.Children.Contains(quick) && header.Children.Contains(Find<CheckBox>(editor,"ShowDock")),
+            "Dock and both system buttons share the fixed Dock header");
+        Assert(trayIcon.Child!=null && quickIcon.Source!=null,"Dock preview uses both system icons");
+        var pins=draft.Pins;
+        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
+        foreach(int mask in new[]{0,1,2,3})
+        {
+            bool showTray=(mask & 1)!=0,showQuick=(mask & 2)!=0;
+            tray.IsChecked=showTray;
+            quick.IsChecked=showQuick;
+            Assert(trayIcon.Visibility==(showTray ? Visibility.Visible : Visibility.Collapsed) &&
+                quickIcon.Visibility==(showQuick ? Visibility.Visible : Visibility.Collapsed) && draft.Pins.SequenceEqual(pins),
+                "tray and quick preview follow independent switches without changing pins "+mask);
+            using(var buffer=new MemoryStream())
+            {
+                serializer.WriteObject(buffer,draft.Settings);
+                buffer.Position=0;
+                var restored=((DockSettings)serializer.ReadObject(buffer)).Normalized();
+                Assert(restored.HideSystemTray==!showTray && restored.HideQuickSettings==!showQuick,
+                    "Dock preserves both visibility choices "+mask);
+            }
         }
     }
 
@@ -3460,6 +3493,8 @@ class Test
             dialog.UpdateLayout();
             Assert(Find<Button>(dialog,"ScanFolder").IsVisible==(name=="Library") &&
                 Find<CheckBox>(dialog,"ShowDock").IsVisible==(name=="Dock") &&
+                Find<CheckBox>(dialog,"ShowSystemTray").IsVisible==(name=="Dock") &&
+                Find<CheckBox>(dialog,"ShowQuickSettings").IsVisible==(name=="Dock") &&
                 Find<CheckBox>(dialog,"DockGenie").IsVisible==(name=="Appearance") &&
                 Find<StackPanel>(dialog,"DockAnimationOptions").IsVisible==(name=="Appearance") &&
                 Find<Button>(dialog,"ResetAppearance").IsVisible==(name=="Appearance") &&
@@ -3500,6 +3535,10 @@ class Test
         }
         var dockPane=Find<ScrollViewer>(dialog,"DockPane");
         var dockSwitch=Find<CheckBox>(dialog,"ShowDock");
+        var dockHeader=Find<StackPanel>(dialog,"DockVisibility");
+        var headerStart=dockHeader.TranslatePoint(new Point(),dialog);
+        Assert(headerStart.X>=title.TranslatePoint(new Point(title.ActualWidth,0),dialog).X &&
+            headerStart.X+dockHeader.ActualWidth<=dialog.ActualWidth,"all Dock switches fit at minimum width");
         var switchPosition=dockSwitch.TranslatePoint(new Point(),dialog);
         dockPane.ScrollToEnd();
         dialog.UpdateLayout();

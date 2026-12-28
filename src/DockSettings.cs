@@ -108,6 +108,9 @@ namespace Qige
         private readonly ListBox pinned;
         private readonly DockPinBoard board;
         private readonly Border previewPlate;
+        private readonly StackPanel previewControls;
+        private readonly Viewbox trayPreview;
+        private readonly Image quickPreview;
         private readonly Brush previewBorder;
         private readonly TextBlock empty;
         private readonly List<string> paths;
@@ -171,6 +174,11 @@ namespace Qige
             board=new DockPinBoard(window,this,pinned);
             previewPlate=(Border)window.FindName("DockPreviewPlate");
             previewBorder=previewPlate.BorderBrush;
+            previewControls=(StackPanel)window.FindName("DockPreviewControls");
+            trayPreview=(Viewbox)window.FindName("DockTrayPreview");
+            trayPreview.Child=DesktopDock.TrayArtwork();
+            quickPreview=(Image)window.FindName("DockQuickPreview");
+            quickPreview.Source=DockQuickSettings.Icon();
             empty=(TextBlock)window.FindName("DockEmpty");
             paths=ValidPinPaths(initialPins).ToList();
             Order=preferences.DockOrder;
@@ -365,7 +373,9 @@ namespace Qige
             previewPlate.CornerRadius=new CornerRadius(clear ? 24 : 12);
             empty.Foreground=settings.Material==DockMaterial.Glass ? Brushes.DarkSlateGray : Brushes.White;
             double factor=settings.Scale/100.0;
-            pinned.LayoutTransform=new ScaleTransform(factor,factor);
+            trayPreview.Visibility=settings.HideSystemTray ? Visibility.Collapsed : Visibility.Visible;
+            quickPreview.Visibility=settings.HideQuickSettings ? Visibility.Collapsed : Visibility.Visible;
+            pinned.LayoutTransform=previewControls.LayoutTransform=new ScaleTransform(factor,factor);
             if(notify && Changed!=null) Changed();
         }
 

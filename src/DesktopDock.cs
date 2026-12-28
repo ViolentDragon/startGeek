@@ -600,6 +600,7 @@ namespace Qige
         {
             if (disposed) return;
             if(quickSettings!=null) { quickSettings.Close();quickSettings=null; }
+            if(TrayPanel!=null) { TrayPanel.Close();TrayPanel=null; }
             ResetHover();
             iconMotion.Clear();
             items.Children.Clear();
@@ -703,10 +704,9 @@ namespace Qige
             return true;
         }
 
-        private Button SystemTrayTile()
+        internal static Border TrayArtwork()
         {
-            var content=new Grid { Width=43, Height=59 };
-            var artwork=new Border {
+            return new Border {
                 Width=IconSize,Height=IconSize,CornerRadius=new CornerRadius(12),Margin=new Thickness(0,1,0,0),
                 Background=GlassBrush(Color.FromRgb(91,118,156),Color.FromRgb(39,57,89)),
                 Child=new System.Windows.Shapes.Path {
@@ -716,6 +716,12 @@ namespace Qige
                     VerticalAlignment=VerticalAlignment.Center
                 }
             };
+        }
+
+        private Button SystemTrayTile()
+        {
+            var content=new Grid { Width=43, Height=59 };
+            var artwork=TrayArtwork();
             content.Children.Add(artwork);
             DockTrayPanel panel=null;
             var button=Tile(null,content,()=>panel.Toggle(),artwork,"系统托盘");

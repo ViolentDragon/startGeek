@@ -1340,6 +1340,17 @@ class Test
         Assert(store.Load().Settings.HideWindowsTaskbar,"complete taskbar hiding persists between launches");
         Assert(SystemTray.IsChevron("SystemTray.ChevronIconView","") && SystemTray.IsChevron("","显示隐藏的图标") &&
             !SystemTray.IsChevron("SystemTray.NotifyIconView","Show hidden icons"),"tray overflow is distinguished from an app");
+        Assert(SystemTray.IsShellControl("SystemTray.AccentButton","电源 电池状态") &&
+            SystemTray.IsShellControl("SystemTray.NormalButton","任务栏输入指示 中文模式") &&
+            SystemTray.IsShellControl("SystemTray.NormalButton","任务栏输入指示 简体中文(中国大陆)") &&
+            SystemTray.IsShellControl("SystemTray.AccentButton","网络 已连接") &&
+            SystemTray.IsShellControl("SystemTray.OmniButtonCenter","音量 扬声器"),
+            "tray excludes power, both input indicators, network and volume");
+        Assert(!SystemTray.IsShellControl("SystemTray.NotifyIconView","任务栏输入指示 中文模式") &&
+            !SystemTray.IsShellControl("SystemTray.NormalButton","网易云音乐") &&
+            !SystemTray.IsShellControl("SystemTray.NotifyIconView","音量调节") &&
+            !SystemTray.IsShellControl("Button","电脑管家"),
+            "similar names and missing artwork do not hide applications");
         var draft=new DockSettingsEditor(editor,prefs,new string[0]);
         var show=Find<CheckBox>(editor,"ShowQuickSettings");
         int previews=0;

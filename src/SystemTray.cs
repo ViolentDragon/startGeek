@@ -42,6 +42,18 @@ namespace Qige
                 String.Equals(name,"Show hidden icons",StringComparison.OrdinalIgnoreCase);
         }
 
+        internal static bool IsShellControl(string type,string name)
+        {
+            // Windows also labels the quick settings cluster and both input
+            // indicators as SystemTrayIcon. Keep app icons with similar names.
+            if(type=="SystemTray.OmniButton" || type=="SystemTray.ShowDesktopButton" ||
+                type=="SystemTray.AccentButton" || type=="SystemTray.OmniButtonCenter") return true;
+            if(type=="SystemTray.NormalButton" && (name.StartsWith("任务栏输入指示",StringComparison.Ordinal) ||
+                name.StartsWith("工作列輸入指示",StringComparison.Ordinal) ||
+                name.StartsWith("Taskbar input indicator",StringComparison.OrdinalIgnoreCase))) return true;
+            return IsChevron(type,name);
+        }
+
         private static bool Invoke(AutomationElement element)
         {
             object pattern;
@@ -56,9 +68,8 @@ namespace Qige
             foreach(AutomationElement element in root.FindAll(TreeScope.Descendants,legacy ? Button : TrayButtons))
             {
                 string type=element.Current.ClassName;
-                if(type=="SystemTray.OmniButton" || type=="SystemTray.ShowDesktopButton") continue;
                 string name=(element.Current.Name ?? "").Trim();
-                if(IsChevron(type,name) || (legacy && type=="Button" && element.Current.NativeWindowHandle!=0)) continue;
+                if(IsShellControl(type,name) || (legacy && type=="Button" && element.Current.NativeWindowHandle!=0)) continue;
                 if(name.Length>0 && element.Current.IsEnabled)
                 {
                     var id=element.GetRuntimeId();

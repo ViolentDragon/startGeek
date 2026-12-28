@@ -1,0 +1,55 @@
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="284" Height="128" CornerRadius="22" BorderThickness="1" BorderBrush="#78E6ECFF"
+        Padding="7,5,7,7" TextElement.FontFamily="Microsoft YaHei UI, Segoe UI" TextElement.Foreground="White"
+        UseLayoutRounding="True" Focusable="True" KeyboardNavigation.TabNavigation="Cycle" AutomationProperties.Name="切换输入法">
+  <Border.Background>
+    <LinearGradientBrush StartPoint="0,0" EndPoint="0.2,1">
+      <GradientStop Offset="0" Color="#B73C3B4C"/>
+      <GradientStop Offset="1" Color="#CE1D1C2B"/>
+    </LinearGradientBrush>
+  </Border.Background>
+  <Border.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Height" Value="43"/>
+      <Setter Property="Margin" Value="0,0,0,1"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="Row" CornerRadius="14" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="10,1">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition/><ColumnDefinition Width="22"/></Grid.ColumnDefinitions>
+              <Image Width="23" Height="23" HorizontalAlignment="Left" Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality"/>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="{Binding Language}" FontSize="10.5" Foreground="#D8E2F0" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+              <Path x:Name="Check" Grid.Column="2" Visibility="Hidden" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Data="M0,6 L5,11 L14,1" Stroke="White" StrokeThickness="2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Tag" Value="Current">
+              <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+              <Setter TargetName="Row" Property="Background" Value="#494F95FA"/>
+              <Setter TargetName="Row" Property="BorderBrush" Value="#637FC2FF"/>
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#36FFFFFF"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Row" Property="Opacity" Value="0.68"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="White"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+  </Border.Resources>
+  <DockPanel>
+    <DockPanel DockPanel.Dock="Top" Height="26" Margin="8,0,8,0">
+      <TextBlock Text="切换输入法" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      <TextBlock x:Name="Hint" Foreground="#D8E2F0" FontSize="11" TextAlignment="Right" VerticalAlignment="Center"/>
+    </DockPanel>
+    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+      <StackPanel x:Name="Choices"/>
+    </ScrollViewer>
+  </DockPanel>
+</Border>

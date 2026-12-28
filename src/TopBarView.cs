@@ -159,7 +159,7 @@ namespace Qige
             }
             catch(CultureNotFoundException) { }
             language.Text=label;
-            Input.ToolTip=description+" · 打开输入法设置";
+            Input.ToolTip=description+" · 单击切换输入法，右键打开设置";
         }
 
         internal void SetStatus(TopBarStatus value)

@@ -166,7 +166,7 @@
         </Button>
       </Border>
       <Border x:Name="InputGlass" Grid.Column="4" Style="{StaticResource Glass}">
-        <Button x:Name="InputSettings" AutomationProperties.Name="输入法设置" ToolTipService.InitialShowDelay="200">
+        <Button x:Name="InputSettings" AutomationProperties.Name="切换输入法" ToolTipService.InitialShowDelay="300">
           <StackPanel>
             <Image x:Name="InputIcon" Width="25" Height="25" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
             <TextBlock Text="输入法" FontSize="11.5" TextAlignment="Center" Margin="0,2,0,0"/>
@@ -174,6 +174,7 @@
         </Button>
       </Border>
     </Grid>
+    <Border x:Name="InputListHost" Margin="0,8,0,0" Visibility="Collapsed"/>
     <Border x:Name="DisplayGlass" Style="{StaticResource Glass}" Margin="0,8,0,0">
       <StackPanel>
         <Button x:Name="DisplayHeader" Style="{StaticResource Header}" AutomationProperties.Name="显示器亮度预设">

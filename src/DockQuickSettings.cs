@@ -59,6 +59,8 @@ namespace Qige
         private readonly Button input;
         private readonly Image inputIcon;
         private readonly Func<DockInputMethod> readInput;
+        private readonly DockInputList inputList;
+        private readonly Border inputHost,displayGlass,soundGlass;
         private readonly ScaleTransform panelScale=new ScaleTransform();
         private DockInputMethod currentInput;
         private readonly DockPopup behavior;
@@ -95,7 +97,8 @@ namespace Qige
 
         internal DockQuickSettings(Button anchor,Func<Task<QuickRadio[]>> readRadios=null,
             Func<int?,bool?,IslandAudioOutput.Volume> audio=null,Func<System.Drawing.Point,int?,int?> display=null,
-            Action<string> openSettings=null,Func<DockInputMethod> readInput=null,bool openBelow=false)
+            Action<string> openSettings=null,Func<DockInputMethod> readInput=null,bool openBelow=false,
+            Func<DockInputMethod[]> availableInputs=null)
         {
             this.anchor=anchor;
             this.readRadios=readRadios ?? QuickRadio.Read;
@@ -114,11 +117,19 @@ namespace Qige
             bluetooth=(Button)card.FindName("Bluetooth");
             input=(Button)card.FindName("InputSettings");
             inputIcon=(Image)card.FindName("InputIcon");
-            input.Click+=(s,e)=>{
-                if(!IsOpen || currentInput==null) return;
-                string uri=currentInput.Settings;
+            inputHost=(Border)card.FindName("InputListHost");
+            displayGlass=(Border)card.FindName("DisplayGlass");
+            soundGlass=(Border)card.FindName("SoundGlass");
+            Action<string> settings=uri=>{
                 Close();
                 if(openSettings!=null) openSettings(uri);
+            };
+            inputList=new DockInputList(choice=>{ ShowInput(choice);ExpandInputs(false); },settings,availableInputs);
+            inputHost.Child=inputList.Card;
+            DockInputList.BindSettings(input,()=>settings(this.readInput().Settings));
+            input.Click+=(s,e)=>ExpandInputs(!inputHost.IsVisible);
+            card.PreviewKeyDown+=(s,e)=>{
+                if(e.Key==Key.Escape && inputHost.IsVisible) { e.Handled=true;ExpandInputs(false); }
             };
             mute=(Button)card.FindName("Mute");
             volume=(Slider)card.FindName("Volume");
@@ -127,7 +138,7 @@ namespace Qige
             brightness=(Slider)card.FindName("Brightness");
             brightnessLabel=(TextBlock)card.FindName("BrightnessLabel");
             behavior=new DockPopup(popup,(Border)card.FindName("WifiGlass"),(Border)card.FindName("BluetoothGlass"),
-                (Border)card.FindName("InputGlass"),(Border)card.FindName("DisplayGlass"),(Border)card.FindName("SoundGlass"));
+                (Border)card.FindName("InputGlass"),displayGlass,soundGlass,inputList.Card);
             ConfigureLevels("Display",brightness);
             ConfigureLevels("Sound",volume);
             ((Button)card.FindName("Dim")).Click+=(s,e)=>brightness.Value-=10;
@@ -177,12 +188,24 @@ namespace Qige
             else resize();
         }
 
-        private void ShowInput()
+        private void ExpandInputs(bool expand)
         {
-            currentInput=readInput();
+            if(expand)
+            {
+                ShowInput(readInput());
+                inputList.Populate(currentInput);
+            }
+            inputHost.Visibility=expand ? Visibility.Visible : Visibility.Collapsed;
+            displayGlass.Visibility=soundGlass.Visibility=expand ? Visibility.Collapsed : Visibility.Visible;
+            if(IsOpen) card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(behavior.PositionGlass));
+        }
+
+        private void ShowInput(DockInputMethod method)
+        {
+            currentInput=method;
             inputIcon.Source=currentInput.Icon;
             inputIcon.Visibility=currentInput.Icon==null ? Visibility.Collapsed : Visibility.Visible;
-            string label=currentInput.Name=="输入法设置" ? currentInput.Name : currentInput.Name+" · 输入法设置";
+            string label=currentInput.Name+" · 单击切换，右键设置";
             input.ToolTip=label;
             AutomationProperties.SetName(input,label);
         }
@@ -264,9 +287,10 @@ namespace Qige
             if(tip!=null) tip.IsOpen=false;
             ToolTipService.SetIsEnabled(anchor,false);
             Status(null);
+            ExpandInputs(false);
             ShowRadio(wifi,"读取中…");
             ShowRadio(bluetooth,"读取中…");
-            ShowInput();
+            ShowInput(readInput());
             popup.IsOpen=true;
             AdjustBrightness(null);
             Sound(null,null);

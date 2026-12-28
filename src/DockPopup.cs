@@ -101,7 +101,7 @@ namespace Qige
             if(card.InputHitTest(card.PointFromScreen(press.Value))==null) Close();
         }
 
-        private void PositionGlass()
+        internal void PositionGlass()
         {
             if(trayEdge!=null && trayMaterial!=DockMaterial.Glass) return;
             if(!popup.IsOpen || !card.IsVisible || !GlassSurface.SupportsAcrylic) return;
@@ -110,7 +110,11 @@ namespace Qige
             for(int i=0;i<surfaces.Length;i++)
             {
                 var surface=surfaces[i];
-                if(surface.ActualWidth<=0 || surface.ActualHeight<=0) continue;
+                if(!surface.IsVisible || surface.ActualWidth<=0 || surface.ActualHeight<=0)
+                {
+                    if(glass[i]!=null) glass[i].Hide();
+                    continue;
+                }
                 var a=surface.PointToScreen(new Point());
                 var b=surface.PointToScreen(new Point(surface.ActualWidth,surface.ActualHeight));
                 var bounds=new Int32Rect((int)a.X,(int)a.Y,(int)Math.Round(b.X-a.X),(int)Math.Round(b.Y-a.Y));

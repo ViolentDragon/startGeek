@@ -20,6 +20,7 @@ $arguments += '/reference:' + (Join-Path $framework 'System.Net.Http.dll')
 $arguments += "/resource:$PSScriptRoot\Popups.xaml,Popups.xaml"
 $arguments += "/resource:$PSScriptRoot\Island.xaml,Island.xaml"
 $arguments += "/resource:$PSScriptRoot\DockQuickSettings.xaml,DockQuickSettings.xaml"
+$arguments += "/resource:$PSScriptRoot\DockInputList.xaml,DockInputList.xaml"
 $arguments += "/resource:$PSScriptRoot\TopBar.xaml,TopBar.xaml"
 $arguments += "/resource:$PSScriptRoot\UpgradeAssistant.xaml,UpgradeAssistant.xaml"
 $arguments += "/resource:$PSScriptRoot\AndroidPhone.xaml,AndroidPhone.xaml"

@@ -1,17 +1,37 @@
 using Microsoft.Win32;
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
 using System.Windows.Media.Imaging;
 
 namespace Qige
 {
     internal sealed class DockInputMethod
     {
-        internal string Name="输入法设置";
+        public string Name { get; internal set; }
+        public BitmapSource Icon { get; internal set; }
+        public string Language { get; internal set; }
         internal string Settings="ms-settings:typing";
-        internal BitmapSource Icon;
+        internal Func<Task<bool>> Switch;
+        private Profile profile;
+        private const uint TextService=1,Layout=2,Enabled=2,Substituted=4;
+        private static BitmapSource keyboardIcon;
+
+        internal DockInputMethod() { Name="输入法"; }
+
+        internal bool Matches(DockInputMethod other)
+        {
+            if(other==this) return true;
+            if(other==null || profile.Type==0 || profile.Type!=other.profile.Type || profile.Language!=other.profile.Language) return false;
+            return profile.Type==Layout ? profile.Layout==other.profile.Layout :
+                profile.Id==other.profile.Id && profile.Service==other.profile.Service;
+        }
 
         private static readonly Guid Keyboard=new Guid("34745C63-B2F0-4784-8B67-5E12C8701A31");
         private static readonly Guid Pinyin=new Guid("FA550B04-5AD7-411F-A5AC-CA038EC515D7");
@@ -24,20 +44,86 @@ namespace Qige
             {
                 // The Dock does not take focus. Prefer the foreground app's keyboard language.
                 uint thread=GetWindowThreadProcessId(GetForegroundWindow(),IntPtr.Zero);
-                ushort language=unchecked((ushort)GetKeyboardLayout(thread).ToInt64());
+                var layout=GetKeyboardLayout(thread);
+                ushort language=LanguageOf(layout);
                 Profile profile=ActiveProfile();
                 if(profile.Language!=language || profile.Id==Guid.Empty)
-                    profile=SingleProfile(language);
-                if(profile.Id!=Guid.Empty) input=ReadProfile(profile.Language,profile.Service,profile.Id);
+                {
+                    var configured=ConfiguredServices(language).ToList();
+                    profile=configured.Count==1 && !HasExplicitLayout(language,layout)
+                        ? configured[0] : new Profile{ Type=Layout, Language=language, Layout=layout };
+                }
+                input=Describe(profile);
             }
             catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+            return input;
+        }
+
+        private static ushort LanguageOf(IntPtr layout) { return unchecked((ushort)layout.ToInt64()); }
+
+        private static DockInputMethod Describe(Profile item)
+        {
+            var input=item.Type==TextService ? ReadProfile(item.Language,item.Service,item.Id) : new DockInputMethod();
+            input.profile=item;
+            try { input.Language=CultureInfo.GetCultureInfo(item.Language).DisplayName; }
+            catch(CultureNotFoundException) { input.Language="键盘布局"; }
+            if(item.Type==Layout)
+            {
+                var keyboard=InputLanguage.InstalledInputLanguages.Cast<InputLanguage>().FirstOrDefault(k=>k.Handle==item.Layout);
+                input.Name=keyboard==null ? input.Language : keyboard.LayoutName;
+            }
             if(input.Icon==null)
             {
-                // Plain keyboard layouts have no TIP icon. Use Windows' keyboard resource.
-                try { input.Icon=Discovery.ExecutableIcon(Path.Combine(Environment.SystemDirectory,"osk.exe")); }
-                catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+                if(keyboardIcon==null) keyboardIcon=Discovery.ExecutableIcon(Path.Combine(Environment.SystemDirectory,"osk.exe"));
+                input.Icon=keyboardIcon;
             }
+            input.Switch=input.Activate;
             return input;
+        }
+
+        internal static DockInputMethod[] ListEnabled()
+        {
+            var profiles=new List<Profile>();
+            var manager=(IProfileManager)new InputProfiles();
+            IProfileEnumerator iterator=null;
+            try
+            {
+                if(manager.EnumProfiles(0,out iterator)==0 && iterator!=null)
+                {
+                    Profile item;
+                    uint fetched;
+                    while(iterator.Next(1,out item,out fetched)==0 && fetched==1)
+                    {
+                        if(item.Category!=Keyboard || (item.Flags & (Enabled|Substituted))!=Enabled) continue;
+                        if(item.Type==TextService || (item.Type==Layout && item.Layout!=IntPtr.Zero)) profiles.Add(item);
+                    }
+                }
+            }
+            finally
+            {
+                if(iterator!=null) Marshal.ReleaseComObject(iterator);
+                Marshal.ReleaseComObject(manager);
+            }
+            // Some Windows sessions expose an IME only as its backing keyboard.
+            // Resolve the user's configured services instead of listing that keyboard twice.
+            var result=new List<DockInputMethod>();
+            foreach(var group in profiles.GroupBy(p=>p.Language))
+            {
+                var services=group.Where(p=>p.Type==TextService).ToList();
+                if(services.Count==0) services.AddRange(ConfiguredServices(group.Key));
+                var entries=services.Concat(group.Where(p=>p.Type==Layout &&
+                    (services.Count==0 || HasExplicitLayout(group.Key,p.Layout))));
+                foreach(var item in entries)
+                {
+                    try
+                    {
+                        var choice=Describe(item);
+                        if(!result.Any(choice.Matches)) result.Add(choice);
+                    }
+                    catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+                }
+            }
+            return result.ToArray();
         }
 
         private static Profile ActiveProfile()
@@ -52,31 +138,103 @@ namespace Qige
             finally { Marshal.ReleaseComObject(manager); }
         }
 
-        // A foreground thread can use a different input language than our own.
-        // Only infer a profile when there is exactly one choice for that language.
-        private static Profile SingleProfile(ushort language)
+        private static RegistryKey UserKeyboards(ushort language)
         {
-            var profile=new Profile { Language=language };
-            using(var list=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\CTF\SortOrder\AssemblyItem\0x"+
-                language.ToString("X8")+@"\"+Keyboard.ToString("B")))
+            return Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\CTF\SortOrder\AssemblyItem\0x"+
+                language.ToString("X8")+@"\"+Keyboard.ToString("B"));
+        }
+
+        private static bool HasExplicitLayout(ushort language,IntPtr layout)
+        {
+            using(var list=UserKeyboards(language))
             {
-                if(list==null) return profile;
-                var keys=list.GetSubKeyNames();
-                if(keys.Length!=1) return profile;
-                using(var item=list.OpenSubKey(keys[0]))
+                if(list==null) return false;
+                foreach(string key in list.GetSubKeyNames())
+                using(var item=list.OpenSubKey(key))
                 {
-                    if(item!=null && Guid.TryParse(item.GetValue("CLSID") as string,out profile.Service))
-                        Guid.TryParse(item.GetValue("Profile") as string,out profile.Id);
+                    Guid service;
+                    if(item!=null && Guid.TryParse(item.GetValue("CLSID") as string,out service) && service==Guid.Empty &&
+                        Object.Equals(item.GetValue("KeyboardLayout"),unchecked((int)layout.ToInt64()))) return true;
                 }
             }
-            return profile;
+            return false;
+        }
+
+        private static IEnumerable<Profile> ConfiguredServices(ushort language)
+        {
+            using(var list=UserKeyboards(language))
+            {
+                if(list==null) yield break;
+                foreach(string key in list.GetSubKeyNames())
+                using(var item=list.OpenSubKey(key))
+                {
+                    var profile=new Profile { Type=TextService, Language=language };
+                    if(item==null || !Guid.TryParse(item.GetValue("CLSID") as string,out profile.Service) ||
+                        !Guid.TryParse(item.GetValue("Profile") as string,out profile.Id) || profile.Id==Guid.Empty) continue;
+                    string path=ProfileKey(language,profile.Service,profile.Id);
+                    using(var registration=Registry.LocalMachine.OpenSubKey(path))
+                    using(var preference=Registry.CurrentUser.OpenSubKey(path))
+                    {
+                        if(registration==null || (preference!=null && Object.Equals(preference.GetValue("Enable"),0))) continue;
+                    }
+                    yield return profile;
+                }
+            }
+        }
+
+        private async Task<bool> Activate()
+        {
+            var window=GetForegroundWindow();
+            uint thread=GetWindowThreadProcessId(window,IntPtr.Zero);
+            if(thread==0) return false;
+            var requested=profile;
+            var layout=requested.Type==Layout ? requested.Layout : requested.Substitute;
+            if(layout==IntPtr.Zero)
+                layout=InputLanguage.InstalledInputLanguages.Cast<InputLanguage>().Select(k=>k.Handle)
+                    .FirstOrDefault(h=>LanguageOf(h)==requested.Language);
+
+            // Use the foreground editor's standard language-change request, without
+            // taking focus, synthesizing a shortcut or changing the default layout.
+            var before=GetKeyboardLayout(thread);
+            if(layout!=IntPtr.Zero && (requested.Type==Layout ? before!=layout : LanguageOf(before)!=requested.Language))
+            {
+                var info=new GuiThreadInfo { Size=Marshal.SizeOf(typeof(GuiThreadInfo)) };
+                var target=GetGUIThreadInfo(thread,ref info) && info.Focus!=IntPtr.Zero ? info.Focus : window;
+                const uint inputLanguageChangeRequest=0x0050;
+                if(GetForegroundWindow()!=window || !PostMessage(target,inputLanguageChangeRequest,IntPtr.Zero,layout)) return false;
+                for(int i=0;i<10 && GetKeyboardLayout(thread)==before;i++) await Task.Delay(25);
+                if(GetForegroundWindow()!=window) return false;
+                if(requested.Type==Layout && GetKeyboardLayout(thread)==layout) return true;
+            }
+            // Different IMEs can share an HKL. Select the precise TSF profile too.
+            var manager=(IProfileManager)new InputProfiles();
+            try
+            {
+                const uint forSession=0x20000000,allowLanguageChange=4;
+                int result=manager.ActivateProfile(requested.Type,requested.Language,ref requested.Service,ref requested.Id,
+                    requested.Type==Layout ? requested.Layout : IntPtr.Zero,forSession|allowLanguageChange);
+                if(result!=0) return Matches(Read());
+            }
+            finally { Marshal.ReleaseComObject(manager); }
+            for(int i=0;i<10;i++)
+            {
+                if(GetForegroundWindow()!=window) return false;
+                if(Matches(Read())) return true;
+                await Task.Delay(35);
+            }
+            return false;
+        }
+
+        private static string ProfileKey(ushort language,Guid service,Guid id)
+        {
+            return @"SOFTWARE\Microsoft\CTF\TIP\"+service.ToString("B")+
+                @"\LanguageProfile\0x"+language.ToString("X8")+@"\"+id.ToString("B");
         }
 
         internal static DockInputMethod ReadProfile(ushort language,Guid service,Guid id)
         {
             var input=new DockInputMethod();
-            using(var key=Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\CTF\TIP\"+service.ToString("B")+
-                @"\LanguageProfile\0x"+language.ToString("X8")+@"\"+id.ToString("B")))
+            using(var key=Registry.LocalMachine.OpenSubKey(ProfileKey(language,service,id)))
             {
                 if(key==null) return input;
                 if(id==Pinyin) input.Settings="ms-settings:regionlanguage-chsime-pinyin";
@@ -113,19 +271,33 @@ namespace Qige
             public IntPtr Layout;
             public uint Flags;
         }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GuiThreadInfo
+        {
+            public int Size,Flags;
+            public IntPtr Active,Focus,Capture,MenuOwner,MoveSize,Caret;
+            public int Left,Top,Right,Bottom;
+        }
+        [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread,ref GuiThreadInfo info);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool PostMessage(IntPtr window,uint message,IntPtr wParam,IntPtr lParam);
         [ComImport,Guid("33C53A50-F456-4884-B049-85FD643ECFED")] private class InputProfiles { }
         [ComImport,Guid("71C6E74C-0F28-11D8-A82A-00065B84435C"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IProfileManager
         {
-            // Unused ITfInputProcessorProfileMgr slots preceding GetActiveProfile.
-            void ActivateProfile();
+            [PreserveSig] int ActivateProfile(uint type,ushort language,ref Guid service,ref Guid id,IntPtr layout,uint flags);
             void DeactivateProfile();
             void GetProfile();
-            void EnumProfiles();
+            [PreserveSig] int EnumProfiles(ushort language,out IProfileEnumerator profiles);
             void ReleaseInputProcessor();
             void RegisterProfile();
             void UnregisterProfile();
             [PreserveSig] int GetActiveProfile(ref Guid category,out Profile profile);
+        }
+        [ComImport,Guid("71C6E74D-0F28-11D8-A82A-00065B84435C"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IProfileEnumerator
+        {
+            void Clone();
+            [PreserveSig] int Next(uint count,out Profile profile,out uint fetched);
         }
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,IntPtr process);

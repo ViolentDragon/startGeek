@@ -1007,7 +1007,7 @@
               <StackPanel>
                 <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE713;" Content="Windows 系统控制"/>
                 <CheckBox x:Name="ShowQuickSettings" Style="{StaticResource SettingsSwitch}" Content="在 Dock 右侧显示快捷设置"/>
-                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="面板随 Dock 大小缩放，可调节亮度和音量、切换 Wi-Fi 和蓝牙。点击输入法图标打开设置，点击面板外收起。"/>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="面板随 Dock 大小缩放，可调节亮度和音量、切换 Wi-Fi 和蓝牙。单击输入法图标切换输入法，右键打开设置。"/>
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
                 <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="在 Dock 显示系统托盘"/>
                 <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="托盘背景跟随 Dock。单击图标打开运行中的应用，右键管理窗口或查看可用的托盘菜单。"/>

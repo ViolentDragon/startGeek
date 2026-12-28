@@ -69,7 +69,7 @@
       <TextBlock x:Name="Memory" Width="70" Text="内存  —" Typography.NumeralAlignment="Tabular"/>
     </StackPanel>
   </Button>
-  <Button x:Name="Input" ToolTip="输入法设置" AutomationProperties.Name="输入法设置">
+  <Button x:Name="Input" ToolTip="单击切换输入法，右键打开设置" AutomationProperties.Name="切换输入法">
     <StackPanel Orientation="Horizontal">
       <TextBlock Text="&#xE765;" Style="{StaticResource Symbol}" Margin="0,0,6,0"/>
       <TextBlock x:Name="Language" VerticalAlignment="Center"/>

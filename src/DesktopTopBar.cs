@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -24,6 +25,8 @@ namespace Qige
         private readonly TopBarFeeds feeds;
         private readonly Action<string> open;
         private DockQuickSettings quick;
+        private DockInputList inputList;
+        private Popup inputPopup;
         private ContentControl previewHost;
         private TopBarView preview;
         private TopBarStatus status;
@@ -66,9 +69,11 @@ namespace Qige
                 if(feeds.Link!=null) open(feeds.Link.AbsoluteUri);
                 else feeds.RefreshNews();
             };
-            bar.Input.Click+=(s,e)=>{ CloseQuick();open(DockInputMethod.Read().Settings); };
+            bar.Input.Click+=(s,e)=>ToggleInput();
+            DockInputList.BindSettings(bar.Input,()=>{ CloseQuick();open(DockInputMethod.Read().Settings); });
             bar.Status.Click+=(s,e)=>{
                 if((settings.BarItems & TopBarItem.Quick)==0) return;
+                if(inputPopup!=null) inputPopup.IsOpen=false;
                 if(quick==null) quick=new DockQuickSettings(bar.Status,openSettings:open,openBelow:true);
                 quick.Toggle();
             };
@@ -88,6 +93,25 @@ namespace Qige
         private void CloseQuick()
         {
             if(quick!=null && quick.IsOpen) quick.Close();
+            if(inputPopup!=null) inputPopup.IsOpen=false;
+        }
+
+        private void ToggleInput()
+        {
+            if(quick!=null) quick.Close();
+            if(inputPopup==null)
+            {
+                inputList=new DockInputList(choice=>{ inputPopup.IsOpen=false;language=-1;Tick(); },
+                    uri=>{ inputPopup.IsOpen=false;open(uri); });
+                inputPopup=new Popup { Child=inputList.Card,PlacementTarget=bar.Input,StaysOpen=false,AllowsTransparency=true,
+                    Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{
+                        new CustomPopupPlacement(new Point(target.Width-size.Width,target.Height+6),PopupPrimaryAxis.Horizontal)
+                    } };
+                new DockPopup(inputPopup,inputList.Card);
+            }
+            if(inputPopup.IsOpen) { inputPopup.IsOpen=false;return; }
+            inputList.Populate(DockInputMethod.Read());
+            inputPopup.IsOpen=true;
         }
 
         internal void Apply(Preferences prefs,ContentControl previewTarget)
@@ -95,7 +119,8 @@ namespace Qige
             if(settings==null || ((settings.BarItems^prefs.BarItems) & TopBarItem.Devices)!=0)
                 refreshIn=0;
             settings=prefs;
-            if((settings.BarItems & TopBarItem.Quick)==0) CloseQuick();
+            if((settings.BarItems & TopBarItem.Quick)==0 && quick!=null) quick.Close();
+            if((settings.BarItems & TopBarItem.Input)==0 && inputPopup!=null) inputPopup.IsOpen=false;
             if(previewHost!=previewTarget)
             {
                 DetachPreview();
@@ -157,7 +182,8 @@ namespace Qige
             var start=bar.Root.PointFromScreen(body.PointToScreen(new Point()));
             var end=bar.Root.PointFromScreen(body.PointToScreen(new Point(body.ActualWidth,body.ActualHeight)));
             bar.Cover(new Rect(start,end));
-            if(!bar.Status.IsHitTestVisible) CloseQuick();
+            if(!bar.Status.IsHitTestVisible && quick!=null) quick.Close();
+            if(!bar.Input.IsHitTestVisible && inputPopup!=null) inputPopup.IsOpen=false;
         }
 
         private void DetachPreview()

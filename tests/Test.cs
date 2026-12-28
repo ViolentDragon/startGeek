@@ -1232,6 +1232,13 @@ class Test
         var radios=Task.FromResult(devices);
         int level=62,writes=0,light=90,displayWrites=0;
         var input=DockInputMethod.Read();
+        // Never change the desktop's real input method during UI tests.
+        var initial=new DockInputMethod { Name=input.Name,Language=input.Language,Icon=input.Icon,Settings=input.Settings };
+        input=initial;
+        var alternate=new DockInputMethod { Name="美式键盘",Language="英语(美国)" };
+        int switches=0;
+        alternate.Switch=()=>{ switches++;input=alternate;return Task.FromResult(true); };
+        initial.Switch=()=>{ switches++;return Task.FromResult(false); };
         bool supported=true;
         bool muted=false;
         DockQuickSettings panel=null;
@@ -1246,7 +1253,7 @@ class Test
                 if(!supported) return null;
                 if(value.HasValue) { light=value.Value;Interlocked.Increment(ref displayWrites); }
                 return light;
-            },destinations.Add,()=>input)))
+            },destinations.Add,()=>input,availableInputs:()=>new[]{initial,alternate})))
         {
             var style=new DockSettings { DisableGenie=true,HideSystemTray=true };
             var window=(Window)typeof(DesktopDock).GetField("window",fields).GetValue(dock);
@@ -1334,8 +1341,34 @@ class Test
             Click(quick);
             await Task.Delay(60);
             Click(inputButton);
+            await Task.Delay(45);
+            var inputCard=(Border)((Border)card.FindName("InputListHost")).Child;
+            var choices=(StackPanel)inputCard.FindName("Choices");
+            Assert(panel.IsOpen && inputCard.IsVisible && choices.Children.Count==2 && !volume.IsVisible &&
+                Math.Abs(card.ActualHeight-196)<3 && destinations.Count==0 && switches==0,
+                "left click opens the inline list without navigating or enlarging the panel");
+            Assert((string)((Button)choices.Children[0]).Tag=="Current","the current input method is marked");
+            Click(inputButton);
+            Assert(!inputCard.IsVisible && panel.IsOpen && volume.IsVisible,"clicking the icon again restores the sliders");
+            Click(inputButton);
+            Click((Button)choices.Children[1]);
+            Assert(switches==1 && input==alternate && !inputCard.IsVisible && panel.IsOpen &&
+                AutomationProperties.GetName(inputButton).Contains(alternate.Name) && destinations.Count==0,
+                "selection switches once and refreshes the icon without opening Settings");
+            Click(inputButton);
+            Assert(((Button)choices.Children[0]).DataContext==alternate,"the new current method appears first");
+            Click((Button)choices.Children[1]);
+            Assert(inputCard.IsVisible && input==alternate && switches==2 && ((TextBlock)inputCard.FindName("Hint")).Text.Contains("重试"),
+                "a rejected switch retains the selection and offers a retry");
+            ApplicationCommands.Properties.Execute(null,(Button)choices.Children[1]);
+            Assert(!panel.IsOpen && destinations.SequenceEqual(new[]{initial.Settings}),"the context action opens the selected row's settings");
+            destinations.Clear();
+            Click(quick);
+            await Task.Delay(60);
+            Assert(!inputCard.IsVisible && volume.IsVisible,"the picker is reset on reopen");
+            ApplicationCommands.Properties.Execute(null,inputButton);
             Assert(!panel.IsOpen && destinations.SequenceEqual(new[]{input.Settings}) && input.Settings.StartsWith("ms-settings:"),
-                "only the input settings button dismisses and opens its system settings page");
+                "the icon's context action opens the current method's settings");
             destinations.Clear();
             supported=false;
             var slow=new TaskCompletionSource<QuickRadio[]>();
@@ -1353,6 +1386,21 @@ class Test
             style.HideQuickSettings=true;
             dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
             Assert(!panel.IsOpen && destinations.Count==0,"removing the Dock shortcut also closes its panel");
+        }
+        using(var top=new DesktopTopBar(()=>{},destinations.Add))
+        {
+            top.Apply(new Preferences {TopBarItems=TopBarItem.Input},null);
+            var view=(TopBarView)typeof(DesktopTopBar).GetField("bar",fields).GetValue(top);
+            Click(view.Input);
+            await Task.Delay(60);
+            var popup=(Popup)typeof(DesktopTopBar).GetField("inputPopup",fields).GetValue(top);
+            Assert(popup.IsOpen && popup.PlacementTarget==view.Input && destinations.Count==0,
+                "the top bar opens the input list without navigating to Settings");
+            Click(view.Input);
+            Assert(!popup.IsOpen,"pressing the top bar input button again dismisses the list");
+            ApplicationCommands.Properties.Execute(null,view.Input);
+            Assert(destinations.Count==1 && destinations[0].StartsWith("ms-settings:"),
+                "the top bar's context action opens input settings");
         }
     }
 

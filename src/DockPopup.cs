@@ -9,8 +9,9 @@ using System.Windows.Threading;
 
 namespace Qige
 {
-    // Both Dock panels are non-activating popups. Use WPF capture for normal
-    // dismissal, and watch for outside presses even if another window took capture.
+    // The Dock handles presses on its own tiles and watches for outside presses.
+    // Capturing the mouse here would swallow the first click on the other tile.
+    // Top bar popups still use WPF capture.
     internal sealed class DockPopup
     {
         private readonly Popup popup;

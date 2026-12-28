@@ -60,7 +60,7 @@ namespace Qige
             refresh.Click+=(s,e)=>Refresh();
             ((Button)card.FindName("Settings")).Click+=(s,e)=>{ Close();settings(); };
             popup=new Popup {
-                PlacementTarget=anchor,Child=card,StaysOpen=false,AllowsTransparency=true,
+                PlacementTarget=anchor,Child=card,StaysOpen=true,AllowsTransparency=true,
                 PopupAnimation=PopupAnimation.None,
                 Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{
                     new CustomPopupPlacement(new Point((target.Width-size.Width)/2,-size.Height-14),PopupPrimaryAxis.Horizontal)

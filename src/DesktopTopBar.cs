@@ -75,7 +75,7 @@ namespace Qige
             bar.Status.Click+=(s,e)=>{
                 if((settings.BarItems & TopBarItem.Quick)==0) return;
                 if(inputPopup!=null) inputPopup.IsOpen=false;
-                if(quick==null) quick=new DockQuickSettings(bar.Status,openSettings:open,openBelow:true);
+                if(quick==null) quick=new DockQuickSettings(bar.Status,openSettings:open,fromTopBar:true);
                 quick.Toggle();
             };
             timer.Tick+=(s,e)=>{

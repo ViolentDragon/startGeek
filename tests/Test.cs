@@ -1282,7 +1282,7 @@ class Test
             var volume=(Slider)card.FindName("Volume");
             var brightness=(Slider)card.FindName("Brightness");
             for(int i=0;i<100 && !brightness.IsEnabled;i++) await Task.Delay(10);
-            Assert(panel.IsOpen && popup.PlacementTarget==quick && !popup.StaysOpen && card.IsVisible && destinations.Count==0 &&
+            Assert(panel.IsOpen && popup.PlacementTarget==quick && popup.StaysOpen && card.IsVisible && destinations.Count==0 &&
                 writes==0 && volume.Value==62,"the custom panel opens over the tile without invoking Windows or changing sound");
             Render(card,"quick-panel");
             Assert(brightness.IsEnabled && brightness.Value==90 && displayWrites==0 && card.Background==null &&
@@ -1440,6 +1440,29 @@ class Test
             Assert(tray.IsOpen,"a cancelled tray press does not consume the next click");
             tray.ObserveOutside(IntPtr.Zero,tray.Card.PointToScreen(new Point(-5,8)));
             Assert(!tray.IsOpen,"outside dismissal still works after toggling the tray");
+
+            style.HideQuickSettings=false;
+            dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
+            window.UpdateLayout();
+            trayButton=FindVisual<Button>(window,"DockSystemTray");
+            quick=FindVisual<Button>(window,"DockQuickSettings");
+            tray=dock.TrayPanel;
+            Click(trayButton);
+            await Task.Delay(60);
+            for(int round=0;round<2;round++)
+            {
+                Assert(tray.IsOpen && Mouse.Captured==null,"tray leaves the adjacent shortcut available on the first press");
+                tray.ObserveOutside(IntPtr.Zero,quick.PointToScreen(new Point(18,18)));
+                Click(quick);
+                await Task.Delay(60);
+                Assert(!tray.IsOpen && panel.IsOpen && Mouse.Captured==null,"one click switches from tray to quick settings without capture");
+                panel.ObserveOutside(IntPtr.Zero,trayButton.PointToScreen(new Point(18,18)));
+                Click(trayButton);
+                await Task.Delay(60);
+                Assert(tray.IsOpen && !panel.IsOpen && destinations.Count==0,"one click switches back to the tray");
+            }
+            Click(trayButton);
+            Assert(!tray.IsOpen && !panel.IsOpen,"the same tile still closes after switching");
         }
         using(var top=new DesktopTopBar(()=>{},destinations.Add))
         {

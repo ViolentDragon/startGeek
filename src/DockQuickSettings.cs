@@ -97,7 +97,7 @@ namespace Qige
 
         internal DockQuickSettings(Button anchor,Func<Task<QuickRadio[]>> readRadios=null,
             Func<int?,bool?,IslandAudioOutput.Volume> audio=null,Func<System.Drawing.Point,int?,int?> display=null,
-            Action<string> openSettings=null,Func<DockInputMethod> readInput=null,bool openBelow=false,
+            Action<string> openSettings=null,Func<DockInputMethod> readInput=null,bool fromTopBar=false,
             Func<DockInputMethod[]> availableInputs=null)
         {
             this.anchor=anchor;
@@ -108,9 +108,9 @@ namespace Qige
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("DockQuickSettings.xaml"))
                 card=(Border)XamlReader.Load(stream);
             ((FrameworkElement)card.Child).LayoutTransform=panelScale;
-            popup=new Popup { Child=card,PlacementTarget=anchor,StaysOpen=false,AllowsTransparency=true,
+            popup=new Popup { Child=card,PlacementTarget=anchor,StaysOpen=!fromTopBar,AllowsTransparency=true,
                 Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{
-                    new CustomPopupPlacement(openBelow ? new Point(target.Width-size.Width,target.Height+6) :
+                    new CustomPopupPlacement(fromTopBar ? new Point(target.Width-size.Width,target.Height+6) :
                         new Point((target.Width-size.Width)/2,-size.Height-10*panelScale.ScaleY),PopupPrimaryAxis.Horizontal)
                 } };
             wifi=(Button)card.FindName("Wifi");

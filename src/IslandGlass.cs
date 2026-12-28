@@ -13,8 +13,9 @@ namespace Qige
         private readonly Window window;
         private readonly Border surface, fill;
         private const double Shoulder = 12;
-        private readonly GeometryDrawing outline = new GeometryDrawing();
-        private readonly DrawingBrush joinedFill;
+        // These overlapping alpha stops reach 12%, 30%, 53%, 73%, 87%, 95%, 100%.
+        private static readonly byte[] EdgeAlpha = { 31, 53, 82, 108, 138, 163, 255 };
+        private double EdgeWidth { get { return expanded ? 3 : 2; } }
         private readonly FrameworkElement edge, frame, header;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly Brush tint, glass;
@@ -31,7 +32,6 @@ namespace Qige
             frame = (FrameworkElement)window.FindName("IslandFrame");
             surface = (Border)window.FindName("IslandSurface");
             fill = (Border)window.FindName("IslandFill");
-            joinedFill = new DrawingBrush(outline);
             fill.SizeChanged += (s,e) => UpdateOutline();
             edge = (FrameworkElement)window.FindName("IslandEdge");
             CompactWidth = edge.Width;
@@ -71,7 +71,6 @@ namespace Qige
             surface.CornerRadius=Corners(r);
             surface.Padding=Insets(1,0);
             surface.Margin=HasShoulders ? new Thickness(Shoulder,0,Shoulder,0) : new Thickness(0);
-            fill.CornerRadius=HasShoulders ? new CornerRadius(0) : surface.CornerRadius;
             UpdateOutline();
             if (!parked) Schedule();
         }
@@ -81,38 +80,58 @@ namespace Qige
             get { return expanded && (attachment==Dock.Top || attachment==Dock.Bottom); }
         }
 
-        // One antialiased contour keeps the shoulders tangent to the sides.
-        // The desktop stays clear right up to the silhouette.
+        // Feather only the tint, inwards. All contours share the same arc centres
+        // so the shoulders blend straight into the sides, even on a bright desktop.
         private void UpdateOutline()
         {
-            if (!HasShoulders) return;
             double width=fill.ActualWidth, height=fill.ActualHeight;
+            if (width<=2*EdgeWidth || height<=2*EdgeWidth || fill.Visibility==Visibility.Collapsed) return;
             double r=Math.Max(surface.CornerRadius.BottomLeft,surface.CornerRadius.TopRight);
-            if (width<2*(Shoulder+r) || height<Shoulder+r) return;
-            var shoulder=new Size(Shoulder,Shoulder);
+            var layers=new DrawingGroup();
+            using (var dc=layers.Open())
+            {
+                for (int i=0;i<EdgeAlpha.Length;i++)
+                {
+                    double inset=EdgeWidth*i/(EdgeAlpha.Length-1);
+                    var alpha=new SolidColorBrush(Color.FromArgb(EdgeAlpha[i],255,255,255));
+                    dc.DrawGeometry(alpha,null,Contour(width,height,r,inset));
+                }
+            }
+            var mask=new DrawingBrush(layers) {
+                ViewboxUnits=BrushMappingMode.Absolute, Viewbox=new Rect(0,0,width,height)
+            };
+            mask.Freeze();
+            fill.OpacityMask=mask;
+        }
+
+        private Geometry Contour(double width,double height,double radius,double inset)
+        {
+            double r=radius-inset;
+            if (!HasShoulders)
+            {
+                // Extend the joined corners offscreen so the contact edge stays solid.
+                var trim=Insets(inset,-r);
+                return new RectangleGeometry(new Rect(trim.Left,trim.Top,
+                    width-trim.Left-trim.Right,height-trim.Top-trim.Bottom),r,r);
+            }
+            double side=Shoulder+inset, bottom=height-inset;
+            var shoulder=new Size(side,side);
             var corner=new Size(r,r);
             var shape=new StreamGeometry();
             using (var path=shape.Open())
             {
-                path.BeginFigure(new Point(0,0),true,true);
-                path.LineTo(new Point(width,0),false,false);
-                path.ArcTo(new Point(width-Shoulder,Shoulder),shoulder,0,false,SweepDirection.Counterclockwise,false,false);
-                path.LineTo(new Point(width-Shoulder,height-r),false,false);
-                path.ArcTo(new Point(width-Shoulder-r,height),corner,0,false,SweepDirection.Clockwise,false,false);
-                path.LineTo(new Point(Shoulder+r,height),false,false);
-                path.ArcTo(new Point(Shoulder,height-r),corner,0,false,SweepDirection.Clockwise,false,false);
-                path.LineTo(new Point(Shoulder,Shoulder),false,false);
-                path.ArcTo(new Point(0,0),shoulder,0,false,SweepDirection.Counterclockwise,false,false);
+                path.BeginFigure(new Point(0,-inset),true,true);
+                path.LineTo(new Point(width,-inset),false,false);
+                path.ArcTo(new Point(width-side,Shoulder),shoulder,0,false,SweepDirection.Counterclockwise,false,false);
+                path.LineTo(new Point(width-side,bottom-r),false,false);
+                path.ArcTo(new Point(width-side-r,bottom),corner,0,false,SweepDirection.Clockwise,false,false);
+                path.LineTo(new Point(side+r,bottom),false,false);
+                path.ArcTo(new Point(side,bottom-r),corner,0,false,SweepDirection.Clockwise,false,false);
+                path.LineTo(new Point(side,Shoulder),false,false);
+                path.ArcTo(new Point(0,-inset),shoulder,0,false,SweepDirection.Counterclockwise,false,false);
             }
             if (attachment==Dock.Bottom) shape.Transform=new MatrixTransform(1,0,0,-1,0,height);
-            shape.Freeze();
-            outline.Geometry=shape;
-        }
-
-        private void SetFill(Brush brush)
-        {
-            outline.Brush=brush;
-            fill.Background=HasShoulders ? joinedFill : brush;
+            return shape;
         }
 
         private Thickness Insets(double free,double joined)
@@ -133,7 +152,7 @@ namespace Qige
         {
             ClearReveal();
             backdrop.Hide();
-            SetFill(tint);
+            fill.Background=tint;
         }
 
         private void ClearReveal()
@@ -214,10 +233,9 @@ namespace Qige
 
         private void UpdateMaterial()
         {
-            // Allow one physical pixel for antialiasing at the free edges.
-            // Snap both ends independently so the native blur cannot spill past the tint.
+            // Start native backdrop sampling inside the fully tinted part of the mask.
             double scale = VisualTreeHelper.GetDpi(surface).DpiScaleX;
-            double inset = 1/scale;
+            double inset = EdgeWidth;
             var trim = Insets(inset,0);
             var origin = surface.PointToScreen(new Point(trim.Left,trim.Top));
             var end = surface.PointToScreen(new Point(surface.ActualWidth-trim.Right,surface.ActualHeight-trim.Bottom));
@@ -226,7 +244,7 @@ namespace Qige
             double rounded=Math.Max(surface.CornerRadius.BottomLeft,surface.CornerRadius.TopRight);
             var radius = (int)Math.Round((rounded-inset)*scale);
             bool active = backdrop.Show(new WindowInteropHelper(window).Handle,bounds,radius,attachment);
-            SetFill(active ? glass : tint);
+            fill.Background=active ? glass : tint;
         }
 
         public void Dispose()

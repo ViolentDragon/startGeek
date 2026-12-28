@@ -4346,9 +4346,16 @@ class Test
             pixels.CopyPixels(new Int32Rect(0,height/2,width,1),row,row.Length,0);
             pixels.CopyPixels(new Int32Rect(width/4,0,1,height),column,4,0);
             string label=(joined.HasValue ? joined.ToString() : "floating")+" at "+dpi+" dpi";
-            Assert(row[inset*4+3]>190 && row[(width-1-inset)*4+3]>190 &&
-                column[3]>190 && column[column.Length-1]>190,
-                "glass reaches all four straight edges without fading, "+label);
+            foreach(Dock side in Enum.GetValues(typeof(Dock)))
+            {
+                Func<int,int> alpha=d=>side==Dock.Left ? row[(inset+d)*4+3] :
+                    side==Dock.Right ? row[(width-1-inset-d)*4+3] :
+                    side==Dock.Top ? column[d*4+3] : column[(height-1-d)*4+3];
+                int outer=alpha(0), middle=alpha((int)Math.Round(scale)), inner=alpha((int)Math.Ceiling(3*scale));
+                Assert(inner>210 && (side==joined ? outer>190 && middle>190 :
+                    outer>0 && outer<190 && middle>outer+15 && inner>=middle-3),
+                    "short inward transition on free edges only, "+side+" "+label);
+            }
             // At fractional scales the right edge may cross one partial pixel.
             if(inset>0)
                 Assert(row[(inset-1)*4+3]==0 && row[(width-inset+1)*4+3]==0,
@@ -4387,15 +4394,16 @@ class Test
         {
             Assert(surface.BorderThickness==new Thickness(0) && surface.BorderBrush==null &&
                 surface.Effect==null && surface.OpacityMask==null && !fill.IsHitTestVisible &&
-                fill.Effect==null && fill.OpacityMask==null && fill.Margin==new Thickness(0),
+                fill.Effect==null && fill.Margin==new Thickness(0),
                 "island outline has no blur, rim or input overlay");
-            Find<StackPanel>(w,"IslandDetails").Visibility=Visibility.Visible;
+            var details=Find<StackPanel>(w,"IslandDetails");
             var area=new Rect(0,0,1200,800);
             foreach(Dock? joined in new Dock?[]{Dock.Top,Dock.Right,Dock.Bottom,Dock.Left,null})
             {
                 var pointer=new Point(joined==Dock.Left ? 0 : joined==Dock.Right ? area.Width : 600,
                     joined==Dock.Top ? 0 : joined==Dock.Bottom ? area.Height : 400);
                 var anchor=joined.HasValue ? IslandAnchor.Drop("test",area,pointer,new Rect(0,0,370,120)) : null;
+                details.Visibility=Visibility.Visible;
                 glass.SetState(false,true,anchor);
                 frame.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
                 frame.Arrange(new Rect(frame.DesiredSize));
@@ -4441,10 +4449,18 @@ class Test
                 glass.SetState(true,false,null);
                 Assert(frame.Clip==null && surface.Clip==null && fill.RenderTransform.Value.IsIdentity,
                     "tucking during the reveal resets the entire outline");
+
+                details.Visibility=Visibility.Collapsed;
+                glass.SetState(false,false,anchor);
+                frame.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+                frame.Arrange(new Rect(frame.DesiredSize));
+                frame.UpdateLayout();
+                CheckIslandEdges(frame,0,joined);
             }
             glass.SetState(true,false,null);
             var edge=Find<Grid>(w,"IslandEdge");
-            Assert(edge.Effect==null && edge.Children[0].Effect==null,"parked island has a crisp edge");
+            Assert(edge.Effect==null && edge.Children[0].Effect==null && edge.Children[0].OpacityMask!=null,
+                "parked island softens only the background edge");
             Assert(fill.Visibility==Visibility.Collapsed && surface.Visibility==Visibility.Collapsed,
                 "tucking hides the entire island fill");
         }

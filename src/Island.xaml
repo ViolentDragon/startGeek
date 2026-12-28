@@ -269,7 +269,14 @@
     <!-- Rotate only this clipped arc when the island is parked on another edge. -->
     <Grid x:Name="IslandEdge" Width="260" Height="6" Visibility="Collapsed" ClipToBounds="True"
           Background="Transparent" AutomationProperties.Name="移入展开灵动岛">
-      <Border Margin="2,-42,2,2" Height="46" CornerRadius="23" Background="{StaticResource IslandTint}" IsHitTestVisible="False"/>
+      <Border Margin="2,-42,2,2" Height="46" CornerRadius="23" Background="{StaticResource IslandTint}" IsHitTestVisible="False">
+        <Border.OpacityMask>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Offset="0.96" Color="#FFFFFFFF"/>
+            <GradientStop Offset="1" Color="#33FFFFFF"/>
+          </LinearGradientBrush>
+        </Border.OpacityMask>
+      </Border>
       <Border x:Name="ManualTuckMark" Width="24" Height="2" CornerRadius="1" Visibility="Collapsed"
               Background="{StaticResource IslandSignal}" AutomationProperties.Name="已开启持续贴边隐藏"/>
       <Border Width="9" Height="3" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="24,1,0,0"

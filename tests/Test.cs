@@ -1045,6 +1045,7 @@ class Test
                 await CheckDesktopDock();
                 await CheckDockTray();
                 CheckLiveSettingsPreview();
+                CheckTopBarClock();
                 await CheckTopBarSpace();
                 CheckDesktopTopBar();
                 ClickSettingsAction(w,"ExitButton");
@@ -2427,6 +2428,41 @@ class Test
             "the native player receives duration, restore and open options with close disabled");
     }
 
+    static void CheckTopBarClock()
+    {
+        var view=new TopBarView();
+        var prefs=new Preferences { TopBarItems=TopBarItem.Default|TopBarItem.Cpu|TopBarItem.Weather|TopBarItem.News };
+        view.SetTime(new DateTime(2026,12,28,18,36,0));
+        view.SetLanguage(0x804);
+        view.SetFeeds("杭州  20°","测试新闻");
+        Action layout=()=>{
+            view.Configure(prefs);
+            view.Root.Measure(new Size(1280,34));
+            view.Root.Arrange(new Rect(0,0,1280,34));
+            view.Root.UpdateLayout();
+        };
+        Func<Button,double> end=b=>Canvas.GetLeft(b)+b.ActualWidth;
+        Func<Button,Button,bool> adjacent=(a,b)=>Math.Abs(end(a)-Canvas.GetLeft(b))<0.01;
+        layout();
+        Assert(Math.Abs(Canvas.GetLeft(view.Clock)+view.Clock.ActualWidth/2-640)<1,"clock stays centered by default");
+        prefs.TopBarClock=TopBarClockPosition.Left;
+        layout();
+        Assert(adjacent(view.Apps,view.Clock) && adjacent(view.Clock,view.Weather),
+            "left clock follows Apps before weather and headlines");
+        prefs.TopBarItems=prefs.BarItems & ~TopBarItem.Apps;
+        layout();
+        Assert(view.Apps.Visibility==Visibility.Collapsed && Canvas.GetLeft(view.Clock)==8,
+            "hiding Apps leaves no gap before the clock");
+        prefs.TopBarClock=TopBarClockPosition.Right;
+        layout();
+        Assert(adjacent(view.Clock,view.Input) && adjacent(view.Performance,view.Clock),
+            "right clock stays between system load and input method");
+        prefs.TopBarItems=prefs.BarItems & ~(TopBarItem.Input|TopBarItem.Date);
+        layout();
+        Assert(adjacent(view.Clock,view.Status) && Canvas.GetLeft(view.Weather)==8,
+            "right clock moves next to status when input is hidden");
+    }
+
     static async Task CheckTopBarSpace()
     {
         int registrations=0,placements=0,removals=0,offset=35,callback=0;
@@ -2528,6 +2564,8 @@ class Test
                 Find<CheckBox>(w,"ShowTopBar").IsChecked=true;
                 Find<ListBox>(w,"TopBarMaterial").SelectedIndex=1;
                 Find<CheckBox>(w,"TopBarInput").IsChecked=false;
+                Find<CheckBox>(w,"TopBarApps").IsChecked=false;
+                Find<ListBox>(w,"TopBarClockPosition").SelectedIndex=2;
                 Find<CheckBox>(w,"TopBarTime").IsChecked=false;
                 Find<CheckBox>(w,"TopBarCpu").IsChecked=true;
                 Find<TextBox>(w,"TopBarCity").Text="  杭州  ";
@@ -2535,7 +2573,8 @@ class Test
             });
             var saved=store.Load().Settings;
             Assert(live()!=null && saved.ShowTopBar && saved.OverlayTopBar && saved.ClearTopBar && saved.TopBarCity=="杭州" &&
-                saved.BarItems==((TopBarItem.Default|TopBarItem.Cpu) & ~(TopBarItem.Input|TopBarItem.Time)),
+                saved.TopBarClock==TopBarClockPosition.Right &&
+                saved.BarItems==((TopBarItem.Default|TopBarItem.Cpu) & ~(TopBarItem.Input|TopBarItem.Time|TopBarItem.Apps)),
                 "saved items persist independently of Dock visibility");
             WithDialog(launcher.Main,"启格设置",open,w=>{
                 Find<CheckBox>(w,"ShowTopBar").IsChecked=false;

@@ -10,7 +10,8 @@ namespace Qige
     {
         private readonly CheckBox show,reserve;
         private readonly Dictionary<CheckBox,TopBarItem> items=new Dictionary<CheckBox,TopBarItem>();
-        private readonly ListBox material;
+        private readonly ListBox material,clockPosition;
+        private static readonly TopBarClockPosition[] positions={TopBarClockPosition.Left,TopBarClockPosition.Center,TopBarClockPosition.Right};
         private readonly TextBox city;
         internal readonly ContentControl Preview;
 
@@ -19,6 +20,7 @@ namespace Qige
             show=(CheckBox)window.FindName("ShowTopBar");
             reserve=(CheckBox)window.FindName("ReserveTopBarSpace");
             material=(ListBox)window.FindName("TopBarMaterial");
+            clockPosition=(ListBox)window.FindName("TopBarClockPosition");
             city=(TextBox)window.FindName("TopBarCity");
             Preview=(ContentControl)window.FindName("TopBarPreview");
             show.IsChecked=settings.ShowTopBar;
@@ -26,6 +28,8 @@ namespace Qige
             city.Text=settings.TopBarCity ?? settings.IslandCity ?? "";
             material.ItemsSource=new[]{"轻白毛玻璃","全透明"};
             material.SelectedIndex=settings.ClearTopBar ? 1 : 0;
+            clockPosition.ItemsSource=new[]{"左侧","居中","右侧"};
+            clockPosition.SelectedIndex=Array.IndexOf(positions,settings.TopBarClock);
             var grid=(UniformGrid)window.FindName("TopBarItems");
             foreach(CheckBox check in grid.Children)
             {
@@ -41,6 +45,7 @@ namespace Qige
             reserve.Checked+=update;
             reserve.Unchecked+=update;
             material.SelectionChanged+=(s,e)=>changed();
+            clockPosition.SelectionChanged+=(s,e)=>changed();
             city.TextChanged+=(s,e)=>changed();
         }
 
@@ -49,6 +54,7 @@ namespace Qige
             draft.ShowTopBar=show.IsChecked==true;
             draft.OverlayTopBar=reserve.IsChecked!=true;
             draft.ClearTopBar=material.SelectedIndex==1;
+            draft.TopBarClock=clockPosition.SelectedIndex<0 ? TopBarClockPosition.Center : positions[clockPosition.SelectedIndex];
             var enabled=TopBarItem.None;
             foreach(var pair in items)
                 if(pair.Key.IsChecked==true) enabled|=pair.Value;

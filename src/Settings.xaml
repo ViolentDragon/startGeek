@@ -644,13 +644,17 @@
                     <Label Content="背景材质" Target="{Binding ElementName=TopBarMaterial}" Padding="0,0,20,0" VerticalAlignment="Center"/>
                     <ListBox x:Name="TopBarMaterial" Style="{StaticResource Segments}" AutomationProperties.Name="顶栏背景材质"/>
                   </DockPanel>
+                  <DockPanel Margin="0,8,0,0">
+                    <Label Content="时间位置" Target="{Binding ElementName=TopBarClockPosition}" Padding="0,0,20,0" VerticalAlignment="Center"/>
+                    <ListBox x:Name="TopBarClockPosition" Style="{StaticResource Segments}" AutomationProperties.Name="顶栏日期和时间位置"/>
+                  </DockPanel>
                   <UniformGrid x:Name="TopBarItems" Columns="3" Margin="-13,9,-13,0">
                     <UniformGrid.Resources>
                       <Style TargetType="CheckBox" BasedOn="{StaticResource SettingsSwitch}">
                         <Setter Property="Margin" Value="13,1"/>
                       </Style>
                     </UniformGrid.Resources>
-                    <CheckBox x:Name="TopBarApps" Content="应用入口" Tag="Apps"/>
+                    <CheckBox x:Name="TopBarApps" Content="应用" Tag="Apps" AutomationProperties.Name="显示顶栏左侧的应用按钮"/>
                     <CheckBox x:Name="TopBarDate" Content="日期" Tag="Date"/>
                     <CheckBox x:Name="TopBarTime" Content="时间" Tag="Time"/>
                     <CheckBox x:Name="TopBarCpu" Content="CPU 占用" Tag="Cpu"/>

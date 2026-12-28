@@ -228,6 +228,7 @@ namespace Qige
     }
 
     public enum IslandWidget { Weather, Todos, News, Off }
+    public enum TopBarClockPosition { Center, Left, Right }
 
     [Flags]
     public enum TopBarItem
@@ -258,6 +259,7 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool ShowTopBar { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool OverlayTopBar { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool ClearTopBar { get; set; }
+        [DataMember(EmitDefaultValue=false)] public TopBarClockPosition TopBarClock { get; set; }
         [DataMember(EmitDefaultValue=false)] public TopBarItem? TopBarItems { get; set; }
         [DataMember(EmitDefaultValue=false)] public string TopBarCity { get; set; }
         internal TopBarItem BarItems { get { return TopBarItems ?? TopBarItem.Default; } }

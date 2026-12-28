@@ -67,6 +67,7 @@ namespace Qige
         private readonly StackPanel battery;
         private readonly FrameworkElement offline,networkGroup;
         private TopBarItem items=TopBarItem.Default;
+        private TopBarClockPosition clockPosition;
         private TopBarStatus devices=new TopBarStatus();
         private static readonly CultureInfo Chinese=CultureInfo.GetCultureInfo("zh-CN");
         private static readonly Brush frost=new SolidColorBrush(Color.FromArgb(22,255,255,255));
@@ -109,6 +110,7 @@ namespace Qige
             foreach(Button item in Root.Children)
                 item.Foreground=SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.White;
             items=prefs.BarItems;
+            clockPosition=prefs.TopBarClock;
             Apps.Visibility=Show(TopBarItem.Apps);
             Weather.Visibility=Show(TopBarItem.Weather);
             News.Visibility=Show(TopBarItem.News);
@@ -213,19 +215,38 @@ namespace Qige
                 right-=Input.ActualWidth;
                 Canvas.SetLeft(Input,right);
             }
+            double beforeInput=right;
             if(Performance.Visibility!=Visibility.Collapsed)
             {
                 bool fits=right-left>=Performance.ActualWidth+(Clock.Visibility==Visibility.Collapsed ? 0 : 72);
                 Performance.Visibility=fits ? Visibility.Visible : Visibility.Hidden;
                 if(fits) right-=Performance.ActualWidth;
-                Canvas.SetLeft(Performance,right);
             }
+            double performanceLeft=right;
             day.Visibility=right-left<175 && time.Visibility==Visibility.Visible ? Visibility.Collapsed : Show(TopBarItem.Date);
             time.Margin=new Thickness(day.Visibility==Visibility.Visible ? 10 : 0,0,0,0);
             if(Clock.Visibility!=Visibility.Collapsed)
                 Clock.Visibility=right-left<Clock.ActualWidth ? Visibility.Hidden : Visibility.Visible;
-            Canvas.SetLeft(Clock,Math.Max(left,Math.Min((width-Clock.ActualWidth)/2,right-Clock.ActualWidth)));
-            if(Clock.Visibility==Visibility.Visible) right=Canvas.GetLeft(Clock);
+            if(Clock.Visibility==Visibility.Visible)
+            {
+                if(clockPosition==TopBarClockPosition.Left)
+                {
+                    Canvas.SetLeft(Clock,left);
+                    left+=Clock.ActualWidth;
+                }
+                else if(clockPosition==TopBarClockPosition.Right)
+                {
+                    Canvas.SetLeft(Clock,beforeInput-Clock.ActualWidth);
+                    right-=Clock.ActualWidth;
+                    performanceLeft=right;
+                }
+                else
+                {
+                    right=Math.Max(left,Math.Min((width-Clock.ActualWidth)/2,right-Clock.ActualWidth));
+                    Canvas.SetLeft(Clock,right);
+                }
+            }
+            Canvas.SetLeft(Performance,performanceLeft);
             if(Weather.Visibility!=Visibility.Collapsed)
             {
                 double space=right-left-(News.Visibility!=Visibility.Collapsed && right-left>=88 ? 44 : 0);

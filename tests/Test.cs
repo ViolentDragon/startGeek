@@ -1111,12 +1111,10 @@ class Test
             windows.Add(handle);
             mask.Cover(windows);
             var items=await Task.Run(()=>SystemTray.ReadFrom(handle));
-            Assert(items.Expand!=null && items.Pinned.Count==1 && items.Pinned[0].Name=="Fixture",
-                "UI Automation finds tray controls on a masked test window");
-            Assert(await Task.Run(items.Expand) && await Task.Run(items.Pinned[0].Activate),
-                "both actions support invocation without pointer events");
-            for(int i=0;i<100 && invoked!=3;i++) await Task.Delay(10);
-            Assert(invoked==3,"the masked test window handles both tray commands");
+            Assert(items.Pinned.Count==1 && items.Pinned[0].Name=="Fixture","the system overflow chevron is excluded from custom tray actions");
+            Assert(await Task.Run(items.Pinned[0].Activate),"the tray app supports invocation without pointer events");
+            for(int i=0;i<100 && invoked==0;i++) await Task.Delay(10);
+            Assert(invoked==2,"only the chosen app is invoked, never the native overflow button");
         }
         finally { mask.Release(windows); fixture.Close(); }
     }
@@ -1169,8 +1167,15 @@ class Test
         editor.Close();
         var destinations=new List<string>();
         List<string> reordered=null;
-        int expanded=0,opened=0;
-        var tray=new SystemTray { Expand=()=>{Interlocked.Increment(ref expanded);return true;} };
+        int opened=0;
+        var merged=new SystemTray();
+        var live=new SystemTray();
+        merged.Pinned.Add(new SystemTray.Item {Name="示例\n离线",Icon=CustomIcons.Read(BuiltInIcon.All[0].Png)});
+        live.Pinned.Add(new SystemTray.Item {Name="示例\n在线",Activate=()=>true});
+        merged.Merge(live);
+        Assert(merged.Pinned.Count==1 && merged.Pinned[0].Name.EndsWith("在线") && merged.Pinned[0].Icon!=null && merged.Pinned[0].Activate(),
+            "live tooltip and action update the cached icon without a duplicate");
+        var tray=new SystemTray();
         tray.Pinned.Add(new SystemTray.Item { Name="常驻测试",Activate=()=>{Interlocked.Increment(ref opened);return true;} });
         using(var animations=new DockWindowAnimations())
         using(var dock=new DesktopDock((entry,notice)=>{},(entry,index)=>{},order=>reordered=order,animations,root,destinations.Add,()=>destinations.Add("dock"),()=>tray))
@@ -1183,8 +1188,10 @@ class Test
             var trayButton=(Button)tiles.Children[0];
             Assert(trayButton.Name=="DockSystemTray" && trayButton.IsVisible,"tray is immediately before quick settings");
             trayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            for(int i=0;i<100 && trayButton.ContextMenu.Tag!=null;i++) await Task.Delay(10);
-            Assert(expanded==1 && !trayButton.ContextMenu.IsOpen,"left click expands the native tray once");
+            var panel=dock.TrayPanel;
+            var grid=(WrapPanel)panel.Card.FindName("Icons");
+            for(int i=0;i<100 && grid.Children.Count==0;i++) await Task.Delay(10);
+            Assert(panel.IsOpen && grid.Children.Count==1 && trayButton.ContextMenu==null,"click displays a custom Qige popup without native overflow");
             var quick=(Button)tiles.Children[1];
             Assert(quick.Name=="DockQuickSettings" && quick.IsVisible,"the system shortcut works without any app pins");
             quick.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1192,19 +1199,31 @@ class Test
             Assert(destinations.SequenceEqual(new[]{Environment.OSVersion.Version.Build>=22000 ?
                 "ms-actioncenter:controlcenter/" : "ms-actioncenter:","ms-settings:network-wifi","ms-settings:bluetooth","ms-settings:sound"}),
                 "quick settings and all three direct links dispatch to the expected system pages");
-            var menu=trayButton.ContextMenu;
-            typeof(DesktopDock).GetMethod("ShowTray",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(dock,new object[]{trayButton,false});
-            for(int i=0;i<100 && !menu.IsOpen;i++) await Task.Delay(10);
-            Assert(menu.IsOpen && menu.Items.Count==5 && expanded==1,"context menu lists pinned tray actions and both settings links");
-            menu.IsOpen=false;
-            foreach(int index in new[]{1,3,4}) ((MenuItem)menu.Items[index]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            for(int i=0;i<100 && opened==0;i++) await Task.Delay(10);
-            Assert(opened==1 && destinations.Skip(4).SequenceEqual(new[]{"ms-settings:taskbar","dock"}),"tray app and both settings actions are independent");
-            tray.Expand=null;
+            var refresh=(Button)panel.Card.FindName("Refresh");
+            for(int i=0;i<9;i++) tray.Pinned.Add(new SystemTray.Item { Name="示例 "+i,Icon=CustomIcons.Read(BuiltInIcon.All[i%BuiltInIcon.All.Count()].Png) });
+            refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<100 && !refresh.IsEnabled;i++) await Task.Delay(10);
+            panel.Card.UpdateLayout();
+            Assert(grid.Children.Count==10 && grid.ActualHeight<=105 && opened==0,"refresh lays out five icons per row and never launches apps");
+            Render(panel.Card,"tray-grid");
+            for(int i=0;i<15;i++) tray.Pinned.Add(new SystemTray.Item {Name="托盘 "+i});
+            refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<100 && !refresh.IsEnabled;i++) await Task.Delay(10);
+            panel.Card.UpdateLayout();
+            Assert(grid.Children.Count==25 && Math.Abs(grid.ActualHeight-260)<1 && panel.Card.ActualHeight<300,
+                "large trays retain five columns and scroll beyond the fourth row");
+            Render(panel.Card,"tray-scroll");
+            var action=grid.Children.OfType<Button>().Single(x=>AutomationProperties.GetName(x)=="常驻测试");
+            action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<100 && panel.IsOpen;i++) await Task.Delay(10);
+            Assert(opened==1 && !panel.IsOpen,"clicking an app closes only the custom tray and runs its action once");
+            await Task.Delay(60);
+            tray.Pinned.Clear();
             trayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            for(int i=0;i<100 && !menu.IsOpen;i++) await Task.Delay(10);
-            Assert(menu.IsOpen && menu.Items.Count==4,"without overflow, left click falls back to pinned apps");
-            menu.IsOpen=false;
+            for(int i=0;i<100 && !refresh.IsEnabled;i++) await Task.Delay(10);
+            Assert(panel.IsOpen && grid.Children.Count==0 && ((TextBlock)panel.Card.FindName("Status")).Text=="暂无托盘应用","empty tray has a readable state");
+            ((Button)panel.Card.FindName("Settings")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(!panel.IsOpen && destinations.Last()=="dock","custom gear opens Dock settings");
             var pins=new[]{new AppEntry { Name="测试",Target="example.exe",IconPng=BuiltInIcon.All[0].Png }};
             dock.Apply(pins,Colors.SkyBlue,style);
             window.UpdateLayout();

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
+using System.Windows.Media.Imaging;
 
 namespace Qige
 {
@@ -11,12 +13,13 @@ namespace Qige
     {
         internal sealed class Item
         {
-            internal string Name;
+            internal string Name,ProcessName;
+            internal BitmapSource Icon;
+            internal bool IsLauncher;
             internal Func<bool> Activate;
         }
 
         internal readonly List<Item> Pinned=new List<Item>();
-        internal Func<bool> Expand;
         private static readonly Condition TrayButtons=new OrCondition(
             new AndCondition(new PropertyCondition(AutomationElement.AutomationIdProperty,"SystemTrayIcon"),
                 new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button)),
@@ -41,14 +44,6 @@ namespace Qige
             object pattern;
             if(element.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))
                 ((InvokePattern)pattern).Invoke();
-            else if(element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out pattern))
-            {
-                var expand=(ExpandCollapsePattern)pattern;
-                if(expand.Current.ExpandCollapseState==ExpandCollapseState.Expanded) expand.Collapse();
-                else expand.Expand();
-            }
-            else if(element.TryGetCurrentPattern(TogglePattern.Pattern,out pattern))
-                ((TogglePattern)pattern).Toggle();
             else return false;
             return true;
         }
@@ -60,16 +55,56 @@ namespace Qige
                 string type=element.Current.ClassName;
                 if(type=="SystemTray.OmniButton" || type=="SystemTray.ShowDesktopButton") continue;
                 string name=(element.Current.Name ?? "").Trim();
-                if(IsChevron(type,name) || (legacy && type=="Button" && element.Current.NativeWindowHandle!=0))
-                    Expand=()=>Invoke(element);
-                else if(name.Length>0)
+                if(IsChevron(type,name) || (legacy && type=="Button" && element.Current.NativeWindowHandle!=0)) continue;
+                if(name.Length>0 && element.Current.IsEnabled)
                     Pinned.Add(new Item { Name=name,Activate=()=>Invoke(element) });
             }
         }
 
         internal static SystemTray Read()
         {
-            return ReadFrom(TaskbarMask.Primary);
+            var tray=new SystemTray();
+            try { tray.Pinned.AddRange(DockWindows.RegisteredIcons()); }
+            catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+            // Read already-created providers only. Never invoke the chevron or
+            // show the Explorer overflow window to populate the panel.
+            foreach(var handle in new[]{TaskbarMask.Primary,FindWindowEx(IntPtr.Zero,IntPtr.Zero,"TopLevelWindowForOverflowXamlIsland",null),
+                FindWindowEx(IntPtr.Zero,IntPtr.Zero,"NotifyIconOverflowWindow",null)})
+            {
+                if(handle==IntPtr.Zero) continue;
+                try { tray.Merge(ReadFrom(handle)); }
+                catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+            }
+            return tray;
+        }
+
+        private static bool SameTitle(string label,string other)
+        {
+            if(String.IsNullOrWhiteSpace(label) || String.IsNullOrWhiteSpace(other)) return false;
+            var first=label.Split('\r','\n')[0].Trim();
+            return first.Length>0 && String.Equals(first,other.Split('\r','\n')[0].Trim(),StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal void Merge(SystemTray live)
+        {
+            foreach(var item in live.Pinned)
+            {
+                var match=Pinned.FirstOrDefault(x=>String.Equals(x.Name,item.Name,StringComparison.OrdinalIgnoreCase));
+                if(match==null)
+                {
+                    var related=Pinned.Where(x=>SameTitle(x.Name,item.Name) || SameTitle(x.ProcessName,item.Name)).Take(2).ToList();
+                    if(related.Count==1) match=related[0];
+                }
+                if(match==null) { Pinned.Add(item);continue; }
+                match.Name=item.Name;
+                var fallback=match.Activate;
+                match.Activate=()=>{
+                    try { if(item.Activate()) return true; }
+                    catch(ElementNotAvailableException) { }
+                    catch(InvalidOperationException) { }
+                    return fallback!=null && fallback();
+                };
+            }
         }
 
         internal static SystemTray ReadFrom(IntPtr bar)
@@ -77,7 +112,7 @@ namespace Qige
             var tray=new SystemTray();
             if(bar==IntPtr.Zero) return tray;
             tray.ReadButtons(AutomationElement.FromHandle(bar),false);
-            if(tray.Expand==null && tray.Pinned.Count==0)
+            if(tray.Pinned.Count==0)
             {
                 var legacy=FindWindowEx(bar,IntPtr.Zero,"TrayNotifyWnd",null);
                 if(legacy!=IntPtr.Zero) tray.ReadButtons(AutomationElement.FromHandle(legacy),true);

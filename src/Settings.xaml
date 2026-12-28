@@ -938,7 +938,7 @@
                 <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击打开 Win + A 面板，右键直达 Wi-Fi、蓝牙和声音设置。"/>
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
                 <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="在 Dock 显示系统托盘"/>
-                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击上箭头展开隐藏图标，右键查看常驻图标和托盘设置。"/>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="单击上箭头展开启格托盘，悬停查看名称，单击图标打开应用。"/>
                 <Border Style="{StaticResource Rule}" Margin="0,12,0,6"/>
                 <CheckBox x:Name="HideWindowsTaskbar" Style="{StaticResource SettingsSwitch}" Content="完全隐藏 Windows 任务栏"/>
                 <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"

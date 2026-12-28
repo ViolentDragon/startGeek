@@ -569,6 +569,9 @@ namespace Qige
             catch (System.ComponentModel.Win32Exception) { }
         }
 
+        internal Action OpenLauncher { get; set; }
+        internal DockTrayPanel TrayPanel { get; private set; }
+
         private Button SystemTrayTile()
         {
             var content=new Grid { Width=43, Height=59 };
@@ -584,66 +587,15 @@ namespace Qige
             };
             content.Children.Add(artwork);
             Button button=null;
-            button=Tile(null,content,()=>ShowTray(button,true),artwork,"系统托盘");
+            button=Tile(null,content,()=>{
+                if(TrayPanel==null) TrayPanel=new DockTrayPanel(button,readTray,OpenLauncher,
+                    openDockSettings ?? (()=>openSystemPage("ms-settings:taskbar")));
+                TrayPanel.Toggle();
+            },artwork,"系统托盘");
             button.Name="DockSystemTray";
-            AutomationProperties.SetHelpText(button,"展开隐藏图标，右键查看常驻图标和设置");
-            button.ContextMenu=new ContextMenu();
-            button.ContextMenuOpening+=(s,e)=>{ e.Handled=true; ShowTray(button,false); };
+            AutomationProperties.SetHelpText(button,"在启格托盘中查看和打开后台应用");
+            button.Unloaded+=(s,e)=>{ if(TrayPanel!=null) { TrayPanel.Close();TrayPanel=null; } };
             return button;
-        }
-
-        private async void ShowTray(Button button,bool expand)
-        {
-            var menu=button.ContextMenu;
-            if(menu.IsOpen) { menu.IsOpen=false; return; }
-            if(menu.Tag!=null) return;
-            menu.Tag=true;
-            try
-            {
-                SystemTray tray=null;
-                try { tray=await Task.Run(readTray); }
-                catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
-                if(disposed || !button.IsVisible) return;
-                if(expand && tray!=null && tray.Expand!=null && await TryTrayAction(tray.Expand)) return;
-                if(disposed || !button.IsVisible) return;
-                menu.Items.Clear();
-                if(!expand && tray!=null && tray.Expand!=null)
-                    AddTrayAction(menu,"展开隐藏图标",tray.Expand);
-                if(tray!=null)
-                    foreach(var item in tray.Pinned) AddTrayAction(menu,item.Name,item.Activate);
-                if(menu.Items.Count==0)
-                    menu.Items.Add(new MenuItem { Header=tray==null ? "暂时无法读取系统托盘" : "暂无可用的托盘图标", IsEnabled=false });
-                menu.Items.Add(new Separator());
-                var options=new MenuItem { Header="Windows 托盘设置" };
-                options.Click+=(s,e)=>openSystemPage("ms-settings:taskbar");
-                menu.Items.Add(options);
-                if(openDockSettings!=null)
-                {
-                    var settingsItem=new MenuItem { Header="启格 Dock 设置" };
-                    settingsItem.Click+=(s,e)=>openDockSettings();
-                    menu.Items.Add(settingsItem);
-                }
-                menu.PlacementTarget=button;
-                menu.Placement=PlacementMode.Top;
-                menu.IsOpen=true;
-            }
-            finally { menu.Tag=null; }
-        }
-
-        private static async Task<bool> TryTrayAction(Func<bool> action)
-        {
-            try { return await Task.Run(action); }
-            catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); return false; }
-        }
-
-        private static void AddTrayAction(ContextMenu menu,string text,Func<bool> action)
-        {
-            var item=new MenuItem { Header=new TextBlock { Text=text,MaxWidth=280,TextTrimming=TextTrimming.CharacterEllipsis } };
-            item.Click+=async (s,e)=>{
-                if(!await TryTrayAction(action))
-                    MessageBox.Show("此托盘图标暂时无法打开，请重新展开系统托盘。","启格 Dock");
-            };
-            menu.Items.Add(item);
         }
 
         private Button QuickSettingsTile()

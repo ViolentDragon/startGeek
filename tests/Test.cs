@@ -1230,6 +1230,7 @@ class Test
         };
         var radios=Task.FromResult(devices);
         int level=62,writes=0,light=90,displayWrites=0;
+        var input=DockInputMethod.Read();
         bool supported=true;
         bool muted=false;
         DockQuickSettings panel=null;
@@ -1244,7 +1245,7 @@ class Test
                 if(!supported) return null;
                 if(value.HasValue) { light=value.Value;Interlocked.Increment(ref displayWrites); }
                 return light;
-            })))
+            },destinations.Add,()=>input)))
         {
             var style=new DockSettings { DisableGenie=true,HideSystemTray=true };
             var window=(Window)typeof(DesktopDock).GetField("window",fields).GetValue(dock);
@@ -1265,8 +1266,29 @@ class Test
                 writes==0 && volume.Value==62,"the custom panel opens over the tile without invoking Windows or changing sound");
             Render(card,"quick-panel");
             Assert(brightness.IsEnabled && brightness.Value==90 && displayWrites==0 && card.Background==null &&
-                Math.Abs(card.ActualHeight-268)<3 && ((Border)card.FindName("WifiGlass")).CornerRadius.TopLeft>=35,
-                "four separate glass surfaces load the selected monitor without writing brightness");
+                Math.Abs(card.ActualHeight-196)<3 && Math.Abs(card.ActualWidth-284)<2,
+                "the compact glass panel opens without changing brightness");
+            var inputButton=(Button)card.FindName("InputSettings");
+            Assert(inputButton.IsVisible && ((Image)card.FindName("InputIcon")).Source==input.Icon &&
+                AutomationProperties.GetName(inputButton).Contains(input.Name),"input settings display the native input method icon and name");
+            foreach(int scale in new[]{135,65,100})
+            {
+                style.Scale=scale;
+                dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
+                window.UpdateLayout();
+                await Task.Delay(80);
+                double expected=1+(scale-100)/200.0;
+                Assert(panel.IsOpen && Math.Abs(card.ActualWidth-284*expected)<2 && Math.Abs(card.ActualHeight-196*expected)<3,
+                    "the open popup follows Dock scale "+scale);
+                var bottom=card.PointToScreen(new Point(card.ActualWidth/2,card.ActualHeight));
+                var top=quick.PointToScreen(new Point(quick.ActualWidth/2,0));
+                Assert(Math.Abs(bottom.X-top.X)<3 && Math.Abs(top.Y-bottom.Y-10*expected)<3,
+                    "the resized panel stays just above the shortcut after the Dock moves");
+                panel.ObserveOutside(IntPtr.Zero,inputButton.PointToScreen(new Point(20,20)));
+                panel.ObserveOutside(IntPtr.Zero,volume.PointToScreen(new Point(10,10)));
+                Assert(panel.IsOpen && displayWrites==0 && writes==0,"scaled input and audio controls retain their hit areas");
+                Render(card,"quick-panel-"+scale);
+            }
             panel.ObserveOutside(IntPtr.Zero,null);
             panel.ObserveOutside(IntPtr.Zero,brightness.PointToScreen(new Point(8,15)));
             panel.ObserveOutside(IntPtr.Zero,quick.PointToScreen(new Point(20,24)));
@@ -1302,12 +1324,18 @@ class Test
             Assert(!panel.IsOpen,"a click on another window or empty desktop closes quick settings");
             Click(quick);
             await Task.Delay(60);
-            panel.ObserveOutside(IntPtr.Zero,card.PointToScreen(new Point(182,40)));
+            panel.ObserveOutside(IntPtr.Zero,card.PointToScreen(new Point(108,30)));
             Assert(!panel.IsOpen,"the transparent gap between buttons is outside the controls");
             Click(quick);
             await Task.Delay(60);
             panel.ObserveOutside(new IntPtr(-1),null);
             Assert(!panel.IsOpen,"switching foreground windows closes quick settings without a captured click");
+            Click(quick);
+            await Task.Delay(60);
+            Click(inputButton);
+            Assert(!panel.IsOpen && destinations.SequenceEqual(new[]{input.Settings}) && input.Settings.StartsWith("ms-settings:"),
+                "only the input settings button dismisses and opens its system settings page");
+            destinations.Clear();
             supported=false;
             var slow=new TaskCompletionSource<QuickRadio[]>();
             radios=slow.Task;

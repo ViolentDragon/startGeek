@@ -56,6 +56,11 @@ namespace Qige
         private readonly DispatcherTimer refresh=new DispatcherTimer { Interval=TimeSpan.FromSeconds(2) };
         private readonly Popup popup;
         private readonly Button anchor,wifi,bluetooth,mute;
+        private readonly Button input;
+        private readonly Image inputIcon;
+        private readonly Func<DockInputMethod> readInput;
+        private readonly ScaleTransform panelScale=new ScaleTransform();
+        private DockInputMethod currentInput;
         private readonly DockPopup behavior;
         private readonly Func<System.Drawing.Point,int?,int?> display;
         private readonly SemaphoreSlim displayAccess=new SemaphoreSlim(1,1);
@@ -89,20 +94,31 @@ namespace Qige
         }
 
         internal DockQuickSettings(Button anchor,Func<Task<QuickRadio[]>> readRadios=null,
-            Func<int?,bool?,IslandAudioOutput.Volume> audio=null,Func<System.Drawing.Point,int?,int?> display=null)
+            Func<int?,bool?,IslandAudioOutput.Volume> audio=null,Func<System.Drawing.Point,int?,int?> display=null,
+            Action<string> openSettings=null,Func<DockInputMethod> readInput=null)
         {
             this.anchor=anchor;
             this.readRadios=readRadios ?? QuickRadio.Read;
             this.audio=audio ?? IslandAudioOutput.MasterVolume;
             this.display=display ?? DockBrightness.Adjust;
+            this.readInput=readInput ?? DockInputMethod.Read;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("DockQuickSettings.xaml"))
                 card=(Border)XamlReader.Load(stream);
+            ((FrameworkElement)card.Child).LayoutTransform=panelScale;
             popup=new Popup { Child=card,PlacementTarget=anchor,StaysOpen=false,AllowsTransparency=true,
                 Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{
-                    new CustomPopupPlacement(new Point((target.Width-size.Width)/2,-size.Height-14),PopupPrimaryAxis.Horizontal)
+                    new CustomPopupPlacement(new Point((target.Width-size.Width)/2,-size.Height-10*panelScale.ScaleY),PopupPrimaryAxis.Horizontal)
                 } };
             wifi=(Button)card.FindName("Wifi");
             bluetooth=(Button)card.FindName("Bluetooth");
+            input=(Button)card.FindName("InputSettings");
+            inputIcon=(Image)card.FindName("InputIcon");
+            input.Click+=(s,e)=>{
+                if(!IsOpen || currentInput==null) return;
+                string uri=currentInput.Settings;
+                Close();
+                if(openSettings!=null) openSettings(uri);
+            };
             mute=(Button)card.FindName("Mute");
             volume=(Slider)card.FindName("Volume");
             percent=(TextBlock)card.FindName("VolumeLabel");
@@ -110,7 +126,7 @@ namespace Qige
             brightness=(Slider)card.FindName("Brightness");
             brightnessLabel=(TextBlock)card.FindName("BrightnessLabel");
             behavior=new DockPopup(popup,(Border)card.FindName("WifiGlass"),(Border)card.FindName("BluetoothGlass"),
-                (Border)card.FindName("DisplayGlass"),(Border)card.FindName("SoundGlass"));
+                (Border)card.FindName("InputGlass"),(Border)card.FindName("DisplayGlass"),(Border)card.FindName("SoundGlass"));
             ConfigureLevels("Display",brightness);
             ConfigureLevels("Sound",volume);
             ((Button)card.FindName("Dim")).Click+=(s,e)=>brightness.Value-=10;
@@ -149,6 +165,26 @@ namespace Qige
         internal bool IsAnchor(Button button) { return button==anchor; }
         internal void ObserveOutside(IntPtr active,Point? press) { behavior.ObserveOutside(active,press); }
         internal void Close() { behavior.Close(); }
+
+        internal void SetScale(int dockPercent)
+        {
+            // Let the Dock's SizeToContent pass finish before WPF repositions the
+            // separate popup. Use a gentler slope so small Dock labels stay readable.
+            double factor=1+(dockPercent-100)/200.0;
+            Action resize=()=>panelScale.ScaleX=panelScale.ScaleY=factor;
+            if(IsOpen) card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,resize);
+            else resize();
+        }
+
+        private void ShowInput()
+        {
+            currentInput=readInput();
+            inputIcon.Source=currentInput.Icon;
+            inputIcon.Visibility=currentInput.Icon==null ? Visibility.Collapsed : Visibility.Visible;
+            string label=currentInput.Name=="输入法设置" ? currentInput.Name : currentInput.Name+" · 输入法设置";
+            input.ToolTip=label;
+            AutomationProperties.SetName(input,label);
+        }
 
         private void ConfigureLevels(string name,Slider slider)
         {
@@ -229,6 +265,7 @@ namespace Qige
             Status(null);
             ShowRadio(wifi,"读取中…");
             ShowRadio(bluetooth,"读取中…");
+            ShowInput();
             popup.IsOpen=true;
             AdjustBrightness(null);
             Sound(null,null);

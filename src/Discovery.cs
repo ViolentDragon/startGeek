@@ -223,10 +223,10 @@ namespace Qige
             finally { IconWorkers.Release(); }
         }
 
-        internal static BitmapSource ExecutableIcon(string path)
+        internal static BitmapSource ExecutableIcon(string path,int index=0)
         {
             IntPtr icon;
-            PrivateExtractIcons(path, 0, 64, 64, out icon, IntPtr.Zero, 1, 0);
+            PrivateExtractIcons(path, index, 64, 64, out icon, IntPtr.Zero, 1, 0);
             return icon==IntPtr.Zero ? null : FromIcon(icon);
         }
 

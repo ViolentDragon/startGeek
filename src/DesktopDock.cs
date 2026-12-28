@@ -95,7 +95,7 @@ namespace Qige
             this.openSystemPage = openSystemPage ?? OpenSystemPage;
             this.openDockSettings=openDockSettings;
             this.readTray=readTray ?? SystemTray.Read;
-            this.createQuickSettings=createQuickSettings ?? (button=>new DockQuickSettings(button));
+            this.createQuickSettings=createQuickSettings ?? (button=>new DockQuickSettings(button,openSettings:this.openSystemPage));
             this.reorder = reorder;
             tileTemplate = (ControlTemplate)XamlReader.Parse(
                 @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
@@ -369,6 +369,7 @@ namespace Qige
                 layout.LayoutTransform=new ScaleTransform(factor,factor);
                 UpdatePlateVisibility();
                 ResizeForWorkArea();
+                if(quickSettings!=null && !rebuild) quickSettings.SetScale(settings.Scale);
             }
             if(stopHover) SetHover(null);
             if(!rebuild) return;
@@ -620,12 +621,16 @@ namespace Qige
             Button button=null;
             Action toggle=()=>{
                 if(TrayPanel!=null && TrayPanel.IsOpen) TrayPanel.Close();
-                if(quickSettings==null) quickSettings=createQuickSettings(button);
+                if(quickSettings==null)
+                {
+                    quickSettings=createQuickSettings(button);
+                    quickSettings.SetScale(settings.Scale);
+                }
                 quickSettings.Toggle();
             };
             button=Tile(null,content,toggle,artwork,"快捷设置");
             button.Name="DockQuickSettings";
-            AutomationProperties.SetHelpText(button,"展开或收起启格的 Wi-Fi、蓝牙、亮度和音量控制面板");
+            AutomationProperties.SetHelpText(button,"展开或收起启格的 Wi-Fi、蓝牙、输入法、亮度和音量控制面板");
             button.MouseRightButtonUp+=(s,e)=>{ e.Handled=true;toggle(); };
             return button;
         }

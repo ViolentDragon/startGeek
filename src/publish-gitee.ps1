@@ -107,14 +107,21 @@ $handler=New-Object System.Net.Http.HttpClientHandler
 $handler.AllowAutoRedirect=$false
 $client=New-Object System.Net.Http.HttpClient($handler)
 $client.Timeout=[TimeSpan]::FromMinutes(10)
+$client.DefaultRequestHeaders.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$credential.Trim())
 function Send-GiteeRequest([string]$method,[string]$path,[hashtable]$fields,[string]$name){
     $request=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($method),"$endpoint$path")
     try {
-        $form=New-Object System.Net.Http.MultipartFormDataContent
-        $request.Content=$form
-        $form.Add([Net.Http.StringContent]::new($credential.Trim()),'access_token')
-        foreach($key in $fields.Keys){$form.Add([Net.Http.StringContent]::new([string]$fields[$key]),$key)}
-        if($name){$form.Add([Net.Http.StreamContent]::new([IO.File]::OpenRead($files[$name])),'file',$name)}
+        if($name){
+            $form=New-Object System.Net.Http.MultipartFormDataContent
+            $request.Content=$form
+            $part=[Net.Http.StreamContent]::new([IO.File]::OpenRead($files[$name]))
+            $part.Headers.ContentType=[Net.Http.Headers.MediaTypeHeaderValue]::new('application/octet-stream')
+            $form.Add($part,'"file"',('"'+$name+'"'))
+        } else {
+            $params=New-Object 'System.Collections.Generic.Dictionary[string,string]'
+            foreach($key in $fields.Keys){$params.Add($key,[string]$fields[$key])}
+            $request.Content=[Net.Http.FormUrlEncodedContent]::new($params)
+        }
         $response=$client.SendAsync($request).GetAwaiter().GetResult()
         try {
             if(!$response.IsSuccessStatusCode){throw "Gitee $method $path returned HTTP $([int]$response.StatusCode)"}
@@ -127,7 +134,7 @@ try {
     try {$release=Invoke-RestMethod "$endpoint/tags/$Tag" -TimeoutSec 30}
     catch {if([int]$_.Exception.Response.StatusCode -ne 404){throw}}
     $details=@{tag_name=$Tag;name="Qige $Tag";body="Windows - Qige.exe`n`nSHA-256: $((Get-FileHash $files['Qige.exe']).Hash)"}
-    if(!$release){
+    if(!$release.id){
         $release=Send-GiteeRequest POST '' ($details+@{target_commitish=$commit;prerelease='true'})
     }
     if(!$release.id -or $release.tag_name -cne $Tag){throw 'Gitee release mismatch'}

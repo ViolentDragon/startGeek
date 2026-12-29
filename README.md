@@ -2,7 +2,9 @@
 
 Windows 软件收纳与快捷启动器。默认按 **Ctrl + Alt + 空格** 呼出，单击图标启动软件，直接打字即可搜索。支持文件夹扫描、分组标签和 Everything 全盘检索。启动面板采用浅色磨砂、大图标与底部分组栏，右键图标可加入分组，也支持批量移动分组。在「设置 → 外观」点选壁纸缩略图，即可预览纸灯、听雨、月门、疏梅等 9 张内置壁纸。软件图标可以从 12 款内置样式中选择，也可以使用自己的图片。
 
-[**下载最新版 Qige.exe**](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige.exe) · [所有版本](https://github.com/ViolentDragon/startGeek/releases) · [使用说明](src/README.md)
+[**GitHub 下载最新版（推荐）**](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige.exe) · [Gitee 发行版](https://gitee.com/silencedragon/start-geek/releases) · [所有版本](https://github.com/ViolentDragon/startGeek/releases) · [使用说明](src/README.md)
+
+在「设置 → 关于 → 更新源」可选择 GitHub、GitHub 国内镜像加速或 Gitee。首次安装请下载发行版附件 `Qige.exe`，已有用户可直接在软件内更新。
 
 已安装启格的用户可在「设置 → 关于」点击「立即更新」。从带有内置升级助手的版本发起更新时，启格会自动打开新版中的助手，原位安装并重启，保留原文件名和收纳库。无需另外下载助手。
 

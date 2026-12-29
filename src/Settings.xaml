@@ -564,106 +564,137 @@
           </StackPanel>
         </DockPanel>
         <Grid Grid.Row="1" x:Name="LibraryPane" Background="Transparent">
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-          <DockPanel Margin="0,0,0,12">
-            <Button x:Name="ManageGroups" DockPanel.Dock="Right" Style="{StaticResource Action}" Margin="8,0,0,0" AutomationProperties.Name="管理分组">
-              <StackPanel Orientation="Horizontal">
-                <Path Data="{StaticResource FolderMark}" Stroke="{DynamicResource SettingsBody}" StrokeThickness="1.3" Stretch="Uniform" Width="15" Height="14" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                <TextBlock Text="管理分组"/>
-              </StackPanel>
-            </Button>
-            <Button x:Name="ImportMenu" DockPanel.Dock="Right" Style="{StaticResource Action}" Margin="8,0,0,0" AutomationProperties.Name="从开始菜单添加">
-              <StackPanel Orientation="Horizontal">
-                <Path Data="M0,0 h6 v6 h-6 Z M7,0 h6 v6 h-6 Z M0,7 h6 v6 h-6 Z M7,7 h6 v6 h-6 Z"
-                      Fill="{DynamicResource SettingsBody}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                <TextBlock Text="从开始菜单添加"/>
-              </StackPanel>
-            </Button>
-            <Grid>
-              <TextBox x:Name="Filter" Background="{DynamicResource SettingsSurface}" Style="{StaticResource SearchBox}" AutomationProperties.Name="查找收纳项"/>
-              <Control DataContext="{Binding ElementName=Filter}" Template="{StaticResource SearchCue}" Focusable="False" IsHitTestVisible="False"/>
-              <Button x:Name="ClearFilter" DataContext="{Binding ElementName=Filter}" Style="{StaticResource SearchReset}"/>
-            </Grid>
-          </DockPanel>
-          <Border Grid.Row="1" Style="{StaticResource SettingsGroup}" Padding="0">
-            <DockPanel>
-              <Border DockPanel.Dock="Top" Background="{DynamicResource SettingsTint}" CornerRadius="14,14,0,0" Padding="16,10">
-                <DockPanel LastChildFill="False">
-                  <TextBlock Text="名称与位置" Foreground="{DynamicResource SettingsBody}" FontWeight="SemiBold" FontSize="12"/>
-                  <TextBlock DockPanel.Dock="Right" Style="{StaticResource Hint}" Text="可直接拖入软件或快捷方式"/>
-                </DockPanel>
-              </Border>
-            <Grid>
-              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <ListBox x:Name="Entries" Padding="5" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource SettingsText}" ItemContainerStyle="{StaticResource ListRow}"
-                       SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                       AutomationProperties.Name="已收纳的软件" AutomationProperties.HelpText="按 Ctrl 逐项选择，按 Shift 连续选择，按 Ctrl+A 全选当前结果。">
-                <ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <Grid VerticalAlignment="Center" Height="32" Width="32" HorizontalAlignment="Left" ToolTip="{Binding IconHint}">
-                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource SoftwareIcon}"/>
-                    <Border x:Name="SelectionCheck" CornerRadius="9" Height="17" Width="17" Margin="0,0,-4,-3"
-                            HorizontalAlignment="Right" VerticalAlignment="Bottom" BorderBrush="White" BorderThickness="1.5"
-                            Background="{StaticResource SettingsPrimary}" Visibility="Collapsed">
-                      <TextBlock Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" Foreground="White" FontSize="10"
-                                 HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    </Border>
+          <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <ScrollViewer x:Name="LibraryScroll" Style="{StaticResource SettingsScroll}" Visibility="Visible" Focusable="False">
+            <!-- Keep the list bounded for virtualization. Short windows can scroll the settings out of view. -->
+            <Grid Height="{Binding ActualHeight,ElementName=LibraryScroll}" MinHeight="400" Margin="0,0,14,0">
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+              <Border Style="{StaticResource SettingsGroup}" Padding="16,10" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel>
+                    <CheckBox x:Name="ShowSettingsButton" Content="显示设置齿轮" DockPanel.Dock="Right" Style="{StaticResource SettingsSwitch}"
+                              ToolTip="隐藏后仍可按 F5，或右键软件图标或托盘图标选择「设置」"/>
+                    <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE8A9;" Content="分组与显示"/>
+                  </DockPanel>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+                    <StackPanel>
+                      <Label Content="分组标签位置" Padding="0,5,0,4" Target="{Binding ElementName=TabStyle}"/>
+                      <ListBox x:Name="TabStyle" Style="{StaticResource Segments}" AutomationProperties.Name="分组标签显示方式"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                      <Label Content="启动分组" Padding="0,5,0,4" Target="{Binding ElementName=DefaultGroup}"/>
+                      <ComboBox x:Name="DefaultGroup" AutomationProperties.Name="启动时显示的分组"
+                                ToolTip="{Binding SelectedItem.Name,RelativeSource={RelativeSource Self}}">
+                        <ComboBox.ItemTemplate>
+                          <DataTemplate><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/></DataTemplate>
+                        </ComboBox.ItemTemplate>
+                      </ComboBox>
+                    </StackPanel>
                   </Grid>
-                  <StackPanel Grid.Column="1" ToolTip="{Binding Detail}">
-                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                    <DockPanel HorizontalAlignment="Left" Margin="0,3,0,0" TextElement.FontSize="12" TextElement.Foreground="{DynamicResource SettingsMuted}">
-                      <TextBlock x:Name="FileLeaf" DockPanel.Dock="Right" Text="{Binding FileLeaf}" MaxWidth="168" TextTrimming="CharacterEllipsis"/>
-                      <TextBlock Text="{Binding LocationPrefix}" TextTrimming="CharacterEllipsis"/>
-                    </DockPanel>
+                </StackPanel>
+              </Border>
+              <DockPanel Grid.Row="1" Margin="0,0,0,12">
+                <Button x:Name="ManageGroups" DockPanel.Dock="Right" Style="{StaticResource Action}" Margin="8,0,0,0" AutomationProperties.Name="管理分组">
+                  <StackPanel Orientation="Horizontal">
+                    <Path Data="{StaticResource FolderMark}" Stroke="{DynamicResource SettingsBody}" StrokeThickness="1.3" Stretch="Uniform" Width="15" Height="14" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                    <TextBlock Text="管理分组"/>
                   </StackPanel>
-                  <Border Grid.Column="2" VerticalAlignment="Center" Margin="10,0,0,0" Background="{DynamicResource SettingsTint}" CornerRadius="6" Padding="8,4" ToolTip="{Binding Label}">
-                    <TextBlock Text="{Binding Label}" MaxWidth="108" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SettingsAccent}" FontSize="12"/>
+                </Button>
+                <Button x:Name="ImportMenu" DockPanel.Dock="Right" Style="{StaticResource Action}" Margin="8,0,0,0" AutomationProperties.Name="从开始菜单添加">
+                  <StackPanel Orientation="Horizontal">
+                    <Path Data="M0,0 h6 v6 h-6 Z M7,0 h6 v6 h-6 Z M0,7 h6 v6 h-6 Z M7,7 h6 v6 h-6 Z"
+                          Fill="{DynamicResource SettingsBody}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                    <TextBlock Text="从开始菜单添加"/>
+                  </StackPanel>
+                </Button>
+                <Grid>
+                  <TextBox x:Name="Filter" Background="{DynamicResource SettingsSurface}" Style="{StaticResource SearchBox}" AutomationProperties.Name="查找收纳项"/>
+                  <Control DataContext="{Binding ElementName=Filter}" Template="{StaticResource SearchCue}" Focusable="False" IsHitTestVisible="False"/>
+                  <Button x:Name="ClearFilter" DataContext="{Binding ElementName=Filter}" Style="{StaticResource SearchReset}"/>
+                </Grid>
+              </DockPanel>
+              <Border Grid.Row="2" Style="{StaticResource SettingsGroup}" Padding="0">
+                <DockPanel>
+                  <Border DockPanel.Dock="Top" Background="{DynamicResource SettingsTint}" CornerRadius="14,14,0,0" Padding="16,10">
+                    <DockPanel LastChildFill="False">
+                      <TextBlock Text="名称与位置" Foreground="{DynamicResource SettingsBody}" FontWeight="SemiBold" FontSize="12"/>
+                      <TextBlock DockPanel.Dock="Right" Style="{StaticResource Hint}" Text="可直接拖入软件或快捷方式"/>
+                    </DockPanel>
+                  </Border>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ListBox x:Name="Entries" Padding="5" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource SettingsText}" ItemContainerStyle="{StaticResource ListRow}"
+                           SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                           AutomationProperties.Name="已收纳的软件" AutomationProperties.HelpText="按 Ctrl 逐项选择，按 Shift 连续选择，按 Ctrl+A 全选当前结果。">
+                    <ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <Grid VerticalAlignment="Center" Height="32" Width="32" HorizontalAlignment="Left" ToolTip="{Binding IconHint}">
+                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource SoftwareIcon}"/>
+                        <Border x:Name="SelectionCheck" CornerRadius="9" Height="17" Width="17" Margin="0,0,-4,-3"
+                                HorizontalAlignment="Right" VerticalAlignment="Bottom" BorderBrush="White" BorderThickness="1.5"
+                                Background="{StaticResource SettingsPrimary}" Visibility="Collapsed">
+                          <TextBlock Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" Foreground="White" FontSize="10"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                      </Grid>
+                      <StackPanel Grid.Column="1" ToolTip="{Binding Detail}">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <DockPanel HorizontalAlignment="Left" Margin="0,3,0,0" TextElement.FontSize="12" TextElement.Foreground="{DynamicResource SettingsMuted}">
+                          <TextBlock x:Name="FileLeaf" DockPanel.Dock="Right" Text="{Binding FileLeaf}" MaxWidth="168" TextTrimming="CharacterEllipsis"/>
+                          <TextBlock Text="{Binding LocationPrefix}" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                      </StackPanel>
+                      <Border Grid.Column="2" VerticalAlignment="Center" Margin="10,0,0,0" Background="{DynamicResource SettingsTint}" CornerRadius="6" Padding="8,4" ToolTip="{Binding Label}">
+                        <TextBlock Text="{Binding Label}" MaxWidth="108" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SettingsAccent}" FontSize="12"/>
+                      </Border>
+                    </Grid>
+                      <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding IsSelected,RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                          <Setter TargetName="SelectionCheck" Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                      </DataTemplate.Triggers>
+                    </DataTemplate></ListBox.ItemTemplate>
+                  </ListBox>
+                  <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <StackPanel.Style>
+                      <Style TargetType="StackPanel">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=Entries}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+                      </Style>
+                    </StackPanel.Style>
+                    <Path Data="{StaticResource FolderMark}" Stroke="#4E81D2" StrokeThickness="1.7" Fill="#E2EFFF"
+                          HorizontalAlignment="Center" Stretch="Uniform" Width="38" Height="32"/>
+                    <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" Foreground="{DynamicResource SettingsText}" FontSize="16" FontWeight="SemiBold">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Text" Value="未找到匹配的软件"/>
+                          <Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=Filter}" Value=""><Setter Property="Text" Value="还没有收纳软件"/></DataTrigger></Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Margin="0,6,0,0" HorizontalAlignment="Center">
+                      <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+                        <Setter Property="Text" Value="换个关键词，或按 Esc 清空搜索"/>
+                        <Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=Filter}" Value="">
+                          <Setter Property="Text" Value="将软件拖到这里，或从上方选择添加方式"/>
+                        </DataTrigger></Style.Triggers>
+                      </Style></TextBlock.Style>
+                    </TextBlock>
+                  </StackPanel>
+                  <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{DynamicResource SettingsLine}" Padding="2,6,5,6" Background="{DynamicResource SettingsField}" CornerRadius="0,12,12,0">
+                    <Border.Style>
+                      <Style TargetType="Border">
+                        <Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=Entries}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+                      </Style>
+                    </Border.Style>
+                    <ContentControl x:Name="EntryAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
                   </Border>
                 </Grid>
-                  <DataTemplate.Triggers>
-                    <DataTrigger Binding="{Binding IsSelected,RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
-                      <Setter TargetName="SelectionCheck" Property="Visibility" Value="Visible"/>
-                    </DataTrigger>
-                  </DataTemplate.Triggers>
-                </DataTemplate></ListBox.ItemTemplate>
-              </ListBox>
-              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
-                <StackPanel.Style>
-                  <Style TargetType="StackPanel">
-                    <Setter Property="Visibility" Value="Collapsed"/>
-                    <Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=Entries}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
-                  </Style>
-                </StackPanel.Style>
-                <Path Data="{StaticResource FolderMark}" Stroke="#4E81D2" StrokeThickness="1.7" Fill="#E2EFFF"
-                      HorizontalAlignment="Center" Stretch="Uniform" Width="38" Height="32"/>
-                <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" Foreground="{DynamicResource SettingsText}" FontSize="16" FontWeight="SemiBold">
-                  <TextBlock.Style>
-                    <Style TargetType="TextBlock">
-                      <Setter Property="Text" Value="未找到匹配的软件"/>
-                      <Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=Filter}" Value=""><Setter Property="Text" Value="还没有收纳软件"/></DataTrigger></Style.Triggers>
-                    </Style>
-                  </TextBlock.Style>
-                </TextBlock>
-                <TextBlock Margin="0,6,0,0" HorizontalAlignment="Center">
-                  <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
-                    <Setter Property="Text" Value="换个关键词，或按 Esc 清空搜索"/>
-                    <Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=Filter}" Value="">
-                      <Setter Property="Text" Value="将软件拖到这里，或从上方选择添加方式"/>
-                    </DataTrigger></Style.Triggers>
-                  </Style></TextBlock.Style>
-                </TextBlock>
-              </StackPanel>
-              <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{DynamicResource SettingsLine}" Padding="2,6,5,6" Background="{DynamicResource SettingsField}" CornerRadius="0,12,12,0">
-                <Border.Style>
-                  <Style TargetType="Border">
-                    <Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=Entries}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
-                  </Style>
-                </Border.Style>
-                <ContentControl x:Name="EntryAlphabet" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+              </DockPanel>
               </Border>
             </Grid>
-          </DockPanel>
-          </Border>
-          <DockPanel Grid.Row="2" Margin="0,12,0,0">
+          </ScrollViewer>
+          <DockPanel Grid.Row="1" Margin="0,12,0,0">
             <Button x:Name="SelectEntries" Content="全选当前结果" Style="{StaticResource Action}"/>
             <WrapPanel HorizontalAlignment="Right">
               <Button x:Name="EditEntry" Content="编辑软件" Tag="&#xE70F;" ToolTip="修改名称、图标与分组" Style="{StaticResource Action}"/>
@@ -675,21 +706,6 @@
         <ScrollViewer Grid.Row="1" x:Name="OptionsPane" Style="{StaticResource SettingsScroll}">
           <StackPanel Margin="0,0,14,0">
             <Border Style="{StaticResource SettingsGroup}">
-              <StackPanel>
-                <DockPanel>
-                  <CheckBox x:Name="ShowSettingsButton" Content="显示设置齿轮" DockPanel.Dock="Right" Style="{StaticResource SettingsSwitch}"
-                            ToolTip="隐藏后仍可按 F5，或右键软件图标或托盘图标选择「设置」"/>
-                  <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE8A9;" Content="分组与显示"/>
-                </DockPanel>
-                <Label Content="分组标签位置" Target="{Binding ElementName=TabStyle}"/>
-                <ListBox x:Name="TabStyle" Style="{StaticResource Segments}" AutomationProperties.Name="分组标签显示方式"/>
-                <DockPanel Margin="0,12,0,0">
-                  <Label Content="启动分组" Padding="0,0,20,0" VerticalAlignment="Center" Target="{Binding ElementName=DefaultGroup}"/>
-                  <ComboBox x:Name="DefaultGroup" AutomationProperties.Name="启动时显示的分组"/>
-                </DockPanel>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>
                 <DockPanel>
                   <CheckBox x:Name="ShowTopBar" Content="在主屏幕显示" DockPanel.Dock="Right" Style="{StaticResource SettingsSwitch}"/>
@@ -1530,7 +1546,7 @@
           <DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
               <Button x:Name="Done" Content="关闭" Style="{StaticResource Action}" IsCancel="True" MinWidth="72" ToolTip="关闭并撤销未保存的设置预览"/>
-              <Button x:Name="Apply" Content="保存设置" Tag="&#xE74E;" Style="{StaticResource Confirm}" Visibility="Collapsed" Margin="8,0,0,0" ToolTip="保存本次调整的设置"/>
+              <Button x:Name="Apply" Content="保存设置" Tag="&#xE74E;" Style="{StaticResource Confirm}" Margin="8,0,0,0" ToolTip="保存本次调整的设置"/>
             </StackPanel>
             <Grid Margin="0,0,12,0">
               <TextBlock x:Name="FooterHint" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
@@ -1540,6 +1556,9 @@
                     <DataTrigger Binding="{Binding Text,ElementName=Feedback}" Value="">
                       <Setter Property="Visibility" Value="Visible"/>
                     </DataTrigger>
+                    <DataTrigger Binding="{Binding IsVisible,ElementName=Apply}" Value="True">
+                      <Setter Property="Text" Value="关闭时将撤销未保存的预览"/>
+                    </DataTrigger>
                     <MultiDataTrigger>
                       <MultiDataTrigger.Conditions>
                         <Condition Binding="{Binding IsChecked,ElementName=LibraryTab}" Value="True"/>
@@ -1547,9 +1566,6 @@
                       </MultiDataTrigger.Conditions>
                       <Setter Property="Text" Value="Ctrl 多选   ·   Shift 连选   ·   Ctrl + A 全选"/>
                     </MultiDataTrigger>
-                    <DataTrigger Binding="{Binding IsVisible,ElementName=Apply}" Value="True">
-                      <Setter Property="Text" Value="关闭时将撤销未保存的预览"/>
-                    </DataTrigger>
                   </Style.Triggers>
                 </Style></TextBlock.Style>
               </TextBlock>

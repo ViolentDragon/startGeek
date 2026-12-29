@@ -1052,9 +1052,9 @@ class Test
                 await Task.Delay(100);
                 Assert(!(Mouse.Captured is ContextMenu),"right-clicking the draggable top edge leaves the panel clear");
                 WithDialog(w,"启格设置",()=>PressF5(w,search),dialog=>{
-                    Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                    Find<RadioButton>(dialog,"LibraryTab").IsChecked=true;
                     var toggle=Find<CheckBox>(dialog,"ShowSettingsButton");
-                    Assert(toggle.IsChecked==false,"F5 reaches the hidden gear preference");
+                    Assert(toggle.IsVisible && toggle.IsChecked==false,"F5 reaches the hidden gear preference in software management");
                     toggle.IsChecked=true;
                     Find<RadioButton>(dialog,"IslandTab").IsChecked=true;
                     var widgetChoice=Find<ListBox>(dialog,"IslandWidgetChoice");
@@ -3344,7 +3344,7 @@ class Test
                 Assert(dockWindow()==null && !store.Load().Settings.HideDock,"Dock visibility previews immediately without saving");
                 Find<CheckBox>(dialog,"ShowDock").IsChecked=true;
                 Assert(dockWindow().IsVisible && dockScale()==1.3,"restoring the preview Dock uses its unsaved scale");
-                Find<RadioButton>(dialog,"OptionsTab").IsChecked=true;
+                Find<RadioButton>(dialog,"LibraryTab").IsChecked=true;
                 Find<ListBox>(dialog,"TabStyle").SelectedIndex=2;
                 Find<CheckBox>(dialog,"ShowSettingsButton").IsChecked=false;
                 var groups=Find<ComboBox>(dialog,"DefaultGroup");
@@ -3576,6 +3576,11 @@ class Test
         Render(dialog,"settings-island");
         tabs[0].IsChecked=true;
         dialog.UpdateLayout();
+        var library=Find<Grid>(dialog,"LibraryPane");
+        var display=new FrameworkElement[]{Find<CheckBox>(dialog,"ShowSettingsButton"),
+            Find<ListBox>(dialog,"TabStyle"),Find<ComboBox>(dialog,"DefaultGroup")};
+        Assert(display.All(control=>library.IsAncestorOf(control) && control.IsVisible) &&
+            Find<Button>(dialog,"Apply").IsVisible,"group position, startup group and gear can be saved from software management");
         var filter=Find<TextBox>(dialog,"Filter");
         var clear=Find<Button>(dialog,"ClearFilter");
         filter.Text="no-match";
@@ -3615,6 +3620,7 @@ class Test
         dialog.UpdateLayout();
         var pane=Find<ScrollViewer>(dialog,"OptionsPane");
         Assert(title.Text=="面板与启动" && pane.IsVisible && islandControls.All(control=>!control.IsVisible) &&
+            display.All(control=>!control.IsVisible) && Find<CheckBox>(dialog,"ShowTopBar").IsVisible &&
             Find<TextBox>(dialog,"Hotkey").IsVisible && Find<ListBox>(dialog,"DefaultScope").IsVisible,
             "panel and startup keeps shortcuts and search separate from Island controls");
         var save=Find<Button>(dialog,"Apply");
@@ -4006,6 +4012,16 @@ class Test
             var entries=Find<ListBox>(settings,"Entries");
             entries.SelectAll();
             settings.UpdateLayout();
+            var libraryScroll=Find<ScrollViewer>(settings,"LibraryScroll");
+            var save=Find<Button>(settings,"Apply");
+            Assert(save.IsVisible && Find<ComboBox>(settings,"DefaultGroup").IsVisible,
+                "initial software management page shows group preferences and Save");
+            var savePoint=save.TranslatePoint(new Point(),settings);
+            libraryScroll.ScrollToEnd();
+            settings.UpdateLayout();
+            Assert(savePoint==save.TranslatePoint(new Point(),settings) && entries.ActualHeight>160 &&
+                Find<TextBox>(settings,"Filter").TranslatePoint(new Point(),libraryScroll).Y>=0,
+                "short settings keep the filter and list usable and Save pinned");
             var letters=(AlphabetBar)Find<ContentControl>(settings,"EntryAlphabet").Content;
             var lastLetter=(Button)letters.Children[25];
             var lastAction=Find<Button>(settings,"RemoveEntry");
@@ -4033,9 +4049,7 @@ class Test
             await Task.Delay(250);
             Render(settings,"settings-dock-library");
             editor.RefreshEntries(catalog,initialPins);
-            Find<RadioButton>(settings,"OptionsTab").IsChecked=true;
-            Assert(!Find<CheckBox>(settings,"AutoStart").IsEnabled,
-                "test launchers cannot read or rewrite the user's Windows login task");
+            Find<RadioButton>(settings,"LibraryTab").IsChecked=true;
             Find<ListBox>(settings,"TabStyle").SelectedIndex=2;
             var defaultGroup=Find<ComboBox>(settings,"DefaultGroup");
             defaultGroup.SelectedItem=defaultGroup.Items.Cast<CategoryItem>().Single(item=>item.Key=="新建分组");
@@ -4043,6 +4057,9 @@ class Test
             var toggle=Find<CheckBox>(settings,"ShowSettingsButton");
             Assert(toggle.IsChecked==true,"existing libraries show the settings gear by default");
             toggle.IsChecked=false;
+            Find<RadioButton>(settings,"OptionsTab").IsChecked=true;
+            Assert(!Find<CheckBox>(settings,"AutoStart").IsEnabled,
+                "test launchers cannot read or rewrite the user's Windows login task");
             string previousShortcut=shortcut.Text;
             PressF5(settings,shortcut);
             Assert(shortcut.Text==previousShortcut && Find<TextBlock>(settings,"Feedback").Text.Contains("F5"),
@@ -7210,8 +7227,9 @@ class Test
                     Click(FindVisual<Button>(dialog,"AddGroup"));
                     dialog.DialogResult=false;
                 });
-                Find<RadioButton>(settings,"OptionsTab").IsChecked=true;
+                Find<RadioButton>(settings,"LibraryTab").IsChecked=true;
                 var startup=Find<ComboBox>(settings,"DefaultGroup");
+                Assert(startup.IsVisible && Find<Button>(settings,"Apply").IsVisible,"the library can save the startup group directly");
                 startup.SelectedItem=startup.Items.Cast<CategoryItem>().Single(g=>g.Key=="桌面软件");
                 Click(Find<Button>(settings,"Apply"));
             });

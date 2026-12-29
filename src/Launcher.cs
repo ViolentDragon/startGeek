@@ -1800,7 +1800,7 @@ namespace Qige
             ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); Main.Hide(); };
             ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
             var entries=(ListBox)w.FindName("Entries");
-            foreach(var scroll in new[]{"SettingsNavigationScroll","CursorGalleryScroll"})
+            foreach(var scroll in new[]{"SettingsNavigationScroll","LibraryScroll","CursorGalleryScroll"})
                 ((ScrollViewer)w.FindName(scroll)).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");
@@ -2000,7 +2000,7 @@ namespace Qige
                     (scope.SelectedIndex==1)!=data.Settings.SearchEntireIndex ||
                     (autoUsbMirror.IsChecked!=true)!=data.Settings.DisableAutoUsbMirror ||
                     instance.Text.Trim()!=(data.Settings.EverythingInstance ?? "");
-                apply.Visibility=(selected==library || selected==aboutTab || selected==cursorTab) && !pending ? Visibility.Collapsed : Visibility.Visible;
+                apply.Visibility=(selected==aboutTab || selected==cursorTab) && !pending ? Visibility.Collapsed : Visibility.Visible;
                 if(selected==cursorTab)cursorEditor.Open();
                 if(selected==options)indexState();
                 if(selected==dockTab)dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());

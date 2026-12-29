@@ -20,13 +20,27 @@ namespace Qige
         {
             window.SourceInitialized += (sender, args) =>
             {
-                var handle = new WindowInteropHelper(window).Handle;
-                int enabled = 0;
-                if (DwmSetWindowAttribute(handle, ImmersiveDarkMode, ref enabled, sizeof(int)) != 0)
-                    DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
+                SetTitleBar(window,false);
                 if (SupportsAcrylic && ApplyAcrylic(window))
                     window.Background = new SolidColorBrush(Color.FromArgb(238, 242, 246, 253));
             };
+        }
+
+        internal static void ApplySettingsTheme(Window window,bool dark)
+        {
+            if (new WindowInteropHelper(window).Handle==IntPtr.Zero) return;
+            SetTitleBar(window,dark);
+            var color=((SolidColorBrush)window.Resources["SettingsBase"]).Color;
+            if (SupportsAcrylic && ApplyAcrylic(window)) color.A=242;
+            window.Background=new SolidColorBrush(color);
+        }
+
+        private static void SetTitleBar(Window window,bool dark)
+        {
+            var handle = new WindowInteropHelper(window).Handle;
+            int enabled = dark ? 1 : 0;
+            if (DwmSetWindowAttribute(handle, ImmersiveDarkMode, ref enabled, sizeof(int)) != 0)
+                DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
         }
 
         private static bool ApplyAcrylic(Window window)

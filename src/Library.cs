@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Qige
 {
@@ -470,7 +472,33 @@ namespace Qige
             }
         }
 
-        public void Save(LibraryData data)
+        private readonly object commit = new object();
+        private int historyVersion;
+        private Task history = Task.FromResult(0);
+
+        // The dispatcher owns the live collection. Only launch metadata changes in
+        // place. Settings edits replace the saved preferences and their lists.
+        internal Task SaveHistory(LibraryData data)
+        {
+            var snapshot = data.Copy();
+            snapshot.Entries = data.Entries.Select(item => item.Clone()).ToList();
+            snapshot.Settings = data.Settings.Copy();
+            int version = Interlocked.Increment(ref historyVersion);
+            // At most one history writer. Skip queued snapshots superseded by
+            // later launches or a successful settings/collection edit.
+            history = history.ContinueWith(previous =>
+            {
+                if (version != Volatile.Read(ref historyVersion)) return;
+                Write(snapshot, version);
+            }, TaskScheduler.Default);
+            return history;
+        }
+
+        internal Task PendingHistory { get { return history; } }
+
+        public void Save(LibraryData data) { Write(data, null); }
+
+        private void Write(LibraryData data, int? version)
         {
             data.CollectionVersion = 1;
             Directory.CreateDirectory(Path.GetDirectoryName(file));
@@ -479,13 +507,20 @@ namespace Qige
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
                 {
-                    LibraryWallpaper.Write(serializer,stream,data);
+                    LibraryWallpaper.Write(new DataContractJsonSerializer(typeof(LibraryData)),stream,data);
                     stream.Flush(true);
                 }
-                string backup = recovered ? file + ".recovered-" + Guid.NewGuid().ToString("N") : file + ".bak";
-                if (File.Exists(file)) File.Replace(temporary, file, backup);
-                else File.Move(temporary, file);
-                recovered = false;
+                // A foreground save may finish while an older snapshot is flushing.
+                // Only the atomic replacement needs to be serialized.
+                lock (commit)
+                {
+                    if (version.HasValue && version.Value != Volatile.Read(ref historyVersion)) return;
+                    string backup = recovered ? file + ".recovered-" + Guid.NewGuid().ToString("N") : file + ".bak";
+                    if (File.Exists(file)) File.Replace(temporary, file, backup);
+                    else File.Move(temporary, file);
+                    recovered = false;
+                    if (!version.HasValue) Interlocked.Increment(ref historyVersion);
+                }
             }
             finally
             {

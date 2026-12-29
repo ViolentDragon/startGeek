@@ -28,6 +28,10 @@ namespace Qige
     public sealed class Row : INotifyPropertyChanged
     {
         public AppEntry Entry { get; set; }
+        internal void RefreshEntry()
+        {
+            if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs("Entry"));
+        }
         private bool saved;
         public bool Saved
         {
@@ -174,7 +178,8 @@ namespace Qige
         private Window Owner { get { return settingsWindow ?? Main; } }
         private readonly DispatcherTimer debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
         private readonly DispatcherTimer checkIndex = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(3) };
+        // Reuse the visual tree and decoded icons during a sequence of launches.
+        private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromMinutes(1) };
         private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
         private readonly HwndSource hotkeySource;
         private readonly ILoginTask loginTask;
@@ -381,7 +386,7 @@ namespace Qige
 
         private bool DesktopIdle()
         {
-            if (disposed || exiting || main != null || settingsWindow != null || Mouse.Captured != null) return false;
+            if (settingsWindow != null || Mouse.Captured != null) return false;
             foreach (Window window in Application.Current.Windows)
             {
                 if (!window.IsVisible) continue;
@@ -393,29 +398,14 @@ namespace Qige
             return true;
         }
 
-        private async void ReleasePanel()
+        private void ReleasePanel()
         {
             releasePanel.Stop();
-            if (disposed || exiting || (main != null && main.IsVisible)) return;
-            if (main != null)
-            {
-                if (settingsWindow != null || main.OwnedWindows.Cast<Window>().Any(child => child.IsVisible))
-                { releasePanel.Start(); return; }
-                CloseHiddenPanel();
-            }
-            // Let WPF dismantle the visual tree before collecting its native image buffers.
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if (!DesktopIdle()) { RetryWhenIdle(); return; }
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false);
-            await Task.Delay(350);
-            if (!DesktopIdle()) { RetryWhenIdle(); return; }
-            // One trim per idle transition, never on an animation or polling timer.
-            K32EmptyWorkingSet(GetCurrentProcess());
-        }
-
-        private void RetryWhenIdle()
-        {
-            if (!disposed && !exiting && main == null) releasePanel.Start();
+            if (disposed || exiting || main == null || main.IsVisible) return;
+            if (!DesktopIdle()) { releasePanel.Start(); return; }
+            // Leave collection and paging to the runtime and OS. The Dock and
+            // island still need their code and images while the panel is hidden.
+            CloseHiddenPanel();
         }
 
         private void CloseHiddenPanel()
@@ -1097,29 +1087,58 @@ namespace Qige
         }
         private void Launch(Row row)
         {
-            if(row==null) return;
-            if (dock!=null) dock.BeginLaunch(row.Entry);
-            try { row.Entry.Launch(); }
-            catch(Exception ex){Notify("无法打开「"+row.Name+"」。 "+ex.Message);return;}
-            RecordLaunch(row.Entry, row.Saved);
+            if (row != null) LaunchApp(row.Entry, row.Saved);
         }
-        private void RecordLaunch(AppEntry entry, bool saved)
+        private readonly HashSet<string> launching = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private async void LaunchApp(AppEntry entry, bool saved)
         {
-            if (main != null) main.Hide();
-            else releasePanel.Start();
-            if (saved)
+            if (disposed || exiting || !launching.Add(entry.Target)) return;
+            try
             {
-                var opened = entry.Clone();
-                opened.LastOpenedUtcTicks = DateTime.UtcNow.Ticks;
-                opened.IsNew = false;
-                Save(data.Entries.Select(item => item == entry ? opened : item).ToList(), data.Settings);
+                if (main != null && main.IsVisible) main.Hide();
+                if (dock != null) dock.BeginLaunch(entry);
+                await DesktopShell.RunAsync(entry.Clone().Launch);
             }
+            catch (Exception ex)
+            {
+                if (!disposed && !exiting) Notify("无法打开「"+entry.Name+"」。 "+ex.Message);
+                return;
+            }
+            finally { launching.Remove(entry.Target); }
+            RecordLaunch(entry, saved);
         }
-        private void RevealFile(AppEntry entry)
+        private async void RecordLaunch(AppEntry entry, bool saved)
         {
-            if (!File.Exists(entry.Target)) { Notify("找不到这个入口文件。它可能已经被移动。"); return; }
-            try { DesktopShell.OpenExplorer("/select,\"" + Path.GetFullPath(entry.Target) + "\""); }
-            catch (Exception ex) { Notify("无法打开文件位置。 " + ex.Message); }
+            if (!saved || disposed || exiting) return;
+            // The user can edit or remove an entry while Explorer is starting it.
+            var opened = data.Entries.FirstOrDefault(item => String.Equals(item.Target,entry.Target,StringComparison.OrdinalIgnoreCase));
+            if (opened == null) return;
+            opened.LastOpenedUtcTicks = DateTime.UtcNow.Ticks;
+            if (opened.IsNew)
+            {
+                opened.IsNew = false;
+                var row = newRows.FirstOrDefault(item => item.Entry == opened);
+                if (row != null)
+                {
+                    newRows.Remove(row);
+                    row.RefreshEntry();
+                    if (main != null && main.IsVisible && !searching && group == null) QueueSearch();
+                }
+            }
+            try { await store.SaveHistory(data); }
+            catch (Exception ex) { if (!disposed && !exiting) Notify("无法保存打开记录。 "+ex.Message); }
+        }
+        private async void RevealFile(AppEntry entry)
+        {
+            try
+            {
+                await DesktopShell.RunAsync(() =>
+                {
+                    if (!File.Exists(entry.Target)) throw new FileNotFoundException("找不到这个入口文件。它可能已经被移动。");
+                    DesktopShell.OpenExplorer("/select,\"" + Path.GetFullPath(entry.Target) + "\"");
+                });
+            }
+            catch (Exception ex) { if (!disposed && !exiting) Notify("无法打开文件位置。 " + ex.Message); }
         }
         private bool LeaveQueryEditor()
         {
@@ -1292,8 +1311,6 @@ namespace Qige
         {
             islandStarted = true;
             UpdateIsland();
-            // --startup never creates a launcher window, so no Hide event will fire.
-            if (main == null) releasePanel.Start();
         }
 
         internal void StartUpdateChecks(Func<CancellationToken,Task<UpdateRelease>> check = null,Func<DateTimeOffset> now=null,
@@ -1383,9 +1400,10 @@ namespace Qige
 
         private List<string> SuggestedDockPins()
         {
-            return data.Entries.Where(entry=>entry.KeepOnPanel && !entry.Unverified &&
-                    (entry.IsShellApp || (DesktopDock.IsDockFile(entry.Target) && File.Exists(entry.Target))))
-                .OrderByDescending(entry=>entry.LastOpenedUtcTicks).Select(entry=>entry.Target).Take(5).ToList();
+            return data.Entries.Where(entry=>entry.KeepOnPanel && !entry.Unverified)
+                .OrderByDescending(entry=>entry.LastOpenedUtcTicks)
+                .Where(entry=>entry.IsShellApp || (DesktopDock.IsDockFile(entry.Target) && File.Exists(entry.Target)))
+                .Select(entry=>entry.Target).Take(5).ToList();
         }
 
         private void UpdateDock()
@@ -1505,11 +1523,7 @@ namespace Qige
                     return;
                 }
             }
-            if (dock!=null) dock.BeginLaunch(entry);
-            try { entry.Launch(); }
-            catch (Exception ex) { Notify("无法打开「"+entry.Name+"」。 "+ex.Message); return; }
-            var saved=data.Entries.FirstOrDefault(app=>String.Equals(app.Target,entry.Target,StringComparison.OrdinalIgnoreCase));
-            RecordLaunch(saved ?? entry,saved != null);
+            LaunchApp(entry, true);
         }
 
         internal void RepairLoginTask()
@@ -1594,8 +1608,8 @@ namespace Qige
             {
                 if (target == WindowsMusicTarget)
                 {
-                    if (action!=MusicWindowAction.Hide) DesktopShell.Open(WindowsMusicTarget,
-                        style: action==MusicWindowAction.Show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized);
+                    if (action!=MusicWindowAction.Hide) await DesktopShell.RunAsync(()=>DesktopShell.Open(WindowsMusicTarget,
+                        style: action==MusicWindowAction.Show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized));
                     return null;
                 }
 
@@ -1623,7 +1637,7 @@ namespace Qige
                 if (await IslandPlayback.SetNetEaseWindow(null,action==MusicWindowAction.Show) || action==MusicWindowAction.Hide) return null;
                 var menu = await Discovery.StartMenu(CancellationToken.None);
                 if (disposed) return null;
-                var player = menu.Entries.FirstOrDefault(item => IsAvailableMusicEntry(item) && IsNetEaseMusic(item));
+                var player = menu.Entries.FirstOrDefault(item => IsNetEaseMusic(item) && IsAvailableMusicEntry(item));
                 if (player == null) return "未找到网易云音乐。可在设置中选择其他播放器。";
                 await ApplyIslandMusicWindow(player,action);
                 return null;
@@ -1649,9 +1663,9 @@ namespace Qige
                 var shortcut=entry.Target.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) ? LauncherFiles.ReadShortcut(entry.Target,false) : null;
                 string arguments=shortcut==null ? "--min" : (shortcut.Arguments+" --min").Trim();
                 string folder=shortcut!=null && Directory.Exists(shortcut.WorkingDirectory) ? shortcut.WorkingDirectory : Path.GetDirectoryName(executable);
-                DesktopShell.Open(executable,arguments,folder,ProcessWindowStyle.Hidden);
+                await DesktopShell.RunAsync(()=>DesktopShell.Open(executable,arguments,folder,ProcessWindowStyle.Hidden));
             }
-            else entry.Launch(show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized);
+            else await DesktopShell.RunAsync(()=>entry.Clone().Launch(show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized));
             return true;
         }
 
@@ -1689,9 +1703,12 @@ namespace Qige
         private IEnumerable<Row> IslandMusicPlayers()
         {
             string[] names = { "音乐", "酷狗", "酷我", "QQMusic", "CloudMusic", "MusicFree", "Spotify", "AIMP", "foobar2000", "Apple Music" };
-            return libraryRows.Where(row => IsAvailableMusicEntry(row.Entry) &&
+            // Avoid probing every executable (including disconnected shares) when
+            // opening settings. The searchable names are already in memory.
+            return libraryRows.Where(row =>
                 names.Any(name => row.Name.IndexOf(name,StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    row.SearchFileNames.Any(file => file != null && file.IndexOf(name,StringComparison.OrdinalIgnoreCase) >= 0)));
+                    row.SearchFileNames.Any(file => file != null && file.IndexOf(name,StringComparison.OrdinalIgnoreCase) >= 0)) &&
+                IsAvailableMusicEntry(row.Entry));
         }
 
         private void FillIslandMusicChoices(ComboBox combo,string target)
@@ -1741,7 +1758,6 @@ namespace Qige
                 w.WindowStartupLocation=WindowStartupLocation.CenterScreen;
             }
             w.Owner=Main;
-            GlassSurface.ConfigureDialog(w);
             settingsWindow=w;
             try
             {
@@ -1815,6 +1831,8 @@ namespace Qige
                 if (row != null) AlphabetBar.JumpTo(entries, row);
             });
             ((ContentControl)w.FindName("EntryAlphabet")).Content = alphabet;
+            foreach (Button letter in alphabet.Children)
+                letter.SetResourceReference(Control.ForegroundProperty,"SettingsBody");
             var groupChoice=(ComboBox)w.FindName("DefaultGroup");
             var modes=(ListBox)w.FindName("TabStyle");
             modes.ItemsSource=new[]{"自动","顶部","左侧","隐藏","底部"};
@@ -1852,7 +1870,6 @@ namespace Qige
             islandMascot.ItemsSource=IslandMascot.Names;
             islandMascot.SelectedIndex=IslandMascot.NormalizeChoice(data.Settings.IslandMascot);
             var islandMusic=(ComboBox)w.FindName("IslandMusicChoice");
-            FillIslandMusicChoices(islandMusic,data.Settings.IslandMusicTarget);
             ((Button)w.FindName("PickIslandMusic")).Click+=(sender,args)=>{
                 var picker=new OpenFileDialog { Title="选择音乐播放器",Filter="程序或快捷方式|*.exe;*.lnk",CheckFileExists=true };
                 if(picker.ShowDialog(w)==true) FillIslandMusicChoices(islandMusic,picker.FileName);
@@ -1977,7 +1994,7 @@ namespace Qige
                 foreach(var page in pages)
                     page.Value.Visibility=page.Key==selected?Visibility.Visible:Visibility.Collapsed;
                 ((TextBlock)w.FindName("PageTitle")).Text=(string)selected.Content;
-                bool pending=panelEdited || topBarEdited || islandEdited || dockEdited || hideTaskbar.IsChecked!=data.Settings.HideWindowsTaskbar || animationsEdited || appearanceEdited ||
+                bool pending=panelEdited || topBarEdited || islandEdited || dockEdited || hideTaskbar.IsChecked!=data.Settings.HideWindowsTaskbar || animationsEdited || appearanceEdited || appearance.ThemeChanged ||
                     shortcutKey!=data.Settings.Key || shortcutModifiers!=data.Settings.Modifiers ||
                     (autoStart.IsEnabled && (autoStart.IsChecked==true)!=scheduled) ||
                     (scope.SelectedIndex==1)!=data.Settings.SearchEntireIndex ||
@@ -2026,7 +2043,7 @@ namespace Qige
             };
             Action refresh=()=>{
                 refreshingSettings=true;
-                try { fillGroups();fillList(true);FillIslandMusicChoices(islandMusic,(string)islandMusic.SelectedValue); }
+                try { fillGroups();fillList(true);FillIslandMusicChoices(islandMusic,(string)islandMusic.SelectedValue ?? data.Settings.IslandMusicTarget); }
                 finally { refreshingSettings=false; }
             };
             AttachFileDrops((Grid)w.FindName("LibraryPane"), (paths, sourceElement) =>
@@ -2038,7 +2055,7 @@ namespace Qige
                 if (added > 0) status.Text = "已收纳 " + added + " 个软件。";
             });
             refresh();
-            dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
+            // The Dock tab populates its pin board when selected.
             activeDockEditor=dockEditor;
             visualSettings=()=>{
                 var draft=data.Settings.Copy();
@@ -2185,7 +2202,7 @@ namespace Qige
                 }
                 var prefs=CurrentVisualSettings;
                 prefs.HideWindowsTaskbar=hideTaskbar.IsChecked==true;
-                if(appearanceEdited) prefs.Appearance=appearance.Settings.Copy();
+                if(appearanceEdited || appearance.ThemeChanged) prefs.Appearance=appearance.Settings.Copy();
                 prefs.Key=shortcutKey;prefs.Modifiers=shortcutModifiers;prefs.EverythingInstance=instance.Text.Trim();
                 prefs.SearchEntireIndex=scope.SelectedIndex==1;
                 prefs.DisableAutoUsbMirror=autoUsbMirror.IsChecked!=true;
@@ -2233,7 +2250,7 @@ namespace Qige
                 finally{if(rebind)UnregisterHotKey(hotkeySource.Handle,altId);}
             };
         }
-        private void StartEverything(string requestedInstance = null)
+        private async void StartEverything(string requestedInstance = null)
         {
             try{
                 var paths=new List<string>();
@@ -2253,9 +2270,11 @@ namespace Qige
                 }
                 string instance=requestedInstance ?? data.Settings.EverythingInstance;
                 if(instance.Contains("\"") || instance.Contains("\\")){Notify("实例名不能包含引号或反斜杠。");return;}
-                DesktopShell.Open(exe,"-startup"+(instance==""?"":" -instance \""+instance+"\""),Path.GetDirectoryName(exe));
-                Get<TextBlock>("EmptyDescription").Text="已请求启动 Everything，连接就绪后将自动刷新。";
-            }catch(Exception ex){Notify("无法启动 Everything。 "+ex.Message);}
+                int request=revision;
+                await DesktopShell.RunAsync(()=>DesktopShell.Open(exe,"-startup"+(instance==""?"":" -instance \""+instance+"\""),Path.GetDirectoryName(exe)));
+                if (!disposed && main!=null && request==revision && !available)
+                    Get<TextBlock>("EmptyDescription").Text="已请求启动 Everything，连接就绪后将自动刷新。";
+            }catch(Exception ex){if(!disposed && !exiting) Notify("无法启动 Everything。 "+ex.Message);}
         }
         private void Notify(string message)
         {
@@ -2289,13 +2308,14 @@ namespace Qige
             tray.Dispose();
             if (menu!=null) menu.Dispose();
             if (everything != null) everything.Dispose();
+            // The writer never waits on the dispatcher. Finish accepted launches before exiting.
+            try { store.PendingHistory.GetAwaiter().GetResult(); }
+            catch (Exception error) { Trace.TraceError("Saving launch history: {0}", error.Message); }
         }
         [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);
         [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd,int id);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr hwnd,bool enable);
-        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
-        [DllImport("kernel32.dll")] private static extern bool K32EmptyWorkingSet(IntPtr process);
     }
 }

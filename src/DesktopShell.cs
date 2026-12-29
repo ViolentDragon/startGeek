@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Qige
 {
@@ -34,6 +36,21 @@ namespace Qige
         internal static void OpenExplorer(string arguments, ProcessWindowStyle style = ProcessWindowStyle.Normal)
         {
             Open(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), arguments, style: style);
+        }
+
+        // Explorer automation and shortcut resolution can wait on another process
+        // or a network path. Keep COM on an STA without tying up the WPF dispatcher.
+        internal static Task RunAsync(Action action)
+        {
+            var completion = new TaskCompletionSource<bool>();
+            var worker = new Thread(() =>
+            {
+                try { action(); completion.SetResult(true); }
+                catch (Exception error) { completion.SetException(error); }
+            }) { IsBackground = true, Name = "Qige.Shell" };
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
+            return completion.Task;
         }
 
         internal static void ShowRunDialog() { WithExplorer(shell=>shell.FileRun()); }

@@ -537,26 +537,30 @@ namespace Qige
                 if (!checkingPins.Add(path)) return;
                 try
                 {
-                    await Refresh();
-                    if (!disposed && !entry.IsShellApp && RunningWindow(path)==null)
-                        origin=await Task.Run(()=>DockWindows.TrayOrigin.Find(path));
+                    var windows=Refresh();
+                    if (!entry.IsShellApp)
+                    {
+                        var tray=Task.Run(()=>DockWindows.TrayOrigin.Find(path));
+                        await Task.WhenAll(windows,tray);
+                        origin=await tray;
+                    }
+                    else await windows;
+                    if (disposed || !pins.Any(pin=>Paths.Equals(pin.Target,entry.Target))) return;
+                    target=RunningWindow(path);
+                    if (target==null && origin!=null)
+                    {
+                        windowToggle.Clear();
+                        trayOrigins[origin.ProcessWindow.TargetProcess]=origin;
+                        // Have WeChat restore its own Qt window, never its hidden callback.
+                        if (await Task.Run(()=>IslandNoticeActions.RequestWeChatWake(origin.ProcessWindow))) return;
+                        if (disposed || !pins.Any(pin=>Paths.Equals(pin.Target,entry.Target))) return;
+                        target=RunningWindow(path);
+                    }
                 }
                 finally { checkingPins.Remove(path); }
-                if (disposed || !pins.Any(pin=>Paths.Equals(pin.Target,entry.Target))) return;
-                target=RunningWindow(path);
-            }
-            if (target==null)
-            {
-                windowToggle.Clear();
-                if (origin!=null)
-                {
-                    trayOrigins[origin.ProcessWindow.TargetProcess]=origin;
-                    // Have WeChat restore its own Qt window, never its hidden callback.
-                    if (IslandNoticeActions.RequestWeChatWake(origin.ProcessWindow)) return;
-                }
             }
             if(target!=null) ActivateWindow(entry,target);
-            else openApp(entry,null);
+            else { windowToggle.Clear(); openApp(entry,null); }
         }
 
         private void ActivateWindow(AppEntry entry,IslandNotice target)
@@ -739,9 +743,9 @@ namespace Qige
             return button;
         }
 
-        private static void OpenSystemPage(string uri)
+        private static async void OpenSystemPage(string uri)
         {
-            try { DesktopShell.Open(uri); }
+            try { await DesktopShell.RunAsync(()=>DesktopShell.Open(uri)); }
             catch(Exception ex) { MessageBox.Show("无法打开系统设置。\n"+ex.Message,"启格 Dock"); }
         }
 

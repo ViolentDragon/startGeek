@@ -39,6 +39,7 @@ namespace Qige
 
         // Missing in older libraries. Keep the last imported picture when switching to a preset.
         [DataMember(EmitDefaultValue=false)] public string WallpaperId { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool DarkSettings { get; set; }
 
         internal BitmapSource Wallpaper()
         {
@@ -110,7 +111,7 @@ namespace Qige
         private readonly Window window;
         private readonly Func<ImageSource> defaultWallpaper;
         private readonly Border backdrop, imagePreview, accentPreview;
-        private readonly ListBox fit;
+        private readonly ListBox fit, theme;
         private readonly Slider opacity;
         private readonly Slider transparency;
         private readonly ListBox gallery;
@@ -121,6 +122,8 @@ namespace Qige
         private ImageSource image;
         private bool loading;
         public AppearanceSettings Settings { get; private set; }
+        private readonly bool initialDark;
+        internal bool ThemeChanged { get { return Settings.DarkSettings != initialDark; } }
         internal ImageSource Wallpaper { get { return image ?? defaultWallpaper(); } }
         internal event Action Changed;
 
@@ -136,6 +139,21 @@ namespace Qige
             imagePreview = Find<Border>("ImagePreview");
             accentPreview = Find<Border>("AccentPreview");
             fit = Find<ListBox>("BackgroundFit");
+            theme = Find<ListBox>("SettingsTheme");
+            initialDark = loaded != null && loaded.DarkSettings;
+            theme.ItemsSource = new[] { "浅色", "暗色" };
+            theme.SelectionChanged += (sender, args) =>
+            {
+                if (theme.SelectedIndex < 0) { theme.SelectedIndex = Settings.DarkSettings ? 1 : 0; return; }
+                bool dark = theme.SelectedIndex == 1;
+                Settings.DarkSettings = dark;
+                var palette = (ResourceDictionary)window.Resources["DarkSettingsPalette"];
+                var layers = window.Resources.MergedDictionaries;
+                if (dark && !layers.Contains(palette)) layers.Add(palette);
+                else if (!dark) layers.Remove(palette);
+                GlassSurface.ApplySettingsTheme(window,dark);
+            };
+            window.SourceInitialized += (s,e) => GlassSurface.ApplySettingsTheme(window,Settings.DarkSettings);
             fit.ItemsSource = new[] { "铺满并裁切", "完整显示", "拉伸填充" };
             opacity = Find<Slider>("BackgroundOpacity");
             transparency = Find<Slider>("DesktopTransparency");
@@ -227,6 +245,7 @@ namespace Qige
             try
             {
                 fit.SelectedIndex = fitIndex;
+                theme.SelectedIndex = Settings.DarkSettings ? 1 : 0;
                 opacity.Value = imageOpacity;
                 transparency.Value = Math.Max(0, Math.Min(100, Settings.DesktopTransparency));
             }

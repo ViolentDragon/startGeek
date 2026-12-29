@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -22,9 +23,8 @@ namespace Qige
         private Int32Rect plate;
         private int radius, padding, lastFrame;
         private List<EdgeSample> samples;
-        private Drawing.Bitmap capture;
-        private Drawing.Graphics graphics;
-        private byte[] screen, pixels;
+        private Capture capture, pending;
+        private byte[] pixels;
         private WriteableBitmap material;
 
         internal DockGlassEdge()
@@ -72,9 +72,7 @@ namespace Qige
 
             ReleaseCapture();
             padding=Math.Max(6,(int)Math.Ceiling(13*scale));
-            capture=new Drawing.Bitmap(plate.Width+padding*2,plate.Height+padding*2,Imaging.PixelFormat.Format32bppArgb);
-            graphics=Drawing.Graphics.FromImage(capture);
-            screen=new byte[capture.Width*capture.Height*4];
+            capture=new Capture(plate.Width+padding*2,plate.Height+padding*2);
             pixels=new byte[plate.Width*plate.Height*4];
             material=new WriteableBitmap(plate.Width,plate.Height,96*scale,96*scale,PixelFormats.Pbgra32,null);
             samples=BuildSamples(scale);
@@ -82,36 +80,74 @@ namespace Qige
             Source=material;
         }
 
-        internal void Refresh(IntPtr window)
+        internal async void Refresh(IntPtr window)
         {
-            if (capture == null || unchecked(Environment.TickCount-lastFrame) < 150) return;
+            if (capture == null || pending != null || unchecked(Environment.TickCount-lastFrame) < 150) return;
             lastFrame=Environment.TickCount;
             // Skip the capture when a foreground window covers the desktop Dock.
             if (WindowFromPoint(new ScreenPoint(plate.X+plate.Width/2,plate.Y+plate.Height/2)) != window) return;
 
             var screenBounds=System.Windows.Forms.Screen.FromHandle(window).Bounds;
-            int x=plate.X-padding, y=plate.Y-padding;
+            var bounds=plate;
+            int inset=padding;
+            var frame=pending=capture;
             try
             {
-                graphics.Clear(Drawing.Color.Black);
-                CopyStrip(screenBounds,x,y,capture.Width,padding,x,y);
-                CopyStrip(screenBounds,x,plate.Y,padding,plate.Height,x,y);
-                CopyStrip(screenBounds,plate.X+plate.Width,plate.Y,padding,plate.Height,x,y);
-                CopyStrip(screenBounds,x,plate.Y+plate.Height,capture.Width,padding,x,y);
-                var locked=capture.LockBits(new Drawing.Rectangle(0,0,capture.Width,capture.Height),
-                    Imaging.ImageLockMode.ReadOnly,Imaging.PixelFormat.Format32bppArgb);
-                try { Marshal.Copy(locked.Scan0,screen,0,screen.Length); }
-                finally { capture.UnlockBits(locked); }
-                Paint(true);
+                // CopyFromScreen may wait for the compositor. Never queue more than
+                // one frame or apply a stale result after a move, resize or close.
+                bool ready=await Task.Run(()=>frame.Read(screenBounds,bounds,inset));
+                if (frame==capture && plate==bounds) Paint(ready);
             }
-            catch (Win32Exception) { Paint(false); }
+            finally
+            {
+                pending=null;
+                if (frame!=capture) frame.Dispose();
+            }
         }
 
-        private void CopyStrip(Drawing.Rectangle monitor,int left,int top,int width,int height,int originX,int originY)
+        private sealed class Capture : IDisposable
         {
-            var strip=Drawing.Rectangle.Intersect(monitor,new Drawing.Rectangle(left,top,width,height));
-            if (strip.Width > 0 && strip.Height > 0)
-                graphics.CopyFromScreen(strip.Left,strip.Top,strip.Left-originX,strip.Top-originY,strip.Size);
+            internal readonly int Width, Height;
+            internal readonly byte[] Screen;
+            private readonly Drawing.Bitmap bitmap;
+            private readonly Drawing.Graphics graphics;
+
+            internal Capture(int width,int height)
+            {
+                Width=width; Height=height;
+                bitmap=new Drawing.Bitmap(width,height,Imaging.PixelFormat.Format32bppArgb);
+                graphics=Drawing.Graphics.FromImage(bitmap);
+                Screen=new byte[width*height*4];
+            }
+
+            internal bool Read(Drawing.Rectangle monitor,Int32Rect bounds,int inset)
+            {
+                int x=bounds.X-inset, y=bounds.Y-inset;
+                try
+                {
+                    graphics.Clear(Drawing.Color.Black);
+                    CopyStrip(monitor,x,y,Width,inset,x,y);
+                    CopyStrip(monitor,x,bounds.Y,inset,bounds.Height,x,y);
+                    CopyStrip(monitor,bounds.X+bounds.Width,bounds.Y,inset,bounds.Height,x,y);
+                    CopyStrip(monitor,x,bounds.Y+bounds.Height,Width,inset,x,y);
+                    var locked=bitmap.LockBits(new Drawing.Rectangle(0,0,Width,Height),
+                        Imaging.ImageLockMode.ReadOnly,Imaging.PixelFormat.Format32bppArgb);
+                    try { Marshal.Copy(locked.Scan0,Screen,0,Screen.Length); }
+                    finally { bitmap.UnlockBits(locked); }
+                    return true;
+                }
+                catch (Win32Exception) { return false; }
+                catch (ExternalException) { return false; }
+            }
+
+            private void CopyStrip(Drawing.Rectangle monitor,int left,int top,int width,int height,int originX,int originY)
+            {
+                var strip=Drawing.Rectangle.Intersect(monitor,new Drawing.Rectangle(left,top,width,height));
+                if (strip.Width > 0 && strip.Height > 0)
+                    graphics.CopyFromScreen(strip.Left,strip.Top,strip.Left-originX,strip.Top-originY,strip.Size);
+            }
+
+            public void Dispose() { graphics.Dispose(); bitmap.Dispose(); }
         }
 
         private List<EdgeSample> BuildSamples(double scale)
@@ -180,6 +216,7 @@ namespace Qige
 
         private void Paint(bool refract)
         {
+            bool changed=false;
             foreach (var sample in samples)
             {
                 byte alpha=refract ? sample.Alpha : sample.Light;
@@ -187,23 +224,27 @@ namespace Qige
                 {
                     int white=sample.Light*(255-7*channel)/255;
                     int reflected=refract ? SampleColor(sample,channel)*sample.Reflection/255 : 0;
-                    pixels[sample.Output+channel]=(byte)Math.Min(alpha,white+reflected);
+                    byte color=(byte)Math.Min(alpha,white+reflected);
+                    changed |= pixels[sample.Output+channel]!=color;
+                    pixels[sample.Output+channel]=color;
                 }
+                changed |= pixels[sample.Output+3]!=alpha;
                 pixels[sample.Output+3]=alpha;
             }
-            material.WritePixels(new Int32Rect(0,0,plate.Width,plate.Height),pixels,plate.Width*4,0);
+            if (changed) material.WritePixels(new Int32Rect(0,0,plate.Width,plate.Height),pixels,plate.Width*4,0);
         }
 
         private int SampleColor(EdgeSample sample,int channel)
         {
+            var screen=capture.Screen;
             return (2*screen[sample.Backdrop+channel]+screen[sample.TangentBefore+channel]+screen[sample.TangentAfter+channel]+
                 screen[sample.Near+channel]+screen[sample.Far+channel]+3)/6;
         }
 
         private void ReleaseCapture()
         {
-            if (graphics != null) { graphics.Dispose(); graphics=null; }
-            if (capture != null) { capture.Dispose(); capture=null; }
+            if (capture!=null && capture!=pending) capture.Dispose();
+            capture=null;
         }
 
         public void Dispose()
@@ -211,7 +252,6 @@ namespace Qige
             ReleaseCapture();
             Source=null;
             material=null;
-            screen=null;
             pixels=null;
             samples=null;
         }

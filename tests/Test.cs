@@ -153,7 +153,8 @@ class Test
             Assert(panelField.GetValue(launcher) == null && typeof(Launcher).GetField("island", members).GetValue(launcher) == null,
                 "tray startup defers both windows when the desktop island is disabled");
             var idleTimer=(DispatcherTimer)typeof(Launcher).GetField("releasePanel",members).GetValue(launcher);
-            Assert(idleTimer.IsEnabled,"startup schedules idle cleanup without creating a hidden launcher");
+            Assert(!idleTimer.IsEnabled && idleTimer.Interval>=TimeSpan.FromSeconds(30),
+                "tray-only startup has no panel to release and repeated launches retain a warm panel");
             var watcherField = typeof(Launcher).GetField("usbPhoneWatcher", members);
             var watcher = (AndroidPhoneUsbWatcher)watcherField.GetValue(launcher);
             Assert(watcher != null && (IntPtr)typeof(AndroidPhoneUsbWatcher).GetField("registration", members).GetValue(watcher) != IntPtr.Zero,
@@ -210,6 +211,66 @@ class Test
 
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
+
+    static async Task AwaitLaunch(Launcher launcher)
+    {
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+        var pending=(HashSet<string>)typeof(Launcher).GetField("launching",flags).GetValue(launcher);
+        for(int i=0;i<150 && pending.Count!=0;i++) await Task.Delay(20);
+        Assert(pending.Count==0,"the shell launch completed");
+        await ((LibraryStore)typeof(Launcher).GetField("store",flags).GetValue(launcher)).PendingHistory;
+    }
+
+    static async Task CheckLaunchResponsiveness()
+    {
+        int caller=Thread.CurrentThread.ManagedThreadId;
+        bool worker=false;
+        await DesktopShell.RunAsync(()=>worker=caller!=Thread.CurrentThread.ManagedThreadId &&
+            Thread.CurrentThread.GetApartmentState()==ApartmentState.STA);
+        Assert(worker,"Explorer automation uses a separate STA");
+        bool failed=false;
+        try { await DesktopShell.RunAsync(()=>{throw new FileNotFoundException();}); }
+        catch(FileNotFoundException) { failed=true; }
+        Assert(failed,"shell failures reach the caller");
+
+        var folder=Path.Combine(root,"launch-history-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        var item=new AppEntry { Name="Test",Target=Path.Combine(folder,"test.exe"),KeepOnPanel=true,IsNew=true };
+        data.Entries.Add(item);
+        store.Save(data);
+        item.IsNew=false;
+        item.LastOpenedUtcTicks=1;
+        var first=store.SaveHistory(data);
+        item.LastOpenedUtcTicks=2;
+        await first;
+        Assert(store.Load().Entries.Single().LastOpenedUtcTicks==1,"history captures a stable snapshot");
+        var writes=new List<Task>();
+        for (int i=2;i<=24;i++)
+        {
+            item.LastOpenedUtcTicks=i;
+            writes.Add(store.SaveHistory(data));
+        }
+        data.Settings.HideDock=true;
+        item.Name="Renamed";
+        store.Save(data);
+        await Task.WhenAll(writes);
+        var saved=store.Load();
+        Assert(saved.Settings.HideDock && saved.Entries.Single().Name=="Renamed" && saved.Entries.Single().LastOpenedUtcTicks==24 &&
+            !saved.Entries.Single().IsNew && !Directory.EnumerateFiles(folder,"*.tmp").Any(),
+            "rapid history saves cannot overwrite a later settings or collection edit");
+
+        using(var launcher=new Launcher(folder))
+        {
+            const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+            var record=typeof(Launcher).GetMethod("RecordLaunch",flags);
+            record.Invoke(launcher,new object[]{item,true});
+            record.Invoke(launcher,new object[]{new AppEntry { Target="removed.exe" },true});
+        }
+        saved=store.Load();
+        Assert(saved.Entries.Single().LastOpenedUtcTicks>24 && saved.Entries.Single().Name=="Renamed",
+            "exit flushes accepted launches without restoring deleted entries or undoing renames");
+    }
 
     static async Task CheckExternalLaunch(string folder,string source,params string[] arguments)
     {
@@ -608,6 +669,7 @@ class Test
             CheckMissingShortcut();
             await CheckDockShortcuts();
             CheckAutoStart(data.Settings);
+            await CheckLaunchResponsiveness();
             CheckNameSearch(data.Settings);
             await CheckIslandWindowModes();
             await CheckIslandPetDrag();
@@ -634,6 +696,7 @@ class Test
             CheckLowMemoryLibrary();
             CheckWallpaperGallery();
             await CheckLabelContrast();
+            CheckSettingsTheme();
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
@@ -754,6 +817,7 @@ class Test
                 var peer=new ButtonAutomationPeer(button);
                 ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
                 await CheckExternalLaunch(dir,"launcher result");
+                await AwaitLaunch(launcher);
                 Assert(!w.IsVisible,"clicking a launch result hides the panel");
                 var opened=lib.Load().Entries.Single(entry=>entry.LastOpenedUtcTicks>0);
                 Assert(opened.Target==((Row)list.SelectedItem).Entry.Target,"record the launched library entry only after successful activation");
@@ -769,6 +833,7 @@ class Test
                     "the launched app no longer shows NEW when the grid reopens");
                 PressKey(w,Key.Down);
                 PressKey(w,Key.Enter);
+                await AwaitLaunch(launcher);
                 Assert(!w.IsVisible && lib.Load().Entries.Single(entry=>entry.Target==opened.Target).LastOpenedUtcTicks>opened.LastOpenedUtcTicks,
                     "Enter launches the selected filtered result after leaving the query editor");
                 openFromTray();
@@ -3608,6 +3673,63 @@ class Test
             "saving an incomplete GIF choice from another page returns to Island settings");
     }
 
+    static void CheckSettingsTheme()
+    {
+        var folder=Path.Combine(root,"theme-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        data.Settings.Appearance=new AppearanceSettings { LabelSize=16, Opacity=40 };
+        data.Entries.Add(new AppEntry { Name="示例软件", Target=Path.Combine(folder,"App.exe"), Category="常用",
+            IconPng=BuiltInIcon.All[0].Png, KeepOnPanel=true });
+        store.Save(data);
+        var launcher=new Launcher(folder);
+        var w=launcher.Main;
+        try
+        {
+            launcher.Show();
+            Action<Action<Window,ListBox>> edit=inspect=>WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),dialog=>{
+                Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
+                dialog.UpdateLayout();
+                dialog.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+                inspect(dialog,Find<ListBox>(dialog,"SettingsTheme"));
+            });
+            Func<Window,bool> dark=dialog=>((SolidColorBrush)dialog.Background).Color.R<80 &&
+                ((SolidColorBrush)Find<TextBlock>(dialog,"PageTitle").Foreground).Color.R>200 &&
+                ((SolidColorBrush)Find<Button>(dialog,"ExitButton").Foreground).Color.R>180;
+            edit((dialog,theme)=>{
+                Assert(theme.IsVisible && theme.SelectedIndex==0 && !dark(dialog),"older libraries default to light settings");
+                Render(dialog,"settings-light");
+                theme.SelectedIndex=1;
+                Render(dialog,"settings-dark");
+                Assert(dark(dialog) && !store.Load().Settings.Appearance.DarkSettings,"dark settings preview does not save early");
+                foreach(var name in new[]{"Library","Options","Dock","Island","About"})
+                {
+                    Find<RadioButton>(dialog,name+"Tab").IsChecked=true;
+                    Render(dialog,"dark-"+name);
+                    Assert(dark(dialog),"dark settings remain active on "+name);
+                }
+                Click(Find<Button>(dialog,"Done"));
+            });
+            edit((dialog,theme)=>{
+                Assert(!dark(dialog) && theme.SelectedIndex==0,"dismiss discards the settings preview");
+                theme.SelectedIndex=1;
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            var saved=store.Load().Settings.Appearance;
+            Assert(saved.DarkSettings && saved.Opacity==40 && saved.LabelSize==16,"saving dark settings preserves launcher appearance");
+            edit((dialog,theme)=>{
+                Assert(dark(dialog) && theme.SelectedIndex==1,"the saved theme is restored on reopen");
+                theme.SelectedIndex=0;
+                Assert(!dark(dialog),"switching back restores the light palette");
+                theme.SelectedIndex=1;
+                Click(Find<Button>(dialog,"ResetAppearance"));
+                Assert(theme.SelectedIndex==0 && !dark(dialog),"reset restores the default settings background");
+                Click(Find<Button>(dialog,"Done"));
+            });
+        }
+        finally { launcher.Dispose(); w.Close(); }
+    }
+
     static async Task CheckLabelContrast()
     {
         var folder=Path.Combine(root,"labels-"+Guid.NewGuid().ToString("N"));
@@ -5749,6 +5871,11 @@ class Test
         {
             var dot=Find<FrameworkElement>(settings,"AboutUpdateDot");
             var tab=Find<RadioButton>(settings,"AboutTab");
+            Assert(Find<Border>(settings,"SettingsRail").Background==null &&
+                Find<Border>(settings,"SettingsContent").Background==null &&
+                ((SolidColorBrush)tab.Foreground).Color.R<100 &&
+                ((SolidColorBrush)Find<Button>(settings,"ExitButton").Foreground).Color.R<100,
+                "settings navigation and content share the window background and dark navigation labels");
             using(var reminder=new UpdateReminder(folder,token=>{calls++;return response.Task;},
                 (release,time)=>{received++;editor.PresentRelease(release);}))
             {

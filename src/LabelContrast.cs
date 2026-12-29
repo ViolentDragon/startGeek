@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -21,6 +22,8 @@ namespace Qige
         private readonly DispatcherTimer afterPaint;
         private Brush fixedBrush;
         private bool pending;
+        private bool sampling;
+        private int glassRevision;
         private int[] pixels;
         private int width, height;
 
@@ -133,6 +136,7 @@ namespace Qige
 
         private void QueueGlass()
         {
+            glassRevision++;
             if (!CanSampleGlass) return;
             afterPaint.Stop();
             afterPaint.Start();
@@ -140,25 +144,46 @@ namespace Qige
 
         // For desktop transparency only, read a one-pixel strip in the blank gap above
         // each row. Do not sample the text itself or keep any desktop pixels.
-        private void ReadGlass()
+        private sealed class Sample
         {
+            internal int X, Y, Width;
+            internal Brush Foreground;
+        }
+
+        private async void ReadGlass()
+        {
+            if (sampling) { QueueGlass(); return; }
+            int revision=glassRevision;
             var handle = new WindowInteropHelper(panel).Handle;
             var scale = VisualTreeHelper.GetDpi(items).DpiScaleX;
-            var samples = Labels().Select(label => new {
-                Label = label, Start = label.PointToScreen(new Point()), Width = (int)(label.ActualWidth * scale)
-            });
-            foreach (var row in samples.GroupBy(s => (int)Math.Round(s.Start.Y) - 1))
+            var labels = Labels().ToArray();
+            var samples = labels.Select(label => {
+                var start=label.PointToScreen(new Point());
+                return new Sample { X=(int)start.X, Y=(int)Math.Round(start.Y)-1, Width=(int)(label.ActualWidth*scale) };
+            }).ToArray();
+            sampling=true;
+            try { await Task.Run(()=>SampleGlass(handle,samples)); }
+            catch (System.ComponentModel.Win32Exception) { return; }
+            catch (ExternalException) { return; }
+            finally { sampling=false; }
+            if (revision!=glassRevision || !CanSampleGlass) return;
+            for (int i=0;i<labels.Length;i++)
+                if (samples[i].Foreground!=null && labels[i].IsVisible) labels[i].Foreground=samples[i].Foreground;
+        }
+
+        private static void SampleGlass(IntPtr handle,Sample[] samples)
+        {
+            foreach (var row in samples.GroupBy(s => s.Y))
             {
-                int left = (int)row.Min(s => s.Start.X), right = (int)row.Max(s => s.Start.X + s.Width);
+                int left = row.Min(s => s.X), right = row.Max(s => s.X + s.Width);
                 if (right <= left || WindowFromPoint(new Drawing.Point((left + right)/2, row.Key)) != handle) continue;
                 using (var strip = new Drawing.Bitmap(right - left, 1))
                 using (var graphics = Drawing.Graphics.FromImage(strip))
                 {
-                    try { graphics.CopyFromScreen(left, row.Key, 0, 0, strip.Size); }
-                    catch (System.ComponentModel.Win32Exception) { return; }
+                    graphics.CopyFromScreen(left, row.Key, 0, 0, strip.Size);
                     foreach (var s in row)
                     {
-                        int start = (int)s.Start.X;
+                        int start = s.X;
                         if (WindowFromPoint(new Drawing.Point(start + s.Width/2, row.Key)) != handle) continue;
                         double light = 0;
                         int count = 0;
@@ -168,7 +193,7 @@ namespace Qige
                             light += Luminance(c.R, c.G, c.B);
                             count++;
                         }
-                        s.Label.Foreground = Ink(light, count);
+                        s.Foreground = Ink(light, count);
                     }
                 }
             }

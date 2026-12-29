@@ -80,14 +80,14 @@ namespace Qige
             SystemParameters.StaticPropertyChanged+=ParametersChanged;
         }
 
-        private static void OpenSettings(string uri)
+        private static async void OpenSettings(string uri)
         {
             if(uri==null)
             {
                 MessageBox.Show("未找到对应的系统应用或 Windows 小组件。","启格桌面顶栏");
                 return;
             }
-            try { DesktopShell.Open(uri); }
+            try { await DesktopShell.RunAsync(()=>DesktopShell.Open(uri)); }
             catch(Exception ex) { MessageBox.Show("无法打开该项目。\n"+ex.Message,"启格桌面顶栏"); }
         }
 

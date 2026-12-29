@@ -30,12 +30,8 @@ namespace Qige
         private readonly Action<AppEntry> activate;
         private readonly Action<Button,AppEntry> attachPreview;
         private readonly DockGlassEdge edge=new DockGlassEdge { Margin=new Thickness(-1) };
-        private readonly Canvas pointerLayer=new Canvas { Height=0,VerticalAlignment=VerticalAlignment.Bottom,IsHitTestVisible=false };
-        private readonly System.Windows.Shapes.Path pointer=new System.Windows.Shapes.Path {
-            Name="RunningPointer",Width=20,Height=10,
-            Data=Geometry.Parse("M 1,1 L 19,1 Q 17,1 16,2.5 L 11.5,8 Q 10,10 8.5,8 L 4,2.5 Q 3,1 1,1 Z"),
-            Fill=new LinearGradientBrush(Color.FromRgb(91,175,255),Color.FromRgb(47,101,228),90),
-            Stroke=Brushes.White,StrokeThickness=1,StrokeLineJoin=PenLineJoin.Round };
+        private readonly ScaleTransform reveal=new ScaleTransform(.56,.56);
+        private readonly DockSpring lift=new DockSpring(0);
         private readonly UniformGrid icons=new UniformGrid { Name="RunningIcons" };
         private readonly ScrollViewer list=new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false,Margin=new Thickness(7,1,7,1) };
@@ -53,6 +49,7 @@ namespace Qige
         private bool magnify;
         private double scale=1;
         internal bool IsOpen { get { return popup.IsOpen; } }
+        internal double Lift { get { return Math.Max(0,Math.Min(DockPlate.Rise,lift.Value)); } }
 
         internal static ImageSource Icon()
         {
@@ -72,7 +69,7 @@ namespace Qige
         }
 
         internal DockRunningGrid(Button anchor,Image artwork,Action<AppEntry> activate,Action<Button,AppEntry> attachPreview,
-            Func<bool> prepareOpen)
+            Func<bool> prepareOpen,Action animate=null)
         {
             Anchor=anchor;
             Artwork=artwork;
@@ -84,24 +81,29 @@ namespace Qige
             layers.Children.Add(edge);
             layers.Children.Add(list);
             layers.Children.Add(empty);
-            pointerLayer.Children.Add(pointer);
-            layers.Children.Add(pointerLayer);
             Card=new Border { Child=layers,UseLayoutRounding=true,Focusable=true };
-            popup=new Popup { PlacementTarget=anchor,Child=Card,StaysOpen=true,AllowsTransparency=true,
+            // Popup uses the transformed bounds of its direct child to position
+            // the HWND. Keep that child at full size even during a fast reopen.
+            popup=new Popup { PlacementTarget=anchor,Child=new Decorator { Child=Card },StaysOpen=true,AllowsTransparency=true,
                 PopupAnimation=PopupAnimation.None,Placement=PlacementMode.Custom,
                 CustomPopupPlacementCallback=(size,target,offset)=>{
                     // Match the trailing inset of the main Dock. WPF slides
                     // the strip sideways to fit a left-aligned Dock.
                     double factor=target.Width/Math.Max(1,anchor.ActualWidth);
-                    double inset=8*factor;
+                    double inset=(8+anchor.Margin.Right)*factor;
                     // The magnified button slides back to its rest position on click.
                     double shift=anchor.RenderTransform.Value.OffsetX*factor;
+                    // The plate starts 2 DIPs below the button. Leave a 4 DIP gap above the crest.
                     return new[]{new CustomPopupPlacement(new Point(target.Width+inset-shift-size.Width,
-                        -size.Height-(pointer.Height+4)*factor),PopupPrimaryAxis.Horizontal)};
+                        -size.Height-(DockPlate.Rise+2)*factor),PopupPrimaryAxis.Horizontal)};
                 } };
             behavior=new DockPopup(popup,Card);
-            popup.Opened+=(s,e)=>PositionPointer();
-            Card.SizeChanged+=(s,e)=>Card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(PositionPointer));
+            if(animate!=null)
+            {
+                behavior.Dismissed=animate;
+                popup.Opened+=(s,e)=>{ AlignReveal();animate(); };
+                Card.SizeChanged+=(s,e)=>Card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(AlignReveal));
+            }
             // Only a deliberate pause opens the strip. Once open, crossing
             // the gap to the icons must not dismiss it or restart the delay.
             hover.Tick+=(s,e)=>{
@@ -126,14 +128,25 @@ namespace Qige
             };
         }
 
-        private void PositionPointer()
+        private void AlignReveal()
         {
-            if(!IsOpen || !Anchor.IsVisible || !pointerLayer.IsVisible) return;
-            // WPF may slide the popup to fit the monitor. Map the button's
-            // resting center into the scaled popup after placement, including on resize.
+            if(!IsOpen || !Anchor.IsVisible || !Card.IsVisible) return;
+            // Use untransformed popup coordinates. Windows can slide a wide
+            // strip away from the screen edge while it is still opening.
+            var root=(Decorator)popup.Child;
             var center=Anchor.PointToScreen(new Point(Anchor.ActualWidth/2-Anchor.RenderTransform.Value.OffsetX,0));
-            double left=pointerLayer.PointFromScreen(center).X-pointer.Width/2;
-            pointer.RenderTransform=new TranslateTransform(Math.Max(0,Math.Min(pointerLayer.ActualWidth-pointer.Width,left)),0);
+            double x=root.PointFromScreen(center).X/Math.Max(1,root.ActualWidth);
+            Card.RenderTransformOrigin=new Point(Math.Max(0,Math.Min(1,x)),1);
+        }
+
+        internal bool Step(double seconds)
+        {
+            double target=IsOpen ? DockPlate.Rise : 0;
+            if(seconds<=0) lift.Reset(target);
+            bool moving=lift.Advance(target,seconds,32,.84,.02);
+            double zoom=.56+.44*Lift/DockPlate.Rise;
+            if(reveal.ScaleX!=zoom) reveal.ScaleX=reveal.ScaleY=zoom;
+            return moving;
         }
 
         internal void Update(List<AppEntry> next,DockSettings settings)
@@ -158,8 +171,10 @@ namespace Qige
             if(IsOpen || !Anchor.IsVisible || !prepareOpen()) return;
             // A hover must leave keyboard focus with the active application.
             Card.Focusable=!fromHover;
-            // Reserve space outside the rounded plate without extending the glass rectangle.
-            Card.Margin=new Thickness(0,0,0,pointer.Height*scale);
+            // The acrylic host is a separate HWND and must keep its natural bounds.
+            bool motion=behavior.Dismissed!=null && SystemParameters.ClientAreaAnimation && material!=DockMaterial.Glass;
+            popup.PopupAnimation=motion ? PopupAnimation.Fade : PopupAnimation.None;
+            Card.RenderTransform=motion ? (Transform)reveal : Transform.Identity;
             ((FrameworkElement)Card.Child).LayoutTransform=new ScaleTransform(scale,scale);
             behavior.SetTrayMaterial(material,edge);
             list.ScrollToTop();

@@ -27,6 +27,7 @@ namespace Qige
         private int buttons;
         private bool anchorPressed;
         internal FrameworkElement Flyout { get; set; }
+        internal Action Dismissed { get; set; }
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out System.Drawing.Point point);
@@ -51,7 +52,7 @@ namespace Qige
         {
             this.popup=popup;
             anchor=(Button)popup.PlacementTarget;
-            card=(Border)popup.Child;
+            card=popup.Child as Border ?? surfaces[0];
             this.surfaces=surfaces;
             glass=new DockBackdrop[surfaces.Length];
             card.PreviewKeyDown+=(s,e)=>{ if(e.Key==Key.Escape) { e.Handled=true;Close(); } };
@@ -90,7 +91,7 @@ namespace Qige
 
         private bool OverAnchor(Point point)
         {
-            return anchor.IsVisible && new Rect(anchor.RenderSize).Contains(point);
+            return anchor.IsVisible && (new Rect(anchor.RenderSize).Contains(point) || anchor.InputHitTest(point)!=null);
         }
 
         internal bool BeginToggle()
@@ -201,6 +202,12 @@ namespace Qige
             }
         }
 
-        internal void Close() { popup.IsOpen=false; }
+        internal void Close()
+        {
+            if(!popup.IsOpen) return;
+            popup.IsOpen=false;
+            // The Dock starts lowering immediately, before a fading HWND is destroyed.
+            if(Dismissed!=null) Dismissed();
+        }
     }
 }

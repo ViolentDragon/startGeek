@@ -27,7 +27,7 @@ namespace Qige
         private readonly Window window;
         private readonly Grid layout = new Grid();
         private readonly Canvas plateLayer = new Canvas();
-        private readonly Border surface;
+        private readonly DockPlate surface;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly DockGlassEdge glassEdge = new DockGlassEdge();
         internal const double ClearOutlineWidth=1.5;
@@ -165,9 +165,9 @@ namespace Qige
                 args.Handled = true;
             };
             body.Children.Add(scroll);
-            surface = new Border
+            surface = new DockPlate
             {
-                CornerRadius=new CornerRadius(PlateRadius),
+                Name="DockPlate",CornerRadius=new CornerRadius(PlateRadius),
                 BorderThickness=new Thickness(1), BorderBrush=solidEdge,
                 Background=solidPlate, Visibility=Visibility.Hidden,
                 Effect=plateShadow
@@ -751,6 +751,8 @@ namespace Qige
                 ClosePreview();
                 SetHover(null);
                 return true;
+            },()=>{
+                if(!disposed && panel==OpenApps && window.IsVisible) StartAnimation();
             });
             OpenApps=panel;
             return button;
@@ -942,12 +944,22 @@ namespace Qige
             return pointerX;
         }
 
+        private bool StepIcons(double seconds)
+        {
+            bool moving=OpenApps!=null && OpenApps.Step(seconds);
+            double rise=OpenApps==null ? 0 : OpenApps.Lift;
+            surface.SetLift(rise,glassEdge);
+            foreach(var motion in iconMotion)
+                moving|=motion.Step(seconds,seconds<=0,OpenApps!=null && motion.Button==OpenApps.Anchor ? rise : 0);
+            return moving;
+        }
+
         private void StartAnimation()
         {
             if (!SystemParameters.ClientAreaAnimation)
             {
                 UpdateHoverTargets();
-                foreach (var motion in iconMotion) motion.Step(0,true);
+                StepIcons(0);
                 UpdateMagnifiedLayout();
                 StopAnimation();
                 return;
@@ -965,10 +977,9 @@ namespace Qige
             lastFrame=now;
             if (seconds <= 0) return;
             UpdateHoverTargets();
-            bool moving=false;
-            bool reducedMotion=!SystemParameters.ClientAreaAnimation;
-            foreach (var motion in iconMotion) moving|=motion.Step(Math.Min(seconds,0.05),reducedMotion);
-            moving|=UpdateMagnifiedLayout(reducedMotion ? 0 : Math.Min(seconds,0.05));
+            seconds=SystemParameters.ClientAreaAnimation ? Math.Min(seconds,0.05) : 0;
+            bool moving=StepIcons(seconds);
+            moving|=UpdateMagnifiedLayout(seconds);
             if (!moving) StopAnimation();
         }
 
@@ -985,6 +996,7 @@ namespace Qige
         {
             pointerX=hoverX=Double.NaN;
             StopAnimation();
+            surface.SetLift(0,glassEdge);
             foreach (var motion in iconMotion)
             {
                 motion.Target(1);

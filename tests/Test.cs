@@ -1968,6 +1968,29 @@ class Test
         Assert(!panel.IsOpen && calls.Count==2 && calls.Last()=="文档 2Close","only the chosen window receives the close command");
     }
 
+    static async Task CheckDockLift(Window window,StackPanel tiles,DockRunningGrid panel)
+    {
+        var plate=FindVisual<DockPlate>(window,"DockPlate");
+        var rest=panel.Artwork.TranslatePoint(new Point(),tiles);
+        var pin=tiles.Children[0].TranslatePoint(new Point(),tiles);
+        Click(panel.Anchor);
+        for(int i=0;i<80 && plate.Lift<DockPlate.Rise;i++) await Task.Delay(10);
+        var raised=panel.Artwork.TranslatePoint(new Point(),tiles);
+        Assert(panel.IsOpen && plate.Lift==DockPlate.Rise && Math.Abs(rest.Y-raised.Y-DockPlate.Rise)<.1 &&
+            pin==tiles.Children[0].TranslatePoint(new Point(),tiles),"only the last icon rises with the plate");
+        panel.ObserveOutside(IntPtr.Zero,panel.Artwork.PointToScreen(new Point(20,2)));
+        Assert(panel.IsOpen,"the raised part of the icon still belongs to the toggle button");
+        Click(panel.Anchor);
+        for(int i=0;i<80 && plate.Lift!=0;i++) await Task.Delay(10);
+        Assert(!panel.IsOpen && plate.Lift==0 && rest==panel.Artwork.TranslatePoint(new Point(),tiles),
+            "closing the running group restores the plate and icon");
+        Click(panel.Anchor);
+        await Task.Delay(350);
+        var bottom=panel.Card.PointToScreen(new Point(0,panel.Card.ActualHeight));
+        var crest=plate.PointToScreen(new Point(plate.ActualWidth-36,-plate.Lift));
+        Assert(panel.IsOpen && bottom.Y<crest.Y && crest.Y-bottom.Y<10,"reopening keeps the strip just above the raised plate");
+    }
+
     static async Task CheckDockRunningGrid(Button anchor)
     {
         var apps=Enumerable.Range(1,51).Select(i=>new AppEntry { Name="应用 "+i,Target="tool"+i+".exe",
@@ -2005,10 +2028,15 @@ class Test
             await Task.Delay(330);
             Assert(grid.IsOpen && icons.Columns==6 && icons.Children.Count==6 && grid.Card.ActualHeight<=64,
                 "the single row remains open after the pointer leaves");
-            var tip=FindVisual<System.Windows.Shapes.Path>(grid.Card,"RunningPointer");
-            Func<bool> pointsToButton=()=>tip.IsVisible && Math.Abs(tip.PointToScreen(new Point(tip.Width/2,tip.Height)).X-
-                button.PointToScreen(new Point(button.ActualWidth/2,0)).X)<2;
-            Assert(pointsToButton(),"the strip pointer tracks the button after expanding to six apps");
+            Func<bool> aboveLift=()=>{
+                var start=grid.Card.PointToScreen(new Point());
+                var end=grid.Card.PointToScreen(new Point(grid.Card.ActualWidth,grid.Card.ActualHeight));
+                var center=button.PointToScreen(new Point(button.ActualWidth/2,0));
+                double gap=(center.Y-end.Y)/VisualTreeHelper.GetDpi(button).DpiScaleY;
+                return start.X<center.X && center.X<end.X && Math.Abs(gap-DockPlate.Rise-2)<2 &&
+                    grid.Card.Margin.Bottom==0;
+            };
+            Assert(aboveLift(),"the strip leaves room for the raised entrance without a pointer");
             grid.ObserveOutside(IntPtr.Zero,icons.PointToScreen(new Point(20,20)));
             Assert(grid.IsOpen,"inside clicks are left to the running apps");
             grid.ObserveOutside(IntPtr.Zero,button.PointToScreen(new Point(15,25)));
@@ -2030,7 +2058,7 @@ class Test
             await Task.Delay(70);
             Assert(icons.Children.Count==51 && ((DockAppButton)icons.Children[50]).LoadIcon!=null,
                 "large groups wrap and defer decoding off-screen icons");
-            Assert(pointsToButton(),"the pointer stays aligned after wrapping apps into rows");
+            Assert(aboveLift(),"the strip clears the raised Dock after wrapping into rows");
             Click(stale);
             Assert(selected==null && grid.IsOpen,"an obsolete button cannot switch windows");
             var last=(DockAppButton)icons.Children[50];
@@ -2387,8 +2415,7 @@ class Test
             Assert(tiles.Children.Count==4 && ((Button)tiles.Children[2]).Name=="DockQuickSettings" &&
                 tiles.Children[3]==runningPanel.Anchor && animations.Icons.ContainsKey(pins[0].Target),
                 "the running button stays after quick settings when apps are pinned");
-            Click(runningPanel.Anchor);
-            Assert(runningPanel.IsOpen,"the last Dock button opens the running group");
+            await CheckDockLift(window,tiles,runningPanel);
             style.HideOpenApps=true;
             dock.Apply(pins,Colors.SkyBlue,style);
             Assert(!runningPanel.IsOpen && dock.OpenApps==null && tiles.Children.Count==3 && animations.Icons.Count==1,

@@ -26,6 +26,11 @@ namespace Qige
         private Capture capture, pending;
         private byte[] pixels;
         private WriteableBitmap material;
+        private bool raised;
+        internal bool Raised
+        {
+            set { if(raised!=value) { raised=value;InvalidateVisual(); } }
+        }
 
         internal DockGlassEdge()
         {
@@ -39,6 +44,21 @@ namespace Qige
         {
             var bitmap=Source as BitmapSource;
             if (bitmap == null) return;
+            if(raised)
+            {
+                // Suppress the original rounded reflection under the raised rim.
+                double w=ActualWidth,h=ActualHeight;
+                double cut=w<DockPlate.Shoulder+h/2 ? 0 : w-DockPlate.Shoulder;
+                drawing.PushClip(new CombinedGeometry(GeometryCombineMode.Exclude,
+                    new RectangleGeometry(new Rect(RenderSize)),
+                    new RectangleGeometry(new Rect(cut,0,w-cut,h/2))));
+            }
+            DrawReflection(drawing,bitmap);
+            if(raised) drawing.Pop();
+        }
+
+        private void DrawReflection(DrawingContext drawing,BitmapSource bitmap)
+        {
             double naturalWidth=bitmap.Width, width=RenderSize.Width, height=RenderSize.Height;
             double cap=Math.Min(radius*96/bitmap.DpiX,(Math.Min(width,naturalWidth)-1)/2);
             if (cap <= 0 || Math.Abs(width-naturalWidth)<0.5)

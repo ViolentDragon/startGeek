@@ -137,7 +137,7 @@ namespace Qige
             targetY=y;
         }
 
-        internal bool Step(double seconds,bool reducedMotion)
+        internal bool Step(double seconds,bool reducedMotion,double rise=0)
         {
             bool moving=false;
             if (reducedMotion)
@@ -154,7 +154,7 @@ namespace Qige
             }
             if (Scale.ScaleX!=zoom.Value) Scale.ScaleX=Scale.ScaleY=zoom.Value;
             if (reflection!=null) reflection.SetZoom(zoom.Value);
-            if (offset.Y!=lift.Value) offset.Y=lift.Value;
+            if (offset.Y!=lift.Value-rise) offset.Y=lift.Value-rise;
             return moving;
         }
 
@@ -169,7 +169,7 @@ namespace Qige
         internal void SetHitWidth(double width)
         {
             double sx=width/content.Width;
-            double sy=(Button.Height+Math.Max(0,Scale.ScaleY-1)*Artwork.Height)/content.Height;
+            double sy=(Button.Height+Math.Max(0,Scale.ScaleY-1)*Artwork.Height+Math.Max(0,-offset.Y))/content.Height;
             if (hitScale.ScaleX!=sx) hitScale.ScaleX=sx;
             if (hitScale.ScaleY!=sy) hitScale.ScaleY=sy;
         }

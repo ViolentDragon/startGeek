@@ -2005,6 +2005,10 @@ class Test
             await Task.Delay(330);
             Assert(grid.IsOpen && icons.Columns==6 && icons.Children.Count==6 && grid.Card.ActualHeight<=64,
                 "the single row remains open after the pointer leaves");
+            var tip=FindVisual<System.Windows.Shapes.Path>(grid.Card,"RunningPointer");
+            Func<bool> pointsToButton=()=>tip.IsVisible && Math.Abs(tip.PointToScreen(new Point(tip.Width/2,tip.Height)).X-
+                button.PointToScreen(new Point(button.ActualWidth/2,0)).X)<2;
+            Assert(pointsToButton(),"the strip pointer tracks the button after expanding to six apps");
             grid.ObserveOutside(IntPtr.Zero,icons.PointToScreen(new Point(20,20)));
             Assert(grid.IsOpen,"inside clicks are left to the running apps");
             grid.ObserveOutside(IntPtr.Zero,button.PointToScreen(new Point(15,25)));
@@ -2026,6 +2030,7 @@ class Test
             await Task.Delay(70);
             Assert(icons.Children.Count==51 && ((DockAppButton)icons.Children[50]).LoadIcon!=null,
                 "large groups wrap and defer decoding off-screen icons");
+            Assert(pointsToButton(),"the pointer stays aligned after wrapping apps into rows");
             Click(stale);
             Assert(selected==null && grid.IsOpen,"an obsolete button cannot switch windows");
             var last=(DockAppButton)icons.Children[50];

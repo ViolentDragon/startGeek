@@ -25,6 +25,8 @@ namespace Qige
         private const double IconSize = 41;
         private static readonly Brush runningGreen = new SolidColorBrush(Color.FromRgb(34,221,105));
         private readonly Window window;
+        internal Window HostWindow { get { return window; } }
+        private IntPtr previewAfter;
         private readonly Grid layout = new Grid();
         private readonly Canvas plateLayer = new Canvas();
         private readonly DockPlate surface;
@@ -294,7 +296,7 @@ namespace Qige
             timer.Tick += async (sender,args) => await Refresh();
             desktopTimer.Tick += (sender,args) =>
             {
-                DockWindows.KeepOnDesktop(handle,backdrop.Handle);
+                DockWindows.KeepOnDesktop(handle,backdrop.Handle,previewAfter);
                 if (!animating) glassEdge.Refresh(handle);
             };
             ResizeForWorkArea();
@@ -306,6 +308,15 @@ namespace Qige
             window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(async ()=>{
                 if (!disposed && (pins.Count>0 || !settings.HideOpenApps)) await Refresh();
             }));
+        }
+
+        // Float with the active settings page without covering its controls or taking focus.
+        internal void PreviewBehind(Window editor)
+        {
+            var after=editor==null ? IntPtr.Zero : new WindowInteropHelper(editor).Handle;
+            if(disposed || previewAfter==after) return;
+            previewAfter=after;
+            DockWindows.KeepOnDesktop(handle,backdrop.Handle,previewAfter);
         }
 
         private IntPtr DesktopWindowMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
@@ -327,7 +338,7 @@ namespace Qige
                     if (!disposed) await Refresh();
                 }));
             }
-            return DockWindows.DesktopWindowMessage(window,backdrop.Handle,message,lParam,ref handled);
+            return DockWindows.DesktopWindowMessage(window,backdrop.Handle,message,lParam,ref handled,previewAfter);
         }
 
         private static LinearGradientBrush GlassBrush(Color upper, Color lower)

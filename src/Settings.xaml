@@ -1204,12 +1204,20 @@
                   </StackPanel>
                 </Grid>
                 <Border Style="{StaticResource Rule}" Margin="0,8,0,6"/>
-                <StackPanel Orientation="Horizontal">
-                  <CheckBox x:Name="DockMagnify" Content="悬停动效" Style="{StaticResource SettingsSwitch}"/>
-                  <ComboBox x:Name="DockHoverStyle" Width="156" Margin="16,0,0,0" MaxDropDownHeight="360"
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition MaxWidth="172"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                  <CheckBox x:Name="DockMagnify" Content="悬停动效" VerticalAlignment="Center" Style="{StaticResource SettingsSwitch}"/>
+                  <ComboBox x:Name="DockHoverStyle" Grid.Column="1" MaxWidth="156" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                            Margin="16,0,0,0" MaxDropDownHeight="360"
                             IsEnabled="{Binding IsChecked,ElementName=DockMagnify}" AutomationProperties.Name="Dock 悬停样式"
-                            ToolTip="选好样式后，将鼠标移到桌面 Dock 上预览"/>
-                </StackPanel>
+                            ToolTip="将鼠标移到右侧图标或桌面 Dock 上预览"/>
+                  <Viewbox Grid.Column="2" MaxWidth="158" Height="60" Margin="12,0,0,0" HorizontalAlignment="Right"
+                           AutomationProperties.Name="Dock 悬停动效预览">
+                    <Canvas x:Name="DockHoverSample" Width="220" Height="84" Background="Transparent">
+                      <Border Width="220" Height="60" Canvas.Top="22" Background="#1C2B43" CornerRadius="28"/>
+                    </Canvas>
+                  </Viewbox>
+                </Grid>
                 <Border Style="{StaticResource Rule}" Margin="0,8,0,6"/>
                 <CheckBox x:Name="DockReflection" Content="图标倒影" Style="{StaticResource SettingsSwitch}"
                           AutomationProperties.HelpText="在 Dock 图标下方显示渐隐的镜像，长度按图标高度计算"/>

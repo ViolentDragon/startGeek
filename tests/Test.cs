@@ -3809,7 +3809,7 @@ class Test
         entry.KeepOnPanel=true;
         data.Entries.Add(entry);
         data.Settings.DockPins=new List<string>{entry.Target};
-        data.Settings.Dock=new DockSettings { Scale=100, Material=DockMaterial.Solid };
+        data.Settings.Dock=new DockSettings { Scale=100, Material=DockMaterial.Solid, HoverStyle=DockHoverStyle.Fan };
         data.Settings.Appearance=AppearanceSettings.Default();
         data.Settings.IslandWidgetMode=IslandWidget.Off;
         data.Settings.DisableAutoUsbMirror=true;
@@ -3842,14 +3842,21 @@ class Test
             };
             var islandHandle=new WindowInteropHelper(islandWindow).Handle;
             var ownerHandle=new WindowInteropHelper(owner).Handle;
+            Func<IntPtr> dockHandle=()=>new WindowInteropHelper(dockWindow()).Handle;
+            Func<DockSettings> liveStyle=()=>(DockSettings)typeof(DesktopDock).GetField("settings",members)
+                .GetValue(typeof(Launcher).GetField("dock",members).GetValue(launcher));
             WithDialog(owner,"启格设置",()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
                 // Raising a WPF event alone bypasses the native input block imposed by ShowDialog.
+                Assert(IsWindowEnabled(dockHandle()) && liveStyle().HoverStyle==DockHoverStyle.Fan,
+                    "opening settings keeps the saved desktop Dock interactive");
                 Assert(IsWindowEnabled(islandHandle) && !IsWindowEnabled(ownerHandle),
                     "settings accept Island input while keeping the launcher modal");
                 WithDialog(dialog,"管理分组",()=>Click(Find<Button>(dialog,"ManageGroups")),groupDialog=>{
-                    Assert(!IsWindowEnabled(islandHandle),"a nested dialog still blocks Island input");
+                    Assert(!IsWindowEnabled(islandHandle) && !IsWindowEnabled(dockHandle()),
+                        "a nested dialog still blocks Island and Dock input");
                 });
-                Assert(IsWindowEnabled(islandHandle),"closing a nested dialog restores Island input");
+                Assert(IsWindowEnabled(islandHandle) && IsWindowEnabled(dockHandle()),
+                    "closing a nested dialog restores Island and Dock input");
                 islandWindow.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
                 islandWindow.UpdateLayout();
                 Assert(Find<StackPanel>(islandWindow,"IslandDetails").IsVisible && dialog.IsVisible,
@@ -3858,6 +3865,41 @@ class Test
                 Assert(Find<StackPanel>(islandWindow,"IslandDetails").IsVisible,"clicking the header keeps the island open over settings");
                 EscapeIsland(islandWindow);
                 Find<RadioButton>(dialog,"DockTab").IsChecked=true;
+                var hoverChoice=Find<ComboBox>(dialog,"DockHoverStyle");
+                dialog.UpdateLayout();
+                var sampleHost=Find<Canvas>(dialog,"DockHoverSample");
+                var sampleArt=sampleHost.Children.OfType<DockHover>().Single();
+                var editor=typeof(Launcher).GetField("activeDockEditor",members).GetValue(launcher);
+                var sample=typeof(DockSettingsEditor).GetField("hoverSample",members).GetValue(editor);
+                var step=typeof(DockHoverSample).GetMethod("Step",members);
+                var sampleIcons=(DockIconMotion[])typeof(DockHoverSample).GetField("icons",members).GetValue(sample);
+                Assert(sampleHost.IsVisible && sampleHost.ActualWidth>0 && (DockHoverStyle)hoverChoice.SelectedIndex==DockHoverStyle.Fan,
+                    "Dock settings show a local sample of the saved hover style");
+                if(dialog.IsActive)
+                    Assert(IsAbove(new WindowInteropHelper(dialog).Handle,dockHandle()) && IsAbove(dockHandle(),ownerHandle),
+                        "Dock preview stays above the launcher and below the active settings window");
+                var desktop=typeof(Launcher).GetField("dock",members).GetValue(launcher);
+                var motions=(List<DockIconMotion>)typeof(DesktopDock).GetField("iconMotion",members).GetValue(desktop);
+                foreach(DockHoverStyle style in Enum.GetValues(typeof(DockHoverStyle)))
+                {
+                    hoverChoice.SelectedIndex=(int)style;
+                    step.Invoke(sample,new object[]{0.0});
+                    dockWindow().UpdateLayout();
+                    typeof(DesktopDock).GetMethod("SetHover",members).Invoke(desktop,new object[]{motions[0].Button});
+                    typeof(DesktopDock).GetMethod("UpdateHoverTargets",members).Invoke(desktop,null);
+                    typeof(DesktopDock).GetMethod("StepIcons",members).Invoke(desktop,new object[]{0.0});
+                    Assert(IsWindowEnabled(dockHandle()) && liveStyle().HoverStyle==style &&
+                        Math.Abs(sampleIcons[1].Scale.ScaleX-1-DockHover.Zoom(style))<.001 &&
+                        Math.Abs(motions[0].Scale.ScaleX-sampleIcons[1].Scale.ScaleX)<.001 &&
+                        (sampleArt.Opacity>0)==DockHover.NeedsArt(style),
+                        "real Dock and settings sample preview "+style);
+                }
+                var magnify=Find<CheckBox>(dialog,"DockMagnify");
+                magnify.IsChecked=false;
+                Assert(liveStyle().DisableMagnification && sampleArt.Opacity==0 && sampleIcons.All(i=>i.Scale.ScaleX==1),
+                    "disabling hover also resets the sample");
+                magnify.IsChecked=true;
+                Assert(store.Load().Settings.Dock.HoverStyle==DockHoverStyle.Fan,"hover previews do not overwrite saved preferences");
                 Find<Slider>(dialog,"DockScale").Value=130;
                 Find<ListBox>(dialog,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
                 Find<ListBox>(dialog,"DockMaterial").SelectedIndex=(int)DockMaterial.Clear;
@@ -3876,8 +3918,12 @@ class Test
                 Find<CheckBox>(dialog,"ShowDock").IsChecked=false;
                 Assert(dockWindow()==null && !store.Load().Settings.HideDock,"Dock visibility previews immediately without saving");
                 Find<CheckBox>(dialog,"ShowDock").IsChecked=true;
-                Assert(dockWindow().IsVisible && dockScale()==1.3,"restoring the preview Dock uses its unsaved scale");
+                Assert(dockWindow().IsVisible && dockScale()==1.3 && IsWindowEnabled(dockHandle()) &&
+                    liveStyle().HoverStyle==DockHoverStyle.Cards,"a recreated Dock accepts input with the preview scale and hover style");
                 Find<RadioButton>(dialog,"LibraryTab").IsChecked=true;
+                Assert(IsWindowEnabled(dockHandle()) && (IntPtr)typeof(DesktopDock).GetField("previewAfter",members)
+                    .GetValue(typeof(Launcher).GetField("dock",members).GetValue(launcher))==IntPtr.Zero,
+                    "leaving Dock settings returns the active Dock to its desktop layer");
                 Find<ListBox>(dialog,"TabStyle").SelectedIndex=2;
                 Find<CheckBox>(dialog,"ShowSettingsButton").IsChecked=false;
                 var groups=Find<ComboBox>(dialog,"DefaultGroup");
@@ -3915,8 +3961,8 @@ class Test
                     "real panel wallpaper, transparency and Dock previews survive switching settings pages");
                 Click(Find<Button>(dialog,"Done"));
             });
-            Assert(IsWindowEnabled(ownerHandle) && IsWindowEnabled(islandHandle),
-                "closing settings leaves both the launcher and Island enabled");
+            Assert(IsWindowEnabled(ownerHandle) && IsWindowEnabled(islandHandle) && IsWindowEnabled(dockHandle()) &&
+                liveStyle().HoverStyle==DockHoverStyle.Fan,"closing settings restores the saved hover style and normal input");
             Assert(dockScale()==1 && Find<Button>(owner,"SettingsButton").IsVisible &&
                 DockPanel.GetDock(Find<ListBox>(owner,"Groups"))==Dock.Bottom && widgets.Mode==IslandWidget.Off &&
                 Math.Abs(((ImageBrush)Find<Border>(owner,"WallpaperLayer").Background).Opacity-0.32)<0.001 &&
@@ -3928,6 +3974,7 @@ class Test
             WithDialog(owner,"启格设置",()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
                 Find<RadioButton>(dialog,"DockTab").IsChecked=true;
                 Find<Slider>(dialog,"DockScale").Value=115;
+                Find<ComboBox>(dialog,"DockHoverStyle").SelectedIndex=(int)DockHoverStyle.Orbit;
                 Find<RadioButton>(dialog,"IslandTab").IsChecked=true;
                 Find<ComboBox>(dialog,"IslandMascotChoice").SelectedIndex=3;
                 Find<RadioButton>(dialog,"AppearanceTab").IsChecked=true;
@@ -3935,7 +3982,8 @@ class Test
                 Click(Find<Button>(dialog,"Apply"));
             });
             var saved=store.Load().Settings;
-            Assert(saved.Dock.Scale==115 && saved.IslandMascot==3 && saved.Appearance.Opacity==55 && dockScale()==1.15,
+            Assert(saved.Dock.Scale==115 && saved.IslandMascot==3 && saved.Appearance.Opacity==55 && dockScale()==1.15 &&
+                liveStyle().HoverStyle==DockHoverStyle.Orbit && saved.Dock.HoverStyle==DockHoverStyle.Orbit,
                 "one Save persists visual changes from multiple settings tabs");
             owner.Hide();
         }

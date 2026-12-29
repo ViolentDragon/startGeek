@@ -103,6 +103,7 @@ namespace Qige
         private readonly Slider duration;
         private readonly TextBox durationText;
         private readonly ComboBox monitor,hoverStyle;
+        private readonly DockHoverSample hoverSample;
         private readonly ListBox material, alignment;
         private readonly Slider scale, offset;
         private readonly CheckBox reflection;
@@ -155,6 +156,7 @@ namespace Qige
             openApps=(CheckBox)window.FindName("DockOpenApps");
             magnify=(CheckBox)window.FindName("DockMagnify");
             hoverStyle=(ComboBox)window.FindName("DockHoverStyle");
+            hoverSample=new DockHoverSample((Canvas)window.FindName("DockHoverSample"));
             hoverStyle.ItemsSource=new[]{"平滑波浪","扇形展开","磨砂透镜","磁吸跟随","墨滴相连",
                 "聚光追踪","弹线落点","抽屉书签","星环环绕","层叠卡片"};
             reflection=(CheckBox)window.FindName("DockReflection");
@@ -420,6 +422,7 @@ namespace Qige
         {
             if(loading) return;
             var settings=Settings;
+            hoverSample.Apply(settings.HoverStyle,!settings.DisableMagnification);
             previewPlate.Opacity=Visible ? 1 : 0.72;
             previewPlate.HorizontalAlignment=settings.Alignment==DockAlignment.Left ? HorizontalAlignment.Left :
                 settings.Alignment==DockAlignment.Right ? HorizontalAlignment.Right : HorizontalAlignment.Center;

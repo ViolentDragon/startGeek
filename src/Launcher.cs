@@ -1426,6 +1426,16 @@ namespace Qige
             var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
             dock.Apply(destinations,(settings.Appearance ?? AppearanceSettings.Default()).Accent,settings.Dock);
+            UpdateDockPreviewLayer();
+        }
+
+        private void UpdateDockPreviewLayer()
+        {
+            if(dock==null) return;
+            var w=settingsWindow;
+            bool preview=w!=null && w.IsActive && w.WindowState!=WindowState.Minimized &&
+                ((RadioButton)w.FindName("DockTab")).IsChecked==true;
+            dock.PreviewBehind(preview ? w : null);
         }
 
         private void ReorderDock(List<string> visible)
@@ -1753,6 +1763,19 @@ namespace Qige
             ShowSettingsPage(tab,false);
         }
 
+        // ShowDialog disables the thread's visible windows before raising SourceInitialized.
+        // Restore only previously interactive desktop widgets, once. Nested dialogs stay modal.
+        private static void KeepWidgetInteractive(Window dialog,Window widget)
+        {
+            if(widget==null || !widget.IsVisible) return;
+            var native=new WindowInteropHelper(widget);
+            var handle=native.Handle;
+            if(!IsWindowEnabled(handle)) return;
+            dialog.SourceInitialized+=(s,e)=>{
+                if(widget.IsVisible && native.Handle==handle) EnableWindow(handle,true);
+            };
+        }
+
         private void ShowSettingsPage(string tab,bool startUpdate)
         {
             if(settingsWindow!=null)
@@ -1779,13 +1802,10 @@ namespace Qige
                 ConfigureSettings(w);
                 if(tab!=null) ((RadioButton)w.FindName(tab)).IsChecked = true;
                 if(startUpdate) w.Loaded+=(s,e)=>activeAboutEditor.StartUpdateFromNotice();
-                // ShowDialog disables all visible windows on this thread before creating the dialog.
-                // Restore only the Island, and only if it was interactive before opening settings.
-                if(island!=null && island.HostWindow.IsVisible)
-                {
-                    var handle=new WindowInteropHelper(island.HostWindow).Handle;
-                    if(IsWindowEnabled(handle)) w.SourceInitialized+=(s,e)=>EnableWindow(handle,true);
-                }
+                if(island!=null) KeepWidgetInteractive(w,island.HostWindow);
+                if(dock!=null) KeepWidgetInteractive(w,dock.HostWindow);
+                w.Activated+=(s,e)=>UpdateDockPreviewLayer();
+                w.Deactivated+=(s,e)=>{if(dock!=null) dock.PreviewBehind(null);};
                 w.ShowDialog();
             }
             finally
@@ -1798,6 +1818,7 @@ namespace Qige
                 activeAboutEditor=null;
                 if(finish!=null) finish();
                 settingsWindow=null;
+                if(dock!=null) dock.PreviewBehind(null);
                 if(!disposed && !exiting && main!=null)
                 {
                     if(main.IsVisible) search.Focus();
@@ -2021,6 +2042,7 @@ namespace Qige
                 if(selected==cursorTab)cursorEditor.Open();
                 if(selected==options)indexState();
                 if(selected==dockTab)dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
+                UpdateDockPreviewLayer();
                 if(selected!=islandTab && island!=null) island.EndWidgetPreview();
             };
             foreach(var page in pages)

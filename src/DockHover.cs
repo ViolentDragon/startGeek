@@ -1,9 +1,108 @@
 using System;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 
 namespace Qige
 {
+    // Use the desktop motion and artwork at their native size. The settings Viewbox
+    // scales the entire sample, including the pointer coordinates, as a unit.
+    internal sealed class DockHoverSample
+    {
+        private const double Pitch=63;
+        private readonly Canvas host;
+        private readonly DockHover effect=new DockHover();
+        private readonly DockIconMotion[] icons=new DockIconMotion[3];
+        private DockHoverStyle style;
+        private bool enabled,rendering;
+        private TimeSpan? last;
+
+        internal DockHoverSample(Canvas host)
+        {
+            this.host=host;
+            effect.Width=host.Width;
+            effect.Height=58;
+            Canvas.SetTop(effect,25);
+            host.Children.Add(effect);
+            int i=0;
+            foreach(int index in new[]{3,4,8})
+            {
+                var art=new Image { Width=40,Height=40,Source=BuiltInIcon.All[index].Image };
+                var content=new Grid { Width=Pitch,Height=60 };
+                content.Children.Add(art);
+                var slot=new Button { Content=content,Focusable=false,IsHitTestVisible=false,
+                    Background=Brushes.Transparent,BorderThickness=new Thickness(),Padding=new Thickness() };
+                icons[i]=new DockIconMotion(slot,content,art,null);
+                Canvas.SetLeft(slot,Center(i)-Pitch/2);
+                Canvas.SetTop(slot,22);
+                host.Children.Add(slot);
+                i++;
+            }
+            host.MouseMove+=(s,e)=>Target(e.GetPosition(host).X);
+            host.MouseLeave+=(s,e)=>Target(Center(1));
+            host.IsVisibleChanged+=(s,e)=>{ if(!host.IsVisible) Stop(); else Target(Center(1)); };
+        }
+
+        private double Center(int i) { return host.Width/2+(i-1)*Pitch; }
+
+        internal void Apply(DockHoverStyle kind,bool active)
+        {
+            style=kind;
+            enabled=active;
+            host.Opacity=enabled ? 1 : .55;
+            Target(Center(1));
+        }
+
+        private void Target(double x)
+        {
+            x=Math.Max(Center(0),Math.Min(Center(2),x));
+            for(int i=0;i<icons.Length;i++)
+                DockHover.Target(icons[i],style,enabled ? (Center(i)-x)/Pitch : 3,true,0,0);
+            if(!enabled || !host.IsVisible || !SystemParameters.ClientAreaAnimation)
+            {
+                Stop();
+                Step(0);
+            }
+            else if(!rendering)
+            {
+                rendering=true;
+                CompositionTarget.Rendering+=Frame;
+            }
+        }
+
+        private void Frame(object sender,EventArgs args)
+        {
+            var now=((RenderingEventArgs)args).RenderingTime;
+            double dt=last.HasValue ? (now-last.Value).TotalSeconds : 1.0/60;
+            last=now;
+            if(dt>0 && !Step(Math.Min(.05,dt))) Stop();
+        }
+
+        private bool Step(double dt)
+        {
+            bool moving=false;
+            double weight=0,sum=0;
+            for(int i=0;i<icons.Length;i++)
+            {
+                var icon=icons[i];
+                moving|=icon.Step(dt,dt==0);
+                icon.Place(0);
+                weight+=icon.Expansion;
+                sum+=icon.Expansion*(Center(i)+icon.SlotOffset);
+            }
+            double strength=DockHover.NeedsArt(style) ? weight/(40*DockHover.Zoom(style)) : 0;
+            return effect.Follow(style,weight>0 ? sum/weight : Center(1),strength,host.Width,dt) || moving;
+        }
+
+        private void Stop()
+        {
+            if(!rendering) return;
+            CompositionTarget.Rendering-=Frame;
+            rendering=false;
+            last=null;
+        }
+    }
+
     // All styles use the Dock's existing render loop. Art behind the icons
     // never owns a hit target, and it has no clock of its own.
     internal sealed class DockHover : FrameworkElement

@@ -71,8 +71,19 @@ namespace Qige
         // Adjacent desktop widgets are peers. Avoid pushing each other down on every timer tick.
         private static readonly Dictionary<IntPtr,IntPtr> desktopLayers=new Dictionary<IntPtr,IntPtr>();
 
-        internal static void KeepOnDesktop(IntPtr window,IntPtr backdrop)
+        internal static void KeepOnDesktop(IntPtr window,IntPtr backdrop,IntPtr previewAfter=default(IntPtr))
         {
+            const uint noMove=0x2, noSize=0x1, noActivate=0x10, noOwnerZOrder=0x200;
+            const uint flags=noMove | noSize | noActivate | noOwnerZOrder;
+            if(previewAfter!=IntPtr.Zero)
+            {
+                desktopLayers.Remove(window);
+                if(GetWindow(window,PreviousWindow)!=previewAfter)
+                    SetWindowPos(window,previewAfter,0,0,0,0,flags);
+                if(backdrop!=IntPtr.Zero && GetWindow(backdrop,PreviousWindow)!=window)
+                    SetWindowPos(backdrop,window,0,0,0,0,flags);
+                return;
+            }
             desktopLayers[window]=backdrop;
             var desktop = DesktopSurface();
             // Without Explorer (including a shell restart), InsertionPoint targets HWND_BOTTOM.
@@ -87,13 +98,12 @@ namespace Qige
             }
             if (backdrop == IntPtr.Zero ? previous == window :
                 previous == backdrop && GetWindow(backdrop,PreviousWindow) == window) return;
-            const uint noMove=0x2, noSize=0x1, noActivate=0x10, noOwnerZOrder=0x200;
-            const uint flags=noMove | noSize | noActivate | noOwnerZOrder;
             if (SetWindowPos(window,InsertionPoint(desktop,window,backdrop),0,0,0,0,flags) && backdrop != IntPtr.Zero)
                 SetWindowPos(backdrop,window,0,0,0,0,flags);
         }
 
-        internal static IntPtr DesktopWindowMessage(IntPtr window,IntPtr backdrop,int message,IntPtr lParam,ref bool handled)
+        internal static IntPtr DesktopWindowMessage(IntPtr window,IntPtr backdrop,int message,IntPtr lParam,ref bool handled,
+            IntPtr previewAfter=default(IntPtr))
         {
             if(message==0x0002) desktopLayers.Remove(window); // WM_DESTROY
             if (message == 0x0021) // WM_MOUSEACTIVATE
@@ -106,7 +116,7 @@ namespace Qige
                 var position = (WindowPosition)Marshal.PtrToStructure(lParam,typeof(WindowPosition));
                 if ((position.Flags & NoZOrder) == 0)
                 {
-                    position.InsertAfter=InsertionPoint(DesktopSurface(),window,backdrop);
+                    position.InsertAfter=previewAfter!=IntPtr.Zero ? previewAfter : InsertionPoint(DesktopSurface(),window,backdrop);
                     Marshal.StructureToPtr(position,lParam,false);
                 }
             }

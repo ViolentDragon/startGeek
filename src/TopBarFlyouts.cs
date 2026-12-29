@@ -23,7 +23,7 @@ namespace Qige
         private TextBlock connectionName,rate;
         private readonly Func<CancellationToken,Task<WifiNetwork[]>> scan;
         private readonly Func<WifiNetwork,string,CancellationToken,Task<bool>> join;
-        private readonly Func<WifiNetwork,CancellationToken,Task<bool>> disconnect;
+        private readonly Func<WifiNetwork,CancellationToken,Task<bool>> disconnect,forget;
         private TopBarWifi wifi;
         private readonly Func<int?,bool?,IslandAudioOutput.Volume> audio;
         private readonly Dictionary<Button,Action> components=new Dictionary<Button,Action>();
@@ -47,7 +47,8 @@ namespace Qige
         internal TopBarFlyouts(TopBarView bar,Action<string> open,Func<NetworkConnection> network=null,
             Func<int?,bool?,IslandAudioOutput.Volume> audio=null,Func<CancellationToken,Task<WifiNetwork[]>> scan=null,
             Func<WifiNetwork,string,CancellationToken,Task<bool>> join=null,
-            Func<WifiNetwork,CancellationToken,Task<bool>> disconnect=null)
+            Func<WifiNetwork,CancellationToken,Task<bool>> disconnect=null,
+            Func<WifiNetwork,CancellationToken,Task<bool>> forget=null)
         {
             this.bar=bar;
             this.open=open;
@@ -55,6 +56,7 @@ namespace Qige
             this.scan=scan ?? WifiNetworks.Scan;
             this.join=join ?? WifiNetworks.Connect;
             this.disconnect=disconnect ?? WifiNetworks.Disconnect;
+            this.forget=forget ?? WifiNetworks.Forget;
             this.audio=audio ?? IslandAudioOutput.MasterVolume;
             Action tasks=()=>open(System.IO.Path.Combine(Environment.SystemDirectory,"Taskmgr.exe"));
             Bind(bar.Date,"日期","\uE787","日期和时间设置",()=>open("ms-settings:dateandtime"));
@@ -381,7 +383,7 @@ namespace Qige
                 wifi=null;
                 RefreshDevices();
                 actions.Children[0].Focus();
-            },Close,scan,join,disconnect);
+            },Close,scan,join,disconnect,forget);
         }
     }
 }

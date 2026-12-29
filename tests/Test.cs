@@ -1741,6 +1741,18 @@ class Test
         Assert(!WifiNetworks.MatchesConnection(current,live),"Wi-Fi disconnect ignores a changed SSID");
         var saved=make("书房",72);
         saved.Profile="书房-2";
+        var liveSaved=make(saved.Name,61);
+        liveSaved.Profile=saved.Profile;
+        Assert(WifiNetworks.CanForget(saved,new[]{current,liveSaved}),"Wi-Fi forget matches the actual saved profile");
+        liveSaved.Connected=true;
+        Assert(!WifiNetworks.CanForget(saved,new[]{liveSaved}) && !WifiNetworks.CanForget(current,new[]{current}),
+            "Wi-Fi forget protects connected profiles even after a stale selection");
+        liveSaved.Connected=false;
+        liveSaved.Profile=saved.Name;
+        Assert(!WifiNetworks.CanForget(saved,new[]{liveSaved}),"Wi-Fi forget ignores a replaced profile with the same SSID");
+        liveSaved.Profile=saved.Profile;
+        liveSaved.Adapter=Guid.NewGuid();
+        Assert(!WifiNetworks.CanForget(saved,new[]{liveSaved}),"Wi-Fi forget ignores the same name on another adapter");
         var guest=make("Guest",43);
         guest.Auth=1;guest.Secure=false;
         var chosen=make("Qige & Friends",96);
@@ -1764,6 +1776,8 @@ class Test
         var joins=0;
         var disconnects=0;
         var disconnecting=new TaskCompletionSource<bool>();
+        int forgets=0;
+        var forgetting=new TaskCompletionSource<bool>();
         var opens=0;
         var cancelled=CancellationToken.None;
         var flyouts=new TopBarFlyouts(view,uri=>opens++,()=>info,scan:token=>{
@@ -1773,11 +1787,15 @@ class Test
             return scans==4 ? pending.Task : Task.FromResult(rows);
         },join:(target,key,token)=>{
             joins++;
+            if(target==current) return Task.FromResult(target.Saved && key=="");
             target.Profile=target.CreatedProfile;
             return Task.FromResult(target==chosen && key=="fixture-only");
         },disconnect:(target,token)=>{
             disconnects++;
             return target==chosen && disconnects==2 ? disconnecting.Task : Task.FromResult(false);
+        },forget:(target,token)=>{
+            forgets++;
+            return target==saved && target.Profile=="书房-2" && forgets==2 ? forgetting.Task : Task.FromResult(false);
         });
         Action idle=()=>host.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
         try
@@ -1818,10 +1836,12 @@ class Test
             Render(card,"topbar-wifi");
             var feedback=(TextBlock)page.FindName("Feedback");
             var disconnect=(Button)page.FindName("Disconnect");
+            var forget=(Button)page.FindName("Forget");
+            var connect=(Button)page.FindName("Connect");
             var activeRow=FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(0));
             Assert(activeRow.IsEnabled && !disconnect.IsVisible,"Wi-Fi starts with the disconnect button hidden");
             Click(activeRow);idle();
-            Assert(disconnects==0 && current.Connected && disconnect.IsVisible && !disconnect.IsKeyboardFocused &&
+            Assert(disconnects==0 && current.Connected && disconnect.IsVisible && !forget.IsVisible && !disconnect.IsKeyboardFocused &&
                 !keyField.IsVisible && !feedback.IsVisible && !((Button)page.FindName("Connect")).IsVisible,
                 "selecting connected Wi-Fi only reveals the disconnect action");
             Render(card,"topbar-wifi-disconnect");
@@ -1833,6 +1853,14 @@ class Test
                 Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(row)));idle();
                 Assert(!disconnect.IsVisible && disconnects==0 && feedback.Visibility==Visibility.Collapsed && String.IsNullOrEmpty(feedback.Text),
                     "Wi-Fi selection shows no extra instructions");
+                Assert(forget.IsVisible==(row==2) && forgets==0,"Wi-Fi forget only appears for saved, inactive networks");
+                if(row==2)
+                {
+                    Assert(connect.IsVisible && !keyField.IsVisible && !((Button)page.FindName("Cancel")).IsVisible &&
+                        (string)forget.Content=="忘记网络" && (string)connect.Content=="连接" && !forget.IsKeyboardFocused,
+                        "saved Wi-Fi offers exactly connect and forget without a password");
+                    Render(card,"topbar-wifi-saved");
+                }
             }
             Assert(keyField.IsVisible && keyField.IsKeyboardFocused && joins==0,"selecting secured Wi-Fi focuses the password field and waits for confirmation");
             Render(card,"topbar-wifi-join");
@@ -1873,10 +1901,31 @@ class Test
             disconnecting.SetResult(true);idle();
             Assert(disconnects==2 && scans==7 && !disconnect.IsVisible && list.IsEnabled && chosen.Saved && !chosen.Connected,
                 "manual Wi-Fi disconnect refreshes the list and keeps the saved profile");
-            chosen.Connected=true;
-            Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(list.Items.IndexOf(chosen))));idle();
+            forget=(Button)page.FindName("Forget");
+            connect=(Button)page.FindName("Connect");
+            Action<WifiNetwork> selectNetwork=n=>{Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(list.Items.IndexOf(n))));idle();};
+            selectNetwork(current);
+            Click(connect);idle();
+            Assert(joins==2 && current.Connected && forgets==0 && current.Saved,"saved Wi-Fi connects without forgetting credentials");
+            selectNetwork(saved);
+            selectNetwork(saved);
+            Assert(!forget.IsVisible && forgets==0,"selecting saved Wi-Fi twice closes the actions without forgetting");
+            selectNetwork(saved);
+            Click(forget);idle();
+            Assert(forgets==1 && saved.Saved && forget.IsEnabled && ((TextBlock)page.FindName("Feedback")).IsVisible,
+                "failed Wi-Fi forget leaves the profile available for retry");
+            Click(forget);idle();
+            Assert(forgets==2 && !forget.IsEnabled && !connect.IsEnabled && !list.IsEnabled,"Wi-Fi forget prevents simultaneous actions");
+            saved.Profile=null;
+            forgetting.SetResult(true);idle();
+            Assert(scans==8 && !forget.IsVisible && current.Connected && disconnects==2 && joins==2,
+                "forgetting a saved Wi-Fi refreshes results and keeps the active network");
+            selectNetwork(saved);
+            Assert(!forget.IsVisible && connect.IsVisible && ((PasswordBox)page.FindName("Password")).IsVisible,
+                "forgotten Wi-Fi requests a password on next selection");
+            selectNetwork(current);
             Click((Button)page.FindName("Close"));idle();
-            Assert(disconnects==2 && chosen.Connected && !flyouts.IsOpen,"closing a selected Wi-Fi never disconnects it");
+            Assert(disconnects==2 && forgets==2 && current.Connected && !flyouts.IsOpen,"closing a selected Wi-Fi never disconnects or forgets it");
         }
         finally { flyouts.Close();host.Close(); }
     }

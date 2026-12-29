@@ -66,6 +66,8 @@
                  AutomationProperties.LiveSetting="Polite"/>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,9,0,0">
         <Button x:Name="Cancel" Content="取消" Width="65" Background="#1AFFFFFF" Margin="0,0,6,0"/>
+        <Button x:Name="Forget" Content="忘记网络" Width="88" Margin="0,0,6,0" Visibility="Collapsed"
+                Background="#25FF9C99" Foreground="#FFD0CE"/>
         <Button x:Name="Connect" Content="连接" Width="78" FontWeight="SemiBold"
                 Background="#AFE2FF" Foreground="#132B47"/>
         <Button x:Name="Disconnect" Content="断开连接" Width="88" FontWeight="SemiBold"

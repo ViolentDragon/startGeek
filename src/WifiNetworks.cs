@@ -110,6 +110,8 @@ namespace Qige
         [DllImport(Api)] private static extern uint WlanConnect(IntPtr client,ref Guid id,ref Parameters parameters,IntPtr reserved);
         [DllImport(Api)] private static extern uint WlanDisconnect(IntPtr client,ref Guid id,IntPtr reserved);
         [DllImport(Api,CharSet=CharSet.Unicode,ExactSpelling=true)]
+        private static extern uint WlanDeleteProfile(IntPtr client,ref Guid id,string profile,IntPtr reserved);
+        [DllImport(Api,CharSet=CharSet.Unicode,ExactSpelling=true)]
         private static extern uint WlanSetProfile(IntPtr client,ref Guid id,uint flags,string xml,IntPtr security,
             bool overwrite,IntPtr reserved,out uint reason);
         [DllImport(Api)] private static extern void WlanFreeMemory(IntPtr memory);
@@ -233,11 +235,48 @@ namespace Qige
             return name;
         }
 
+        private static bool SameNetwork(WifiNetwork target,WifiNetwork current)
+        {
+            return target.Adapter==current.Adapter && target.Ssid.SequenceEqual(current.Ssid) &&
+                target.Auth==current.Auth && target.Cipher==current.Cipher;
+        }
+
         internal static bool MatchesConnection(WifiNetwork target,WifiNetwork current)
         {
-            return target.Connected && current.Connected && target.Adapter==current.Adapter &&
-                target.Ssid.SequenceEqual(current.Ssid) && target.Auth==current.Auth && target.Cipher==current.Cipher &&
+            return target.Connected && current.Connected && SameNetwork(target,current) &&
                 (!target.Saved || target.Profile==current.Profile);
+        }
+
+        internal static bool CanForget(WifiNetwork target,IEnumerable<WifiNetwork> available)
+        {
+            if(!target.Saved || target.Connected) return false;
+            bool found=false;
+            foreach(var current in available)
+            {
+                if(current.Adapter!=target.Adapter || current.Profile!=target.Profile) continue;
+                if(current.Connected || !SameNetwork(target,current)) return false;
+                found=true;
+            }
+            return found;
+        }
+
+        internal static Task<bool> Forget(WifiNetwork target,CancellationToken token)
+        {
+            return Task.Run(()=>{
+                var client=Open();
+                try
+                {
+                    var adapter=target.Adapter;
+                    // The profile name can differ from the SSID. Refresh stale selections without deleting anything.
+                    if(!CanForget(target,Read(client,adapter))) return true;
+                    token.ThrowIfCancellationRequested();
+                    const uint notFound=1168;
+                    uint result=WlanDeleteProfile(client,ref adapter,target.Profile,IntPtr.Zero);
+                    if(result!=notFound) Check(result);
+                    return true;
+                }
+                finally { WlanCloseHandle(client,IntPtr.Zero); }
+            },token);
         }
 
         internal static Task<bool> Disconnect(WifiNetwork target,CancellationToken token)

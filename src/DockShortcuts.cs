@@ -84,7 +84,6 @@ namespace Qige
             var settings = original.Copy();
             Func<string,string> redirect = path => Paths.Equals(path, from) ? to : path;
             if (settings.DockPins != null) settings.DockPins = settings.DockPins.Select(redirect).Distinct(Paths).ToList();
-            if (settings.DockOrder != null) settings.DockOrder = settings.DockOrder.Select(redirect).Distinct(Paths).ToList();
             settings.IslandMusicTarget = redirect(settings.IslandMusicTarget);
             return settings;
         }

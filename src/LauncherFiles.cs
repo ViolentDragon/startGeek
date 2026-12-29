@@ -31,16 +31,6 @@ namespace Qige
             @"^(?:BaiduNetdisk(?:Host|Render(?:er)?|Unite|Update|ImageViewer)|BugReport(?:er)?|CrashReport(?:er)?|AcTranslators|AdMigrator|Autodesk Hardcopy(?: component)?|Autodesk Material Preview Generator)(?:32|64)?$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        internal static bool IsAuxiliaryEntry(AppEntry entry)
-        {
-            if (!entry.Target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
-            string filename;
-            try { filename = Path.GetFileNameWithoutExtension(entry.Target); }
-            catch (ArgumentException) { return false; }
-            return Maintenance.IsMatch(filename) || AuxiliaryName.IsMatch(filename) ||
-                AuxiliaryName.IsMatch(entry.Name) || ComponentDescription.IsMatch(entry.Name);
-        }
-
         public static bool IsDependencyDirectory(string path) { return Dependencies.Contains(Path.GetFileName(path)); }
         public static bool IsLaunchFile(string path) { return LaunchExtensions.Contains(Path.GetExtension(path)); }
 

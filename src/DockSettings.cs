@@ -41,13 +41,6 @@ namespace Qige
 
         public DockSettings() { Material=DockMaterial.Clear; }
 
-        [OnDeserializing]
-        private void SetDefaultMaterial(StreamingContext context)
-        {
-            // Older libraries omitted the former default (glass). A missing material now means transparent.
-            Material=DockMaterial.Clear;
-        }
-
         internal DockSettings Normalized()
         {
             return new DockSettings {
@@ -86,28 +79,20 @@ namespace Qige
     {
         private static readonly StringComparer Paths=StringComparer.OrdinalIgnoreCase;
 
-        // Keep legacy order slots that have no visible pin in this version.
-        internal static List<string> Merge(IEnumerable<string> saved,IEnumerable<string> visible)
-        {
-            var pending=new Queue<string>(visible.Distinct(Paths));
-            var moving=new HashSet<string>(pending,Paths);
-            var result=new List<string>();
-            foreach (string path in (saved ?? Enumerable.Empty<string>()).Where(p=>!String.IsNullOrWhiteSpace(p)).Distinct(Paths))
-                result.Add(moving.Contains(path) ? pending.Dequeue() : path);
-            result.AddRange(pending);
-            return result;
-        }
-
+        // Reorder the displayed pins without moving temporarily unavailable entries.
         internal static List<string> ReorderPins(List<string> pins,List<string> visible)
         {
             if (pins==null) return null;
             var fixedPaths=new HashSet<string>(pins,Paths);
-            return Merge(pins,visible.Where(fixedPaths.Contains));
-        }
-
-        internal static List<string> Forget(List<string> order,string target)
-        {
-            return order==null ? null : order.Where(path=>!Paths.Equals(path,target)).ToList();
+            var pending=new Queue<string>(visible.Where(fixedPaths.Contains).Distinct(Paths));
+            var moving=new HashSet<string>(pending,Paths);
+            var result=new List<string>(pins.Count);
+            foreach (string path in pins)
+            {
+                if(String.IsNullOrWhiteSpace(path) || !fixedPaths.Remove(path)) continue;
+                result.Add(moving.Contains(path) ? pending.Dequeue() : path);
+            }
+            return result;
         }
     }
 
@@ -140,7 +125,6 @@ namespace Qige
 
         internal bool Visible { get { return show.IsChecked == true; } }
         internal List<string> Pins { get { return new List<string>(paths); } }
-        internal List<string> Order { get; private set; }
         internal bool PinsChanged { get { return !paths.SequenceEqual(original,StringComparer.OrdinalIgnoreCase); } }
 
         internal DockSettings Settings
@@ -213,7 +197,6 @@ namespace Qige
             empty=(TextBlock)window.FindName("DockEmpty");
             PrepareReflections((StackPanel)window.FindName("DockReflectionSample"));
             paths=ValidPinPaths(initialPins).ToList();
-            Order=preferences.DockOrder;
             original=new List<string>(paths);
             material.ItemsSource=new[]{"毛玻璃","实色","透明"};
             alignment.ItemsSource=new[]{"居中","靠左","靠右"};
@@ -366,7 +349,6 @@ namespace Qige
             var sorted=DockItemOrder.ReorderPins(paths,visible);
             paths.Clear();
             paths.AddRange(sorted);
-            Order=DockItemOrder.Merge(Order,visible);
             UpdateLists(null);
         }
 
@@ -379,7 +361,6 @@ namespace Qige
             if(direction==0)
             {
                 paths.RemoveAt(from);
-                Order=DockItemOrder.Forget(Order,target);
                 UpdateLists(null);
                 return;
             }

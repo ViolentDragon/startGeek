@@ -22,14 +22,7 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool AllOnly { get; set; }
         // Empty string is the existing "未分类" group. Null means no group filter.
         internal string GroupKey { get { return AllOnly ? null : Category; } }
-        [DataMember(Name="Favorite",EmitDefaultValue=false)] private bool legacyFavorite;
         [DataMember(EmitDefaultValue=false)] public long LastOpenedUtcTicks { get; set; }
-        [OnDeserialized]
-        private void RestoreLegacyCollectionMark(StreamingContext context)
-        {
-            KeepOnPanel |= legacyFavorite;
-            legacyFavorite = false;
-        }
         internal AppEntry Clone() { return (AppEntry)MemberwiseClone(); }
         internal AppEntry ForCollection(bool defaultToAll)
         {
@@ -279,7 +272,6 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool HideDock { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideWindowsTaskbar { get; set; }
         [DataMember(EmitDefaultValue=false)] public List<string> DockPins { get; set; }
-        [DataMember(EmitDefaultValue=false)] public List<string> DockOrder { get; set; }
         [DataMember(EmitDefaultValue=false)] public DockSettings Dock { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableAutoUsbMirror { get; set; }
         [DataMember(EmitDefaultValue=false)] public string IslandCity { get; set; }
@@ -362,9 +354,7 @@ namespace Qige
     public sealed class LibraryData
     {
         internal LibraryData Copy() { return (LibraryData)MemberwiseClone(); }
-        [DataMember(EmitDefaultValue=false)] public int CollectionVersion { get; set; }
         [DataMember] public List<AppEntry> Entries { get; set; }
-        [DataMember(EmitDefaultValue=false)] public List<AppEntry> LegacyUnconfirmed { get; set; }
         [DataMember] public Preferences Settings { get; set; }
         [DataMember(EmitDefaultValue=false)] public List<string> CategoryOrder { get; set; }
     }
@@ -402,7 +392,7 @@ namespace Qige
                 Warning += "部分软件无法检查，已保留全部收纳项。";
                 return current;
             }
-            if (!recovered && (repaired || current.CollectionVersion == 0 || current.Entries.Count < previousCount))
+            if (!recovered && (repaired || current.Entries.Count < previousCount))
             {
                 try { Save(current); }
                 catch (Exception error)
@@ -448,19 +438,9 @@ namespace Qige
             {
                 var data = LibraryWallpaper.Read(serializer,stream);
                 if (data == null || data.Entries == null) throw new SerializationException("收纳库格式不正确。");
-                data.Entries = data.Entries.Where(entry => entry != null && !String.IsNullOrWhiteSpace(entry.Target) &&
-                    !String.IsNullOrWhiteSpace(entry.Name)).ToList();
+                data.Entries.RemoveAll(entry => entry == null || String.IsNullOrWhiteSpace(entry.Target) ||
+                    String.IsNullOrWhiteSpace(entry.Name));
                 foreach (var entry in data.Entries) entry.Category = entry.Category ?? "";
-                if (data.CollectionVersion == 0)
-                {
-                    // Early versions mixed discovered paths and confirmed imports in Entries.
-                    // A later launch alone does not prove that the user chose to collect the app.
-                    var byConfirmation = data.Entries.ToLookup(entry => entry.KeepOnPanel ||
-                        !String.IsNullOrWhiteSpace(entry.Category) || !String.IsNullOrEmpty(entry.IconPng));
-                    data.Entries = byConfirmation[true].ToList();
-                    var unconfirmed = byConfirmation[false].ToList();
-                    if (unconfirmed.Count > 0) data.LegacyUnconfirmed = unconfirmed;
-                }
                 if (data.Settings == null) data.Settings = Preferences.Default();
                 else if (!Preferences.IsValidShortcut(data.Settings.Modifiers, data.Settings.Key))
                 {
@@ -501,7 +481,6 @@ namespace Qige
 
         private void Write(LibraryData data, int? version)
         {
-            data.CollectionVersion = 1;
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             string temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try

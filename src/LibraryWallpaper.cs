@@ -31,7 +31,7 @@ namespace Qige
             }
             catch(Exception ex)
             {
-                // The original serializer also preserves unreadable images and legacy JSON.
+                // Preserve unreadable images verbatim when the streaming reader fails.
                 if(!(ex is XmlException || ex is FormatException || ex is SerializationException ||
                     ex is ArgumentException || ex is InvalidOperationException)) throw;
                 using(var retry=File.OpenRead(input.Name)) return (LibraryData)serializer.ReadObject(retry);
@@ -39,7 +39,7 @@ namespace Qige
         }
 
         // A large app list without a wallpaper needs no metadata copy. The ordinary reader
-        // handles noncanonical whitespace/escapes as well as libraries from older versions.
+        // handles noncanonical whitespace and string escapes.
         private static bool HasWallpaper(FileStream input)
         {
             const string key="\"BackgroundPng\":\"";

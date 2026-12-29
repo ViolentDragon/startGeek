@@ -39,10 +39,9 @@ namespace Qige
             }
         }
 
-        // Missing in older libraries. Keep the last imported picture when switching to a preset.
+        // Keep the last imported picture when switching to a preset.
         [DataMember(EmitDefaultValue=false)] public string WallpaperId { get; set; }
-        // Older releases omitted the default light value. Absence now follows
-        // Windows, while explicit false and true pin light and dark respectively.
+        // Null follows Windows. Explicit false and true select light and dark.
         [DataMember(EmitDefaultValue=false)] public bool? DarkSettings { get; set; }
 
         internal BitmapSource Wallpaper()

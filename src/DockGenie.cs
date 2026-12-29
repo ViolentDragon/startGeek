@@ -129,33 +129,6 @@ namespace Qige
             using (var digest=SHA256.Create()) return BitConverter.ToString(digest.ComputeHash(input)).Replace("-","");
         }
 
-        // Windows tracks desktop animation modules by full path. Reuse the first
-        // installation across upgrades instead of registering a new path per ZIP.
-        private static string InstallationDirectory(string root)
-        {
-            Directory.CreateDirectory(root);
-            var current=Path.Combine(root,"current");
-            if (Directory.Exists(current)) return current;
-            var record=Path.Combine(root,"installation.txt");
-            var name=File.Exists(record) ? File.ReadAllText(record).Trim() : "";
-            if (IsLegacyName(name)) return Path.Combine(root,name);
-
-            // v3.2.39 and v3.2.40 used the first 24 hex digits of the archive hash.
-            var first=new DirectoryInfo(root).GetDirectories()
-                .Where(d=>IsLegacyName(d.Name) && (d.Attributes&FileAttributes.ReparsePoint)==0 &&
-                    File.Exists(Path.Combine(d.FullName,"GeniePlayer.exe")) &&
-                    File.Exists(Path.Combine(d.FullName,"LumeMinimizeHost64.exe")))
-                .OrderBy(d=>d.CreationTimeUtc).FirstOrDefault();
-            if (first==null) return current;
-            File.WriteAllText(record,first.Name);
-            return first.FullName;
-        }
-
-        private static bool IsLegacyName(string name)
-        {
-            return name.Length==24 && name.All(c=>(c>='0' && c<='9') || (c>='A' && c<='F'));
-        }
-
         // Only the embedded archive is trusted. Verify the entire unpacked distribution
         // against that archive before reuse, including the corresponding source bundle.
         internal static string Install(string root)
@@ -164,7 +137,7 @@ namespace Qige
             using (var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Genie.zip"))
             {
                 if (stream==null) return null;
-                string directory=InstallationDirectory(root);
+                string directory=Path.Combine(root,"current");
                 using (var zip=new ZipArchive(stream,ZipArchiveMode.Read))
                 {
                     var retained=new HashSet<string>(StringComparer.OrdinalIgnoreCase);

@@ -43,8 +43,10 @@ namespace Qige
         private readonly DockPopup behavior;
         private readonly Func<bool> prepareOpen;
         private readonly DispatcherTimer hover=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(200) };
+        private readonly DispatcherTimer leave=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(170) };
         private List<AppEntry> apps=new List<AppEntry>();
         private DockWindowPreview preview;
+        private bool overPreview;
         private DockMaterial material;
         private bool magnify;
         private double scale=1;
@@ -104,15 +106,26 @@ namespace Qige
                 popup.Opened+=(s,e)=>{ AlignReveal();animate(); };
                 Card.SizeChanged+=(s,e)=>Card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(AlignReveal));
             }
-            // Only a deliberate pause opens the strip. Once open, crossing
-            // the gap to the icons must not dismiss it or restart the delay.
+            // The anchor, strip and preview are separate windows. Allow a short
+            // crossing between them without taking mouse capture or polling at idle.
             hover.Tick+=(s,e)=>{
                 hover.Stop();
                 if(Mouse.LeftButton==MouseButtonState.Released && Mouse.RightButton==MouseButtonState.Released)
                     Open(true);
             };
-            anchor.MouseEnter+=(s,e)=>{ if(!IsOpen) hover.Start(); };
-            anchor.MouseLeave+=(s,e)=>hover.Stop();
+            leave.Tick+=(s,e)=>{
+                var child=behavior.Flyout;
+                // A scrollbar drag can go outside the strip until button-up.
+                if(IsOpen && (Card.IsMouseCaptureWithin || Anchor.IsMouseCaptureWithin ||
+                    (child!=null && child.IsMouseCaptureWithin))) return;
+                leave.Stop();
+                if(IsOpen && !Anchor.IsMouseOver && !Card.IsMouseOver &&
+                    (child==null || !child.IsMouseOver)) Close();
+            };
+            anchor.MouseEnter+=Enter;
+            anchor.MouseLeave+=Leave;
+            Card.MouseEnter+=Enter;
+            Card.MouseLeave+=Leave;
             anchor.PreviewMouseDown+=(s,e)=>hover.Stop();
             anchor.IsVisibleChanged+=(s,e)=>{ if(!anchor.IsVisible) hover.Stop(); };
             anchor.Unloaded+=(s,e)=>hover.Stop();
@@ -123,9 +136,24 @@ namespace Qige
             };
             popup.Closed+=(s,e)=>{
                 if(IsOpen) return;
+                leave.Stop();
                 if(preview!=null) preview.Close();
                 icons.Children.Clear();
             };
+        }
+
+        private void Enter(object sender,MouseEventArgs e)
+        {
+            leave.Stop();
+            overPreview=sender==behavior.Flyout;
+            if(sender==Anchor && !IsOpen) hover.Start();
+        }
+
+        private void Leave(object sender,MouseEventArgs e)
+        {
+            if(sender==Anchor) hover.Stop();
+            if(sender==behavior.Flyout) overPreview=false;
+            if(IsOpen) leave.Start();
         }
 
         private void AlignReveal()
@@ -169,6 +197,7 @@ namespace Qige
         private void Open(bool fromHover)
         {
             if(IsOpen || !Anchor.IsVisible || !prepareOpen()) return;
+            leave.Stop();
             // A hover must leave keyboard focus with the active application.
             Card.Focusable=!fromHover;
             // The acrylic host is a separate HWND and must keep its natural bounds.
@@ -261,8 +290,21 @@ namespace Qige
 
         internal void SetPreview(DockWindowPreview child)
         {
+            if(preview!=null)
+            {
+                // Refreshing the app list can destroy the preview HWND before MouseLeave.
+                if(overPreview && IsOpen) leave.Start();
+                overPreview=false;
+                preview.Surface.MouseEnter-=Enter;
+                preview.Surface.MouseLeave-=Leave;
+            }
             preview=child;
             behavior.Flyout=child==null ? null : child.Surface;
+            if(child!=null)
+            {
+                child.Surface.MouseEnter+=Enter;
+                child.Surface.MouseLeave+=Leave;
+            }
         }
 
         internal void ObserveOutside(IntPtr active,Point? press) { behavior.ObserveOutside(active,press); }
@@ -271,6 +313,7 @@ namespace Qige
         {
             hover.Stop();
             if(preview!=null) preview.Close();
+            leave.Stop();
             behavior.Close();
         }
     }

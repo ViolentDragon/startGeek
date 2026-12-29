@@ -1029,8 +1029,7 @@ namespace Qige
                 prefs = prefs.Copy();
                 prefs.DisplayCategory = null;
             }
-            var proposed = new LibraryData { Entries = entries, Settings = prefs, CategoryOrder = order,
-                LegacyUnconfirmed = data.LegacyUnconfirmed };
+            var proposed = new LibraryData { Entries = entries, Settings = prefs, CategoryOrder = order };
             try { store.Save(proposed); }
             catch(Exception ex){Notify("无法保存收纳库。 "+ex.Message);return false;}
             data = proposed;
@@ -1438,7 +1437,6 @@ namespace Qige
             }
             var prefs=data.Settings.Copy();
             prefs.DockPins=DockItemOrder.ReorderPins(prefs.DockPins,visible);
-            prefs.DockOrder=DockItemOrder.Merge(prefs.DockOrder,visible);
             Save(data.Entries,prefs);
         }
 
@@ -1504,7 +1502,6 @@ namespace Qige
             if (direction == 0)
             {
                 prefs.DockPins.RemoveAt(index);
-                prefs.DockOrder=DockItemOrder.Forget(prefs.DockOrder,target);
             }
             else
             {
@@ -2111,7 +2108,6 @@ namespace Qige
                 if(dockEdited)
                 {
                     draft.HideDock=!dockEditor.Visible;
-                    draft.DockOrder=dockEditor.Order;
                     if(dockEditor.PinsChanged) draft.DockPins=dockEditor.Pins;
                     else if(dockEditor.Visible && draft.DockPins==null) draft.DockPins=dockEditor.Pins;
                 }

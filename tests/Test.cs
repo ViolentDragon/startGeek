@@ -625,10 +625,10 @@ class Test
                 "a newer bundled runtime cannot displace a standalone installation");
             var migrationDir = Path.Combine(root,"migration-"+Guid.NewGuid().ToString("N"));
             var migration = new LibraryStore(migrationDir);
-            var legacy = migration.Load();
+            var copiesToMerge = migration.Load();
             newEntry.LastOpenedUtcTicks=12345;
-            legacy.Entries.AddRange(new[]{oldEntry,newEntry});
-            migration.Save(legacy);
+            copiesToMerge.Entries.AddRange(new[]{oldEntry,newEntry});
+            migration.Save(copiesToMerge);
             var kept = migration.Load().Entries.Single();
             Assert(kept.Target==latest && kept.Name==oldEntry.Name && kept.Category==oldEntry.Category && kept.KeepOnPanel,
                 "existing library keeps its customized entry and launches the latest copy");
@@ -645,9 +645,8 @@ class Test
             Assert(expanded.Entries.Count==4 && expanded.Entries.Single(entry=>entry.Unverified).Name=="PortableStudio",
                 "optional scan adds an unverified portable app once and excludes extensions, helpers and duplicate shortcut targets");
             foreach(var name in new[]{"BaiduNetdiskHost","BaiduNetdiskRender","BaiduNetdiskUnite","BaiduNetdiskUpdate","BugReport","Autodesk Hardcopy component"})
-                Assert(LauncherFiles.IsAuxiliaryEntry(new AppEntry{Target=Path.Combine(dir,name+".exe"),Name=name}),
-                    "hide legacy auxiliary entry "+name);
-            Assert(!LauncherFiles.IsAuxiliaryEntry(new AppEntry{Target=Path.Combine(dir,"BaiduNetdisk.exe"),Name="BaiduNetdisk"}),"keep Baidu's main app on the panel");
+                Assert(LauncherFiles.Read(Path.Combine(dir,name+".exe"))==null,
+                    "scanner excludes bundled helpers "+name);
             Assert(AlphabetBar.Initial("微信")=='W'-'A'+1 && AlphabetBar.Initial("Éditeur")=='E'-'A'+1, "Latin and common Chinese initials");
             var lib=new LibraryStore(Path.Combine(root,"data-"+Guid.NewGuid().ToString("N")));
             var data=lib.Load();data.Settings.EverythingInstance=instance;
@@ -656,7 +655,7 @@ class Test
             data=lib.Load();
             Assert(!data.Settings.HideSettingsButton && data.Settings.Key==32 && data.Settings.Modifiers==3 &&
                 data.Settings.EverythingInstance==instance && Preferences.IsValidShortcut(2,0x74),
-                "legacy F5 launcher bindings fall back to Ctrl+Alt+Space while modified F5 stays available");
+                "plain F5 is reserved for settings while modified F5 stays available");
             foreach (var combo in new[] { new uint[]{3,81}, new uint[]{6,32}, new uint[]{1,119}, new uint[]{3,32} })
             {
                 if(!RegisterHotKey(IntPtr.Zero,7240,combo[0]|0x4000,combo[1]))continue;
@@ -2079,7 +2078,9 @@ class Test
             grid.Update(apps.Take(1).ToList(),settings);
             host.Show();
             host.UpdateLayout();
-            Action<RoutedEvent> mouse=evt=>button.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=evt});
+            Action<UIElement,RoutedEvent> point=(surface,evt)=>surface.RaiseEvent(
+                new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=evt});
+            Action<RoutedEvent> mouse=evt=>point(button,evt);
             mouse(Mouse.MouseEnterEvent);
             mouse(Mouse.MouseLeaveEvent);
             await Task.Delay(260);
@@ -2088,17 +2089,35 @@ class Test
             for(int i=0;i<60 && !grid.IsOpen;i++) await Task.Delay(10);
             Assert(grid.IsOpen && !grid.Card.Focusable,"hover opens the strip without taking keyboard focus");
             mouse(Mouse.MouseLeaveEvent);
+            await Task.Delay(330);
+            Assert(!grid.IsOpen && selected==null,"leaving the running icon alone dismisses the hover strip without a click");
+            mouse(Mouse.MouseEnterEvent);
+            for(int i=0;i<60 && !grid.IsOpen;i++) await Task.Delay(10);
+            mouse(Mouse.MouseLeaveEvent);
             await Task.Delay(60);
+            point(grid.Card,Mouse.MouseEnterEvent);
             grid.Card.UpdateLayout();
             var icons=FindVisual<UniformGrid>(grid.Card,"RunningIcons");
             Assert(grid.IsOpen && icons.Children.Count==1 && grid.Card.PointToScreen(new Point(0,grid.Card.ActualHeight)).Y<
                 button.PointToScreen(new Point()).Y,"even a single running app is shown above the button");
             grid.Update(apps.Take(6).ToList(),settings);
             grid.Card.UpdateLayout();
-            grid.Card.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=Mouse.MouseLeaveEvent});
             await Task.Delay(330);
             Assert(grid.IsOpen && icons.Columns==6 && icons.Children.Count==6 && grid.Card.ActualHeight<=64,
-                "the single row remains open after the pointer leaves");
+                "crossing the gap from the anchor to the app row keeps it interactive");
+            point(grid.Card,Mouse.MouseLeaveEvent);
+            await Task.Delay(60);
+            mouse(Mouse.MouseEnterEvent);
+            await Task.Delay(330);
+            Assert(grid.IsOpen,"returning to the anchor cancels pending dismissal");
+            mouse(Mouse.MouseLeaveEvent);
+            point(grid.Card,Mouse.MouseEnterEvent);
+            point(grid.Card,Mouse.MouseLeaveEvent);
+            await Task.Delay(330);
+            Assert(!grid.IsOpen && icons.Children.Count==0 && selected==null,
+                "leaving the app row dismisses it and releases the tiles");
+            Click(button);
+            await Task.Delay(60);
             Func<bool> aboveLift=()=>{
                 var start=grid.Card.PointToScreen(new Point());
                 var end=grid.Card.PointToScreen(new Point(grid.Card.ActualWidth,grid.Card.ActualHeight));
@@ -2119,6 +2138,16 @@ class Test
             Assert(grid.IsOpen,"a click opens immediately before the hover delay expires");
             await Task.Delay(280);
             Assert(grid.IsOpen,"delayed hover cannot toggle a clicked popup closed");
+            mouse(Mouse.MouseLeaveEvent);
+            await Task.Delay(330);
+            Assert(!grid.IsOpen,"leaving also dismisses a strip opened by clicking");
+            Click(button);
+            point(grid.Card,Mouse.MouseEnterEvent);
+            point(grid.Card,Mouse.MouseLeaveEvent);
+            Click(button);
+            Click(button);
+            await Task.Delay(280);
+            Assert(grid.IsOpen,"a stale leave timer cannot dismiss a reopened strip");
             grid.ObserveOutside(IntPtr.Zero,host.PointToScreen(new Point(10,100)));
             Assert(!grid.IsOpen && selected==null,"outside clicks dismiss without activation");
             await Task.Delay(40);
@@ -2242,12 +2271,9 @@ class Test
     static void CheckDockReflections()
     {
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
-        using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{}")))
-        {
-            var initial=((DockSettings)serializer.ReadObject(legacy)).Normalized();
-            Assert(!initial.ShowReflection && initial.ReflectionOpacity==50 && initial.ReflectionLength==24,
-                "existing Dock layouts start without reflections");
-        }
+        var initial=new DockSettings().Normalized();
+        Assert(!initial.ShowReflection && initial.ReflectionOpacity==50 && initial.ReflectionLength==24,
+            "default Dock layouts start without reflections");
         var limits=new DockSettings { ReflectionOpacity=200,ReflectionLength=-10 }.Normalized();
         Assert(limits.ReflectionOpacity==80 && limits.ReflectionLength==10,"reflection preferences stay within the tile");
         Window editor;
@@ -2348,19 +2374,10 @@ class Test
         showTray.IsChecked=false;
         Assert(previews==2 && draft.Settings.HideSystemTray,"tray visibility has a live preview");
         var openApps=Find<CheckBox>(editor,"DockOpenApps");
-        Assert(editor.FindName("DockTrayApps")==null && openApps.IsChecked==true,
-            "only open windows have a Dock strip setting");
+        Assert(openApps.IsChecked==true,"the running apps control is enabled by default");
         openApps.IsChecked=false;
         Assert(previews==3 && draft.Settings.HideOpenApps,"running-app visibility updates immediately");
-        Assert(editor.FindName("ReserveDockSpace")==null && editor.FindName("ReserveTopBarSpace")!=null,
-            "only the information bar offers desktop space reservation");
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
-        using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{\"HideTrayApps\":true,\"Scale\":120}")))
-        {
-            var restored=((DockSettings)serializer.ReadObject(legacy)).Normalized();
-            Assert(restored.Scale==120 && !restored.HideOpenApps && !restored.HideSystemTray,
-                "an old left-strip preference does not hide the tray popup or the running group");
-        }
         using(var buffer=new MemoryStream())
         {
             serializer.WriteObject(buffer,draft.Settings);
@@ -2520,10 +2537,8 @@ class Test
         await CheckWindowsControls();
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var materialSerializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
-        using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"Scale\":125}")))
-            Assert(((DockSettings)materialSerializer.ReadObject(legacy)).Normalized().Material==DockMaterial.Clear &&
-                new DockSettings().Normalized().Material==DockMaterial.Clear,
-                "new and legacy default Dock settings use a transparent background");
+        Assert(new DockSettings().Normalized().Material==DockMaterial.Clear,
+            "the default Dock uses a transparent background");
         using(var explicitGlass=new MemoryStream())
         {
             materialSerializer.WriteObject(explicitGlass,new DockSettings { Material=DockMaterial.Glass });
@@ -2546,11 +2561,10 @@ class Test
             KeepOnPanel=true, IconPng=BuiltInIcon.All[0].Png, LastOpenedUtcTicks=2 };
         var second=new AppEntry { Name="图像工具", Target=Path.Combine(dir,"PortableStudio.exe"), Category="测试",
             KeepOnPanel=true, IconPng=BuiltInIcon.All[1].Png, LastOpenedUtcTicks=1 };
-        data.Settings.DockOrder=new List<string>{"old-running.exe",second.Target,first.Target};
         data.Settings.Dock=new DockSettings {HideQuickSettings=true,HideSystemTray=true,HideOpenApps=true};
-        using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{\"Scale\":110,\"HideRunningApps\":true}")))
-            Assert(((DockSettings)materialSerializer.ReadObject(legacy)).Scale==110,
-                "old running-section preferences do not affect the saved Dock style");
+        Assert(DockItemOrder.ReorderPins(new List<string>{first.Target,"missing",second.Target},
+            new List<string>{second.Target,first.Target}).SequenceEqual(new[]{second.Target,"missing",first.Target}),
+            "reordering visible pins preserves unavailable apps");
         data.Entries.AddRange(new[]{first,second});
         store.Save(data);
         using (var launcher=new Launcher(folder))
@@ -2879,7 +2893,6 @@ class Test
                         Find<ListBox>(settings,"DockMaterial").SelectedIndex=(int)DockMaterial.Solid;
                         Find<ListBox>(settings,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
                         Find<CheckBox>(settings,"DockMagnify").IsChecked=false;
-                        Assert(settings.FindName("DockRunning")==null,"the obsolete running section toggle is removed");
                         CheckDockBoard(settings,launcher,store,first,second);
                         Render(settings,"settings-dock");
                     });
@@ -3219,25 +3232,11 @@ class Test
         var slider=Find<Slider>(settings,"DockAnimationDuration");
         var input=Find<TextBox>(settings,"DockDurationText");
         var open=Find<CheckBox>(settings,"DockOpenAnimation");
-        Assert(settings.FindName("DockCloseAnimation")==null,"closing an app cannot be configured to look like minimize");
-        Assert(settings.FindName("DockRestoreAnimation")==null,"the Dock has no separate restore/maximize switch");
         Assert(master.IsChecked==true && slider.Value==400 && input.Text=="400" &&
             open.IsChecked==true,"unset durations default to 400 ms with opening animations enabled");
-        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
-        using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"AnimationDuration\":260,\"DisableRestoreAnimation\":true,\"DisableCloseAnimation\":false}")))
-        using(var saved=new MemoryStream())
-        {
-            var migrated=((DockSettings)serializer.ReadObject(legacy)).Normalized();
-            Assert(DockWindowAnimations.Options(migrated)=="C 260 1 1 0",
-                "old preferences retain the duration and opening effects but never animate close");
-            serializer.WriteObject(saved,migrated);
-            var json=System.Text.Encoding.UTF8.GetString(saved.ToArray());
-            Assert(!json.Contains("DisableRestoreAnimation") && !json.Contains("DisableCloseAnimation"),
-                "saving the settings discards the obsolete restore and close flags");
-        }
-        using(var legacy=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"DisableOpenAnimation\":true,\"DisableRestoreAnimation\":false}")))
-            Assert(DockWindowAnimations.Options(((DockSettings)serializer.ReadObject(legacy)).Normalized())=="C 400 0 0 0",
-                "an old disabled open switch keeps only the minimize effect");
+        Assert(DockWindowAnimations.Options(new DockSettings { AnimationDuration=260 }.Normalized())=="C 260 1 1 0" &&
+            DockWindowAnimations.Options(new DockSettings { DisableOpenAnimation=true }.Normalized())=="C 400 0 0 0",
+            "opening and restoring use the same animation setting");
         Assert(new DockSettings { AnimationDuration=-5 }.Normalized().AnimationDuration==50 &&
             new DockSettings { AnimationDuration=9999 }.Normalized().AnimationDuration==2000,
             "invalid animation durations are bounded");
@@ -3312,7 +3311,7 @@ class Test
     static void CheckTopBarEdges()
     {
         var prefs=new Preferences { TopBarItems=TopBarItem.Default|TopBarItem.Cpu|TopBarItem.Memory|TopBarItem.Weather|TopBarItem.News };
-        Assert(prefs.BarEdge==AppBarEdge.Top,"old preferences default to the top");
+        Assert(prefs.BarEdge==AppBarEdge.Top,"the information bar defaults to the top");
         var view=new TopBarView();
         view.SetTime(new DateTime(2026,12,28,18,36,0));
         view.SetStatus(new TopBarStatus { Battery=100,Volume=42,Connected=true });
@@ -3540,29 +3539,16 @@ class Test
 
     static async Task CheckDockPlacement()
     {
-        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
         var area=SystemParameters.WorkArea;
         using(var animations=new DockWindowAnimations())
         using(var dock=new DesktopDock((a,b)=>{},(a,b)=>{},order=>{},animations,root,readTray:()=>new SystemTray()))
         {
             var window=(Window)typeof(DesktopDock).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(dock);
-            foreach(var value in new[]{"true","false"})
-            {
-                string json="{\"OverlayDock\":"+value+",\"Scale\":110,\"BottomOffset\":20,\"HideOpenApps\":true,\"HideSystemTray\":true,\"DisableGenie\":true}";
-                DockSettings style;
-                using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes(json)))
-                    style=((DockSettings)serializer.ReadObject(legacy)).Normalized();
-                Assert(style.Scale==110 && style.BottomOffset==20,"legacy Dock settings retain size and bottom offset");
-                using(var saved=new MemoryStream())
-                {
-                    serializer.WriteObject(saved,style);
-                    Assert(!Encoding.UTF8.GetString(saved.ToArray()).Contains("OverlayDock"),"obsolete Dock option is discarded on save");
-                }
-                dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
-                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-                Assert(SystemParameters.WorkArea==area && window.Top+window.ActualHeight<=area.Bottom-19,
-                    "Dock honors the offset without changing the desktop work area");
-            }
+            var style=new DockSettings {Scale=110,BottomOffset=20,HideOpenApps=true,HideSystemTray=true,DisableGenie=true};
+            dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(SystemParameters.WorkArea==area && window.Top+window.ActualHeight<=area.Bottom-19,
+                "Dock honors the offset without changing the desktop work area");
         }
     }
 
@@ -4427,7 +4413,6 @@ class Test
         string file=Path.Combine(dir,"library.json");
         var store=new LibraryStore(dir);
         var data=store.Load();
-        data.CollectionVersion=1;
         data.Settings.Appearance=new AppearanceSettings { Opacity=42,WallpaperId="StarTide.jpg" };
         data.Settings.IslandTodos=new List<IslandTodo> {new IslandTodo { Text="读书 / \"测试\"\n🍂" }};
         data.Settings.IslandSourceClearedThroughUtcTicks=new Dictionary<string,long> {{"示例:abc",639000111222333444L}};
@@ -4446,14 +4431,14 @@ class Test
             Assert(store.Warning==null && expected==loaded.Settings.Appearance.BackgroundPng,
                 "original escaped background reads byte-for-byte at "+size);
             store.Save(loaded);
-            using(var legacy=File.OpenRead(file))
+            using(var savedFile=File.OpenRead(file))
             {
-                var decoded=(LibraryData)serializer.ReadObject(legacy);
+                var decoded=(LibraryData)serializer.ReadObject(savedFile);
                 Assert(expected==decoded.Settings.Appearance.BackgroundPng && decoded.Settings.Appearance.Opacity==42 &&
                     decoded.Settings.IslandTodos[0].Text==data.Settings.IslandTodos[0].Text &&
                     decoded.Settings.IslandSourceClearedThroughUtcTicks["示例:abc"]==639000111222333444L &&
                     decoded.Settings.Dock.HideSystemTray && decoded.Settings.Dock.HideOpenApps &&
-                    decoded.CategoryOrder.SequenceEqual(data.CategoryOrder),"old reader accepts streamed wallpaper and metadata at "+size);
+                    decoded.CategoryOrder.SequenceEqual(data.CategoryOrder),"streamed wallpaper and metadata round-trip at "+size);
             }
             Assert(store.Load().Settings.Appearance.BackgroundPng==expected &&
                 loaded.Settings.Appearance.BackgroundPng==expected,"save leaves the original wallpaper intact");
@@ -7664,7 +7649,6 @@ class Test
         data.Entries.Add(AppEntry.FromFile(exe,"工具",false));
         data.Entries.Add(AppEntry.FromFile(removed,"工具"));
         data.Settings.DockPins=new List<string>{other,removed};
-        data.Settings.DockOrder=new List<string>{other,removed,"closed.exe"};
         data.Settings.IslandMusicTarget=removed;
         File.Copy(profile,match);
         Assert(!DockShortcuts.Repair(data,new[]{menu}),"a missing Dock pin cannot be redirected to a different launch profile");
@@ -7675,7 +7659,7 @@ class Test
         Assert(!DockShortcuts.Repair(data,new[]{menu,duplicate}) && data.Settings.DockPins[1]==removed,
             "ambiguous Start Menu names leave the original pin alone");
         Assert(DockShortcuts.Repair(data,new[]{menu}) && data.Entries.Count==2 && data.Entries[1].Name=="Old pin" &&
-            data.Settings.DockPins.SequenceEqual(new[]{other,exe}) && data.Settings.DockOrder.SequenceEqual(new[]{other,exe,"closed.exe"}) &&
+            data.Settings.DockPins.SequenceEqual(new[]{other,exe}) &&
             data.Settings.IslandMusicTarget==exe && !DockShortcuts.Repair(data,new[]{menu}),
             "a unique verified Start Menu entry repairs a missing alias once, keeping its Dock slot");
 
@@ -7688,7 +7672,6 @@ class Test
         collected.Name="原名称";
         data.Entries.Add(collected);
         data.Settings.DockPins=new List<string>{plain};
-        data.Settings.DockOrder=new List<string>{plain};
         data.Settings.Dock=new DockSettings { DisableGenie=true };
         store.Save(data);
         var files=new DataObject(DataFormats.FileDrop,new[]{temp,plain,temp});
@@ -7708,7 +7691,7 @@ class Test
         var saved=store.Load();
         Assert(saved.Entries.Count==2 && saved.Settings.DockPins.Count==2 && saved.Settings.DockPins.All(File.Exists) &&
             saved.Entries[0].ComparisonTarget==exe && saved.Entries[0].Name=="原名称" && saved.Entries[0].Category=="原分组" &&
-            saved.Settings.DockOrder.Single()==saved.Entries[0].Target && saved.Settings.DockPins[0]==saved.Entries[0].Target,
+            saved.Settings.DockPins[0]==saved.Entries[0].Target,
             "after restart both cached shortcuts survive and the collected pin retains its name, group and position");
         using(var launcher=new Launcher(folder))
         {
@@ -7763,33 +7746,28 @@ class Test
         Directory.CreateDirectory(folder);
         string file=Path.Combine(folder,"library.json");
         string local=Path.Combine(dir,"QigeCLI.exe");
-        var legacy=new LibraryData { Settings=settings.Copy(), Entries=new List<AppEntry> {
-            new AppEntry { Name="系统工具", Target=AppEntry.ShellPrefix+"SystemTool" },
-            new AppEntry { Name="本机程序", Target=local, LastOpenedUtcTicks=100 },
+        var store=new LibraryStore(folder);
+        var collection=new LibraryData { Settings=settings.Copy(), Entries=new List<AppEntry> {
             new AppEntry { Name="手动收纳", Target=AppEntry.ShellPrefix+"Manual", KeepOnPanel=true },
             new AppEntry { Name="我的分组项", Target=AppEntry.ShellPrefix+"Grouped", Category="常用" },
-            new AppEntry { Name="Legacy Starred", Target=AppEntry.ShellPrefix+"Starred" },
+            new AppEntry { Name="我的工具", Target=AppEntry.ShellPrefix+"Utility", KeepOnPanel=true },
             new AppEntry { Name="我的图标", Target=AppEntry.ShellPrefix+"Custom", IconPng=BuiltInIcon.All[0].Png }
         }};
-        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(LibraryData));
-        using(var stream=File.Create(file)) serializer.WriteObject(stream,legacy);
-        string legacyJson=File.ReadAllText(file).Replace("\"Name\":\"Legacy Starred\"","\"Favorite\":true,\"Name\":\"Legacy Starred\"");
-        File.WriteAllText(file,legacyJson);
-        var store=new LibraryStore(folder);
+        store.Save(collection);
+        var original=File.ReadAllText(file);
         var launcher=new Launcher(folder);
         try {
             var w=launcher.Main;
             w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-4800;w.ShowInTaskbar=false;
             launcher.Show();
             var library=store.Load();
-            Assert(library.Entries.Count==4 && library.LegacyUnconfirmed.Count==2 && File.Exists(file+".bak"),
-                "legacy system and discovered entries are archived separately while explicitly collected entries survive");
-            Assert(library.Entries.Single(e=>e.Name=="Legacy Starred").KeepOnPanel && !File.ReadAllText(file).Contains("\"Favorite\""),
-                "formerly starred software stays collected and the old flag is retired when saved");
+            Assert(library.Entries.Count==4 && library.Entries.Single(e=>e.Name=="我的工具").KeepOnPanel &&
+                library.Entries.Single(e=>e.Name=="我的分组项").Category=="常用",
+                "opening the launcher retains collected apps and their groups");
             var results=Find<ListBox>(w,"Results");
             Assert(results.Items.Count==4,"hotkey grid contains only collected entries on first display");
             var query=Find<TextBox>(w,"Search");query.Text="本机程序";
-            Assert(results.Items.Count==0,"library search excludes an uncollected path even if it was previously launched");
+            Assert(results.Items.Count==0,"library search excludes an uncollected path");
             query.Clear();launcher.Show();
             WithDialog(w,"启格设置",()=>Click(Find<Button>(w,"SettingsButton")),dialog=>{
                 var entries=Find<ListBox>(dialog,"Entries");
@@ -7797,21 +7775,19 @@ class Test
                     "settings list and count agree with the collected library");
                 Find<TextBox>(dialog,"Filter").Text="系统工具";
                 Assert(entries.Items.Count==0 && !Find<Button>(dialog,"SelectEntries").IsEnabled,
-                    "management search and batch selection exclude legacy system tools");
+                    "management search and batch selection exclude uncollected tools");
                 Find<TextBox>(dialog,"Filter").Clear();
                 var drop=new DataObject(DataFormats.FileDrop,new[]{local});
                 FileDrag(Find<TextBox>(dialog,"Filter"),DragDrop.PreviewDropEvent,drop,DragDropEffects.Copy);
                 Assert(entries.Items.Count==5 && store.Load().Entries.Count(entry=>entry.Target==local)==1,
-                    "explicitly re-adding an archived app collects it once without a group");
+                    "dropping an app collects it once without a group");
             });
-            Assert(store.Load().LegacyUnconfirmed.Count==2,"saving the library retains the original legacy records");
         } finally {launcher.Dispose();launcher.Main.Close();}
-        // A failed primary read must enforce the same collection boundary on an old-format backup.
-        File.WriteAllText(file+".bak",legacyJson);
+        File.WriteAllText(file+".bak",original);
         File.WriteAllText(file,"{");
         var recovered=store.Load();
-        Assert(recovered.Entries.Count==4 && recovered.LegacyUnconfirmed.Count==2,
-            "backup recovery does not expose unconfirmed entries");
+        Assert(recovered.Entries.Count==4 && recovered.Entries[1].Category=="常用" && store.Warning!=null,
+            "a corrupt primary file recovers the saved collection and groups from backup");
     }
     static void CheckGroupDrops(Preferences testSettings)
     {

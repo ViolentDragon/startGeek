@@ -82,7 +82,7 @@ namespace Qige
             return result;
         }
 #else
-        // Recovery entry for already shipped launchers whose own installer cannot finish.
+        // Validate the selected launcher independently of its display name.
         internal static Version Inspect(string file)
         {
             var info=FileVersionInfo.GetVersionInfo(file);
@@ -287,7 +287,7 @@ namespace Qige
                             // Only close a matching, enabled main panel. Never kill a process or discard a settings dialog.
                             int id;
                             var panel=FindWindowEx(IntPtr.Zero,IntPtr.Zero,null,"启格 · 软件收纳");
-                            if(version>=new Version(3,2,67) && GetWindowThreadProcessId(panel,out id)!=0 &&
+                            if(GetWindowThreadProcessId(panel,out id)!=0 &&
                                 id==running.Id && IsWindowEnabled(panel)) PostMessage(panel,0x0010,IntPtr.Zero,IntPtr.Zero);
                             status.Text="下载已完成。若启格仍在运行，请右键托盘里的启格图标选择「退出」，随后会自动继续。";
                             while(!running.HasExited) await Task.Delay(250,token);

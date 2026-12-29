@@ -102,6 +102,8 @@ internal static class UpgradeAssistantTests
             AppUpdate.DownloadPackage(release,target,package,transfers,CancellationToken.None,new HttpClient(assets))
                 .GetAwaiter().GetResult();
             var last=transfers[transfers.Count-1];
+            Check(last.Label.Contains("GitHub") && last.Label.Contains("/s") && last.BytesPerSecond>0,
+                "the assistant displays the transfer rate and actual source");
             Check(transfers[0].Received==0 && transfers[0].Total==(release.Delta ?? release).Size &&
                 last.Total==last.Received && last.Percent==100 && last.IsDelta==(build>=67 && !broken) &&
                 last.Total==(last.IsDelta ? release.Delta.Size : release.Size) && last.Label.Contains(" / "),

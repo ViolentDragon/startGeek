@@ -441,9 +441,12 @@ class Test
         var mirrored=AppUpdate.Route(AppUpdate.FromMetadata(release.Version,release.Size,release.Hash),UpdateSource.GitHubMirror);
         var transport=new SourceResponse { Reply=url=>new HttpResponseMessage(HttpStatusCode.OK) {
             Content=new ByteArrayContent(url.Host=="gh-proxy.com" ? new byte[candidate.Length] : candidate) } };
-        using(await AppUpdate.Download(mirrored,target,null,CancellationToken.None,new HttpClient(transport)))
+        var manualProgress=new DownloadReports();
+        using(await AppUpdate.Download(mirrored,target,manualProgress,CancellationToken.None,new HttpClient(transport)))
             Assert(transport.Requests.SequenceEqual(new[]{mirrored.Download,mirrored.Fallbacks.Single()}),
                 "a corrupt mirror download is discarded and retried against the official GitHub release");
+        Assert(manualProgress.First().Channel=="国内镜像" && manualProgress.Last().Channel=="GitHub",
+            "manual mirror fallback reports the active server instead of the saved preference");
         await CheckAutomaticTransfer(release,target,candidate);
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var pending=new TaskCompletionSource<AppUpdate.PreparedUpdate>();
@@ -472,26 +475,29 @@ class Test
                 Find<StackPanel>(window,"IslandDetails").IsVisible && typeof(Launcher).GetField("main",members).GetValue(launcher)==null,
                 "silent download keeps the island open, opens no launcher window and rejects duplicate downloads");
             var itemBefore=notices.Items.Cast<IslandNotice>().Single(n=>n.IsUpdate);
-            report.Report(new UpdateProgress(new UpdateAsset {Size=65536},32768));
+            report.Report(new UpdateProgress(new UpdateAsset {Size=65536},32768,release.Download,16384));
             await Task.Yield();
             expand();
-            Assert(itemBefore.Summary.Contains("32 KB / 64 KB") && itemBefore.Summary.Contains("50%"),
-                "the silent update shows bytes downloaded, patch size and percentage on the island");
-            report.Report(new UpdateProgress(new UpdateRelease {Size=33554432},12582912));
+            Assert(itemBefore.Summary.Contains("32 KB / 64 KB") && itemBefore.Summary.Contains("50%") &&
+                itemBefore.Summary.Contains("GitHub") && itemBefore.Summary.Contains("16 KB/s"),
+                "the silent update shows size, percentage, source and current speed on the island");
+            report.Report(new UpdateProgress(new UpdateRelease {Size=33554432},12582912,mirrored.Download,2621440));
             await Task.Yield();
             window.UpdateLayout();
             Assert(notices.Items.Cast<IslandNotice>().Single(n=>n.IsUpdate)==itemBefore &&
-                FindVisual<TextBlock>(notices,"NoticeSummary").Text.Contains("12 MB / 32 MB"),
-                "a fallback switches the size in place without replaying the notification");
+                FindVisual<TextBlock>(notices,"NoticeSummary").Text.Contains("12 MB / 32 MB") &&
+                itemBefore.Summary.Contains("国内镜像") && itemBefore.Summary.Contains("2.5 MB/s") && !itemBefore.Summary.Contains("GitHub"),
+                "a fallback switches the size, source and speed in place without replaying the notification");
             Render(window,"island-update-progress");
             Action showAbout=()=>typeof(Launcher).GetMethod("OpenSettingsPage",members).Invoke(launcher,new object[]{"AboutTab"});
             WithDialog(launcher.Main,"启格设置",showAbout,dialog=>{
                 Assert(!Find<Button>(dialog,"AboutUpdate").IsEnabled && Find<FrameworkElement>(dialog,"AboutUpdateDot").IsVisible,
                     "About keeps the update dot while preventing a second download");
                 var bar=Find<ProgressBar>(dialog,"AboutUpdateProgress");
-                Assert(bar.IsVisible && bar.Value==37 && !bar.IsIndeterminate &&
-                    Find<TextBlock>(dialog,"AboutUpdateStatus").Text.Contains("完整包  12 MB / 32 MB"),
-                    "About reopens mid-download with the current asset size and progress");
+                var status=Find<TextBlock>(dialog,"AboutUpdateStatus").Text;
+                Assert(bar.IsVisible && bar.Value==37 && !bar.IsIndeterminate && status.Contains("完整包  12 MB / 32 MB") &&
+                    status.Contains("国内镜像") && status.Contains("2.5 MB/s"),
+                    "About reopens mid-download with the current size, progress, source and speed");
                 Render(dialog,"about-update-progress");
             });
             pending.SetException(new InvalidDataException("下载不完整"));
@@ -5397,14 +5403,43 @@ class Test
         }
     }
 
+    private sealed class DownloadReports : List<UpdateProgress>,IProgress<UpdateProgress>
+    {
+        public void Report(UpdateProgress value) { Add(value); }
+    }
+
+    private sealed class PausedDownload : MemoryStream
+    {
+        public PausedDownload(byte[] bytes):base(bytes) {}
+        public override async Task<int> ReadAsync(byte[] buffer,int offset,int count,CancellationToken token)
+        {
+            if(Position==0) return Read(buffer,offset,Math.Min(count,16));
+            if(Position==16) await Task.Delay(2100,token).ConfigureAwait(false);
+            return Read(buffer,offset,count);
+        }
+    }
+
     static async Task CheckAutomaticTransfer(UpdateRelease release,string target,byte[] bytes)
     {
         var auto=AppUpdate.Route(AppUpdate.FromMetadata(release.Version,release.Size,release.Hash),UpdateSource.Auto);
         var sources=new[]{"github.com","gh-proxy.com","gitee.com"};
         var failed=new SourceResponse { Reply=uri=>uri.Host=="github.com" ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) :
             new HttpResponseMessage(HttpStatusCode.OK){ Content=new ByteArrayContent(uri.Host=="gitee.com"?bytes:new byte[bytes.Length]) } };
-        using(await AppUpdate.Download(auto,target,null,CancellationToken.None,new HttpClient(failed)))
+        var reports=new DownloadReports();
+        using(await AppUpdate.Download(auto,target,reports,CancellationToken.None,new HttpClient(failed)))
             Assert(failed.Requests.Select(u=>u.Host).SequenceEqual(sources),"HTTP failure and a corrupt mirror fall through to Gitee");
+        Assert(reports.Where(p=>p.Received==0).Select(p=>p.Channel).Distinct().SequenceEqual(new[]{"GitHub","国内镜像","Gitee"}) &&
+            reports.Last().Channel=="Gitee" && reports.Last().Percent==100,
+            "each new connection immediately reports the active download source");
+        var paused=new SourceResponse { Reply=uri=>new HttpResponseMessage(HttpStatusCode.OK){
+            Content=new StreamContent(new PausedDownload(bytes)) } };
+        reports.Clear();
+        using(await AppUpdate.Download(auto,target,reports,CancellationToken.None,new HttpClient(paused)))
+        {
+            var first=reports.FindIndex(p=>p.Received==16 && p.BytesPerSecond>0);
+            Assert(first>=0 && reports.Skip(first+1).Any(p=>p.Received==16 && p.Speed=="0 B/s"),
+                "speed updates and drops to zero while the transferred bytes and percentage stay fixed");
+        }
         int split=bytes.Length/2;
         foreach(bool resume in new[]{true,false})
         {
@@ -5415,9 +5450,13 @@ class Test
                 part.Headers.ContentRange=new System.Net.Http.Headers.ContentRangeHeaderValue(split,bytes.Length-1,bytes.Length);
                 return new HttpResponseMessage(HttpStatusCode.PartialContent){Content=part};
             }};
-            using(await AppUpdate.Download(auto,target,null,CancellationToken.None,new HttpClient(stream)))
+            reports.Clear();
+            using(await AppUpdate.Download(auto,target,reports,CancellationToken.None,new HttpClient(stream)))
                 Assert(stream.Offsets.SequenceEqual(new long?[]{null,split}),
                     resume ? "the mirror resumes a truncated download at the exact byte" : "a server ignoring Range safely restarts the file");
+            var switched=reports.First(p=>p.Channel=="国内镜像");
+            Assert(switched.Received==split && switched.BytesPerSecond==0 && reports.Last().Channel=="国内镜像",
+                "a new route preserves the byte offset without carrying over the previous speed");
         }
         int attempt=0;
         var badPrefix=new SourceResponse { Reply=uri=>{

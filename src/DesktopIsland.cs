@@ -455,7 +455,7 @@ namespace Qige
             {
                 string summary="v"+version;
                 if(state==UpdateState.Downloading && transfer!=null)
-                    summary+="  ·  "+transfer.Amount+"  ·  "+transfer.Percent+"%";
+                    summary+="  ·  "+transfer.Amount+"  ·  "+transfer.Percent+"%\n"+transfer.Connection;
                 if(updateNotice!=null && updateNotice.UpdateVersion==version && updateNotice.Created==arrived.Value &&
                     updateNotice.UpdateState==state)
                 {

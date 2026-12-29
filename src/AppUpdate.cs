@@ -41,13 +41,19 @@ namespace Qige
         internal string Size { get { return FormatBytes(Total); } }
         internal string Amount { get { return FormatBytes(Received)+" / "+Size; } }
         internal readonly string Channel;
-        internal string Label { get { return Kind+"  "+Amount+"  ·  "+Percent+"%"+(Channel==null ? "" : "  ·  "+Channel); } }
+        internal readonly long BytesPerSecond;
+        internal string Speed { get { return FormatBytes(BytesPerSecond)+"/s"; } }
+        internal string Connection { get { return Channel==null ? Speed : Channel+"  ·  "+Speed; } }
+        internal string Label { get { return Kind+"  "+Amount+"  ·  "+Percent+"%\n"+Connection; } }
 
-        internal UpdateProgress(UpdateAsset asset,long received,Uri url=null)
+        internal UpdateProgress(UpdateAsset asset,long received,Uri url=null,long bytesPerSecond=0)
         {
             IsDelta=!(asset is UpdateRelease);
-            if(asset.Automatic && url!=null)
-                Channel=url.Host=="github.com" ? "GitHub" : url.Host=="gitee.com" ? "Gitee" : "国内镜像";
+            // The current request can be a fallback, even for a manually chosen source.
+            url=url ?? asset.Download;
+            if(url!=null) Channel=url.Host=="github.com" ? "GitHub" : url.Host=="gitee.com" ? "Gitee" :
+                url.Host=="gh-proxy.com" ? "国内镜像" : url.Host;
+            BytesPerSecond=bytesPerSecond;
             Received=received;
             Total=asset.Size;
         }
@@ -325,6 +331,60 @@ namespace Qige
             }
         }
 
+        // Each request has its own clock and byte baseline. A resumed prefix is never counted as new traffic.
+        private sealed class TransferMeter : IDisposable
+        {
+            private readonly UpdateAsset asset;
+            private readonly Uri url;
+            private readonly IProgress<UpdateProgress> progress;
+            private readonly Stopwatch clock=Stopwatch.StartNew();
+            private readonly Timer timer;
+            private long received,previous,baseline;
+            private TimeSpan previousTime,baselineTime;
+            private bool stopped;
+
+            internal TransferMeter(UpdateAsset asset,Uri url,long offset,IProgress<UpdateProgress> progress)
+            {
+                this.asset=asset;
+                this.url=url;
+                this.progress=progress;
+                received=previous=baseline=offset;
+                timer=new Timer(_=>Publish(false),null,500,500);
+            }
+
+            internal void Record(long total)
+            {
+                Interlocked.Exchange(ref received,total);
+                if(total==asset.Size) Publish(true);
+            }
+
+            private void Publish(bool complete)
+            {
+                lock(clock)
+                {
+                    if(stopped) return;
+                    long total=Interlocked.Read(ref received);
+                    var now=clock.Elapsed;
+                    // Two half-second samples smooth bursts and fall to zero when reads stall.
+                    double seconds=Math.Max(.001,(now-baselineTime).TotalSeconds);
+                    long rate=(long)((total-baseline)/seconds);
+                    baseline=previous;
+                    baselineTime=previousTime;
+                    previous=total;
+                    previousTime=now;
+                    stopped=complete || total==asset.Size;
+                    progress.Report(new UpdateProgress(asset,total,url,rate));
+                }
+            }
+
+            public void Dispose()
+            {
+                // Finish any in-flight report before the next source announces itself.
+                lock(clock) stopped=true;
+                timer.Dispose();
+            }
+        }
+
         private static async Task Transfer(HttpClient client,UpdateAsset asset,Uri url,string path,IProgress<UpdateProgress> progress,
             CancellationToken token,long offset,bool monitor)
         {
@@ -353,17 +413,17 @@ namespace Qige
                         if(progress!=null) progress.Report(new UpdateProgress(asset,0,url));
                     }
                     long total=offset, sampleStart=offset;
-                    int read, previous=(int)(offset*100/asset.Size);
+                    int read;
                     var timer=Stopwatch.StartNew();
                     var buffer=new byte[65536];
+                    using(var meter=progress==null ? null : new TransferMeter(asset,url,offset,progress))
                     while((read=await input.ReadAsync(buffer,0,buffer.Length,cancellation).ConfigureAwait(false))!=0)
                     {
                         timeout.CancelAfter(TimeSpan.FromSeconds(monitor ? SampleSeconds : 30));
                         total+=read;
                         if(total>asset.Size) throw new InvalidDataException("安装包大小与发布信息不符。");
                         await output.WriteAsync(buffer,0,read,cancellation).ConfigureAwait(false);
-                        int percent=(int)(total*100/asset.Size);
-                        if(percent!=previous && progress!=null){previous=percent;progress.Report(new UpdateProgress(asset,total,url));}
+                        if(meter!=null) meter.Record(total);
                         if(monitor && timer.Elapsed.TotalSeconds>=SampleSeconds)
                         {
                             if(IsSlow(total-sampleStart,timer.Elapsed,asset.Size-total)) throw new IOException("当前更新源下载速度较慢。");

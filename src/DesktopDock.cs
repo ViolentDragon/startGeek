@@ -759,6 +759,18 @@ namespace Qige
 
         private void AttachWindowPreview(Button button,AppEntry entry)
         {
+            button.MouseRightButtonUp+=(s,e)=>{
+                e.Handled=true;
+                if(!CanPreviewApps()) return;
+                var app=running.FirstOrDefault(x=>x.Matches(entry.DockTarget));
+                if(app==null) return;
+                // DockWindows enumerates in Z order. The frontmost window is current for an app icon.
+                var targets=DockWindowPreview.Resolve(app.Entry.Target,app.Handles);
+                if(targets.Count==0) return;
+                ClosePreview();
+                if(openSide.GridOpen) openSide.Overflow.Close();
+                DockWindowPreview.WindowMenu(targets,targets[0]).IsOpen=true;
+            };
             button.ToolTipOpening+=(s,e)=>{
                 if(!CanPreviewApps()) { e.Handled=true;return; }
                 ClosePreview();

@@ -35,6 +35,12 @@ namespace Qige
                     TargetProcessStarted=DateTime.FromFileTime(created),TargetProcessName=Path.GetFileNameWithoutExtension(path) };
             }
         }
+
+        internal static void ClosePreviewWindow(IslandNotice target)
+        {
+            // Use the tray's ownership, visibility and modal-dialog checks before WM_CLOSE.
+            RunWindowCommand(target,TrayCommand.Close);
+        }
     }
 
     internal sealed class DockWindowPreview
@@ -66,12 +72,54 @@ namespace Qige
     <Trigger Property=""IsPressed"" Value=""True""><Setter TargetName=""Tile"" Property=""Background"" Value=""#506DAAFF""/></Trigger>
   </ControlTemplate.Triggers>
 </ControlTemplate>");
+        private static readonly ControlTemplate CloseTemplate=(ControlTemplate)XamlReader.Parse(@"
+<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                 xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
+  <Border x:Name=""Surface"" Background=""#26FFFFFF"" CornerRadius=""5"">
+    <Path Data=""M1 1 L9 9 M9 1 L1 9"" Stroke=""White"" StrokeThickness=""1.4"" StrokeStartLineCap=""Round""
+          StrokeEndLineCap=""Round"" HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+  </Border>
+  <ControlTemplate.Triggers>
+    <Trigger Property=""IsMouseOver"" Value=""True""><Setter TargetName=""Surface"" Property=""Background"" Value=""#D93848""/></Trigger>
+    <Trigger Property=""IsPressed"" Value=""True""><Setter TargetName=""Surface"" Property=""Background"" Value=""#B52739""/></Trigger>
+  </ControlTemplate.Triggers>
+</ControlTemplate>");
+
+        internal static List<IslandNotice> Resolve(string path,IEnumerable<IntPtr> windows)
+        {
+            return windows.Distinct().Select(h=>DockWindows.PreviewTarget(h,path)).Where(t=>t!=null).ToList();
+        }
+
+        internal static ContextMenu WindowMenu(IList<IslandNotice> group,IslandNotice current)
+        {
+            var menu=new ContextMenu { Placement=PlacementMode.MousePoint };
+            PopupUi.ApplyMenu(menu);
+            Action<string,string,Action> add=(label,glyph,action)=>{
+                var item=new MenuItem { Header=label,Tag=glyph };
+                item.Click+=(s,e)=>action();
+                menu.Items.Add(item);
+            };
+            add("关闭当前窗口","\uE8BB",()=>DockWindows.ClosePreviewWindow(current));
+            if(group.Count>1)
+            {
+                // Include every preview page, never a window opened after the menu was shown.
+                add("关闭其他窗口","\uE923",()=>{
+                    if(!IslandNoticeActions.OwnsWindow(current) || !DockWindows.IsIsolatedAppWindow(current.TargetWindow)) return;
+                    foreach(var target in group)
+                        if(target.TargetWindow!=current.TargetWindow) DockWindows.ClosePreviewWindow(target);
+                });
+                add("关闭全部窗口","\uE894",()=>{
+                    foreach(var target in group) DockWindows.ClosePreviewWindow(target);
+                });
+            }
+            return menu;
+        }
 
         internal static DockWindowPreview Show(Button button,string path,IEnumerable<IntPtr> windows,ImageSource icon,
             Action<IslandNotice> select,Action dismissed)
         {
             if(!button.IsVisible || String.IsNullOrEmpty(path)) return null;
-            var targets=windows.Distinct().Select(h=>DockWindows.PreviewTarget(h,path)).Where(t=>t!=null).ToList();
+            var targets=Resolve(path,windows);
             return targets.Count==0 ? null : new DockWindowPreview(button,path,targets,icon,select,dismissed);
         }
 
@@ -161,18 +209,41 @@ namespace Qige
             foreach(var target in targets.Skip(start).Take(capacity))
             {
                 var body=new StackPanel();
-                var header=new DockPanel { Margin=new Thickness(1,0,1,7) };
+                var tile=new Button { Template=Template,Width=TileWidth,Cursor=Cursors.Hand,Content=body,Tag=target };
+                var header=new DockPanel { Margin=new Thickness(1,0,1,5) };
+                var close=new Button { Name="CloseWindow",Width=24,Height=22,Template=CloseTemplate,
+                    Visibility=Visibility.Hidden,Margin=new Thickness(5,0,0,0),ToolTip="关闭当前窗口" };
+                AutomationProperties.SetName(close,"关闭当前窗口 · "+target.Title);
+                DockPanel.SetDock(close,Dock.Right);
+                header.Children.Add(close);
+                Action reveal=()=>close.Visibility=tile.IsMouseOver || tile.IsKeyboardFocusWithin ? Visibility.Visible : Visibility.Hidden;
+                tile.MouseEnter+=(s,e)=>close.Visibility=Visibility.Visible;
+                tile.MouseLeave+=(s,e)=>reveal();
+                tile.IsKeyboardFocusWithinChanged+=(s,e)=>reveal();
+                close.Click+=(s,e)=>{
+                    e.Handled=true;
+                    if(closed || !row.Children.Contains(tile)) return;
+                    Close();
+                    DockWindows.ClosePreviewWindow(target);
+                };
+                tile.MouseRightButtonUp+=(s,e)=>{
+                    e.Handled=true;
+                    if(closed || !row.Children.Contains(tile)) return;
+                    var menu=WindowMenu(targets,target);
+                    Close();
+                    menu.IsOpen=true;
+                };
                 if(icon!=null) header.Children.Add(new Image { Width=16,Height=16,Source=icon,Margin=new Thickness(0,0,7,0) });
                 header.Children.Add(new TextBlock { Text=target.Title,TextTrimming=TextTrimming.CharacterEllipsis,
-                    Foreground=Brushes.White,FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI"),FontSize=12 });
+                    VerticalAlignment=VerticalAlignment.Center,Foreground=Brushes.White,
+                    FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI"),FontSize=12 });
                 body.Children.Add(header);
                 var slot=new Border { Width=TileWidth-16,Height=114,Background=new SolidColorBrush(Color.FromRgb(17,29,46)),
                     Child=new Image { Width=40,Height=40,Source=icon },CornerRadius=new CornerRadius(5) };
                 body.Children.Add(slot);
-                var tile=new Button { Template=Template,Width=TileWidth,Cursor=Cursors.Hand,Content=body,Tag=target };
                 AutomationProperties.SetName(tile,target.Title);
                 tile.Click+=(s,e)=>{
-                    if(closed || !row.Children.Contains(tile)) return;
+                    if(e.OriginalSource!=tile || closed || !row.Children.Contains(tile)) return;
                     Close();
                     if(IslandNoticeActions.OwnsWindow(target) && DockWindows.IsIsolatedAppWindow(target.TargetWindow))
                         select(target);

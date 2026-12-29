@@ -118,8 +118,20 @@ namespace Qige
             var button=e.OriginalSource as Button;
             var row=button==null ? null : button.DataContext as Row;
             if(row==null) return;
-            if(button.Name=="PinApp") editor.Pin(row.Entry.Target);
-            if(button.Name=="UnpinApp") editor.EditPin(row.Entry.Target,0);
+            if(button.Name=="PinApp")
+            {
+                if(!row.Saved) editor.Pin(row.Entry.Target);
+                else
+                {
+                    var confirm=new Dialog(Window.GetWindow(board),"从 Dock 移除","移除","\uE77A",destructive:true);
+                    confirm.Fields.Children.Add(new TextBlock { Name="UnpinPrompt",
+                        Text="是否从 Dock 中移除「"+row.Name+"」？",TextWrapping=TextWrapping.Wrap });
+                    confirm.Status.Text="仅取消固定，软件仍保留在软件库中。";
+                    confirm.Accept.Click+=(s,args)=>confirm.Window.DialogResult=true;
+                    if(confirm.Window.ShowDialog()==true) editor.EditPin(row.Entry.Target,0);
+                }
+            }
+            else if(button.Name=="UnpinApp") editor.EditPin(row.Entry.Target,0);
         }
 
         private void PinKey(object sender,KeyEventArgs e)

@@ -351,8 +351,16 @@
         <Border Background="#EBF3FF" CornerRadius="8" Visibility="{Binding Placeholder}">
           <TextBlock FontSize="17" FontFamily="Segoe MDL2 Assets" Text="&#xE756;" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#4376C5"/>
         </Border>
-        <Image Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality"/>
+        <Border x:Name="IconPlate" CornerRadius="8">
+          <Image Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality"/>
+        </Border>
       </Grid>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding LightIcon}" Value="True">
+          <Setter TargetName="IconPlate" Property="Background" Value="#203756"/>
+          <Setter TargetName="IconPlate" Property="Padding" Value="3"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
     </DataTemplate>
     <Style x:Key="IconButton" TargetType="Button">
       <Setter Property="Cursor" Value="Hand"/>
@@ -1022,7 +1030,8 @@
                             <UniformGrid Rows="1" Columns="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}"/>
                           </ItemsPanelTemplate></ItemsControl.ItemsPanel>
                           <ItemsControl.ItemTemplate><DataTemplate>
-                            <Button x:Name="PinApp" Height="84" Style="{StaticResource IconButton}" AutomationProperties.Name="{Binding Name}">
+                            <Button x:Name="PinApp" Height="84" Style="{StaticResource IconButton}" AutomationProperties.Name="{Binding Name}"
+                                    AutomationProperties.HelpText="添加到 Dock">
                               <Button.ToolTip>
                                 <StackPanel MaxWidth="400">
                                   <TextBlock Text="{Binding Name}" TextWrapping="Wrap" FontWeight="SemiBold"/>
@@ -1046,6 +1055,7 @@
                               <Trigger SourceName="PinApp" Property="IsMouseOver" Value="True"><Setter TargetName="Badge" Property="Visibility" Value="Visible"/></Trigger>
                               <Trigger SourceName="PinApp" Property="IsKeyboardFocused" Value="True"><Setter TargetName="Badge" Property="Visibility" Value="Visible"/></Trigger>
                               <DataTrigger Binding="{Binding Saved}" Value="True">
+                                <Setter TargetName="PinApp" Property="AutomationProperties.HelpText" Value="已固定，点击从 Dock 移除"/>
                                 <Setter TargetName="Badge" Property="Visibility" Value="Visible"/>
                                 <Setter TargetName="Badge" Property="Background" Value="#03866D"/>
                                 <Setter TargetName="Mark" Property="Text" Value="&#xE73E;"/>
@@ -1058,7 +1068,7 @@
                     <TextBlock x:Name="DockNoResults" Style="{StaticResource Hint}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
                   </Grid>
                   <DockPanel LastChildFill="False">
-                    <TextBlock Style="{StaticResource Hint}" Text="单击添加，或拖到上方指定位置"/>
+                    <TextBlock Style="{StaticResource Hint}" Text="点击 ＋ 添加，点击 ✓ 移除，或拖到上方指定位置"/>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                       <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE73E;" Foreground="#03866D" Margin="0,0,5,0" VerticalAlignment="Center"/>
                       <TextBlock Style="{StaticResource Hint}" Text="已固定"/>

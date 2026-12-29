@@ -2254,6 +2254,16 @@ class Test
                         var card=cards.Children.OfType<Button>().Single();
                         Assert(((IslandNotice)card.Tag).TargetWindow==handle && AutomationProperties.GetName(card)==targetWindow.Title,
                             "duplicate and invalid handles leave one titled preview without paging arrows");
+                        singlePreview.Surface.UpdateLayout();
+                        var closeWindow=FindVisual<Button>(card,"CloseWindow");
+                        Assert(closeWindow!=null && AutomationProperties.GetName(closeWindow)=="关闭当前窗口 · "+targetWindow.Title &&
+                            closeWindow.IsVisible==(card.IsMouseOver || card.IsKeyboardFocusWithin),
+                            "each thumbnail reveals its own close control on hover or keyboard focus");
+                        Func<IslandNotice[],string[]> labels=group=>DockWindowPreview.WindowMenu(group,targetWindow)
+                            .Items.Cast<MenuItem>().Select(item=>(string)item.Header).ToArray();
+                        Assert(labels(new[]{targetWindow}).SequenceEqual(new[]{"关闭当前窗口"}) &&
+                            labels(new[]{targetWindow,new IslandNotice()}).SequenceEqual(new[]{"关闭当前窗口","关闭其他窗口","关闭全部窗口"}),
+                            "Dock menus only offer window actions, with group actions for multiple windows");
                         card.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                         Assert(previewSelection!=null && previewSelection.TargetWindow==handle && dismissals==1,
                             "clicking a single preview selects its window and dismisses the popup");
@@ -3316,8 +3326,26 @@ class Test
         finally { owner.Hide(); }
     }
 
+    static void CheckDockIconContrast()
+    {
+        var pixels=new byte[16*16*4];
+        Func<BitmapSource> bitmap=()=>BitmapSource.Create(16,16,96,96,PixelFormats.Bgra32,null,pixels,64);
+        Assert(IconContrast.Visible(bitmap())==null,"an empty icon cannot hide the fallback");
+        for(int i=0;i<pixels.Length;i+=4)
+        {
+            pixels[i]=pixels[i+1]=pixels[i+2]=255;
+            if(i%64<32) pixels[i+3]=255;
+        }
+        var white=bitmap();
+        Assert(IconContrast.Visible(white)==white && IconContrast.NeedsBackdrop(white),
+            "white artwork on transparent padding gets a contrasting plate");
+        for(int i=0;i<pixels.Length;i+=4) pixels[i+1]=pixels[i+2]=0;
+        Assert(!IconContrast.NeedsBackdrop(bitmap()),"colored icons retain their original background");
+    }
+
     static void CheckDockBoard(Window settings,Launcher launcher,LibraryStore store,AppEntry first,AppEntry second)
     {
+        CheckDockIconContrast();
         settings.UpdateLayout();
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var editor=(DockSettingsEditor)typeof(Launcher).GetField("activeDockEditor",members).GetValue(launcher);
@@ -3345,10 +3373,31 @@ class Test
         var app=FindVisual<Button>(results,"PinApp");
         Assert(app!=null && ((Row)app.DataContext).Entry.Target==second.Target,"Dock search combines group and path, ignoring case");
         Click(app);
-        Click(app);
         settings.UpdateLayout();
         Assert(editor.Pins.SequenceEqual(new[]{first.Target,second.Target}) && ((Row)app.DataContext).Saved &&
             store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target}),"one click previews a unique Dock pin without saving");
+        WithDialog(settings,"从 Dock 移除",()=>Click(app),dialog=>{
+            var actions=((DockPanel)dialog.Content).Children.OfType<StackPanel>().First();
+            Assert(FindVisual<TextBlock>(dialog,"UnpinPrompt").Text=="是否从 Dock 中移除「"+second.Name+"」？",
+                "the unpin confirmation identifies the selected app");
+            Assert(actions.Children.OfType<Button>().Any(b=>b.IsCancel && b.IsDefault),
+                "the checkmark asks before unpinning and defaults to cancel");
+            dialog.DialogResult=false;
+        });
+        Assert(((Row)app.DataContext).Saved && editor.Pins.SequenceEqual(new[]{first.Target,second.Target}),
+            "cancel keeps the pin and the order");
+        WithDialog(settings,"从 Dock 移除",()=>Click(app),dialog=>{
+            var actions=((DockPanel)dialog.Content).Children.OfType<StackPanel>().First();
+            Click(actions.Children.OfType<Button>().Single(b=>(string)b.Content=="移除"));
+        });
+        settings.UpdateLayout();
+        Assert(!((Row)app.DataContext).Saved && editor.Pins.SequenceEqual(new[]{first.Target}) &&
+            visiblePaths().Contains(second.Target) && store.Load().Entries.Any(entry=>entry.Target==second.Target),
+            "confirming removes only the Dock pin and keeps the filtered library entry");
+        Click(app);
+        settings.UpdateLayout();
+        Assert(((Row)app.DataContext).Saved && editor.Pins.SequenceEqual(new[]{first.Target,second.Target}),
+            "the same tile can be pinned again");
         Func<int,Button> pinAt=i=>FindVisual<Button>(pins.ItemContainerGenerator.ContainerFromIndex(i),"DragPin");
         Action<Button,Point> dragTo=(button,point)=>{
             gestures.Press(button,button.TranslatePoint(new Point(10,10),board));

@@ -219,7 +219,11 @@ namespace Qige
         public static async Task<BitmapSource> LoadIcon(AppEntry entry, string customPng = null)
         {
             await IconWorkers.WaitAsync().ConfigureAwait(false);
-            try { return await Task.Run(() => CustomIcons.Read(customPng) ?? ReadIcon(entry.Target)).ConfigureAwait(false); }
+            try
+            {
+                return await Task.Run(() => IconContrast.Visible(CustomIcons.Read(customPng)) ??
+                    IconContrast.Visible(ReadIcon(entry.Target))).ConfigureAwait(false);
+            }
             finally { IconWorkers.Release(); }
         }
 
@@ -268,7 +272,7 @@ namespace Qige
             // An EXE's icon resources are available even when Explorer's icon cache is still populating.
             if (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
-                var icon=ExecutableIcon(path);
+                var icon=IconContrast.Visible(ExecutableIcon(path));
                 if (icon!=null) return icon;
             }
             Guid iid = typeof(IShellItemImageFactory).GUID;
@@ -282,7 +286,7 @@ namespace Qige
                     {
                         var image = Imaging.CreateBitmapSourceFromHBitmap(bitmap, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
                         image.Freeze();
-                        return image;
+                        if(IconContrast.Visible(image)!=null) return image;
                     }
                 }
                 finally

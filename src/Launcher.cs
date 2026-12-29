@@ -76,10 +76,12 @@ namespace Qige
             get
             {
                 var image = CachedIcon;
-                if (image == null && !loading && DateTime.UtcNow >= retryAfter) Fetch();
-                return image;
+                if (image != null) return image;
+                if (!loading && DateTime.UtcNow >= retryAfter) Fetch();
+                return CachedIcon;
             }
         }
+        public bool LightIcon { get { return IconContrast.NeedsBackdrop(CachedIcon); } }
         public Visibility Placeholder { get { return CachedIcon == null ? Visibility.Visible : Visibility.Hidden; } }
         public event PropertyChangedEventHandler PropertyChanged;
         internal void RetryUnavailableIcon()
@@ -109,6 +111,7 @@ namespace Qige
                 PropertyChanged(this,new PropertyChangedEventArgs("IconHint"));
                 if (image == null) return;
                 PropertyChanged(this,new PropertyChangedEventArgs("Icon"));
+                PropertyChanged(this,new PropertyChangedEventArgs("LightIcon"));
                 PropertyChanged(this,new PropertyChangedEventArgs("Placeholder"));
                 GC.KeepAlive(image);
             }

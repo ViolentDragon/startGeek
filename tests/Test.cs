@@ -3697,11 +3697,15 @@ class Test
                 ((SolidColorBrush)Find<TextBlock>(dialog,"PageTitle").Foreground).Color.R>200 &&
                 ((SolidColorBrush)Find<Button>(dialog,"ExitButton").Foreground).Color.R>180;
             edit((dialog,theme)=>{
-                Assert(theme.IsVisible && theme.SelectedIndex==0 && !dark(dialog),"older libraries default to light settings");
-                Render(dialog,"settings-light");
+                Assert(theme.IsVisible && theme.SelectedIndex==0 && theme.Items.Cast<string>().SequenceEqual(new[]{"跟随系统","浅色","暗色"}) &&
+                    dark(dialog)==AppearanceEditor.SystemUsesDarkApps(),"older libraries follow the Windows app theme by default");
+                Render(dialog,"settings-system");
                 theme.SelectedIndex=1;
+                Render(dialog,"settings-light");
+                Assert(!dark(dialog),"explicit light settings override Windows");
+                theme.SelectedIndex=2;
                 Render(dialog,"settings-dark");
-                Assert(dark(dialog) && !store.Load().Settings.Appearance.DarkSettings,"dark settings preview does not save early");
+                Assert(dark(dialog) && !store.Load().Settings.Appearance.DarkSettings.HasValue,"dark settings preview does not save early");
                 foreach(var name in new[]{"Library","Options","Dock","Island","About"})
                 {
                     Find<RadioButton>(dialog,name+"Tab").IsChecked=true;
@@ -3711,21 +3715,62 @@ class Test
                 Click(Find<Button>(dialog,"Done"));
             });
             edit((dialog,theme)=>{
-                Assert(!dark(dialog) && theme.SelectedIndex==0,"dismiss discards the settings preview");
-                theme.SelectedIndex=1;
+                Assert(dark(dialog)==AppearanceEditor.SystemUsesDarkApps() && theme.SelectedIndex==0,"dismiss discards the settings preview");
+                theme.SelectedIndex=2;
                 Click(Find<Button>(dialog,"Apply"));
             });
             var saved=store.Load().Settings.Appearance;
-            Assert(saved.DarkSettings && saved.Opacity==40 && saved.LabelSize==16,"saving dark settings preserves launcher appearance");
+            Assert(saved.DarkSettings==true && saved.Opacity==40 && saved.LabelSize==16,"saving dark settings preserves launcher appearance");
             edit((dialog,theme)=>{
-                Assert(dark(dialog) && theme.SelectedIndex==1,"the saved theme is restored on reopen");
-                theme.SelectedIndex=0;
-                Assert(!dark(dialog),"switching back restores the light palette");
+                Assert(dark(dialog) && theme.SelectedIndex==2,"the saved theme is restored on reopen");
                 theme.SelectedIndex=1;
+                Assert(!dark(dialog),"switching back restores the light palette");
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            Assert(store.Load().Settings.Appearance.DarkSettings==false,"explicit light survives serialization even on a light desktop");
+            edit((dialog,theme)=>{
+                Assert(theme.SelectedIndex==1 && !dark(dialog),"the saved light override is restored on reopen");
                 Click(Find<Button>(dialog,"ResetAppearance"));
-                Assert(theme.SelectedIndex==0 && !dark(dialog),"reset restores the default settings background");
+                Assert(theme.SelectedIndex==0 && dark(dialog)==AppearanceEditor.SystemUsesDarkApps(),"reset restores follow system");
                 Click(Find<Button>(dialog,"Done"));
             });
+            edit((dialog,theme)=>{
+                theme.SelectedIndex=0;
+                Click(Find<Button>(dialog,"Apply"));
+            });
+            Assert(!store.Load().Settings.Appearance.DarkSettings.HasValue,"saving follow system clears the override");
+
+            // Send theme messages only to our own window. Never change Windows personalization.
+            Window preview;
+            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
+                preview=(Window)System.Windows.Markup.XamlReader.Load(stream);
+            preview.Resources.MergedDictionaries.Add(w.Resources);
+            bool systemDark=false;
+            var editor=new AppearanceEditor(preview,null,()=>DefaultBackdrop.StarTide.Image,()=>systemDark);
+            try
+            {
+                preview.Show();
+                var choices=Find<ListBox>(preview,"SettingsTheme");
+                Action<int> notify=message=>{
+                    SendMessage(new WindowInteropHelper(preview).Handle,message,IntPtr.Zero,IntPtr.Zero);
+                    preview.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+                };
+                systemDark=true;
+                notify(0x001A);
+                Assert(dark(preview) && !editor.ThemeChanged && choices.SelectedIndex==0,"Windows can turn a live settings window dark without dirtying preferences");
+                choices.SelectedIndex=1;
+                notify(0x031A);
+                Assert(!dark(preview) && editor.ThemeChanged,"a light override ignores system notifications");
+                choices.SelectedIndex=0;
+                Assert(dark(preview),"returning to follow system reads the current app mode immediately");
+                systemDark=false;
+                notify(0x031A);
+                Assert(!dark(preview) && !editor.ThemeChanged,"Windows can turn a live settings window light");
+                choices.SelectedIndex=2;
+                notify(0x001A);
+                Assert(dark(preview),"a dark override ignores system notifications");
+            }
+            finally { preview.Close(); }
         }
         finally { launcher.Dispose(); w.Close(); }
     }
@@ -7420,6 +7465,7 @@ class Test
     [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr hwnd,int id,uint modifiers,uint key);
     [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr hwnd,int id);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]static extern bool PostMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
     static Button FindLaunch(DependencyObject node)
     {
         if(node is Button)return (Button)node;

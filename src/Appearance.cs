@@ -3,8 +3,10 @@ using System.Globalization;
 using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace Qige
@@ -39,7 +41,9 @@ namespace Qige
 
         // Missing in older libraries. Keep the last imported picture when switching to a preset.
         [DataMember(EmitDefaultValue=false)] public string WallpaperId { get; set; }
-        [DataMember(EmitDefaultValue=false)] public bool DarkSettings { get; set; }
+        // Older releases omitted the default light value. Absence now follows
+        // Windows, while explicit false and true pin light and dark respectively.
+        [DataMember(EmitDefaultValue=false)] public bool? DarkSettings { get; set; }
 
         internal BitmapSource Wallpaper()
         {
@@ -122,12 +126,16 @@ namespace Qige
         private ImageSource image;
         private bool loading;
         public AppearanceSettings Settings { get; private set; }
-        private readonly bool initialDark;
+        private static readonly bool?[] ThemeChoices = { null, false, true };
+        private readonly bool? initialDark;
+        private readonly Func<bool> systemDark;
+        private bool themeRefreshPending;
         internal bool ThemeChanged { get { return Settings.DarkSettings != initialDark; } }
         internal ImageSource Wallpaper { get { return image ?? defaultWallpaper(); } }
         internal event Action Changed;
 
-        public AppearanceEditor(Window window, AppearanceSettings loaded, Func<ImageSource> defaultWallpaper)
+        public AppearanceEditor(Window window, AppearanceSettings loaded, Func<ImageSource> defaultWallpaper,
+            Func<bool> systemDark = null)
         {
             this.window = window;
             this.defaultWallpaper = defaultWallpaper;
@@ -140,20 +148,21 @@ namespace Qige
             accentPreview = Find<Border>("AccentPreview");
             fit = Find<ListBox>("BackgroundFit");
             theme = Find<ListBox>("SettingsTheme");
-            initialDark = loaded != null && loaded.DarkSettings;
-            theme.ItemsSource = new[] { "浅色", "暗色" };
+            initialDark = loaded == null ? null : loaded.DarkSettings;
+            this.systemDark = systemDark ?? SystemUsesDarkApps;
+            theme.ItemsSource = new[] { "跟随系统", "浅色", "暗色" };
             theme.SelectionChanged += (sender, args) =>
             {
-                if (theme.SelectedIndex < 0) { theme.SelectedIndex = Settings.DarkSettings ? 1 : 0; return; }
-                bool dark = theme.SelectedIndex == 1;
-                Settings.DarkSettings = dark;
-                var palette = (ResourceDictionary)window.Resources["DarkSettingsPalette"];
-                var layers = window.Resources.MergedDictionaries;
-                if (dark && !layers.Contains(palette)) layers.Add(palette);
-                else if (!dark) layers.Remove(palette);
-                GlassSurface.ApplySettingsTheme(window,dark);
+                if (theme.SelectedIndex < 0) { theme.SelectedIndex = Array.IndexOf(ThemeChoices,Settings.DarkSettings); return; }
+                Settings.DarkSettings = ThemeChoices[theme.SelectedIndex];
+                ApplyTheme();
             };
-            window.SourceInitialized += (s,e) => GlassSurface.ApplySettingsTheme(window,Settings.DarkSettings);
+            window.SourceInitialized += (s,e) =>
+            {
+                var source = HwndSource.FromHwnd(new WindowInteropHelper(window).Handle);
+                source.AddHook(ThemeMessage);
+                ApplyTheme(true);
+            };
             fit.ItemsSource = new[] { "铺满并裁切", "完整显示", "拉伸填充" };
             opacity = Find<Slider>("BackgroundOpacity");
             transparency = Find<Slider>("DesktopTransparency");
@@ -218,6 +227,49 @@ namespace Qige
             Find<Button>("ResetAppearance").Click += (sender, args) => { feedback.Text = ""; Load(null); };
         }
 
+        internal static bool SystemUsesDarkApps()
+        {
+            try
+            {
+                var value = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "AppsUseLightTheme", 1);
+                return value is int && (int)value == 0;
+            }
+            catch (System.IO.IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (System.Security.SecurityException) { return false; }
+        }
+
+        private IntPtr ThemeMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
+        {
+            const int WM_SETTINGCHANGE = 0x001A, WM_THEMECHANGED = 0x031A;
+            if ((message == WM_SETTINGCHANGE || message == WM_THEMECHANGED) &&
+                !Settings.DarkSettings.HasValue && !themeRefreshPending)
+            {
+                themeRefreshPending = true;
+                window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(() =>
+                {
+                    themeRefreshPending = false;
+                    if (window.IsVisible && !Settings.DarkSettings.HasValue) ApplyTheme();
+                }));
+            }
+            return IntPtr.Zero;
+        }
+
+        private void ApplyTheme(bool initializing = false)
+        {
+            bool dark = Settings.DarkSettings ?? systemDark();
+            var palette = (ResourceDictionary)window.Resources["DarkSettingsPalette"];
+            var layers = window.Resources.MergedDictionaries;
+            if (layers.Contains(palette) != dark)
+            {
+                if (dark) layers.Add(palette);
+                else layers.Remove(palette);
+            }
+            else if (!initializing) return;
+            GlassSurface.ApplySettingsTheme(window,dark);
+        }
+
         private T Find<T>(string name) where T : class { return (T)window.FindName(name); }
 
         private void FillGallery()
@@ -245,7 +297,7 @@ namespace Qige
             try
             {
                 fit.SelectedIndex = fitIndex;
-                theme.SelectedIndex = Settings.DarkSettings ? 1 : 0;
+                theme.SelectedIndex = Array.IndexOf(ThemeChoices,Settings.DarkSettings);
                 opacity.Value = imageOpacity;
                 transparency.Value = Math.Max(0, Math.Min(100, Settings.DesktopTransparency));
             }

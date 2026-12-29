@@ -1189,7 +1189,7 @@
             <Border Style="{StaticResource SettingsGroup}" Margin="0,0,0,12" Padding="18,12">
               <DockPanel>
                 <ListBox x:Name="SettingsTheme" Style="{StaticResource Segments}" DockPanel.Dock="Right"
-                         Width="184" VerticalAlignment="Center" AutomationProperties.Name="设置背景"/>
+                         Width="264" VerticalAlignment="Center" AutomationProperties.Name="设置背景"/>
                 <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE793;" Content="设置背景" VerticalAlignment="Center"/>
               </DockPanel>
             </Border>

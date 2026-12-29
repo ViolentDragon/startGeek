@@ -48,8 +48,6 @@ namespace Qige
             var handle = new WindowInteropHelper(window).Handle;
             int material = DesktopAcrylic;
             if (DwmSetWindowAttribute(handle, SystemBackdropType, ref material, sizeof(int)) != 0) return false;
-            int dark = 0;
-            DwmSetWindowAttribute(handle, ImmersiveDarkMode, ref dark, sizeof(int));
             // Extend the system material through the client area underneath WPF's translucent brushes.
             var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
             if (DwmExtendFrameIntoClientArea(handle, ref margins) != 0) return false;

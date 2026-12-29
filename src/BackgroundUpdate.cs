@@ -9,7 +9,7 @@ namespace Qige
     // The launcher owns the verified package, even when the island or About page closes.
     internal sealed class BackgroundUpdate : IDisposable
     {
-        private readonly Func<UpdateRelease,IProgress<UpdateProgress>,CancellationToken,Task<AppUpdate.PreparedUpdate>> download;
+        internal readonly Func<UpdateRelease,IProgress<UpdateProgress>,CancellationToken,Task<AppUpdate.PreparedUpdate>> Download;
         private CancellationTokenSource request;
         private AppUpdate.PreparedUpdate prepared;
         private UpdateRelease release;
@@ -20,7 +20,7 @@ namespace Qige
 
         internal BackgroundUpdate(Func<UpdateRelease,IProgress<UpdateProgress>,CancellationToken,Task<AppUpdate.PreparedUpdate>> download=null)
         {
-            this.download=download ?? ((item,progress,token)=>AppUpdate.Download(item,AppUpdate.InstallationPath,progress,token));
+            Download=download ?? ((item,progress,token)=>AppUpdate.Download(item,AppUpdate.InstallationPath,progress,token));
         }
 
         internal void SetRelease(UpdateRelease next)
@@ -53,7 +53,7 @@ namespace Qige
                         Transfer=value;
                         if(Changed!=null) Changed();
                     });
-                    var package=await download(release,progress,cancellation.Token);
+                    var package=await Download(release,progress,cancellation.Token);
                     if(cancellation.IsCancellationRequested) { package.Dispose(); return false; }
                     prepared=package;
                     State=UpdateState.Ready;

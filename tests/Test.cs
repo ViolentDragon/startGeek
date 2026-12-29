@@ -513,7 +513,7 @@ class Test
             finally { if(prompt!=null) prompt.DialogResult=false; }
             await Task.Yield();
             expand();
-            Assert(notices.Items.Cast<IslandNotice>().Single(n=>n.IsUpdate).UpdateAction=="去安装" &&
+            Assert(notices.Items.Cast<IslandNotice>().Single(n=>n.IsUpdate).UpdateAction=="立即安装" &&
                 !FindVisual<Button>(notices,"BackgroundUpdate").IsVisible,"a deferred package stays ready without a second download action");
             WithDialog(launcher.Main,"启格设置",showAbout,dialog=>{
                 var action=Find<Button>(dialog,"AboutUpdate");
@@ -5200,6 +5200,9 @@ class Test
 
             now = midnight;
             tick.Invoke(island,null);
+            Assert(list.Items.Count==1 && ((IslandNotice)list.Items[0]).IsUpdate && !Find<Button>(window,"ClearNotices").IsEnabled,
+                "midnight expires ordinary messages but preserves the pinned version until the next successful check");
+            island.SetUpdateNotice(AppUpdate.CurrentVersion,null);
             Assert(list.Items.Count==0 && !prompt.IsVisible && dot.Visibility==Visibility.Hidden &&
                 categories.Visibility==Visibility.Collapsed && !Find<Button>(window,"ClearNotices").IsEnabled && toasts.Count==0,
                 "the clock clears yesterday's notifications, prompt, badge and categories at midnight without polling Windows");
@@ -5323,11 +5326,20 @@ class Test
                 Assert(calls==3 && received==3 && dot.Visibility==Visibility.Visible && reminder.Arrival.HasValue,
                     "a manual check refreshes both the About dot and notification state");
             }
-            using(var offline=new UpdateReminder(folder,token=>{throw new IOException("offline");},(release,time)=>received++))
+            bool connected=false;
+            using(var offline=new UpdateReminder(folder,token=>{
+                if(!connected) throw new IOException("offline");
+                return Task.FromResult(next);
+            },(release,time)=>received++))
             {
                 offline.SetEnabled(true);
                 await offline.CheckNow();
                 Assert(received==3 && !offline.Arrival.HasValue,"an offline restart never replays the previous update bubble from disk");
+                var retry=(DispatcherTimer)typeof(UpdateReminder).GetField("timer",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(offline);
+                Assert(retry.IsEnabled && retry.Interval==TimeSpan.FromMinutes(5),"a failed startup check schedules a delayed retry");
+                connected=true;
+                await offline.CheckNow();
+                Assert(received==4 && offline.Arrival.HasValue,"a failed startup check can recover the same day");
             }
         }
         finally { settings.Close(); }
@@ -5343,8 +5355,16 @@ class Test
         DateTimeOffset? arrival;
         using(var launcher=new Launcher(folder))
         {
+            int downloads=0;
+            UpdateRelease requested=null;
             launcher.StartIsland();
-            launcher.StartUpdateChecks(check);
+            launcher.StartUpdateChecks(check,download:(item,progress,token)=>{
+                downloads++;
+                requested=item;
+                var pending=new TaskCompletionSource<AppUpdate.PreparedUpdate>();
+                token.Register(()=>pending.TrySetCanceled());
+                return pending.Task;
+            });
             var reminder=(UpdateReminder)typeof(Launcher).GetField("updateReminder",members).GetValue(launcher);
             var island=(DesktopIsland)typeof(Launcher).GetField("island",members).GetValue(launcher);
             var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
@@ -5366,10 +5386,10 @@ class Test
             Assert(taskbar.Merge(new List<IslandNotice>()).Count==0,"Qige taskbar flashes never produce generic alerts");
             var refresh=typeof(DesktopIsland).GetMethod("UpdateNotifications",members);
             var categories=Find<WrapPanel>(window,"NoticeCategories");
-            var mail=new IslandNotice { Id=8, Source="邮件", Title="启格", Message="启格有更新", Created=arrival.Value };
+            var mail=new IslandNotice { Id=8, Source="邮件", Title="启格", Message="启格有更新", Created=arrival.Value.AddTicks(1) };
             var own=new IslandNotice { Id=9, Source="启格", Created=arrival.Value };
             var ownId=new IslandNotice { Id=10, Source="Windows 通知", AppId="Qige.Launcher", Created=arrival.Value };
-            refresh.Invoke(island,new object[]{new List<IslandNotice>{notice,own,ownId,mail}});
+            refresh.Invoke(island,new object[]{new List<IslandNotice>{mail,own,ownId}});
             window.UpdateLayout();
             Assert(list.Items.Count==2 && categories.Children.Count==1 && Find<FrameworkElement>(window,"NoticeFilters").IsVisible &&
                 (string)((RadioButton)categories.Children[0]).ToolTip=="邮件","only external senders get categories alongside a genuine update");
@@ -5377,16 +5397,21 @@ class Test
             Assert(list.Items.Count==1 && list.Items[0]==mail,"an app category excludes updates and keeps messages mentioning Qige");
             Find<RadioButton>(window,"AllNotices").IsChecked=true;
             window.UpdateLayout();
-            Assert(list.Items.Count==2 && list.Items[0]==notice,"All restores the update beside the other notifications");
+            Assert(list.Items.Count==2 && list.Items[0]==notice,"All pins the update above newer notifications");
             Render(window,"island-update-mixed");
-            refresh.Invoke(island,new object[]{new List<IslandNotice>{notice}});
+            refresh.Invoke(island,new object[]{Enumerable.Range(1,25).Select(id=>new IslandNotice {
+                Id=(uint)id, Source="邮件", Created=arrival.Value.AddTicks(id) }).ToList()});
+            Assert(list.Items.Count>1 && list.Items[0]==notice,"the preview limit never displaces the update");
+            var clear=Find<Button>(window,"ClearNotices");
+            Click(clear);
+            Assert(list.Items.Count==1 && list.Items[0]==notice && !clear.IsEnabled,"clear all only removes ordinary messages");
             window.UpdateLayout();
             var row=FindVisual<Button>(list,"OpenNotice");
             Assert(categories.Children.Count==0 && !Find<FrameworkElement>(window,"NoticeFilters").IsVisible &&
                 FindVisual<Border>(list,"UpdateBubble").IsVisible && notice.IconRow==null && FindVisual<Image>(list,"NoticeIcon")==null && FindVisual<Border>(list,"NoticeFallback")==null &&
                 FindVisual<TextBlock>(row,"NoticeHeading").Text=="启格有更新" &&
                 FindVisual<TextBlock>(row,"NoticeSummary").Text=="v"+next.Version &&
-                FindVisual<Button>(list,"BackgroundUpdate").IsVisible && notice.UpdateAction=="去更新",
+                FindVisual<Button>(list,"BackgroundUpdate").IsVisible && notice.UpdateAction=="立即更新",
                 "a standalone update has no source chip, icon or fallback and offers both update actions");
             Render(window,"island-update");
             WithDialog(launcher.Main,"启格设置",()=>Click(row),dialog=>{
@@ -5395,9 +5420,14 @@ class Test
                     Find<FrameworkElement>(dialog,"AboutUpdateDot").IsVisible &&
                     Find<TextBlock>(dialog,"AboutLatestVersion").Text=="v"+next.Version &&
                     Find<TextBlock>(dialog,"AboutUpdateStatus").Text.Contains("1 KB") &&
-                    (string)Find<Button>(dialog,"AboutUpdate").Content=="立即更新" &&
-                    !list.Items.Cast<IslandNotice>().Any(item=>item.UpdateVersion!=null),
-                    "clicking the Island update notice marks it read and opens About with the verified update ready to install");
+                    !Find<Button>(dialog,"AboutUpdate").IsEnabled && Find<Button>(dialog,"AboutCancelUpdate").IsVisible &&
+                    requested==next && downloads==1 && list.Items.Contains(notice),
+                    "clicking the pinned update opens About and starts downloading the verified release automatically");
+                Find<RadioButton>(dialog,"LibraryTab").IsChecked=true;
+                Click(row);
+                Assert(Find<RadioButton>(dialog,"AboutTab").IsChecked==true && downloads==1,
+                    "another click returns to About in the existing settings window without starting a duplicate transfer");
+                Click(Find<Button>(dialog,"AboutCancelUpdate"));
             });
         }
         using(var reopened=new Launcher(folder))
@@ -5410,7 +5440,7 @@ class Test
             await reminder.CheckNow();
             Assert(calls==2 && reminder.Latest.Version==next.Version && reminder.Arrival>arrival &&
                 Find<ItemsControl>(window,"IslandNotices").Items.Cast<IslandNotice>().Count(item=>item.UpdateVersion!=null)==1,
-                "a same-day restart checks again and shows exactly one fresh update even after the previous notice was read");
+                "a same-day restart checks again and shows exactly one fresh pinned update");
         }
         var local=DateTimeOffset.Now;
         int daily=0;

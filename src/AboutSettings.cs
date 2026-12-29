@@ -40,7 +40,7 @@ namespace Qige
                 try { DesktopShell.Open(AppUpdate.ProjectUrl); }
                 catch(Exception error) { status.Text="无法打开 GitHub。"+error.GetBaseException().Message; }
             };
-            update.Click+=UpdateClick;
+            update.Click+=(sender,args)=>RunUpdate();
             cancel.Click+=(sender,args)=>{ if(operation!=null)operation.Cancel(); };
             window.Closed+=(sender,args)=>{closed=true;if(operation!=null)operation.Cancel();};
             if(reminder!=null) PresentRelease(reminder.Latest);
@@ -96,9 +96,16 @@ namespace Qige
             status.Text=release.Version>AppUpdate.CurrentVersion ? "发现新版本，本次下载"+file.Kind+" "+file.Size+"。" : "当前已是最新版本。";
         }
 
-        private async void UpdateClick(object sender,RoutedEventArgs args)
+        internal void StartUpdateFromNotice()
         {
-            if(operation!=null || State==UpdateState.Downloading) return;
+            if(reminder==null || !reminder.Arrival.HasValue || Busy) return;
+            PresentRelease(reminder.Latest);
+            RunUpdate();
+        }
+
+        private async void RunUpdate()
+        {
+            if(closed || Busy || State==UpdateState.Downloading) return;
             if(State==UpdateState.Ready)
             {
                 try { background.Install(); restart(); }
@@ -131,7 +138,9 @@ namespace Qige
                         if(closed || operation!=action) return;
                         ShowTransfer(value,false);
                     });
-                    using(var prepared=await AppUpdate.Download(release,AppUpdate.InstallationPath,reporting,action.Token))
+                    using(var prepared=await (background==null ?
+                        AppUpdate.Download(release,AppUpdate.InstallationPath,reporting,action.Token) :
+                        background.Download(release,reporting,action.Token)))
                     {
                         if(closed) return;
                         action.Token.ThrowIfCancellationRequested();

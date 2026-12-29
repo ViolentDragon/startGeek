@@ -456,7 +456,7 @@ namespace Qige
         internal void SetUpdateNotice(Version version,DateTimeOffset? arrived,UpdateState state=UpdateState.Available,
             UpdateProgress transfer=null)
         {
-            if(version==null || version<=AppUpdate.CurrentVersion || !arrived.HasValue || arrived.Value.LocalDateTime.Date!=localNow().Date)
+            if(version==null || version<=AppUpdate.CurrentVersion || !arrived.HasValue)
             {
                 if(updateNotice==null) return;
                 updateNotice=null;
@@ -486,16 +486,13 @@ namespace Qige
         {
             var today = localNow().Date;
             windowsNotices.RemoveAll(notice => notice.LocalDay != today);
-            if(updateNotice!=null && updateNotice.LocalDay!=today) updateNotice=null;
             taskbarNotices.RetainDay(today);
             if (pendingChatAlert != null && pendingChatAlert.LocalDay != today)
             {
                 pendingChatAlert = null;
                 if (chatRead != null) chatRead.Cancel();
             }
-            var combined=taskbarNotices.Merge(windowsNotices);
-            if(updateNotice!=null) combined=combined.Concat(new[]{updateNotice}).OrderByDescending(notice=>notice.Created).ToList();
-            UpdateNotifications(combined);
+            UpdateNotifications(taskbarNotices.Merge(windowsNotices));
         }
 
         private void ReadConversations(IslandNotice alert)
@@ -532,7 +529,7 @@ namespace Qige
         {
             var button = args.OriginalSource as Button;
             var item = button == null ? null : button.DataContext as IslandNotice;
-            if (item == null || !item.CanOpen || item.LocalDay != localNow().Date) return;
+            if (item == null || !item.CanOpen || (item.IsUpdate ? item != updateNotice : item.LocalDay != localNow().Date)) return;
             args.Handled = true;
             if (!current.Any(notice => notice.NoticeKey == item.NoticeKey && notice.Created == item.Created)) return;
             CancelNoticeWork();
@@ -542,13 +539,9 @@ namespace Qige
             {
                 if(button.Name=="BackgroundUpdate")
                 {
-                    if(item==updateNotice && item.CanDownload && downloadUpdate!=null) downloadUpdate();
+                    if(item.CanDownload && downloadUpdate!=null) downloadUpdate();
                     return;
                 }
-                var updated=saveClearedThrough(item.SourceKey,item.Created.UtcDateTime.Ticks);
-                if(updated!=null) notificationPreferences=updated;
-                updateNotice=null;
-                UpdateCombinedNotifications();
                 if(openUpdate!=null) openUpdate();
                 return;
             }
@@ -584,9 +577,11 @@ namespace Qige
         private void UpdateNotifications(List<IslandNotice> snapshot)
         {
             var today = localNow().Date;
-            noticeSnapshot = snapshot.Where(notice => notice.LocalDay == today).ToList();
+            noticeSnapshot = snapshot.Where(notice => !notice.IsUpdate && notice.LocalDay == today).ToList();
             current = noticeSnapshot.Where(notice => !notice.IsQigeMessage && !IslandBrowserSource.Matches(notice) && !noticeHistory.IsRead(notice) &&
                 notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
+            // A confirmed update belongs to the installed version, independent of daily messages and clear history.
+            if(updateNotice!=null) current.Insert(0,updateNotice);
             noticePrompt.Observe(current);
             seen.IntersectWith(current.Select(notice => notice.NoticeKey));
             UpdateNoticeFilters();
@@ -666,7 +661,7 @@ namespace Qige
             string clearLabel = title == null ? "清除所有灵动岛通知" : "清除 " + title + " 通知";
             clear.ToolTip = clearLabel;
             AutomationProperties.SetName(clear,clearLabel);
-            clear.IsEnabled = visible.Count > 0;
+            clear.IsEnabled = visible.Any(notice => !notice.IsUpdate);
             notificationStatus.Text = noticeError ?? "暂无通知";
             notificationStatus.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateNoticeDot();
@@ -674,8 +669,8 @@ namespace Qige
 
         private void ClearNotifications()
         {
-            if (visible.Count == 0) return;
-            long cutoff = Math.Max(DateTime.UtcNow.Ticks,FilteredNotices().Max(notice => notice.Created.UtcDateTime.Ticks));
+            if (!clear.IsEnabled) return;
+            long cutoff = Math.Max(DateTime.UtcNow.Ticks,FilteredNotices().Where(notice => !notice.IsUpdate).Max(notice => notice.Created.UtcDateTime.Ticks));
             var updated = saveClearedThrough(filter,cutoff);
             if (updated == null) return;
             notificationPreferences = updated;

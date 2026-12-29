@@ -1552,7 +1552,7 @@ namespace Qige
                     return Save(data.Entries,prefs);
                 }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory,
                     wallpaper: new PetWallpaper(dataDirectory),
-                    openUpdate: () => OpenSettingsPage("AboutTab"),downloadUpdate: DownloadUpdate,
+                    openUpdate: () => ShowSettingsPage("AboutTab",true),downloadUpdate: DownloadUpdate,
                     saveAlwaysVisible: value =>
                     {
                         var prefs = data.Settings.Copy();
@@ -1718,10 +1718,18 @@ namespace Qige
 
         private void OpenSettingsPage(string tab)
         {
+            ShowSettingsPage(tab,false);
+        }
+
+        private void ShowSettingsPage(string tab,bool startUpdate)
+        {
             if(settingsWindow!=null)
             {
                 if(tab!=null) ((RadioButton)settingsWindow.FindName(tab)).IsChecked = true;
-                settingsWindow.Activate();return;
+                if(settingsWindow.WindowState==WindowState.Minimized) settingsWindow.WindowState=WindowState.Normal;
+                settingsWindow.Activate();
+                if(startUpdate) activeAboutEditor.StartUpdateFromNotice();
+                return;
             }
             Window w;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) w=(Window)XamlReader.Load(stream);
@@ -1739,6 +1747,7 @@ namespace Qige
             {
                 ConfigureSettings(w);
                 if(tab!=null) ((RadioButton)w.FindName(tab)).IsChecked = true;
+                if(startUpdate) w.Loaded+=(s,e)=>activeAboutEditor.StartUpdateFromNotice();
                 // ShowDialog disables all visible windows on this thread before creating the dialog.
                 // Restore only the Island, and only if it was interactive before opening settings.
                 if(island!=null && island.HostWindow.IsVisible)

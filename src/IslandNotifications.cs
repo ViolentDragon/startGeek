@@ -34,7 +34,7 @@ namespace Qige
         public bool CanDownload { get { return UpdateState==UpdateState.Available || UpdateState==UpdateState.Failed; } }
         public string UpdateAction
         {
-            get { return UpdateState==UpdateState.Ready ? "去安装" : UpdateState==UpdateState.Downloading ? "查看详情" : "去更新"; }
+            get { return UpdateState==UpdateState.Ready ? "立即安装" : UpdateState==UpdateState.Downloading ? "查看详情" : "立即更新"; }
         }
         internal bool IsQigeMessage
         {
@@ -104,7 +104,7 @@ namespace Qige
             }
         }
         public bool CanOpen { get { return UpdateVersion!=null || TargetWindow != IntPtr.Zero || IslandNoticeActions.IsRegisteredAppId(AppId); } }
-        public string OpenLabel { get { return UpdateVersion!=null ? "查看启格更新" : Conversation == null ? "打开 " + Source : "打开 " + Source + " 中「" + Conversation.Name + "」的会话"; } }
+        public string OpenLabel { get { return IsUpdate ? "启格更新，"+UpdateAction : Conversation == null ? "打开 " + Source : "打开 " + Source + " 中「" + Conversation.Name + "」的会话"; } }
 
         internal IslandNotice WithConversation(uint id,IslandConversation conversation,DateTimeOffset arrived)
         {

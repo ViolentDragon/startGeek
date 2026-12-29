@@ -10,7 +10,7 @@ namespace Qige
     internal sealed class UpdateReminder : IDisposable
     {
         private static readonly TimeSpan FirstCheck=TimeSpan.FromSeconds(3);
-        private readonly DispatcherTimer timer=new DispatcherTimer(DispatcherPriority.ApplicationIdle);
+        private readonly DispatcherTimer timer=new DispatcherTimer(DispatcherPriority.Background);
         private readonly string file;
         private readonly Func<CancellationToken,Task<UpdateRelease>> check;
         private readonly Action<UpdateRelease,DateTimeOffset?> received;
@@ -61,11 +61,12 @@ namespace Qige
             if(enabled) Schedule();
         }
 
-        private void Schedule()
+        private void Schedule(bool retry=false)
         {
             if(!enabled || disposed || request!=null) return;
             var local=now().LocalDateTime;
-            timer.Interval=checkedDay==local.Date ? local.Date.AddDays(1)-local+FirstCheck : FirstCheck;
+            timer.Interval=checkedDay==local.Date ? local.Date.AddDays(1)-local+FirstCheck :
+                retry ? TimeSpan.FromMinutes(5) : FirstCheck;
             timer.Start();
         }
 
@@ -75,7 +76,6 @@ namespace Qige
             timer.Stop();
             var today=now().LocalDateTime.Date;
             if(checkedDay==today) { Schedule();return; }
-            checkedDay=today;
             try { await CheckRelease(CancellationToken.None); }
             catch(Exception) { } // Startup and daily checks must not interrupt the desktop.
         }
@@ -117,7 +117,8 @@ namespace Qige
                 {
                     pending=null;
                     request=null;
-                    Schedule();
+                    // A failed startup request (e.g. before Wi-Fi connects) must not consume today's check.
+                    Schedule(retry:true);
                 }
             }
         }

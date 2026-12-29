@@ -132,7 +132,7 @@ namespace Qige
             placement = new IslandPlacement(window,savePosition,() => {
                 RefreshPosition();
                 if (!disposed && window.IsVisible && !window.IsMouseOver) collapse.Start();
-            },ToggleDetails);
+            },() => SetExpanded(true));
             window.MouseEnter += (sender,args) => { collapse.Stop(); if(!placement.Pressed) SetExpanded(true); };
             window.MouseLeave += (sender,args) => collapse.Start();
             window.Deactivated += (sender,args) => { if (!window.IsMouseOver) collapse.Start(); };
@@ -149,14 +149,14 @@ namespace Qige
                 { args.Handled=true; if(!args.IsRepeat) settings(); }
             };
             window.SizeChanged += (sender,args) => Position();
-            toggle.Click += (sender,args) => ToggleDetails();
+            toggle.Click += (sender,args) => SetExpanded(true);
             access.Click += async (sender,args) => await RequestAccess();
             clear.Click += (sender,args) => ClearNotifications();
             music.IsVisibleChanged += (sender,args) => AnimateMusicIcon();
             allNotices.Checked += (sender,args) => FilterNotifications(null);
             var menu=new ContextMenu();
             var settingsItem=new MenuItem { Header="灵动岛设置", Tag="\uE713", InputGestureText="F5" };
-            settingsItem.Click+=(sender,args)=>{SetExpanded(false);settings();};
+            settingsItem.Click += (sender,args) => settings();
             menu.Items.Add(settingsItem);
             petDrag.Menu.Tag="\uE70E";
             menu.Items.Add(petDrag.Menu);
@@ -170,7 +170,7 @@ namespace Qige
             PopupUi.ApplyMenu(menu);
             window.ContextMenu=menu;
             menu.Closed+=(sender,args)=>{ if(!disposed && !window.IsMouseOver) collapse.Start(); };
-            Find<Button>("SystemNotifications").Click += (sender,args) => { SetExpanded(false); OpenNotifications(); };
+            Find<Button>("SystemNotifications").Click += (sender,args) => OpenNotifications();
             timeTick.Tick += (sender,args) => UpdateClock();
             notificationTick.Tick += async (sender,args) => await RefreshNotifications();
             taskbarNotices.Changed += UpdateCombinedNotifications;
@@ -210,7 +210,6 @@ namespace Qige
 
         private void OpenPhone()
         {
-            SetExpanded(false);
             if (showPhone != null) { showPhone(); return; }
             if (phone == null) phone = new AndroidPhoneWindow();
             phone.Show();
@@ -367,18 +366,13 @@ namespace Qige
 
         private async void ClickPet()
         {
-            if(wallpaper==null || !wallpaper.Enabled) { ToggleDetails();return; }
+            if(wallpaper==null || !wallpaper.Enabled) { SetExpanded(true);return; }
             if(wallpaper.Changing) return;
             petDrag.Message("正在从哲风获取高清壁纸…");
             var changed=await wallpaper.Change();
             if(!disposed && changed.HasValue && wallpaper.Enabled)
                 petDrag.Message(changed.Value ? "已更换桌面壁纸" :
                     wallpaper.Failure);
-        }
-
-        private void ToggleDetails()
-        {
-            SetExpanded(details.Visibility != Visibility.Visible);
         }
 
         private void SetExpanded(bool expanded)
@@ -529,7 +523,6 @@ namespace Qige
             args.Handled = true;
             if (!current.Any(notice => notice.NoticeKey == item.NoticeKey && notice.Created == item.Created)) return;
             CancelNoticeWork();
-            SetExpanded(false);
             noticeOpenStatus.Visibility = Visibility.Collapsed;
             if(item.UpdateVersion!=null)
             {

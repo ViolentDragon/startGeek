@@ -469,14 +469,14 @@ class Test
             expand();
             Click(FindVisual<Button>(notices,"BackgroundUpdate"));
             Assert(background.State==UpdateState.Downloading && attempts==1 && !await background.Prepare() && attempts==1 &&
-                !Find<StackPanel>(window,"IslandDetails").IsVisible && typeof(Launcher).GetField("main",members).GetValue(launcher)==null,
-                "silent download collapses the island, opens no launcher window and rejects duplicate downloads");
+                Find<StackPanel>(window,"IslandDetails").IsVisible && typeof(Launcher).GetField("main",members).GetValue(launcher)==null,
+                "silent download keeps the island open, opens no launcher window and rejects duplicate downloads");
             var itemBefore=notices.Items.Cast<IslandNotice>().Single(n=>n.IsUpdate);
             report.Report(new UpdateProgress(new UpdateAsset {Size=65536},32768));
             await Task.Yield();
             expand();
             Assert(itemBefore.Summary.Contains("32 KB / 64 KB") && itemBefore.Summary.Contains("50%"),
-                "the silent update shows bytes downloaded, patch size and percentage when the island reopens");
+                "the silent update shows bytes downloaded, patch size and percentage on the island");
             report.Report(new UpdateProgress(new UpdateRelease {Size=33554432},12582912));
             await Task.Yield();
             window.UpdateLayout();
@@ -3251,6 +3251,8 @@ class Test
                 Assert(Find<StackPanel>(islandWindow,"IslandDetails").IsVisible && dialog.IsVisible,
                     "hovering the tucked Island expands it without closing settings");
                 Click(Find<Button>(islandWindow,"IslandToggle"));
+                Assert(Find<StackPanel>(islandWindow,"IslandDetails").IsVisible,"clicking the header keeps the island open over settings");
+                EscapeIsland(islandWindow);
                 Find<RadioButton>(dialog,"DockTab").IsChecked=true;
                 Find<Slider>(dialog,"DockScale").Value=130;
                 Find<ListBox>(dialog,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
@@ -4606,6 +4608,13 @@ class Test
         }
     }
 
+    static void EscapeIsland(Window window)
+    {
+        window.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(window),0,Key.Escape)
+            {RoutedEvent=Keyboard.PreviewKeyDownEvent});
+        window.UpdateLayout();
+    }
+
     static async Task CheckIslandWindowModes()
     {
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -4619,7 +4628,8 @@ class Test
             "{\"Entries\":[],\"Settings\":{\"IslandManualTuck\":true,\"IslandCity\":\"杭州\"}}");
         var previous=store.Load().Settings;
         Assert(!previous.IslandAlwaysVisible && previous.IslandCity=="杭州","old manual tuck settings load in edge mode without losing other preferences");
-        using(var island=new DesktopIsland(()=>{},(key,time)=>null,null,readUsb:()=>new UsbVolume[0]))
+        int settingsOpened=0,phoneOpened=0;
+        using(var island=new DesktopIsland(()=>settingsOpened++,(key,time)=>null,null,readUsb:()=>new UsbVolume[0],showPhone:()=>phoneOpened++))
         {
             // Keep this display test independent of the machine's Windows notification access.
             typeof(DesktopIsland).GetField("reading",members).SetValue(island,true);
@@ -4637,6 +4647,19 @@ class Test
             island.EndWidgetPreview();
             window.UpdateLayout();
             Assert(!details.IsVisible && edge.IsVisible,"closing details returns to the edge");
+            window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+            window.UpdateLayout();
+            Click((Button)clock);
+            Assert(details.IsVisible && !edge.IsVisible,"a clock click keeps the edge island expanded");
+            Click((Button)clock);
+            Assert(details.IsVisible && !edge.IsVisible,"repeated clicks keep the edge island expanded");
+            Click(Find<Button>(window,"OpenPhone"));
+            Assert(phoneOpened==1 && details.IsVisible,"the phone shortcut opens without folding the island");
+            window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"灵动岛设置"))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(settingsOpened==1 && details.IsVisible,"the settings action does not force a collapse");
+            EscapeIsland(window);
+            Assert(!details.IsVisible && edge.IsVisible,"Escape still returns the expanded island to its edge");
             prefs.IslandAlwaysVisible=true;
             island.Apply(prefs);
             store.Save(data);
@@ -4787,10 +4810,10 @@ class Test
             island.Apply(prefs);
             slow.SetResult(new byte[]{2});
             Assert((await pending)==null && !service.Enabled && sets==1,"disabling cancels the pending wallpaper");
-            before=details.Visibility;
+            w.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
             drag.Begin(start);
             drag.End(start);
-            Assert(details.Visibility!=before && sets==1,"disabled pet clicks return to toggling details");
+            Assert(details.IsVisible && downloads==2 && sets==1,"with wallpaper off, pet clicks leave the island open without downloading");
             store.Save(data);
             Assert(store.Load().Settings.DisablePetWallpaper,"the pet wallpaper switch survives relaunch");
         }
@@ -4840,7 +4863,7 @@ class Test
             var origin=pet();
             drag.Begin(origin);
             drag.End(origin);
-            Assert(!details.IsVisible && saves==0,"clicking the pet still folds the island");
+            Assert(details.IsVisible && saves==0,"clicking the pet keeps the island expanded without changing display mode");
             enter(w);
             w.UpdateLayout();
             Action press=()=>handle.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left)
@@ -5094,7 +5117,7 @@ class Test
             var press=start();
             Assert(move.Begin(clock,press) && w.IsMouseCaptured,"the clock captures a potential island drag");
             move.End(new Point(press.X+1,press.Y));
-            Assert(!details.IsVisible && saves==0 && !w.IsMouseCaptured,"minor movement is still a clock click");
+            Assert(details.IsVisible && saves==0 && !w.IsMouseCaptured,"a clock click with minor movement leaves the island expanded");
             expand();
             var original=new Point(w.Left,w.Top);
             move.Begin(clock,start());
@@ -5130,7 +5153,9 @@ class Test
                     "the island reserves only the shoulder width at "+side);
                 Click(clock);
                 w.UpdateLayout();
-                Assert(!details.IsVisible && snapped(),"the compact clock stays on "+side);
+                Assert(details.IsVisible && snapped(),"clicking the clock keeps the island expanded on "+side);
+                EscapeIsland(w);
+                Assert(!details.IsVisible && snapped(),"Escape keeps the compact clock on "+side);
                 data.Settings.IslandAlwaysVisible=false;
                 island.Apply(data.Settings);
                 w.UpdateLayout();
@@ -5716,7 +5741,7 @@ class Test
             Click(Find<Button>(window,"IslandToggle"));
             window.UpdateLayout();
             Click(FindVisual<Button>(list,"OpenNotice"));
-            Assert(opened.Last()==older && list.Items.Count==1 && Find<TextBlock>(window,"NoticeOpenStatus").Visibility==Visibility.Visible,
+            Assert(details.IsVisible && opened.Last()==older && list.Items.Count==1 && Find<TextBlock>(window,"NoticeOpenStatus").Visibility==Visibility.Visible,
                 "failed activation keeps the exact notification available for another attempt");
 
             var pending=new TaskCompletionSource<IslandNoticeOpen>();
@@ -6038,8 +6063,9 @@ class Test
             window.UpdateLayout();
             var noticeButton=FindVisual<Button>(Find<ItemsControl>(window,"IslandNotices"),"OpenNotice");
             Click(noticeButton);
-            Assert(!Find<StackPanel>(window,"IslandDetails").IsVisible,
-                "clicking a reminder immediately collapses the island before the sender replies");
+            Assert(Find<StackPanel>(window,"IslandDetails").IsVisible,
+                "clicking a reminder keeps the island open while the sender responds");
+            EscapeIsland(window);
             update.Invoke(island,new object[]{new List<IslandNotice>()});
             var categories=Find<WrapPanel>(window,"NoticeCategories");
             var filters=Find<FrameworkElement>(window,"NoticeFilters");
@@ -6207,7 +6233,7 @@ class Test
                 MusicWindowAction.Background,MusicWindowAction.Show,MusicWindowAction.Hide,MusicWindowAction.Background}),
                 "only the album cover shows the player window and the music icon keeps it in the background");
             Render(window,"island-music-card");
-            Click(Find<Button>(window,"IslandToggle"));
+            EscapeIsland(window);
             settings.IslandAlwaysVisible=true;
             island.Apply(settings);
             Assert(Find<Button>(window,"IslandToggle").IsVisible && !Find<FrameworkElement>(window,"IslandEdge").IsVisible &&

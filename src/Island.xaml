@@ -294,7 +294,7 @@
           <DataTrigger Binding="{Binding Visibility,ElementName=UsbBadge}" Value="Visible"><Setter Property="MinWidth" Value="346"/></DataTrigger>
         </Style.Triggers></Style></Grid.Style>
       <Button x:Name="IslandToggle" MinWidth="258" Style="{StaticResource IslandButton}" HorizontalContentAlignment="Stretch" Padding="0"
-              AutomationProperties.Name="展开或收起灵动岛" AutomationProperties.HelpText="按住拖动到屏幕边缘，右键可复原位置">
+              AutomationProperties.Name="展开灵动岛" AutomationProperties.HelpText="按住拖动到屏幕边缘，右键可复原位置">
         <Button.Resources><SolidColorBrush x:Key="IslandButtonHover" Color="Transparent"/></Button.Resources>
         <Grid>
           <Grid x:Name="IslandClockSlot" FlowDirection="LeftToRight" Height="42" Width="128" HorizontalAlignment="Center" VerticalAlignment="Center" ClipToBounds="True">

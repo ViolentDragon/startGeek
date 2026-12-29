@@ -1552,6 +1552,7 @@ class Test
 
     static void CheckTopBarActions()
     {
+        CheckTopBarWifi();
         int launcherToggles=0;
         var destinations=new List<string>();
         using(var top=new DesktopTopBar(()=>launcherToggles++,destinations.Add))
@@ -1615,7 +1616,8 @@ class Test
                     Assert(popup.IsOpen && popup.PlacementTarget==buttons[i] && AutomationProperties.GetName(card)==names[i] &&
                         !ToolTipService.GetIsEnabled(buttons[i]) && destinations.Count==i,
                         names[i]+" opens its anchored panel before any system component");
-                    Click((Button)((StackPanel)card.FindName("Actions")).Children[0]);
+                    var actions=(StackPanel)card.FindName("Actions");
+                    Click((Button)actions.Children[buttons[i]==view.Network ? 2 : 0]);
                     settle();
                     Assert(!panels.IsOpen && ToolTipService.GetIsEnabled(buttons[i]),"system action closes "+names[i]+" and restores hover");
                 }
@@ -1635,7 +1637,7 @@ class Test
                 "flyouts center below, clamp at both edges and flip above on a scaled monitor");
             Assert(launcherToggles==1 && destinations.Count==11 && destinations[0]=="ms-settings:dateandtime" &&
                 new[]{"ms-clock:","ms-settings:dateandtime"}.Contains(destinations[1]) && destinations[2]=="ms-settings:typing" &&
-                new[]{"ms-availablenetworks:","ms-settings:network-status"}.Contains(destinations[3]) &&
+                destinations[3]=="ms-settings:network-status" &&
                 destinations[4]=="ms-settings:sound" && destinations[5]=="ms-settings:powersleep" &&
                 new[]{"ms-controlcenter:","ms-actioncenter:"}.Contains(destinations[6]) &&
                 Path.GetFileName(destinations[7])=="Taskmgr.exe" && destinations[7]==destinations[8] &&
@@ -1674,6 +1676,115 @@ class Test
             Click(apps);
             Assert(launcher.Main.IsVisible,"a third click on Apps reopens the launcher");
         }
+    }
+
+    static void CheckTopBarWifi()
+    {
+        var info=NetworkConnection.Describe(System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211,
+            "春日工作室 5G","WLAN",173300000,"192.0.2.5");
+        Assert(info.Title=="Wi-Fi  ·  春日工作室 5G" && info.Address=="192.0.2.5" && info.Rate.Contains("Mbps"),
+            "Wi-Fi shows the SSID, IPv4 and speed together");
+        Assert(NetworkConnection.Describe(System.Net.NetworkInformation.NetworkInterfaceType.Ethernet,
+            "unused","以太网",1000000000,null).Title=="有线宽带  ·  以太网","wired broadband does not inherit a Wi-Fi name");
+        Func<string,int,WifiNetwork> make=(name,q)=>new WifiNetwork {Name=name,Ssid=Encoding.UTF8.GetBytes(name),
+            Auth=7,Cipher=4,Quality=q,Secure=true};
+        var current=make("春日工作室 5G",67);
+        current.Connected=true;
+        var saved=make("书房",72);
+        saved.Profile="书房-2";
+        var guest=make("Guest",43);
+        guest.Auth=1;guest.Secure=false;
+        var chosen=make("Qige & Friends",96);
+        var rows=WifiNetworks.Sort(new[]{guest,chosen,saved,current,make(chosen.Name,36),make(current.Name,100)});
+        Assert(rows.SequenceEqual(new[]{current,chosen,saved,guest}) && WifiNetwork.Decode(current.Ssid)==current.Name,
+            "Wi-Fi keeps the active connection first and deduplicates repeated signals");
+        string profileXml=null;
+        var nameUsed=WifiNetworks.EnsureProfile(chosen,"abc&1234",(xml,overwrite)=>{profileXml=xml;return overwrite ? 5u : 0u;});
+        Assert(profileXml.Contains("abc&amp;1234") && profileXml.Contains("Qige &amp; Friends") && nameUsed==chosen.Name &&
+            WifiNetworks.EnsureProfile(saved,"",null)==saved.Profile && !guest.NeedsKey,
+            "Wi-Fi uses persistent Windows profiles and reuses saved credentials without rewriting them");
+        Assert(WifiNetworks.EnsureProfile(chosen,"another-key",(xml,overwrite)=>overwrite ? 0u : 183u)==nameUsed,
+            "retrying Wi-Fi uses the same newly created Windows profile");
+        var view=new TopBarView();
+        view.Configure(new Preferences{TopBarItems=TopBarItem.Network|TopBarItem.Volume});
+        view.SetStatus(new TopBarStatus{Connected=true,Volume=40});
+        var host=new Window {Content=view.Root,Width=800,Height=34,Left=0,Top=0,ShowActivated=false,
+            WindowStyle=WindowStyle.None,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize};
+        var pending=new TaskCompletionSource<WifiNetwork[]>();
+        var scans=0;
+        var joins=0;
+        var opens=0;
+        var cancelled=CancellationToken.None;
+        var flyouts=new TopBarFlyouts(view,uri=>opens++,()=>info,scan:token=>{
+            cancelled=token;
+            if(++scans==2) return Task.FromResult(new WifiNetwork[0]);
+            if(scans==3) throw new System.ComponentModel.Win32Exception(5);
+            return scans==4 ? pending.Task : Task.FromResult(rows);
+        },join:(target,key,token)=>{
+            joins++;
+            return Task.FromResult(target==chosen && key=="fixture-only");
+        });
+        Action idle=()=>host.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+        try
+        {
+            host.Show();idle();
+            DockWindows.SetDesktopStyle(new WindowInteropHelper(host).Handle);
+            Click(view.Network);idle();
+            var card=(Border)typeof(TopBarFlyouts).GetField("card",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(flyouts);
+            var overview=card.Child;
+            var ip=(TextBox)card.FindName("NetworkAddress");
+            var clock=Stopwatch.StartNew();
+            while(ip.Text!=info.Address && clock.ElapsedMilliseconds<2000) idle();
+            Assert(ip.IsVisible && ip.IsReadOnly && ip.Text==info.Address && ip.Cursor==Cursors.IBeam,
+                "the IPv4 address is selectable separately from the label and speed");
+            Render(card,"topbar-network");
+            TopBarWifi.FocusField(ip);
+            ip.Select(4,3);
+            var copy=(MenuItem)ip.ContextMenu.Items[0];
+            Assert(ip.IsKeyboardFocused && ip.SelectedText=="0.2" && copy.Command==ApplicationCommands.Copy && copy.CommandTarget==ip &&
+                ApplicationCommands.Copy.CanExecute(null,ip),"IP selection supports the keyboard and context copy command");
+            info.Rate="300 Mbps";
+            flyouts.RefreshDevices();
+            clock.Restart();
+            while(((TextBlock)card.FindName("LinkRate")).Text!=info.Rate && clock.ElapsedMilliseconds<2000) idle();
+            Assert(((TextBlock)card.FindName("LinkRate")).Text==info.Rate && ip.SelectedText=="0.2",
+                "a network refresh does not discard a partial IP selection");
+            ip.SelectAll();
+            Render(card,"topbar-network-selection");
+            var available=(Button)((StackPanel)card.FindName("Actions")).Children[0];
+            Assert((string)available.Content=="可用网络","available networks is the primary network action");
+            Click(available);idle();
+            var page=(FrameworkElement)card.Child;
+            var list=(ItemsControl)page.FindName("Networks");
+            var refresh=(Button)page.FindName("Refresh");
+            var keyField=(PasswordBox)page.FindName("Password");
+            Assert(opens==0 && flyouts.Anchor==view.Network && list.Items.Count==4 && list.IsVisible,
+                "available Wi-Fi stays in the anchored Qige popup without a shell action");
+            Render(card,"topbar-wifi");
+            Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(1)));idle();
+            Assert(keyField.IsVisible && keyField.IsKeyboardFocused && joins==0,"selecting secured Wi-Fi focuses the password field and waits for confirmation");
+            Render(card,"topbar-wifi-join");
+            keyField.Password="fixture-only";
+            Click((Button)page.FindName("Connect"));idle();
+            Assert(joins==1 && keyField.Password=="" && list.Items[0]==chosen && chosen.Connected && !current.Connected,
+                "confirmed Wi-Fi connection clears the password and updates the connected row");
+            Click(refresh);idle();
+            Assert(((TextBlock)page.FindName("Message")).Text.Contains("附近没有"),"empty Wi-Fi results allow refresh");
+            Click(refresh);idle();
+            Assert(((TextBlock)page.FindName("Message")).Text.Contains("定位权限") && refresh.IsEnabled,
+                "Wi-Fi permission denial stays in the popup and permits retry");
+            Click(refresh);idle();
+            flyouts.RefreshDevices();
+            Assert(card.Child==page && !refresh.IsEnabled,"status refresh leaves a pending Wi-Fi scan alone");
+            Click((Button)page.FindName("Back"));idle();
+            Assert(cancelled.IsCancellationRequested && card.Child==overview && flyouts.IsOpen,"back cancels scanning and restores network details");
+            Click(available);idle();
+            Click(view.Volume);idle();
+            pending.SetResult(rows);idle();
+            Assert(cancelled.IsCancellationRequested && flyouts.Anchor==view.Volume && card.Child==overview && opens==0 && chosen.Connected,
+                "switching panels discards late Wi-Fi results and restores the shared surface");
+        }
+        finally { flyouts.Close();host.Close(); }
     }
 
     static async Task CheckTrayActions(DockTrayPanel panel)

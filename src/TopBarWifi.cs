@@ -1,0 +1,195 @@
+using System;
+using System.ComponentModel;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+
+namespace Qige
+{
+    // A second page of the existing flyout. Keeping its HWND prevents an outside-click dismissal.
+    internal sealed class TopBarWifi : IDisposable
+    {
+        private readonly Border card;
+        private readonly UIElement overview;
+        private readonly FrameworkElement page;
+        private readonly ItemsControl list;
+        private readonly Button refresh,connect,cancel;
+        private readonly PasswordBox password;
+        private readonly TextBlock feedback;
+        private readonly CancellationTokenSource lifetime=new CancellationTokenSource();
+        private readonly Func<CancellationToken,Task<WifiNetwork[]>> scan;
+        private readonly Func<WifiNetwork,string,CancellationToken,Task<bool>> join;
+        private WifiNetwork selected;
+        private bool busy;
+
+        internal TopBarWifi(Border card,Action back,Action close,Func<CancellationToken,Task<WifiNetwork[]>> scan,
+            Func<WifiNetwork,string,CancellationToken,Task<bool>> join)
+        {
+            this.card=card;
+            this.scan=scan;
+            this.join=join;
+            overview=card.Child;
+            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("TopBarWifi.xaml"))
+                page=(FrameworkElement)XamlReader.Load(stream);
+            list=(ItemsControl)page.FindName("Networks");
+            refresh=(Button)page.FindName("Refresh");
+            connect=(Button)page.FindName("Connect");
+            cancel=(Button)page.FindName("Cancel");
+            password=(PasswordBox)page.FindName("Password");
+            feedback=(TextBlock)page.FindName("Feedback");
+            var returnButton=(Button)page.FindName("Back");
+            returnButton.Click+=(s,e)=>back();
+            ((Button)page.FindName("Close")).Click+=(s,e)=>close();
+            refresh.Click+=(s,e)=>Refresh();
+            list.AddHandler(Button.ClickEvent,new RoutedEventHandler((s,e)=>{
+                var row=e.OriginalSource as Button;
+                if(row!=null && row.DataContext is WifiNetwork && !busy) Select((WifiNetwork)row.DataContext);
+            }));
+            cancel.Click+=(s,e)=>ClearSelection();
+            connect.Click+=(s,e)=>Connect();
+            password.PasswordChanged+=(s,e)=>{
+                using(var value=password.SecurePassword)
+                    Part("Placeholder").Visibility=value.Length==0 ? Visibility.Visible : Visibility.Collapsed;
+            };
+            password.KeyDown+=(s,e)=>{if(e.Key==Key.Enter) {e.Handled=true;Connect();}};
+            card.Child=page;
+            AutomationProperties.SetName(card,"可用网络");
+            returnButton.Focus();
+            Refresh();
+        }
+
+        private FrameworkElement Part(string name) { return (FrameworkElement)page.FindName(name); }
+
+        private void ClearSelection()
+        {
+            selected=null;
+            password.Clear();
+            Part("Join").Visibility=Visibility.Collapsed;
+        }
+
+        private void Select(WifiNetwork item)
+        {
+            if(item.Connected) return;
+            ClearSelection();
+            selected=item;
+            var target=(TextBlock)page.FindName("Target");
+            target.Text=item.Name;
+            target.ToolTip=item.Name;
+            Part("Join").Visibility=Visibility.Visible;
+            Part("KeyField").Visibility=item.CanJoin && item.NeedsKey ? Visibility.Visible : Visibility.Collapsed;
+            connect.Visibility=item.CanJoin ? Visibility.Visible : Visibility.Collapsed;
+            feedback.Text=!item.CanJoin ? "此网络需要已有的系统配置。" : item.Saved ? "使用已保存的网络配置。" :
+                item.NeedsKey ? "由 Windows 保存，退出启格后保持连接。" : "这是开放网络，无需密码。";
+            AutomationProperties.SetName(connect,"连接到 "+item.Name);
+            if(item.CanJoin && item.NeedsKey)
+                password.Dispatcher.BeginInvoke(new Action(()=>{ if(password.IsVisible && !busy) FocusField(password); }));
+            else if(item.CanJoin) connect.Focus();
+            else cancel.Focus();
+        }
+
+        [DllImport("user32.dll")] private static extern IntPtr SetFocus(IntPtr window);
+
+        // The desktop bar is deliberately non-activating. Only an explicit edit/selection takes focus.
+        internal static void FocusField(Control field)
+        {
+            var source=PresentationSource.FromVisual(field) as HwndSource;
+            if(source!=null) SetFocus(source.Handle);
+            Keyboard.Focus(field);
+        }
+
+        private void Notice(string text,bool loading)
+        {
+            ((TextBlock)Part("Message")).Text=text;
+            Part("Progress").Visibility=loading ? Visibility.Visible : Visibility.Collapsed;
+            Part("Notice").Visibility=text==null ? Visibility.Collapsed : Visibility.Visible;
+            Part("Scroll").Visibility=text==null ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private async void Refresh()
+        {
+            if(busy || lifetime.IsCancellationRequested) return;
+            busy=true;
+            refresh.IsEnabled=false;
+            ClearSelection();
+            Notice("正在查找附近的 Wi-Fi…",true);
+            var token=lifetime.Token;
+            try
+            {
+                var networks=await scan(token);
+                if(token.IsCancellationRequested) return;
+                list.ItemsSource=networks;
+                ((ScrollViewer)Part("Scroll")).ScrollToTop();
+                Notice(networks.Length==0 ? "附近没有可用的 Wi-Fi，请稍后刷新。" : null,false);
+            }
+            catch(Exception error)
+            {
+                if(!token.IsCancellationRequested) Notice(ErrorText(error,false),false);
+            }
+            finally { busy=false; refresh.IsEnabled=true; }
+        }
+
+        private async void Connect()
+        {
+            if(busy || selected==null || !selected.CanJoin || lifetime.IsCancellationRequested) return;
+            var token=lifetime.Token;
+            busy=true;
+            refresh.IsEnabled=list.IsEnabled=connect.IsEnabled=cancel.IsEnabled=password.IsEnabled=false;
+            feedback.Text="正在连接…";
+            try
+            {
+                var attempt=join(selected,password.Password,token);
+                password.Clear();
+                var success=await attempt;
+                if(token.IsCancellationRequested) return;
+                if(!success) { feedback.Text="连接未成功，请检查网络或密码后重试。";return; }
+                foreach(WifiNetwork item in list.Items)
+                    if(item.Adapter==selected.Adapter) item.Connected=item==selected;
+                list.ItemsSource=WifiNetworks.Sort((WifiNetwork[])list.ItemsSource);
+                ClearSelection();
+                ((ScrollViewer)Part("Scroll")).ScrollToTop();
+            }
+            catch(Exception error)
+            {
+                if(!token.IsCancellationRequested) feedback.Text=ErrorText(error,true);
+            }
+            finally
+            {
+                busy=false;
+                refresh.IsEnabled=list.IsEnabled=connect.IsEnabled=cancel.IsEnabled=password.IsEnabled=true;
+            }
+        }
+
+        internal static string ErrorText(Exception error,bool connecting)
+        {
+            var native=error as Win32Exception;
+            if(native!=null)
+            {
+                switch((uint)native.NativeErrorCode)
+                {
+                    case 5: return connecting ? "Windows 未允许保存或使用此网络配置。" : "无法访问 Wi-Fi，请检查系统的定位权限和网络访问权限。";
+                    case 1062: return "无线网络服务未启动，请启动后刷新。";
+                    case 0x80342002: return "Wi-Fi 已关闭，请开启后刷新。";
+                }
+            }
+            if(error is ArgumentException && connecting) return "请检查 Wi-Fi 密码的长度与格式。";
+            if(error is InvalidOperationException && !connecting) return "未检测到无线网卡。";
+            return connecting ? "无法连接到此网络，请重试。" : "暂时无法读取 Wi-Fi 列表，请刷新重试。";
+        }
+
+        public void Dispose()
+        {
+            lifetime.Cancel();
+            password.Clear();
+            card.Child=overview;
+            AutomationProperties.SetName(card,"网络");
+            lifetime.Dispose();
+        }
+    }
+}

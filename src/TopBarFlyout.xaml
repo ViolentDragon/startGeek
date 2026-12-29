@@ -91,6 +91,17 @@
           </ControlTemplate></Slider.Template>
         </Slider>
       </DockPanel>
+      <StackPanel x:Name="NetworkInfo" Visibility="Collapsed" Margin="7,12,7,0">
+        <TextBlock x:Name="ConnectionName" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <DockPanel Margin="0,5,0,0" TextElement.Foreground="{StaticResource Secondary}" TextElement.FontSize="12.5">
+          <TextBlock x:Name="LinkRate" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+          <TextBlock Text="IPv4" VerticalAlignment="Center" Margin="0,0,6,0" Visibility="{Binding Visibility,ElementName=NetworkAddress}"/>
+          <TextBox x:Name="NetworkAddress" IsReadOnly="True" BorderThickness="0" Padding="0" Background="Transparent"
+                   HorizontalAlignment="Left" Foreground="White" FontSize="12.5" VerticalContentAlignment="Center"
+                   Cursor="IBeam" SelectionBrush="#FF338FFF" SelectionOpacity="0.45" IsInactiveSelectionHighlightEnabled="True"
+                   AutomationProperties.Name="IPv4 地址" ToolTip="拖动选择地址，按 Ctrl+C 复制"/>
+        </DockPanel>
+      </StackPanel>
       <Border Background="#29CEE2FF" Height="1" Margin="8,12,8,5"/>
       <StackPanel x:Name="Actions"/>
     </StackPanel>

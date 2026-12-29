@@ -23,6 +23,7 @@ $arguments += "/resource:$PSScriptRoot\DockQuickSettings.xaml,DockQuickSettings.
 $arguments += "/resource:$PSScriptRoot\DockInputList.xaml,DockInputList.xaml"
 $arguments += "/resource:$PSScriptRoot\TopBar.xaml,TopBar.xaml"
 $arguments += "/resource:$PSScriptRoot\TopBarFlyout.xaml,TopBarFlyout.xaml"
+$arguments += "/resource:$PSScriptRoot\TopBarWifi.xaml,TopBarWifi.xaml"
 $arguments += "/resource:$PSScriptRoot\QuickGlass.xaml,QuickGlass.xaml"
 $arguments += "/resource:$PSScriptRoot\UpgradeAssistant.xaml,UpgradeAssistant.xaml"
 $arguments += "/resource:$PSScriptRoot\AndroidPhone.xaml,AndroidPhone.xaml"

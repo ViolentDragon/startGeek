@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -19,7 +17,13 @@ namespace Qige
     {
         private readonly TopBarView bar;
         private readonly Action<string> open;
-        private readonly Func<string[]> network;
+        private readonly Func<NetworkConnection> network;
+        private FrameworkElement networkInfo;
+        private TextBox address;
+        private TextBlock connectionName,rate;
+        private readonly Func<CancellationToken,Task<WifiNetwork[]>> scan;
+        private readonly Func<WifiNetwork,string,CancellationToken,Task<bool>> join;
+        private TopBarWifi wifi;
         private readonly Func<int?,bool?,IslandAudioOutput.Volume> audio;
         private readonly Dictionary<Button,Action> components=new Dictionary<Button,Action>();
         private Border card;
@@ -37,17 +41,20 @@ namespace Qige
         internal Button Anchor { get { return current==null ? null : (Button)current.PlacementTarget; } }
         internal bool IsOpen { get { return current!=null; } }
 
-        internal TopBarFlyouts(TopBarView bar,Action<string> open,Func<string[]> network=null,
-            Func<int?,bool?,IslandAudioOutput.Volume> audio=null)
+        internal TopBarFlyouts(TopBarView bar,Action<string> open,Func<NetworkConnection> network=null,
+            Func<int?,bool?,IslandAudioOutput.Volume> audio=null,Func<CancellationToken,Task<WifiNetwork[]>> scan=null,
+            Func<WifiNetwork,string,CancellationToken,Task<bool>> join=null)
         {
             this.bar=bar;
             this.open=open;
-            this.network=network ?? NetworkDetails;
+            this.network=network ?? NetworkConnection.Read;
+            this.scan=scan ?? WifiNetworks.Scan;
+            this.join=join ?? WifiNetworks.Connect;
             this.audio=audio ?? IslandAudioOutput.MasterVolume;
             Action tasks=()=>open(System.IO.Path.Combine(Environment.SystemDirectory,"Taskmgr.exe"));
             Bind(bar.Date,"日期","\uE787","日期和时间设置",()=>open("ms-settings:dateandtime"));
             Bind(bar.Time,"时间","\uE823","打开时钟",()=>open(DesktopTopBar.SystemPage("ms-settings:dateandtime","ms-clock")));
-            Bind(bar.Network,"网络","\uE774","可用网络",()=>open(DesktopTopBar.SystemPage("ms-settings:network-status","ms-availablenetworks")));
+            Bind(bar.Network,"网络","\uE774","可用网络",OpenWifi);
             Bind(bar.Volume,"音量","\uE767","声音设置",()=>open("ms-settings:sound"));
             Bind(bar.Battery,"电池电量","\uE850","电源和电池设置",()=>open("ms-settings:powersleep"));
             Bind(bar.Input,"输入法","\uE765","输入设置",()=>open("ms-settings:typing"));
@@ -75,6 +82,10 @@ namespace Qige
             Anchor.ClearValue(FrameworkElement.TagProperty);
             current=null;
             request++;
+            if(wifi!=null) { wifi.Dispose();wifi=null; }
+            address.ContextMenu.IsOpen=false;
+            networkInfo.Visibility=Visibility.Collapsed;
+            address.Select(0,0);
             ((Border)popup.Child).Child=null;
             details.Children.Clear();
             actions.Children.Clear();
@@ -100,6 +111,7 @@ namespace Qige
                 if(!behavior.BeginToggle()) return;
                 Close();
                 if(card==null) LoadCard();
+                if(button==bar.Network) behavior.Flyout=address.ContextMenu;
                 current=popup;
                 var area=WorkArea(button);
                 var scale=PresentationSource.FromVisual(button).CompositionTarget.TransformToDevice;
@@ -114,7 +126,7 @@ namespace Qige
                 state.Foreground=Brush("Accent");
                 sound.Visibility=details.Visibility=Visibility.Collapsed;
                 calendarDay=DateTime.MinValue;
-                Link(primary,glyph,launch);
+                Link(primary,glyph,launch,button!=bar.Network);
                 Populate(button);
                 ((ScrollViewer)card.Child).ScrollToTop();
                 popup.IsOpen=true;
@@ -162,6 +174,18 @@ namespace Qige
             icon=(TextBlock)card.FindName("Icon");
             state=(TextBlock)card.FindName("State");
             details=(StackPanel)card.FindName("Details");
+            networkInfo=(FrameworkElement)card.FindName("NetworkInfo");
+            connectionName=(TextBlock)card.FindName("ConnectionName");
+            rate=(TextBlock)card.FindName("LinkRate");
+            address=(TextBox)card.FindName("NetworkAddress");
+            var menu=new ContextMenu();
+            PopupUi.ApplyMenu(menu);
+            menu.Items.Add(new MenuItem { Header="复制",Tag="\uE8C8",InputGestureText="Ctrl+C",
+                Command=System.Windows.Input.ApplicationCommands.Copy,CommandTarget=address });
+            address.ContextMenu=menu;
+            address.PreviewMouseDown+=(s,e)=>TopBarWifi.FocusField(address);
+            address.ContextMenuOpening+=(s,e)=>{ if(address.SelectionLength==0) address.SelectAll(); };
+            address.MouseDoubleClick+=(s,e)=>{ address.SelectAll();e.Handled=true; };
             actions=(StackPanel)card.FindName("Actions");
             sound=(FrameworkElement)card.FindName("Sound");
             mute=(Button)card.FindName("Mute");
@@ -175,10 +199,10 @@ namespace Qige
 
         private Brush Brush(string name) { return (Brush)card.Resources[name]; }
 
-        private void Link(string name,string glyph,Action action)
+        private void Link(string name,string glyph,Action action,bool dismiss=true)
         {
             var row=new Button { Content=name,Tag=glyph };
-            row.Click+=(s,e)=>{ Close();action(); };
+            row.Click+=(s,e)=>{ if(dismiss) Close();action(); };
             actions.Children.Add(row);
         }
 
@@ -288,7 +312,7 @@ namespace Qige
             var value=bar.Devices;
             if(Anchor==bar.Battery) Gauge(value.Battery,value.Charging ? "充电中  " : "");
             if(Anchor==bar.Volume && !level.IsMouseCaptureWithin) ShowVolume(value.Volume,value.Muted);
-            if(Anchor==bar.Network) ShowNetwork(value.Connected);
+            if(Anchor==bar.Network && wifi==null) ShowNetwork(value.Connected);
         }
 
         private void Adjust(int? percent,bool? silent)
@@ -322,38 +346,45 @@ namespace Qige
             int version=++request;
             state.Text=connected ? "已连接" : "未连接";
             state.Foreground=connected ? new SolidColorBrush(Color.FromRgb(118,235,194)) : Brush("Secondary");
-            if(!connected || details.Children.Count==0)
+            if(!connected || networkInfo.Visibility!=Visibility.Visible)
             {
+                networkInfo.Visibility=Visibility.Collapsed;
                 details.Children.Clear();
                 Line(connected ? "正在读取连接信息…" : "没有活动的网络连接");
             }
             if(!connected) return;
-            string[] info=null;
+            NetworkConnection info=null;
             try { info=await Task.Run(network); }
             catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
             await bar.Root.Dispatcher.InvokeAsync(()=>{
                 if(version!=request || Anchor!=bar.Network) return;
                 details.Children.Clear();
-                if(info==null || info.Length==0) Line("暂时无法读取连接详情");
-                else
+                if(info==null)
                 {
-                    Line(info[0],16);
-                    foreach(var line in info.Skip(1)) Line(line);
+                    networkInfo.Visibility=Visibility.Collapsed;
+                    Line("暂时无法读取连接详情");
+                    return;
                 }
+                details.Visibility=Visibility.Collapsed;
+                networkInfo.Visibility=Visibility.Visible;
+                connectionName.Text=info.Title;
+                rate.Text=info.Rate;
+                // The status timer also runs while the user is selecting an address.
+                if(address.Text!=info.Address) address.Text=info.Address;
+                address.Visibility=String.IsNullOrEmpty(info.Address) ? Visibility.Collapsed : Visibility.Visible;
             });
         }
 
-        private static string[] NetworkDetails()
+        private void OpenWifi()
         {
-            var active=NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n=>n.OperationalStatus==OperationalStatus.Up && n.NetworkInterfaceType!=NetworkInterfaceType.Loopback &&
-                    n.NetworkInterfaceType!=NetworkInterfaceType.Tunnel)
-                .Select(n=>new { Device=n,Properties=n.GetIPProperties() })
-                .OrderByDescending(n=>n.Properties.GatewayAddresses.Count>0).FirstOrDefault();
-            if(active==null) return null;
-            var address=active.Properties.UnicastAddresses.FirstOrDefault(a=>a.Address.AddressFamily==AddressFamily.InterNetwork);
-            string rate=active.Device.Speed>0 ? "   ·   "+(active.Device.Speed/1000000.0).ToString("0.#")+" Mbps" : "";
-            return new[]{active.Device.Name+rate,address==null ? active.Device.Description : "IPv4    "+address.Address};
+            if(Anchor!=bar.Network || wifi!=null) return;
+            request++;
+            wifi=new TopBarWifi(card,()=>{
+                wifi.Dispose();
+                wifi=null;
+                RefreshDevices();
+                actions.Children[0].Focus();
+            },Close,scan,join);
         }
     }
 }

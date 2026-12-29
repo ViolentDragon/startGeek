@@ -378,6 +378,9 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     Write-Host "Download: $($asset.browser_download_url)"
     Write-Host "Verified file: $download"
     Write-Host "Commit: $commit   SHA-256: $verified"
+    if ($includeAssistant -and 'gitee' -cin @(Invoke-Git remote)) {
+        & (Join-Path $root 'src\publish-gitee.ps1') -Tag $tag
+    }
 }
 
 function Get-SourceStamp {

@@ -12,6 +12,7 @@ namespace Qige
         private readonly RadioButton tab;
         private readonly FrameworkElement updateDot;
         private readonly Button refresh,update,cancel;
+        private readonly ComboBox source;
         private readonly ProgressBar progress;
         private readonly Action restart;
         private readonly UpdateReminder reminder;
@@ -34,6 +35,28 @@ namespace Qige
             latest=(TextBlock)window.FindName("AboutLatestVersion");
             status=(TextBlock)window.FindName("AboutUpdateStatus");
             refresh=(Button)window.FindName("AboutRefresh");
+            source=(ComboBox)window.FindName("AboutUpdateSource");
+            source.SelectedIndex=reminder==null ? 0 : (int)reminder.Source;
+            source.SelectionChanged+=(sender,args)=>{
+                if(closed || Busy || source.SelectedIndex<0) return;
+                if(reminder!=null)
+                {
+                    if((int)reminder.Source==source.SelectedIndex) return;
+                    try { reminder.SelectSource((UpdateSource)source.SelectedIndex); }
+                    catch(Exception error)
+                    {
+                        source.SelectedIndex=(int)reminder.Source;
+                        status.Text="无法保存更新源。"+error.GetBaseException().Message;
+                        return;
+                    }
+                }
+                release=null;
+                updateDot.Visibility=Visibility.Collapsed;
+                tab.ToolTip=null;
+                AutomationProperties.SetName(tab,"关于");
+                latest.Text="正在检查…";
+                RunUpdate(false);
+            };
             update=(Button)window.FindName("AboutUpdate");
             cancel=(Button)window.FindName("AboutCancelUpdate");
             progress=(ProgressBar)window.FindName("AboutUpdateProgress");
@@ -67,7 +90,7 @@ namespace Qige
 
         private void UpdateButtons()
         {
-            refresh.IsEnabled=update.IsEnabled=!Busy && State!=UpdateState.Downloading;
+            source.IsEnabled=refresh.IsEnabled=update.IsEnabled=!Busy && State!=UpdateState.Downloading;
             refresh.Opacity=refresh.IsEnabled ? 1 : .5;
             update.Content=State==UpdateState.Downloading ? "下载中" : State==UpdateState.Ready ? "立即安装" : "立即更新";
         }
@@ -123,8 +146,9 @@ namespace Qige
             progress.Value=0;
             try
             {
-                status.Text="正在检查 GitHub 最新版本…";
-                var detected=await (reminder==null ? AppUpdate.Check(action.Token) : reminder.CheckRelease(action.Token));
+                var selected=(UpdateSource)source.SelectedIndex;
+                status.Text=selected==UpdateSource.Gitee ? "正在检查 Gitee 最新版本…" : "正在检查 GitHub 最新版本…";
+                var detected=await (reminder==null ? AppUpdate.Check(action.Token,AppUpdate.CurrentVersion,selected) : reminder.CheckRelease(action.Token));
                 if(closed) return;
                 action.Token.ThrowIfCancellationRequested();
                 if(detected==null) throw new InvalidOperationException("未获取到版本信息。");

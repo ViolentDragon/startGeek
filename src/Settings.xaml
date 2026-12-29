@@ -1420,7 +1420,13 @@
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>
-                <StackPanel Orientation="Horizontal">
+                <DockPanel>
+                  <ComboBox x:Name="AboutUpdateSource" DockPanel.Dock="Right" Width="204" AutomationProperties.Name="更新源">
+                    <ComboBoxItem Content="GitHub（推荐）"/>
+                    <ComboBoxItem Content="GitHub · 国内镜像加速"/>
+                    <ComboBoxItem Content="Gitee（码云）"/>
+                  </ComboBox>
+                  <TextBlock Text="更新源" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="#53617D"/>
                   <Button x:Name="AboutRefresh" Width="30" Height="30" Margin="-1,-1,9,-1"
                           Style="{StaticResource IconButton}" ToolTip="刷新最新版本信息" AutomationProperties.Name="刷新最新版本信息">
                     <Border Height="28" Background="#C0EAF2FF" CornerRadius="8">
@@ -1429,7 +1435,7 @@
                     </Border>
                   </Button>
                   <TextBlock Text="软件更新" FontWeight="SemiBold" FontSize="16" Foreground="#142C49" VerticalAlignment="Center"/>
-                </StackPanel>
+                </DockPanel>
                 <Grid Margin="0,14,0,0">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">

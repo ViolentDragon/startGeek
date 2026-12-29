@@ -1302,7 +1302,7 @@ namespace Qige
             if(updateReminder!=null) return;
             backgroundUpdate=new BackgroundUpdate(download);
             backgroundUpdate.Changed+=RefreshUpdate;
-            updateReminder=new UpdateReminder(dataDirectory,check ?? AppUpdate.Check,(release,arrived)=>{
+            updateReminder=new UpdateReminder(dataDirectory,check,(release,arrived)=>{
                 backgroundUpdate.SetRelease(release);
                 RefreshUpdate();
             },now);
@@ -1312,7 +1312,7 @@ namespace Qige
         private void RefreshUpdate()
         {
             var release=updateReminder.Latest;
-            if(island!=null) island.SetUpdateNotice(release.Version,updateReminder.Arrival,backgroundUpdate.State,backgroundUpdate.Transfer);
+            if(island!=null) island.SetUpdateNotice(release==null ? null : release.Version,updateReminder.Arrival,backgroundUpdate.State,backgroundUpdate.Transfer);
             if(activeAboutEditor!=null) activeAboutEditor.PresentRelease(release);
         }
 

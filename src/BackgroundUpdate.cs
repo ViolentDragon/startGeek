@@ -25,7 +25,11 @@ namespace Qige
 
         internal void SetRelease(UpdateRelease next)
         {
-            if(release!=null && next!=null && release.Version==next.Version && release.Hash==next.Hash && release.Size==next.Size) return;
+            if(release!=null && next!=null && release.Version==next.Version && release.Hash==next.Hash && release.Size==next.Size)
+            {
+                release=next;
+                return;
+            }
             if(request!=null) request.Cancel();
             if(prepared!=null) prepared.Dispose();
             request=null;

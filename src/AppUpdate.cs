@@ -15,11 +15,14 @@ using System.Windows;
 
 namespace Qige
 {
+    internal enum UpdateSource { GitHub, GitHubMirror, Gitee }
+
     internal class UpdateAsset
     {
         internal string Hash;
         internal long Size;
         internal Uri Download;
+        internal Uri Alternate;
     }
 
     internal sealed class UpdateRelease : UpdateAsset
@@ -61,6 +64,9 @@ namespace Qige
     internal static class AppUpdate
     {
         internal const string ProjectUrl="https://github.com/ViolentDragon/startGeek";
+        internal const string GiteeUrl="https://gitee.com/silencedragon/start-geek";
+        private const string GiteeFeed="https://gitee.com/api/v5/repos/silencedragon/start-geek/branches/qige-updates";
+        private const string Mirror="https://gh-proxy.com/";
         internal const string InstallArgument="--install-update", CleanupArgument="--updated";
         private const string StagePrefix=".qige-update-", PackageName="Qige.exe", WorkerName="apply.exe", BackupName="previous.exe";
         private const string PatchName="update.delta";
@@ -88,17 +94,76 @@ namespace Qige
         }
 
         // The standalone assistant can be newer or older than the selected launcher.
-        internal static async Task<UpdateRelease> Check(CancellationToken token,Version installed)
+        internal static Task<UpdateRelease> Check(CancellationToken token,Version installed)
+        {
+            return Check(token,installed,UpdateSource.GitHub);
+        }
+
+        internal static async Task<UpdateRelease> Check(CancellationToken token,Version installed,UpdateSource source)
         {
             using(var client=CreateClient())
             {
                 // Revalidate both the latest-release API and its fallback manifest.
                 client.DefaultRequestHeaders.CacheControl=new System.Net.Http.Headers.CacheControlHeaderValue { NoCache=true };
-                return await CheckLatest(client,token,installed).ConfigureAwait(false);
+                return await CheckLatest(client,token,installed,source).ConfigureAwait(false);
             }
         }
 
-        internal static async Task<UpdateRelease> CheckLatest(HttpClient client,CancellationToken token,Version installed)
+        internal static async Task<UpdateRelease> CheckLatest(HttpClient client,CancellationToken token,Version installed,
+            UpdateSource source=UpdateSource.GitHub)
+        {
+            if(source!=UpdateSource.Gitee)
+            {
+                try
+                {
+                    using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token))
+                    {
+                        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                        var release=await CheckGitHub(client,deadline.Token,installed).ConfigureAwait(false);
+                        return Route(release,source);
+                    }
+                }
+                catch(HttpRequestException) { token.ThrowIfCancellationRequested(); }
+                catch(OperationCanceledException) { token.ThrowIfCancellationRequested(); }
+            }
+            // Only a first-party repository may supply the expected hashes. Never trust proxy metadata.
+            // Resolve the feed once. The manifest and patch must come from the same immutable commit.
+            FeedBranch branch;
+            using(var response=await OpenDownload(client,new Uri(GiteeFeed),token,HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
+            using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                branch=(FeedBranch)new DataContractJsonSerializer(typeof(FeedBranch)).ReadObject(stream);
+            var sha=branch==null || branch.Commit==null ? null : branch.Commit.Sha;
+            if(sha==null || sha.Length!=40 || !sha.All(Uri.IsHexDigit))
+                throw new InvalidDataException("Gitee 未返回有效的更新提交。");
+            string files=GiteeUrl+"/raw/"+sha+"/";
+            var manifest=new Uri(files+"Qige-update.json");
+            using(var response=await OpenDownload(client,manifest,token,HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
+            using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+            {
+                var release=Route(ReadRelease(stream,installed),UpdateSource.Gitee);
+                if(release.Delta!=null)
+                    release.Delta.Download=new Uri(files+UpdateDelta.AssetName(installed));
+                return release;
+            }
+        }
+
+        internal static UpdateRelease Route(UpdateRelease release,UpdateSource source)
+        {
+            foreach(var asset in new UpdateAsset[]{release,release.Delta})
+            {
+                if(asset==null) continue;
+                var path="/releases/download/v"+release.Version+"/"+asset.Download.Segments.Last();
+                var github=new Uri(ProjectUrl+path);
+                var mirror=new Uri(Mirror+github.AbsoluteUri);
+                asset.Download=source==UpdateSource.Gitee ? new Uri(GiteeUrl+path) :
+                    source==UpdateSource.GitHubMirror ? mirror : github;
+                asset.Alternate=source==UpdateSource.Gitee && asset!=release ? null :
+                    source==UpdateSource.GitHubMirror ? github : mirror;
+            }
+            return release;
+        }
+
+        private static async Task<UpdateRelease> CheckGitHub(HttpClient client,CancellationToken token,Version installed)
         {
             try
             {
@@ -153,7 +218,7 @@ namespace Qige
             var release=(ReleaseInfo)new DataContractJsonSerializer(typeof(ReleaseInfo)).ReadObject(stream);
             Version version;
             if(release==null || release.Draft || release.Prerelease || !TryVersion(release.Tag,out version))
-                throw new InvalidDataException("GitHub 未返回有效的正式版本。");
+                throw new InvalidDataException("更新源未返回有效的正式版本。");
             string directory=ProjectUrl+"/releases/download/"+release.Tag+"/";
             var assets=release.Assets ?? new AssetInfo[0];
             var asset=assets.SingleOrDefault(a=>a!=null && a.Name==PackageName);
@@ -172,19 +237,25 @@ namespace Qige
             return asset.Digest.Substring(7);
         }
 
-        private static bool AllowedDownload(Uri uri)
+        private static bool AllowedDownload(Uri uri,Uri origin)
         {
-            return uri.IsAbsoluteUri && uri.Scheme==Uri.UriSchemeHttps && uri.IsDefaultPort && String.IsNullOrEmpty(uri.UserInfo) &&
-                (uri.Host=="github.com" || uri.Host=="release-assets.githubusercontent.com" ||
-                    uri.Host=="objects.githubusercontent.com" || uri.Host=="github-releases.githubusercontent.com");
+            if(!uri.IsAbsoluteUri || uri.Scheme!=Uri.UriSchemeHttps || !uri.IsDefaultPort || !String.IsNullOrEmpty(uri.UserInfo)) return false;
+            if(origin.Host=="gitee.com")
+                return uri.Host=="gitee.com" || uri.Host=="foruda.gitee.com" ||
+                    uri.Host=="raw.giteeusercontent.com" || uri.Host=="giteeusercontent.com";
+            if(uri.Host=="gh-proxy.com")
+                return origin.Host==uri.Host && uri.AbsoluteUri.StartsWith(Mirror+ProjectUrl+"/releases/download/",StringComparison.Ordinal);
+            return uri.Host=="github.com" || uri.Host=="release-assets.githubusercontent.com" ||
+                uri.Host=="objects.githubusercontent.com" || uri.Host=="github-releases.githubusercontent.com";
         }
 
         private static async Task<HttpResponseMessage> OpenDownload(HttpClient client,Uri uri,CancellationToken token,
             HttpCompletionOption completion=HttpCompletionOption.ResponseHeadersRead)
         {
+            var origin=uri;
             for(int redirects=0;redirects<6;redirects++)
             {
-                if(!AllowedDownload(uri)) throw new InvalidDataException("安装包下载地址不受信任。");
+                if(!AllowedDownload(uri,origin)) throw new InvalidDataException("安装包下载地址不受信任。");
                 var response=await client.GetAsync(uri,completion,token).ConfigureAwait(false);
                 int status=(int)response.StatusCode;
                 if(status>=300 && status<400 && response.Headers.Location!=null)
@@ -201,13 +272,31 @@ namespace Qige
 
         private static async Task Fetch(HttpClient client,UpdateAsset asset,string path,IProgress<UpdateProgress> progress,CancellationToken token)
         {
+            try
+            {
+                await Transfer(client,asset,asset.Download,path,progress,token).ConfigureAwait(false);
+                if(asset.Alternate!=null) await Task.Run(()=>VerifyHash(path,asset.Hash),token).ConfigureAwait(false);
+                return;
+            }
+            catch(Exception error)
+            {
+                token.ThrowIfCancellationRequested();
+                if(asset.Alternate==null || !(error is HttpRequestException || error is IOException ||
+                    error is InvalidDataException || error is OperationCanceledException || error is ObjectDisposedException)) throw;
+                File.Delete(path);
+            }
+            await Transfer(client,asset,asset.Alternate,path,progress,token).ConfigureAwait(false);
+        }
+
+        private static async Task Transfer(HttpClient client,UpdateAsset asset,Uri url,string path,IProgress<UpdateProgress> progress,CancellationToken token)
+        {
             // A failed delta starts a completely new transfer with the full asset's size.
             if(progress!=null) progress.Report(new UpdateProgress(asset,0));
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                timeout.CancelAfter(TimeSpan.FromMinutes(10));
+                timeout.CancelAfter(TimeSpan.FromSeconds(20));
                 var cancellation=timeout.Token;
-                using(var response=await OpenDownload(client,asset.Download,cancellation).ConfigureAwait(false))
+                using(var response=await OpenDownload(client,url,cancellation).ConfigureAwait(false))
                 using(cancellation.Register(response.Dispose))
                 using(var input=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                 using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
@@ -216,6 +305,7 @@ namespace Qige
                     var buffer=new byte[65536];
                     while((read=await input.ReadAsync(buffer,0,buffer.Length,cancellation).ConfigureAwait(false))!=0)
                     {
+                        timeout.CancelAfter(TimeSpan.FromSeconds(30));
                         total+=read;
                         if(total>asset.Size) throw new InvalidDataException("安装包大小与发布信息不符。");
                         await output.WriteAsync(buffer,0,read,cancellation).ConfigureAwait(false);
@@ -561,6 +651,18 @@ namespace Qige
                     Thread.Sleep(150);
                 }
             });
+        }
+
+        [DataContract]
+        private sealed class FeedBranch
+        {
+            [DataMember(Name="commit")] public FeedCommit Commit { get; set; }
+        }
+
+        [DataContract]
+        private sealed class FeedCommit
+        {
+            [DataMember(Name="sha")] public string Sha { get; set; }
         }
 
         [DataContract]

@@ -438,6 +438,12 @@ class Test
 
     static async Task CheckBackgroundUpdate(UpdateRelease release,string folder,string target,byte[] candidate)
     {
+        var mirrored=AppUpdate.Route(AppUpdate.FromMetadata(release.Version,release.Size,release.Hash),UpdateSource.GitHubMirror);
+        var transport=new SourceResponse { Reply=url=>new HttpResponseMessage(HttpStatusCode.OK) {
+            Content=new ByteArrayContent(url.Host=="gh-proxy.com" ? new byte[candidate.Length] : candidate) } };
+        using(await AppUpdate.Download(mirrored,target,null,CancellationToken.None,new HttpClient(transport)))
+            Assert(transport.Requests.SequenceEqual(new[]{mirrored.Download,mirrored.Alternate}),
+                "a corrupt mirror download is discarded and retried against the official GitHub release");
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var pending=new TaskCompletionSource<AppUpdate.PreparedUpdate>();
         IProgress<UpdateProgress> report=null;
@@ -5351,8 +5357,80 @@ class Test
         finally { w.Close(); }
     }
 
+    private sealed class SourceResponse : HttpMessageHandler
+    {
+        internal readonly List<Uri> Requests=new List<Uri>();
+        internal Func<Uri,HttpResponseMessage> Reply;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Requests.Add(request.RequestUri);
+            return Task.FromResult(Reply(request.RequestUri));
+        }
+    }
+
+    static async Task CheckUpdateSources()
+    {
+        var installed=new Version(3,2,142);
+        string prefix=AppUpdate.ProjectUrl+"/releases/download/v3.2.143/";
+        string json="{\"tag_name\":\"v3.2.143\",\"assets\":["+String.Join(",",new[]{"Qige.exe","Qige-from-v3.2.142.delta"}
+            .Select(name=>"{\"name\":\""+name+"\",\"state\":\"uploaded\",\"size\":"+(name=="Qige.exe"?1024:512)+
+                ",\"digest\":\"sha256:"+new string('a',64)+"\",\"browser_download_url\":\""+prefix+name+"\"}"))+"]}";
+        var mock=new SourceResponse();
+        using(var client=new HttpClient(mock))
+        {
+            mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(json)};
+            var github=await AppUpdate.CheckLatest(client,CancellationToken.None,installed);
+            Assert(github.Download.Host=="github.com" && github.Delta.Alternate.Host=="gh-proxy.com",
+                "GitHub direct is the default and offers a verified mirror for deltas");
+            var mirror=await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.GitHubMirror);
+            Assert(mock.Requests.All(url=>url.Host=="api.github.com") && mirror.Download.Host=="gh-proxy.com" &&
+                mirror.Delta.Alternate==github.Delta.Download,"the proxy never supplies trusted update metadata");
+            mock.Requests.Clear();
+            string pin=new string('b',40);
+            mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
+                url.AbsolutePath.EndsWith("/qige-updates") ? "{\"commit\":{\"sha\":\""+pin+"\"}}" : json)};
+            var gitee=await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.Gitee);
+            Assert(mock.Requests.Count==2 && mock.Requests.All(url=>url.Host=="gitee.com") &&
+                gitee.Download.AbsoluteUri==AppUpdate.GiteeUrl+"/releases/download/v3.2.143/Qige.exe" &&
+                gitee.Delta.Download.AbsoluteUri==AppUpdate.GiteeUrl+"/raw/"+pin+"/Qige-from-v3.2.142.delta" &&
+                gitee.Delta.Alternate==null,"Gitee pins the manifest and patch to one verified update commit");
+            mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
+                "{\"commit\":{\"sha\":\"../outside\"}}")};
+            bool rejected=false;
+            try { await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.Gitee); }
+            catch(InvalidDataException) { rejected=true; }
+            Assert(rejected,"Gitee commit references cannot redirect the manifest path");
+            mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.Redirect){Headers={Location=new Uri("https://example.org/file")}};
+            rejected=false;
+            try { await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.Gitee); }
+            catch(InvalidDataException) { rejected=true; }
+            Assert(rejected,"a Gitee metadata redirect outside the trusted hosts is refused");
+        }
+        var folder=Path.Combine(root,"update-source-"+Guid.NewGuid().ToString("N"));
+        int calls=0;
+        using(var reminder=new UpdateReminder(folder,t=>{calls++;return Task.FromResult(ParseUpdate(json));},(r,a)=>{}))
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
+        {
+            var window=(Window)System.Windows.Markup.XamlReader.Load(stream);
+            try
+            {
+                new AboutSettings(window,()=>{},reminder);
+                var source=Find<ComboBox>(window,"AboutUpdateSource");
+                Assert(source.SelectedIndex==0 && source.Items.Count==3,"About recommends GitHub with optional mirror and Gitee");
+                source.SelectedIndex=2;
+                Assert(reminder.Source==UpdateSource.Gitee && calls==1,"changing the update source refreshes it without installing");
+            }
+            finally { window.Close(); }
+        }
+        using(var reopened=new UpdateReminder(folder,null,(r,a)=>{}))
+            Assert(reopened.Source==UpdateSource.Gitee && reopened.Latest.Download.Host=="gitee.com",
+                "a restart restores the selected update source and cached download route");
+    }
+
     static async Task CheckUpdateIndicators()
     {
+        await CheckUpdateSources();
         await CheckLatestAboutActions();
         var folder=Path.Combine(root,"update-indicators-"+Guid.NewGuid().ToString("N"));
         var current=AppUpdate.FromMetadata(AppUpdate.CurrentVersion,1024,new string('a',64));

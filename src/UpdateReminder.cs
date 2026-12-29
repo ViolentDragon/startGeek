@@ -11,7 +11,7 @@ namespace Qige
     {
         private static readonly TimeSpan FirstCheck=TimeSpan.FromSeconds(3);
         private readonly DispatcherTimer timer=new DispatcherTimer(DispatcherPriority.Background);
-        private readonly string file;
+        private readonly string file,sourceFile;
         private readonly Func<CancellationToken,Task<UpdateRelease>> check;
         private readonly Action<UpdateRelease,DateTimeOffset?> received;
         private readonly Func<DateTimeOffset> now;
@@ -22,35 +22,62 @@ namespace Qige
 
         internal UpdateRelease Latest { get; private set; }
         internal DateTimeOffset? Arrival { get; private set; }
+        internal UpdateSource Source { get; private set; }
 
         internal UpdateReminder(string directory,Func<CancellationToken,Task<UpdateRelease>> check,
             Action<UpdateRelease,DateTimeOffset?> received,Func<DateTimeOffset> now=null)
         {
+            sourceFile=Path.Combine(directory,"update-source.txt");
             file=Path.Combine(directory,"update-reminder.txt");
-            this.check=check;
+            this.check=check ?? (token=>AppUpdate.Check(token,AppUpdate.CurrentVersion,Source));
             this.received=received;
             this.now=now ?? (()=>DateTimeOffset.Now);
             try
             {
+                if(File.Exists(sourceFile))
+                {
+                    UpdateSource selected;
+                    if(Enum.TryParse(File.ReadAllText(sourceFile),out selected) && Enum.IsDefined(typeof(UpdateSource),selected))
+                        Source=selected;
+                }
                 if(File.Exists(file))
                 {
                     string[] lines=File.ReadAllLines(file);
                     Version version; long size;
-                    if(lines.Length==6 || lines.Length==9)
+                    if(lines.Length==10 ? lines[9]==Source.ToString() : Source==UpdateSource.GitHub && (lines.Length==6 || lines.Length==9))
                     {
                         // Keep the package metadata for About. Check dates and notification arrivals
                         // belong to this process so even a same-day restart checks again.
                         long deltaSize=0;
-                        if(lines.Length==9 && lines[6]==AppUpdate.CurrentVersion.ToString(3))
+                        if(lines.Length>=9 && lines[6]==AppUpdate.CurrentVersion.ToString(3))
                             Int64.TryParse(lines[7],NumberStyles.None,CultureInfo.InvariantCulture,out deltaSize);
                         if(Version.TryParse(lines[3],out version) && Int64.TryParse(lines[4],NumberStyles.None,CultureInfo.InvariantCulture,out size))
                             Latest=AppUpdate.FromMetadata(version,size,lines[5],deltaSize,deltaSize>0 ? lines[8] : null);
+                        if(Latest!=null) AppUpdate.Route(Latest,Source);
                     }
                 }
             }
             catch(IOException){}
             catch(UnauthorizedAccessException){}
             timer.Tick+=async (sender,args)=>await CheckNow();
+        }
+
+        internal void SelectSource(UpdateSource source)
+        {
+            if(source==Source) return;
+            if(!Enum.IsDefined(typeof(UpdateSource),source)) throw new ArgumentOutOfRangeException("source");
+            Directory.CreateDirectory(Path.GetDirectoryName(sourceFile));
+            File.WriteAllText(sourceFile,source.ToString());
+            Source=source;
+            var old=request;
+            request=null;
+            pending=null;
+            if(old!=null) old.Cancel();
+            checkedDay=default(DateTime);
+            Latest=null;
+            Arrival=null;
+            received(null,null);
+            Schedule();
         }
 
         internal void SetEnabled(bool value)
@@ -115,10 +142,12 @@ namespace Qige
                 }
                 finally
                 {
-                    pending=null;
-                    request=null;
-                    // A failed startup request (e.g. before Wi-Fi connects) must not consume today's check.
-                    Schedule(retry:true);
+                    if(request==cancellation)
+                    {
+                        pending=null;
+                        request=null;
+                        Schedule(retry:true);
+                    }
                 }
             }
         }
@@ -134,7 +163,7 @@ namespace Qige
                     Arrival.HasValue ? Latest.Version.ToString(3) : "",Arrival.GetValueOrDefault().UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture),
                     Latest.Version.ToString(3),Latest.Size.ToString(CultureInfo.InvariantCulture),
                     Latest.Hash,AppUpdate.CurrentVersion.ToString(3),
-                    delta==null ? "0" : delta.Size.ToString(CultureInfo.InvariantCulture),delta==null ? "" : delta.Hash});
+                    delta==null ? "0" : delta.Size.ToString(CultureInfo.InvariantCulture),delta==null ? "" : delta.Hash,Source.ToString()});
                 if(File.Exists(file)) File.Replace(temporary,file,null);
                 else File.Move(temporary,file);
             }

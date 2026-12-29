@@ -443,7 +443,7 @@ namespace Qige
                 pendingChatAlert = null;
                 if (chatRead != null) chatRead.Cancel();
             }
-            UpdateNotifications(taskbarNotices.Merge(windowsNotices));
+            UpdateNotifications(monitor.Snapshot());
         }
 
         private void ReadConversations(IslandNotice alert)
@@ -586,7 +586,7 @@ namespace Qige
             noticeCount.Text = total.ToString();
             noticeCount.ToolTip = total > NoticePreviewLimit ? "共 " + total + " 条，显示最近 " + NoticePreviewLimit + " 条" : null;
             if (visible.Count != snapshot.Count || visible.Zip(snapshot,(old,next) => old.NoticeKey == next.NoticeKey &&
-                old.Title == next.Title && old.Message == next.Message && old.Conversation == next.Conversation &&
+                old.Title == next.Title && old.Message == next.Message && old.Conversation == next.Conversation && old.Schedule==next.Schedule &&
                 old.SourceKey == next.SourceKey && old.Source == next.Source && old.Created == next.Created &&
                 old.TargetWindow == next.TargetWindow && old.TargetExecutable == next.TargetExecutable).Any(equal => !equal))
             {

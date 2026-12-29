@@ -77,13 +77,6 @@ namespace Qige
         internal string Headline { get { return headline.Text; } }
         internal int CpuLoad { get; private set; }
         internal int MemoryLoad { get; private set; }
-        private static readonly ChineseLunisolarCalendar LunarCalendar=new ChineseLunisolarCalendar();
-        private static readonly string[] LunarMonths={"正月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","腊月"};
-        private static readonly string[] LunarDays={
-            "初一","初二","初三","初四","初五","初六","初七","初八","初九","初十",
-            "十一","十二","十三","十四","十五","十六","十七","十八","十九","二十",
-            "廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"
-        };
         private DateTime? displayedDate;
         private static readonly Brush frost=new SolidColorBrush(Color.FromArgb(22,255,255,255));
         private Rect cover=Rect.Empty;
@@ -192,13 +185,7 @@ namespace Qige
 
         internal static string FormatLunarDate(DateTime date)
         {
-            if(date<LunarCalendar.MinSupportedDateTime || date>LunarCalendar.MaxSupportedDateTime) return "";
-            int month=LunarCalendar.GetMonth(date);
-            int leap=LunarCalendar.GetLeapMonth(LunarCalendar.GetYear(date));
-            // The calendar numbers the inserted leap month and all subsequent months consecutively.
-            bool isLeap=month==leap;
-            if(leap!=0 && month>=leap) month--;
-            return "（农历"+(isLeap ? "闰" : "")+LunarMonths[month-1]+LunarDays[LunarCalendar.GetDayOfMonth(date)-1]+"）";
+            return ChineseAlmanac.Supports(date) ? "（农历"+new ChineseAlmanac(date).Lunar+"）" : "";
         }
 
         internal void SetLanguage(int id)

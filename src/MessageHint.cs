@@ -130,6 +130,12 @@ namespace Qige
             RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
             var fallback=new TextBlock { Text=App.Substring(0,1),Foreground=Brushes.White,FontSize=size*.58,
                 HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
+            if(Notice.Schedule!=null)
+            {
+                fallback.Text="\uE787";
+                fallback.FontFamily=new FontFamily("Segoe MDL2 Assets");
+                fallback.FontSize=size*.8;
+            }
             var style=new Style(typeof(TextBlock));
             style.Setters.Add(new Setter(UIElement.VisibilityProperty,Visibility.Collapsed));
             var missing=new DataTrigger { Binding=new System.Windows.Data.Binding("Source"){Source=image},Value=null };
@@ -206,7 +212,8 @@ namespace Qige
             bool compact=collapsedByUser || (folded && !hovered);
             card.CornerRadius=new CornerRadius(14,0,0,14);
             label.Visibility=fold.Visibility=compact ? Visibility.Collapsed : Visibility.Visible;
-            summary.Text=failed ? "未能打开，点击重试" : "有新消息，点击查看";
+            summary.TextTrimming=TextTrimming.CharacterEllipsis;
+            summary.Text=failed ? "未能打开，点击重试" : Notice.Schedule!=null ? Notice.Title : "有新消息，点击查看";
         }
 
         private void RemoveCard()

@@ -166,6 +166,7 @@ namespace Qige
         private Preferences CurrentVisualSettings { get { return visualSettings==null ? data.Settings : visualSettings(); } }
         private DesktopIsland island;
         private MessageReminders messageReminders;
+        private readonly CalendarSchedules schedules;
         private DesktopDock dock;
         private DesktopTopBar topBar;
         private TopBarSettings activeBarEditor;
@@ -207,6 +208,7 @@ namespace Qige
         {
             this.loginTask = loginTask;
             dataDirectory = directory;
+            schedules=new CalendarSchedules(directory);
             store = new LibraryStore(directory);
             data = store.Load();
             group = data.Settings.DisplayCategory;
@@ -1313,6 +1315,7 @@ namespace Qige
         {
             islandStarted = true;
             UpdateIsland();
+            schedules.Start(messageReminders.Monitor);
         }
 
         internal void StartUpdateChecks(Func<CancellationToken,Task<UpdateRelease>> check = null,Func<DateTimeOffset> now=null,
@@ -1383,7 +1386,7 @@ namespace Qige
                 if(topBar!=null) { topBar.Dispose(); topBar=null; }
                 return;
             }
-            if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true),move:MoveTopBar);
+            if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true),move:MoveTopBar,schedules:schedules);
             topBar.Apply(settings,preview);
             topBar.ObserveIsland(island==null ? null : island.HostWindow);
         }
@@ -1551,12 +1554,19 @@ namespace Qige
             ApplyIslandDisplay(CurrentVisualSettings);
         }
 
+        private async Task<IslandNoticeOpen> OpenReminder(IslandNotice item,CancellationToken token)
+        {
+            if(item.Schedule==null) return (await IslandNoticeWorker.Run(item,true,token)).Opened;
+            ScheduleDialog.Open(schedules,item.Schedule.Start,item.Schedule);
+            return IslandNoticeOpen.Application;
+        }
+
         private void ApplyIslandDisplay(Preferences settings)
         {
             if (!islandStarted) return;
             if(messageReminders==null)
                 messageReminders=new MessageReminders(new NoticeMonitor(dataDirectory),()=>dock,
-                    ()=>topBar==null ? null : topBar.MessageHost,()=>data.Settings);
+                    ()=>topBar==null ? null : topBar.MessageHost,()=>data.Settings,OpenReminder);
             messageReminders.Configure(hotkeySource,settings);
             if (island == null && !settings.HideIsland)
             {
@@ -1573,7 +1583,7 @@ namespace Qige
                     prefs.IslandTodos = todos;
                     return Save(data.Entries,prefs);
                 }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory,
-                    wallpaper: new PetWallpaper(dataDirectory),sharedMonitor:messageReminders.Monitor,
+                    wallpaper: new PetWallpaper(dataDirectory),sharedMonitor:messageReminders.Monitor,openNotice:OpenReminder,
                     openUpdate: () => ShowSettingsPage("AboutTab",true),downloadUpdate: DownloadUpdate,
                     saveAlwaysVisible: value =>
                     {
@@ -2307,6 +2317,7 @@ namespace Qige
             if(updateReminder!=null) updateReminder.Dispose();
             if(backgroundUpdate!=null) backgroundUpdate.Dispose();
             if(island != null) island.Dispose();
+            schedules.Dispose();
             if(messageReminders!=null) messageReminders.Dispose();
             if(topBar != null) topBar.Dispose();
             if(dock != null) dock.Dispose();

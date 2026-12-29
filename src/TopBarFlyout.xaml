@@ -7,6 +7,34 @@
   <Border.Resources>
     <SolidColorBrush x:Key="Accent" Color="#FFFFFF"/>
     <SolidColorBrush x:Key="Secondary" Color="#E1E5F0"/>
+    <SolidColorBrush x:Key="Festival" Color="#FFE397"/>
+    <SolidColorBrush x:Key="Season" Color="#8EF1D7"/>
+    <SolidColorBrush x:Key="SelectedInk" Color="#142842"/>
+    <SolidColorBrush x:Key="DateSurface" Color="#1FFFFFFF"/>
+    <Style x:Key="CalendarButton" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Height" Value="30"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border CornerRadius="9" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                  Background="{TemplateBinding Background}">
+            <Border x:Name="Hit" Background="Transparent" CornerRadius="8">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hit" Property="Background" Value="#24FFFFFF"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hit" Property="Background" Value="#4099CCFF"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="#82CEFF"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.28"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
     <Style x:Key="Glyph" TargetType="TextBlock">
       <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
       <Setter Property="FontWeight" Value="Normal"/>
@@ -74,6 +102,43 @@
         <TextBlock x:Name="Title" Margin="10,0,0,0" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center"/>
       </DockPanel>
       <StackPanel x:Name="Details" Margin="7,10,7,0"/>
+      <StackPanel x:Name="CalendarPanel" Visibility="Collapsed" Margin="4,10,4,0">
+        <DockPanel LastChildFill="False" Margin="1,0,1,6">
+          <Button x:Name="Today" Style="{StaticResource CalendarButton}" DockPanel.Dock="Right" Width="48"
+                  Content="今天" Background="{StaticResource DateSurface}" AutomationProperties.Name="回到今天"/>
+          <Button x:Name="Previous" Style="{StaticResource CalendarButton}" Width="28">
+            <TextBlock Style="{StaticResource Glyph}" Text="&#xE76B;" FontSize="12"/>
+          </Button>
+          <Button x:Name="ChooseYear" Style="{StaticResource CalendarButton}" Width="88" FontWeight="SemiBold">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock x:Name="YearText"/>
+              <TextBlock Style="{StaticResource Glyph}" Text="&#xE70D;" Margin="5,0,0,0" FontSize="10"/>
+            </StackPanel>
+          </Button>
+          <Button x:Name="ChooseMonth" Style="{StaticResource CalendarButton}" Width="64" FontWeight="SemiBold">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock x:Name="MonthText"/>
+              <TextBlock Style="{StaticResource Glyph}" Text="&#xE70D;" Margin="5,0,0,0" FontSize="10"/>
+            </StackPanel>
+          </Button>
+          <Button x:Name="Next" Style="{StaticResource CalendarButton}" Width="28">
+            <TextBlock Style="{StaticResource Glyph}" Text="&#xE76C;" FontSize="12"/>
+          </Button>
+        </DockPanel>
+        <UniformGrid x:Name="Weekdays" Columns="7" Height="24" TextElement.FontSize="11" TextElement.Foreground="{StaticResource Secondary}"/>
+        <UniformGrid x:Name="Days" Columns="7" Rows="6" Height="258"/>
+        <UniformGrid x:Name="Choices" Columns="3" Rows="4" Height="282" Visibility="Collapsed"/>
+        <Border Background="#29CEE2FF" Height="1" Margin="4,9,4,8"/>
+        <DockPanel MinHeight="39">
+          <Button x:Name="AddSchedule" Style="{StaticResource CalendarButton}" DockPanel.Dock="Right"
+                  Width="72" Background="{StaticResource DateSurface}" Content="＋ 日程" AutomationProperties.Name="添加日程"/>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="SelectedDate" Margin="5,0" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock x:Name="DateEvents" Margin="5,3,5,0" FontSize="12" TextWrapping="Wrap"/>
+          </StackPanel>
+        </DockPanel>
+        <StackPanel x:Name="Agenda"/>
+      </StackPanel>
       <DockPanel x:Name="Sound" Visibility="Collapsed" Margin="4,7,10,0">
         <Button x:Name="Mute" Style="{StaticResource IconButton}" FontSize="17" Margin="0,0,9,0"/>
         <Slider x:Name="Level" Minimum="0" Maximum="100" IsMoveToPointEnabled="True" IsSnapToTickEnabled="True"

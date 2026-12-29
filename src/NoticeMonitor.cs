@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -12,6 +13,7 @@ namespace Qige
         internal readonly IslandNoticeHistory History;
         internal readonly IslandTaskbarNotices Taskbar;
         internal readonly List<IslandNotice> Toasts=new List<IslandNotice>();
+        internal readonly List<IslandNotice> Calendar=new List<IslandNotice>();
         internal readonly DispatcherTimer Poll=new DispatcherTimer { Interval=TimeSpan.FromSeconds(6) };
         internal event Action Changed;
         internal string Status { get; private set; }
@@ -38,6 +40,12 @@ namespace Qige
             Taskbar.Listen(source);
             Poll.Start();
             Poll.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(async ()=>await Refresh()));
+        }
+
+        internal List<IslandNotice> Snapshot()
+        {
+            var live=Taskbar.Merge(Toasts);
+            return Calendar.Count==0 ? live : Calendar.Concat(live).OrderByDescending(item=>item.Created).ToList();
         }
 
         internal void Notify()
@@ -71,7 +79,7 @@ namespace Qige
                     var snapshot=await feed.Read(includeBody);
                     if(version!=generation) return;
                     Status=null;
-                    History.RetainToasts(snapshot);
+                    History.RetainToasts(snapshot.Concat(Calendar));
                     Toasts.Clear();
                     Toasts.AddRange(snapshot);
                 }

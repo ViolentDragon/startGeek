@@ -40,7 +40,7 @@ namespace Qige
         [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
 
         internal DesktopTopBar(Action toggleLauncher,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
-            AppBarSpace space=null,Action<AppBarEdge> move=null)
+            AppBarSpace space=null,Action<AppBarEdge> move=null,CalendarSchedules schedules=null)
         {
             this.space=space ?? new AppBarSpace(AppBarEdge.Top);
             this.readStatus=readStatus ?? TopBarStatus.Read;
@@ -67,7 +67,7 @@ namespace Qige
             window.LocationChanged+=(s,e)=>QueuePosition();
             window.IsVisibleChanged+=(s,e)=>{ if(window.IsVisible) QueuePosition(); else this.space.Release(); };
             window.Closing+=(s,e)=>e.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
-            flyouts=new TopBarFlyouts(bar,open);
+            flyouts=new TopBarFlyouts(bar,open) { Schedules=schedules };
             bar.Apps.Click+=(s,e)=>{
                 if(!bar.Apps.IsVisible || !bar.Apps.IsHitTestVisible) return;
                 flyouts.Close();

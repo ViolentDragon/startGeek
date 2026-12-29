@@ -83,12 +83,12 @@ namespace Qige
             Monitor.Taskbar.RetainDay(today);
             var prefs=preferences();
             var live=new HashSet<string>();
-            foreach(var item in Monitor.Taskbar.Merge(Monitor.Toasts))
+            foreach(var item in Monitor.Snapshot())
             {
                 if(item.Created<since || item.LocalDay!=today || item.IsUpdate || item.IsQigeMessage ||
                     IslandBrowserSource.Matches(item) || Monitor.History.IsRead(item) ||
                     item.Created.UtcDateTime.Ticks<=prefs.IslandNoticeCutoff(item)) continue;
-                string app=AppName(item.TargetProcessName) ?? AppName(item.Source);
+                string app=item.Schedule!=null ? item.Source : AppName(item.TargetProcessName) ?? AppName(item.Source);
                 DateTimeOffset through;
                 if(app==null || (acknowledged.TryGetValue(app,out through) && item.Created<=through) || !live.Add(app)) continue;
                 MessageHint hint;
@@ -114,7 +114,7 @@ namespace Qige
                     if(result==IslandNoticeOpen.Application || result==IslandNoticeOpen.Conversation)
                     {
                         Acknowledge(hint.App,item.Created);
-                        Monitor.History.MarkRead(item,Monitor.Taskbar.Merge(Monitor.Toasts));
+                        Monitor.History.MarkRead(item,Monitor.Snapshot());
                         Monitor.Notify();
                     }
                     else hint.Retry();
@@ -126,7 +126,8 @@ namespace Qige
 
         private void Acknowledge(string app,DateTimeOffset through)
         {
-            acknowledged[app]=through;
+            // Opening one calendar entry must not dismiss another due at the same minute.
+            if(pending[app].Notice.Schedule==null) acknowledged[app]=through;
             if(pending[app].Notice.Created<=through) Remove(app);
         }
 

@@ -82,7 +82,7 @@ namespace Qige
 
             open.DataContext = latest;
             open.Visibility = latest.CanOpen ? Visibility.Visible : Visibility.Collapsed;
-            prompt.Text = active.Count == 1 ? "叮……收到新通知啦" :
+            prompt.Text = active.Count == 1 ? (latest.Schedule!=null ? "日程提醒 · "+latest.Title : "叮……收到新通知啦") :
                 "叮……" + (active.Count > 99 ? "99+" : active.Count.ToString()) + " 条新通知";
             if (hold.IsEnabled) return;
             hold.Start();

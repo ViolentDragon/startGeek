@@ -35,6 +35,8 @@ namespace Qige
         private DockInputList inputs;
         private bool updating,muted;
         private DateTime calendarDay;
+        private TopBarCalendar calendar;
+        internal CalendarSchedules Schedules { get; set; }
         private Border fill;
         private int request;
         private Popup current;
@@ -89,6 +91,7 @@ namespace Qige
             ((Border)popup.Child).Child=null;
             details.Children.Clear();
             actions.Children.Clear();
+            if(calendar!=null) calendar.Hide();
             fill=null;
         }
 
@@ -271,25 +274,16 @@ namespace Qige
                 Gauge(button==bar.Cpu ? bar.CpuLoad : bar.MemoryLoad,"");
             if(button==bar.Time) state.Text=now.ToString("HH:mm:ss",CultureInfo.InvariantCulture);
             if((button!=bar.Time && button!=bar.Date) || calendarDay==now.Date) return;
+            bool opening=calendarDay==DateTime.MinValue;
             calendarDay=now.Date;
             details.Children.Clear();
-            Line(now.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+TopBarView.FormatLunarDate(now),14);
-            if(button==bar.Time) return;
-            state.Text=now.ToString("dddd",CultureInfo.GetCultureInfo("zh-CN"));
-            var month=new UniformGrid { Columns=7,Margin=new Thickness(0,7,0,0) };
-            int first=((int)new DateTime(now.Year,now.Month,1).DayOfWeek+6)%7;
-            int count=DateTime.DaysInMonth(now.Year,now.Month);
-            for(int i=-7;i<first+count;i++)
+            if(button==bar.Time)
             {
-                int day=i-first+1;
-                bool today=day==now.Day;
-                var label=new TextBlock { Text=i<0 ? "一二三四五六日"[i+7].ToString() : day>0 ? day.ToString() : "",
-                    Foreground=today ? Brushes.MidnightBlue : i<0 ? Brush("Secondary") : Brushes.White,
-                    VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center };
-                month.Children.Add(new Border { Height=28,Width=28,CornerRadius=new CornerRadius(14),Child=label,
-                    Background=today ? Brush("Accent") : Brushes.Transparent });
+                Line(now.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+TopBarView.FormatLunarDate(now),14);
+                return;
             }
-            details.Children.Add(month);
+            if(calendar==null) calendar=new TopBarCalendar(card,Schedules,Close);
+            calendar.Show(now.Date,opening);
         }
 
         private void Gauge(int percent,string prefix)

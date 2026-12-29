@@ -3041,8 +3041,92 @@ class Test
         Assert(added==5 && removed==5 && placed==5,"switches release each old edge exactly once");
     }
 
+    static void CheckCalendarSchedules()
+    {
+        var festival=new DateTime(2026,2,17);
+        var lunar=new ChineseAlmanac(festival);
+        Assert(lunar.Lunar=="正月初一" && lunar.Caption=="春节" &&
+            new ChineseAlmanac(new DateTime(2025,1,28)).Caption=="除夕" &&
+            new ChineseAlmanac(new DateTime(2023,1,21)).Caption=="除夕","lunar new year and both lengths of New Year's Eve");
+        Assert(new ChineseAlmanac(new DateTime(2020,10,1)).Events=="中秋节 · 国庆节" &&
+            new ChineseAlmanac(new DateTime(2026,4,5)).Term=="清明" &&
+            new ChineseAlmanac(new DateTime(2039,6,26)).Festivals.Length==0,"coincident holidays, solar terms and leap month exclusions");
+        var folder=Path.Combine(root,"calendar-"+Guid.NewGuid().ToString("N"));
+        var before=new DateTimeOffset(new DateTime(2026,2,16,8,59,59,DateTimeKind.Local));
+        var birthday=new CalendarEntry { Title="生日",Kind=1,Lunar=true,Annual=true,Minute=540,
+            DayTicks=new DateTime(2025,1,29).Ticks,Advance=1 };
+        var appointment=new CalendarEntry { Title="聚餐",Minute=540,DayTicks=festival.Ticks,Advance=1 };
+        var anniversary=new CalendarEntry { Title="纪念日",Kind=2,Minute=730,Annual=true,DayTicks=new DateTime(2024,1,1).Ticks,Advance=1 };
+        Assert(birthday.NextAlert(before.LocalDateTime.Date)==before.LocalDateTime.AddSeconds(1) &&
+            anniversary.NextAlert(festival)==new DateTime(2026,12,31,12,10,0),"preview gives the next local reminder for either calendar");
+        Assert(birthday.Matches(lunar) && !birthday.Matches(new ChineseAlmanac(new DateTime(2026,1,29))) &&
+            !appointment.Matches(new ChineseAlmanac(festival.AddYears(1))),"annual lunar dates move while one-time events do not recur");
+        var leap=new CalendarEntry { DayTicks=new DateTime(2025,7,25).Ticks,Lunar=true,Annual=true };
+        Assert(!leap.Matches(new ChineseAlmanac(new DateTime(2026,7,14))) &&
+            !new CalendarEntry { DayTicks=new DateTime(2025,6,25).Ticks,Lunar=true,Annual=true }.Matches(new ChineseAlmanac(leap.Start)),
+            "regular and leap sixth months remain separate");
+        using(var book=new CalendarSchedules(folder))
+        using(var monitor=new NoticeMonitor(folder))
+        {
+            book.Replace(null,birthday);
+            book.Replace(null,appointment);
+            book.Replace(null,anniversary);
+            var card=DockPopup.LoadQuickSurface("TopBarFlyout.xaml");
+            var calendar=new TopBarCalendar(card,book);
+            calendar.Show(festival,true);
+            var days=(UniformGrid)card.FindName("Days");
+            var choices=(UniformGrid)card.FindName("Choices");
+            var agenda=(StackPanel)card.FindName("Agenda");
+            var summary=(TextBlock)card.FindName("SelectedDate");
+            Assert(agenda.Children.Count==2 && ((TextBlock)card.FindName("DateEvents")).Text=="春节" &&
+                AutomationProperties.GetName((Button)days.Children[22]).Contains("有日程"),"selected day shows holidays and multiple schedules");
+            Click((Button)days.Children[23]);
+            Assert(summary.Text.Contains("2月18日") && agenda.Children.Count==0,"day selection updates the agenda");
+            Click((Button)card.FindName("ChooseYear"));
+            Click((Button)choices.Children[4]);
+            Click((Button)choices.Children[6]);
+            Assert(summary.Text.Contains("2025年7月18日"),"switch year and month without losing the selected day");
+            Click((Button)card.FindName("Today"));
+            Assert(summary.Text==lunar.Description,"today returns from browsing");
+            calendar.Hide();
+            var editor=new ScheduleDialog(book,leap.Start,null);
+            var options=editor.Fields.Children.OfType<StackPanel>().SelectMany(p=>p.Children.OfType<ComboBox>()).ToList();
+            options[0].SelectedIndex=1;
+            options[2].SelectedIndex=1;
+            Assert(options[1].SelectedIndex==1 && (string)options[4].SelectedItem=="闰六月" &&
+                (string)options[5].SelectedItem=="初一","birthday defaults to annual and switching calendars retains the leap day");
+            options[2].SelectedIndex=0;
+            Assert((string)options[4].SelectedItem=="7月" && (string)options[5].SelectedItem=="25日","solar round trip");
+            editor.Window.Close();
+            book.Start(monitor,before);
+            Assert(monitor.Snapshot().Count==0,"no early reminders");
+            book.Check(before.AddSeconds(1));
+            var arrivals=monitor.Snapshot();
+            Assert(arrivals.Count==2 && arrivals.All(a=>a.CanOpen && a.Schedule!=null && a.Message.Contains("明天")) &&
+                arrivals.Select(a=>a.NoticeKey).Distinct().Count()==2,"simultaneous reminders have independent identities without Windows access");
+            monitor.History.MarkRead(arrivals[0],arrivals);
+            book.Check(before.AddMinutes(4));
+            Assert(monitor.Snapshot().Count==2 && monitor.Snapshot().Count(n=>!monitor.History.IsRead(n))==1,
+                "opening one appointment leaves the other unread");
+        }
+        using(var book=new CalendarSchedules(folder))
+        using(var monitor=new NoticeMonitor(folder))
+        {
+            book.Start(monitor,before.AddHours(1));
+            Assert(monitor.Snapshot().Count==2 && monitor.Snapshot().All(n=>n.Created==before.AddSeconds(1)) &&
+                monitor.Snapshot().Count(n=>!monitor.History.IsRead(n))==1,"restart restores notices without firing again");
+            book.Check(before.AddDays(1));
+            Assert(monitor.Snapshot().Count==0,"yesterday's reminders expire");
+            book.Check(new DateTimeOffset(new DateTime(2026,12,31,16,0,0,DateTimeKind.Local)));
+            Assert(monitor.Snapshot().Single().Title=="纪念日","missed reminder catches up across a year boundary");
+            book.Replace(book.On(lunar).Single(e=>e.Kind==0),null);
+            Assert(book.On(lunar).Single().Kind==1,"delete only the chosen event");
+        }
+    }
+
     static void CheckTopBarClock()
     {
+        CheckCalendarSchedules();
         CheckTopBarEdges();
         var view=new TopBarView();
         var solar=(TextBlock)view.Root.FindName("Day");

@@ -28,6 +28,7 @@ namespace Qige
         public string Message { get; set; }
         public DateTimeOffset Created { get; set; }
         internal string TaskbarSourceKey { get; set; }
+        internal CalendarEntry Schedule { get; set; }
         internal Version UpdateVersion { get; set; }
         internal UpdateState UpdateState { get; set; }
         public bool IsUpdate { get { return UpdateVersion!=null; } }
@@ -60,13 +61,14 @@ namespace Qige
         internal IslandConversation Conversation { get; set; }
         internal List<IslandNotice> ConversationNotices { get; set; }
         private string groupedSourceKey;
-        internal ulong NoticeKey { get { return UpdateVersion!=null ? (1UL<<63) | ((ulong)UpdateVersion.Major<<32) |
+        internal ulong NoticeKey { get { return Schedule!=null ? (1UL<<33) | Id : UpdateVersion!=null ? (1UL<<63) | ((ulong)UpdateVersion.Major<<32) |
             ((ulong)UpdateVersion.Minor<<16) | (uint)UpdateVersion.Build : (TaskbarSourceKey == null ? 0UL : 1UL << 32) | Id; } }
         public string SourceKey
         {
             get
             {
                 if(UpdateVersion!=null) return "qige:update";
+                if(Schedule!=null) return "qige:calendar";
                 return groupedSourceKey ?? TaskbarSourceKey ?? (!String.IsNullOrWhiteSpace(AppId)
                     ? "app:" + AppId.ToUpperInvariant() : "name:" + (Source ?? "").ToUpperInvariant());
             }
@@ -103,7 +105,7 @@ namespace Qige
                 return HasTitle ? Source + " · " + Message : Message;
             }
         }
-        public bool CanOpen { get { return UpdateVersion!=null || TargetWindow != IntPtr.Zero || IslandNoticeActions.IsRegisteredAppId(AppId); } }
+        public bool CanOpen { get { return Schedule!=null || UpdateVersion!=null || TargetWindow != IntPtr.Zero || IslandNoticeActions.IsRegisteredAppId(AppId); } }
         public string OpenLabel { get { return IsUpdate ? "启格更新，"+UpdateAction : Conversation == null ? "打开 " + Source : "打开 " + Source + " 中「" + Conversation.Name + "」的会话"; } }
 
         internal IslandNotice WithConversation(uint id,IslandConversation conversation,DateTimeOffset arrived)
@@ -145,7 +147,7 @@ namespace Qige
 
         private static string ToastKey(IslandNotice item)
         {
-            return item.Id.ToString(CultureInfo.InvariantCulture) + "/" +
+            return item.NoticeKey.ToString(CultureInfo.InvariantCulture) + "/" +
                 item.Created.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture);
         }
 

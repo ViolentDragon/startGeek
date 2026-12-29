@@ -1812,6 +1812,8 @@ class Test
             while(ip.Text!=info.Address && clock.ElapsedMilliseconds<2000) idle();
             Assert(ip.IsVisible && ip.IsReadOnly && ip.Text==info.Address && ip.Cursor==Cursors.IBeam,
                 "the IPv4 address is selectable separately from the label and speed");
+            Assert(ip.ToolTip==null && AutomationProperties.GetName(ip)=="IPv4 地址",
+                "IPv4 keeps its accessible label without a copy tooltip");
             Render(card,"topbar-network");
             TopBarWifi.FocusField(ip);
             ip.Select(4,3);

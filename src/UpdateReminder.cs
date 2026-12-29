@@ -44,7 +44,7 @@ namespace Qige
                 {
                     string[] lines=File.ReadAllLines(file);
                     Version version; long size;
-                    if(lines.Length==10 ? lines[9]==Source.ToString() : Source==UpdateSource.GitHub && (lines.Length==6 || lines.Length==9))
+                    if(lines.Length==10 ? lines[9]==Source.ToString() : Source==UpdateSource.Auto && (lines.Length==6 || lines.Length==9))
                     {
                         // Keep the package metadata for About. Check dates and notification arrivals
                         // belong to this process so even a same-day restart checks again.

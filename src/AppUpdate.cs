@@ -15,14 +15,15 @@ using System.Windows;
 
 namespace Qige
 {
-    internal enum UpdateSource { GitHub, GitHubMirror, Gitee }
+    internal enum UpdateSource { Auto, GitHub, GitHubMirror, Gitee }
 
     internal class UpdateAsset
     {
         internal string Hash;
         internal long Size;
         internal Uri Download;
-        internal Uri Alternate;
+        internal Uri[] Fallbacks=new Uri[0];
+        internal bool Automatic;
     }
 
     internal sealed class UpdateRelease : UpdateAsset
@@ -39,11 +40,14 @@ namespace Qige
         internal string Kind { get { return IsDelta ? "差量包" : "完整包"; } }
         internal string Size { get { return FormatBytes(Total); } }
         internal string Amount { get { return FormatBytes(Received)+" / "+Size; } }
-        internal string Label { get { return Kind+"  "+Amount+"  ·  "+Percent+"%"; } }
+        internal readonly string Channel;
+        internal string Label { get { return Kind+"  "+Amount+"  ·  "+Percent+"%"+(Channel==null ? "" : "  ·  "+Channel); } }
 
-        internal UpdateProgress(UpdateAsset asset,long received)
+        internal UpdateProgress(UpdateAsset asset,long received,Uri url=null)
         {
             IsDelta=!(asset is UpdateRelease);
+            if(asset.Automatic && url!=null)
+                Channel=url.Host=="github.com" ? "GitHub" : url.Host=="gitee.com" ? "Gitee" : "国内镜像";
             Received=received;
             Total=asset.Size;
         }
@@ -96,7 +100,7 @@ namespace Qige
         // The standalone assistant can be newer or older than the selected launcher.
         internal static Task<UpdateRelease> Check(CancellationToken token,Version installed)
         {
-            return Check(token,installed,UpdateSource.GitHub);
+            return Check(token,installed,UpdateSource.Auto);
         }
 
         internal static async Task<UpdateRelease> Check(CancellationToken token,Version installed,UpdateSource source)
@@ -110,7 +114,7 @@ namespace Qige
         }
 
         internal static async Task<UpdateRelease> CheckLatest(HttpClient client,CancellationToken token,Version installed,
-            UpdateSource source=UpdateSource.GitHub)
+            UpdateSource source=UpdateSource.Auto)
         {
             if(source!=UpdateSource.Gitee)
             {
@@ -118,7 +122,7 @@ namespace Qige
                 {
                     using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token))
                     {
-                        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                        deadline.CancelAfter(TimeSpan.FromSeconds(source==UpdateSource.Auto ? 8 : 15));
                         var release=await CheckGitHub(client,deadline.Token,installed).ConfigureAwait(false);
                         return Route(release,source);
                     }
@@ -140,25 +144,26 @@ namespace Qige
             using(var response=await OpenDownload(client,manifest,token,HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
             using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
             {
-                var release=Route(ReadRelease(stream,installed),UpdateSource.Gitee);
-                if(release.Delta!=null)
-                    release.Delta.Download=new Uri(files+UpdateDelta.AssetName(installed));
-                return release;
+                return Route(ReadRelease(stream,installed),source==UpdateSource.Auto ? source : UpdateSource.Gitee,files);
             }
         }
 
-        internal static UpdateRelease Route(UpdateRelease release,UpdateSource source)
+        internal static UpdateRelease Route(UpdateRelease release,UpdateSource source,string pinnedFiles=null)
         {
             foreach(var asset in new UpdateAsset[]{release,release.Delta})
             {
                 if(asset==null) continue;
-                var path="/releases/download/v"+release.Version+"/"+asset.Download.Segments.Last();
+                var name=asset.Download.Segments.Last();
+                var path="/releases/download/v"+release.Version+"/"+name;
                 var github=new Uri(ProjectUrl+path);
                 var mirror=new Uri(Mirror+github.AbsoluteUri);
-                asset.Download=source==UpdateSource.Gitee ? new Uri(GiteeUrl+path) :
+                var gitee=new Uri(asset!=release && pinnedFiles!=null ? pinnedFiles+name : GiteeUrl+path);
+                asset.Automatic=source==UpdateSource.Auto;
+                asset.Download=source==UpdateSource.Gitee ? gitee :
                     source==UpdateSource.GitHubMirror ? mirror : github;
-                asset.Alternate=source==UpdateSource.Gitee && asset!=release ? null :
-                    source==UpdateSource.GitHubMirror ? github : mirror;
+                asset.Fallbacks=asset.Automatic ? new[]{mirror,gitee} :
+                    source==UpdateSource.Gitee && asset!=release ? new Uri[0] :
+                    new[]{source==UpdateSource.GitHubMirror ? github : mirror};
             }
             return release;
         }
@@ -250,13 +255,18 @@ namespace Qige
         }
 
         private static async Task<HttpResponseMessage> OpenDownload(HttpClient client,Uri uri,CancellationToken token,
-            HttpCompletionOption completion=HttpCompletionOption.ResponseHeadersRead)
+            HttpCompletionOption completion=HttpCompletionOption.ResponseHeadersRead,long offset=0)
         {
             var origin=uri;
             for(int redirects=0;redirects<6;redirects++)
             {
                 if(!AllowedDownload(uri,origin)) throw new InvalidDataException("安装包下载地址不受信任。");
-                var response=await client.GetAsync(uri,completion,token).ConfigureAwait(false);
+                HttpResponseMessage response;
+                using(var request=new HttpRequestMessage(HttpMethod.Get,uri))
+                {
+                    if(offset>0) request.Headers.Range=new System.Net.Http.Headers.RangeHeaderValue(offset,null);
+                    response=await client.SendAsync(request,completion,token).ConfigureAwait(false);
+                }
                 int status=(int)response.StatusCode;
                 if(status>=300 && status<400 && response.Headers.Location!=null)
                 {
@@ -264,55 +274,104 @@ namespace Qige
                     response.Dispose();
                     continue;
                 }
-                try { response.EnsureSuccessStatusCode(); return response; }
+                try
+                {
+                    if(offset>0 && status==416) throw new InvalidDataException("下载源不支持当前续传位置。");
+                    response.EnsureSuccessStatusCode();
+                    return response;
+                }
                 catch { response.Dispose(); throw; }
             }
             throw new InvalidDataException("安装包下载地址重定向次数过多。");
         }
 
-        private static async Task Fetch(HttpClient client,UpdateAsset asset,string path,IProgress<UpdateProgress> progress,CancellationToken token)
+        private const int SampleSeconds=8;
+        internal static bool IsSlow(long bytes,TimeSpan elapsed,long remaining)
         {
-            try
-            {
-                await Transfer(client,asset,asset.Download,path,progress,token).ConfigureAwait(false);
-                if(asset.Alternate!=null) await Task.Run(()=>VerifyHash(path,asset.Hash),token).ConfigureAwait(false);
-                return;
-            }
-            catch(Exception error)
-            {
-                token.ThrowIfCancellationRequested();
-                if(asset.Alternate==null || !(error is HttpRequestException || error is IOException ||
-                    error is InvalidDataException || error is OperationCanceledException || error is ObjectDisposedException)) throw;
-                File.Delete(path);
-            }
-            await Transfer(client,asset,asset.Alternate,path,progress,token).ConfigureAwait(false);
+            if(elapsed.TotalSeconds<SampleSeconds) return false;
+            double rate=bytes/elapsed.TotalSeconds;
+            // Avoid a new connection when this one is already close to finishing.
+            return rate<256*1024 && remaining>rate*5;
         }
 
-        private static async Task Transfer(HttpClient client,UpdateAsset asset,Uri url,string path,IProgress<UpdateProgress> progress,CancellationToken token)
+        private static async Task Fetch(HttpClient client,UpdateAsset asset,string path,IProgress<UpdateProgress> progress,CancellationToken token)
         {
-            // A failed delta starts a completely new transfer with the full asset's size.
-            if(progress!=null) progress.Report(new UpdateProgress(asset,0));
+            long offset=0;
+            for(int index=0;index<=asset.Fallbacks.Length;index++)
+            {
+                token.ThrowIfCancellationRequested();
+                var url=index==0 ? asset.Download : asset.Fallbacks[index-1];
+                bool last=index==asset.Fallbacks.Length;
+                try
+                {
+                    await Transfer(client,asset,url,path,progress,token,offset,asset.Automatic && !last).ConfigureAwait(false);
+                    // Check the entire assembled file before trusting any bytes from another server.
+                    if(!last || offset>0) await Task.Run(()=>VerifyHash(path,asset.Hash),token).ConfigureAwait(false);
+                    return;
+                }
+                catch(Exception error)
+                {
+                    token.ThrowIfCancellationRequested();
+                    bool invalid=error is InvalidDataException;
+                    if(!(invalid || error is HttpRequestException || error is IOException ||
+                        error is OperationCanceledException || error is ObjectDisposedException)) throw;
+                    // A bad prefix or an unsupported Range gets one clean attempt on this server.
+                    if(invalid && offset>0) index--;
+                    else if(last) throw;
+                    offset=asset.Automatic && !invalid && File.Exists(path) ? new FileInfo(path).Length : 0;
+                    if(offset>=asset.Size) offset=0;
+                    if(offset==0) File.Delete(path);
+                }
+            }
+        }
+
+        private static async Task Transfer(HttpClient client,UpdateAsset asset,Uri url,string path,IProgress<UpdateProgress> progress,
+            CancellationToken token,long offset,bool monitor)
+        {
+            if(progress!=null) progress.Report(new UpdateProgress(asset,offset,url));
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                timeout.CancelAfter(TimeSpan.FromSeconds(monitor ? SampleSeconds : 20));
                 var cancellation=timeout.Token;
-                using(var response=await OpenDownload(client,url,cancellation).ConfigureAwait(false))
+                using(var response=await OpenDownload(client,url,cancellation,offset:offset).ConfigureAwait(false))
                 using(cancellation.Register(response.Dispose))
                 using(var input=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
+                using(var output=new FileStream(path,offset>0 ? FileMode.Open : FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
                 {
-                    long total=0; int read, previous=0;
+                    if((int)response.StatusCode==206)
+                    {
+                        var range=response.Content.Headers.ContentRange;
+                        if(range==null || range.Unit!="bytes" || range.From!=offset || range.To!=asset.Size-1 ||
+                            range.Length!=asset.Size || output.Length!=offset)
+                            throw new InvalidDataException("续传范围与安装包不符。");
+                        output.Position=offset;
+                    }
+                    else if(offset>0)
+                    {
+                        output.SetLength(0);
+                        offset=0;
+                        if(progress!=null) progress.Report(new UpdateProgress(asset,0,url));
+                    }
+                    long total=offset, sampleStart=offset;
+                    int read, previous=(int)(offset*100/asset.Size);
+                    var timer=Stopwatch.StartNew();
                     var buffer=new byte[65536];
                     while((read=await input.ReadAsync(buffer,0,buffer.Length,cancellation).ConfigureAwait(false))!=0)
                     {
-                        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                        timeout.CancelAfter(TimeSpan.FromSeconds(monitor ? SampleSeconds : 30));
                         total+=read;
                         if(total>asset.Size) throw new InvalidDataException("安装包大小与发布信息不符。");
                         await output.WriteAsync(buffer,0,read,cancellation).ConfigureAwait(false);
                         int percent=(int)(total*100/asset.Size);
-                        if(percent!=previous && progress!=null){previous=percent;progress.Report(new UpdateProgress(asset,total));}
+                        if(percent!=previous && progress!=null){previous=percent;progress.Report(new UpdateProgress(asset,total,url));}
+                        if(monitor && timer.Elapsed.TotalSeconds>=SampleSeconds)
+                        {
+                            if(IsSlow(total-sampleStart,timer.Elapsed,asset.Size-total)) throw new IOException("当前更新源下载速度较慢。");
+                            sampleStart=total;
+                            timer.Restart();
+                        }
                     }
-                    if(total!=asset.Size) throw new InvalidDataException("安装包下载不完整。");
+                    if(total!=asset.Size) throw new EndOfStreamException("安装包下载不完整。");
                 }
             }
         }

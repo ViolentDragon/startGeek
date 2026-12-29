@@ -4,7 +4,7 @@ Windows 软件收纳与快捷启动器。默认按 **Ctrl + Alt + 空格** 呼�
 
 [**GitHub 下载最新版（推荐）**](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige.exe) · [Gitee 发行版](https://gitee.com/silencedragon/start-geek/releases) · [所有版本](https://github.com/ViolentDragon/startGeek/releases) · [使用说明](src/README.md)
 
-在「设置 → 关于 → 更新源」可选择 GitHub、GitHub 国内镜像加速或 Gitee。首次安装请下载发行版附件 `Qige.exe`，已有用户可直接在软件内更新。
+「设置 → 关于 → 更新源」默认使用「自动选择」，优先从 GitHub 下载，速度持续偏低或下载失败时依次尝试国内镜像和 Gitee。也可以手动指定更新源。首次安装请下载发行版附件 `Qige.exe`，已有用户可直接在软件内更新。
 
 已安装启格的用户可在「设置 → 关于」点击「立即更新」。从带有内置升级助手的版本发起更新时，启格会自动打开新版中的助手，原位安装并重启，保留原文件名和收纳库。无需另外下载助手。
 

@@ -1422,7 +1422,8 @@
               <StackPanel>
                 <DockPanel>
                   <ComboBox x:Name="AboutUpdateSource" DockPanel.Dock="Right" Width="204" AutomationProperties.Name="更新源">
-                    <ComboBoxItem Content="GitHub（推荐）"/>
+                    <ComboBoxItem Content="自动选择（推荐）"/>
+                    <ComboBoxItem Content="GitHub"/>
                     <ComboBoxItem Content="GitHub · 国内镜像加速"/>
                     <ComboBoxItem Content="Gitee（码云）"/>
                   </ComboBox>

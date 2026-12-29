@@ -29,7 +29,10 @@ internal static class UpgradeAssistantTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             string name=Path.GetFileName(request.RequestUri.AbsolutePath);
-            if(request.RequestUri.AbsoluteUri!=AppUpdate.ProjectUrl+"/releases/download/v3.2.70/"+name)
+            string path="/releases/download/v3.2.70/"+name;
+            string direct=AppUpdate.ProjectUrl+path;
+            if(request.RequestUri.AbsoluteUri!=direct && request.RequestUri.AbsoluteUri!="https://gh-proxy.com/"+direct &&
+                request.RequestUri.AbsoluteUri!=AppUpdate.GiteeUrl+path)
                 throw new Exception("Unexpected asset URL");
             Names.Add(name);
             string file=name=="Qige.exe" ? "download-v3.2.70.exe" : "download-v3.2.70-"+name;
@@ -105,7 +108,8 @@ internal static class UpgradeAssistantTests
                 "actual download size and completed transfer match "+last.Label);
             if(broken) Check(transfers.Exists(p=>!p.IsDelta && p.Received==0 && p.Total==release.Size),
                 "a failed patch resets bytes and total before the full transfer");
-            string expected=build<67 ? "Qige.exe" : UpdateDelta.AssetName(from)+(broken ? ",Qige.exe" : "");
+            string patch=UpdateDelta.AssetName(from);
+            string expected=build<67 ? "Qige.exe" : broken ? String.Join(",",patch,patch,patch,"Qige.exe") : patch;
             Check(String.Join(",",assets.Names)==expected && UpgradeAssistant.Fingerprint(target)==original,
                 "verified download leaves old app intact, requested "+expected);
             if(build==69 && !broken)

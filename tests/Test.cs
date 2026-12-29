@@ -442,8 +442,9 @@ class Test
         var transport=new SourceResponse { Reply=url=>new HttpResponseMessage(HttpStatusCode.OK) {
             Content=new ByteArrayContent(url.Host=="gh-proxy.com" ? new byte[candidate.Length] : candidate) } };
         using(await AppUpdate.Download(mirrored,target,null,CancellationToken.None,new HttpClient(transport)))
-            Assert(transport.Requests.SequenceEqual(new[]{mirrored.Download,mirrored.Alternate}),
+            Assert(transport.Requests.SequenceEqual(new[]{mirrored.Download,mirrored.Fallbacks.Single()}),
                 "a corrupt mirror download is discarded and retried against the official GitHub release");
+        await CheckAutomaticTransfer(release,target,candidate);
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var pending=new TaskCompletionSource<AppUpdate.PreparedUpdate>();
         IProgress<UpdateProgress> report=null;
@@ -5360,17 +5361,70 @@ class Test
     private sealed class SourceResponse : HttpMessageHandler
     {
         internal readonly List<Uri> Requests=new List<Uri>();
+        internal readonly List<long?> Offsets=new List<long?>();
         internal Func<Uri,HttpResponseMessage> Reply;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             Requests.Add(request.RequestUri);
+            Offsets.Add(request.Headers.Range==null ? null : request.Headers.Range.Ranges.Single().From);
             return Task.FromResult(Reply(request.RequestUri));
+        }
+    }
+
+    static async Task CheckAutomaticTransfer(UpdateRelease release,string target,byte[] bytes)
+    {
+        var auto=AppUpdate.Route(AppUpdate.FromMetadata(release.Version,release.Size,release.Hash),UpdateSource.Auto);
+        var sources=new[]{"github.com","gh-proxy.com","gitee.com"};
+        var failed=new SourceResponse { Reply=uri=>uri.Host=="github.com" ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) :
+            new HttpResponseMessage(HttpStatusCode.OK){ Content=new ByteArrayContent(uri.Host=="gitee.com"?bytes:new byte[bytes.Length]) } };
+        using(await AppUpdate.Download(auto,target,null,CancellationToken.None,new HttpClient(failed)))
+            Assert(failed.Requests.Select(u=>u.Host).SequenceEqual(sources),"HTTP failure and a corrupt mirror fall through to Gitee");
+        int split=bytes.Length/2;
+        foreach(bool resume in new[]{true,false})
+        {
+            var stream=new SourceResponse { Reply=uri=>{
+                if(uri.Host=="github.com") return new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(bytes,0,split)};
+                if(!resume) return new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(bytes)};
+                var part=new ByteArrayContent(bytes,split,bytes.Length-split);
+                part.Headers.ContentRange=new System.Net.Http.Headers.ContentRangeHeaderValue(split,bytes.Length-1,bytes.Length);
+                return new HttpResponseMessage(HttpStatusCode.PartialContent){Content=part};
+            }};
+            using(await AppUpdate.Download(auto,target,null,CancellationToken.None,new HttpClient(stream)))
+                Assert(stream.Offsets.SequenceEqual(new long?[]{null,split}),
+                    resume ? "the mirror resumes a truncated download at the exact byte" : "a server ignoring Range safely restarts the file");
+        }
+        int attempt=0;
+        var badPrefix=new SourceResponse { Reply=uri=>{
+            if(++attempt==1) return new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(new byte[split])};
+            if(attempt==2)
+            {
+                var tail=new ByteArrayContent(bytes,split,bytes.Length-split);
+                tail.Headers.ContentRange=new System.Net.Http.Headers.ContentRangeHeaderValue(split,bytes.Length-1,bytes.Length);
+                return new HttpResponseMessage(HttpStatusCode.PartialContent){Content=tail};
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(bytes)};
+        }};
+        using(await AppUpdate.Download(auto,target,null,CancellationToken.None,new HttpClient(badPrefix)))
+            Assert(badPrefix.Offsets.SequenceEqual(new long?[]{null,split,null}) &&
+                badPrefix.Requests[1]==badPrefix.Requests[2],"a corrupt partial file is retried from zero on the new source");
+        using(var stop=new CancellationTokenSource())
+        {
+            var cancelled=new SourceResponse { Reply=uri=>{stop.Cancel();return new HttpResponseMessage(HttpStatusCode.BadGateway);} };
+            bool aborted=false;
+            try { using(await AppUpdate.Download(auto,target,null,stop.Token,new HttpClient(cancelled))){} }
+            catch(OperationCanceledException){aborted=true;}
+            Assert(aborted && cancelled.Requests.Count==1,"cancelling a download stops all automatic retries");
         }
     }
 
     static async Task CheckUpdateSources()
     {
+        Assert(AppUpdate.IsSlow(128*1024,TimeSpan.FromSeconds(8),1024*1024) &&
+            !AppUpdate.IsSlow(128*1024,TimeSpan.FromSeconds(7),1024*1024) &&
+            !AppUpdate.IsSlow(128*1024,TimeSpan.FromSeconds(8),1024) &&
+            !AppUpdate.IsSlow(256*1024*8,TimeSpan.FromSeconds(8),1024*1024*5),
+            "only sustained slowness with substantial time remaining triggers a source change");
         var installed=new Version(3,2,142);
         string prefix=AppUpdate.ProjectUrl+"/releases/download/v3.2.143/";
         string json="{\"tag_name\":\"v3.2.143\",\"assets\":["+String.Join(",",new[]{"Qige.exe","Qige-from-v3.2.142.delta"}
@@ -5381,11 +5435,16 @@ class Test
         {
             mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(json)};
             var github=await AppUpdate.CheckLatest(client,CancellationToken.None,installed);
-            Assert(github.Download.Host=="github.com" && github.Delta.Alternate.Host=="gh-proxy.com",
-                "GitHub direct is the default and offers a verified mirror for deltas");
+            Assert(github.Download.Host=="github.com" && github.Automatic && github.Delta.Automatic &&
+                github.Fallbacks.Select(u=>u.Host).SequenceEqual(new[]{"gh-proxy.com","gitee.com"}) &&
+                github.Delta.Fallbacks.Last().AbsoluteUri==AppUpdate.GiteeUrl+"/releases/download/v3.2.143/Qige-from-v3.2.142.delta",
+                "automatic full and delta updates prefer GitHub then the mirror and Gitee");
+            var direct=await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.GitHub);
+            Assert(!direct.Automatic && direct.Delta.Fallbacks.Single().Host=="gh-proxy.com",
+                "manual GitHub keeps the existing failure fallback without speed-based switching");
             var mirror=await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.GitHubMirror);
             Assert(mock.Requests.All(url=>url.Host=="api.github.com") && mirror.Download.Host=="gh-proxy.com" &&
-                mirror.Delta.Alternate==github.Delta.Download,"the proxy never supplies trusted update metadata");
+                mirror.Delta.Fallbacks.Single()==github.Delta.Download,"the proxy never supplies trusted update metadata");
             mock.Requests.Clear();
             string pin=new string('b',40);
             mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
@@ -5394,7 +5453,7 @@ class Test
             Assert(mock.Requests.Count==2 && mock.Requests.All(url=>url.Host=="gitee.com") &&
                 gitee.Download.AbsoluteUri==AppUpdate.GiteeUrl+"/releases/download/v3.2.143/Qige.exe" &&
                 gitee.Delta.Download.AbsoluteUri==AppUpdate.GiteeUrl+"/raw/"+pin+"/Qige-from-v3.2.142.delta" &&
-                gitee.Delta.Alternate==null,"Gitee pins the manifest and patch to one verified update commit");
+                gitee.Delta.Fallbacks.Length==0,"Gitee pins the manifest and patch to one verified update commit");
             mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
                 "{\"commit\":{\"sha\":\"../outside\"}}")};
             bool rejected=false;
@@ -5417,8 +5476,9 @@ class Test
             {
                 new AboutSettings(window,()=>{},reminder);
                 var source=Find<ComboBox>(window,"AboutUpdateSource");
-                Assert(source.SelectedIndex==0 && source.Items.Count==3,"About recommends GitHub with optional mirror and Gitee");
-                source.SelectedIndex=2;
+                Assert(source.SelectedIndex==0 && source.Items.Count==4 && reminder.Source==UpdateSource.Auto,
+                    "About defaults to automatic selection and retains three explicit choices");
+                source.SelectedIndex=3;
                 Assert(reminder.Source==UpdateSource.Gitee && calls==1,"changing the update source refreshes it without installing");
             }
             finally { window.Close(); }
@@ -5426,6 +5486,14 @@ class Test
         using(var reopened=new UpdateReminder(folder,null,(r,a)=>{}))
             Assert(reopened.Source==UpdateSource.Gitee && reopened.Latest.Download.Host=="gitee.com",
                 "a restart restores the selected update source and cached download route");
+        File.WriteAllText(Path.Combine(folder,"update-source.txt"),"GitHub");
+        using(var previous=new UpdateReminder(folder,null,(r,a)=>{}))
+        {
+            Assert(previous.Source==UpdateSource.GitHub,"an explicit GitHub preference survives the addition of Auto");
+            previous.SelectSource(UpdateSource.Auto);
+        }
+        using(var saved=new UpdateReminder(folder,null,(r,a)=>{}))
+            Assert(saved.Source==UpdateSource.Auto,"an explicit automatic selection persists across launches");
     }
 
     static async Task CheckUpdateIndicators()

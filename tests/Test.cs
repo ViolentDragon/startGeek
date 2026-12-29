@@ -6307,8 +6307,17 @@ class Test
             var gitee=await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.Gitee);
             Assert(mock.Requests.Count==2 && mock.Requests.All(url=>url.Host=="gitee.com") &&
                 gitee.Download.AbsoluteUri==AppUpdate.GiteeUrl+"/releases/download/v3.2.143/Qige.exe" &&
-                gitee.Delta.Download.AbsoluteUri==AppUpdate.GiteeUrl+"/raw/"+pin+"/Qige-from-v3.2.142.delta" &&
-                gitee.Delta.Fallbacks.Length==0,"Gitee pins the manifest and patch to one verified update commit");
+                gitee.Delta.Download.AbsoluteUri==AppUpdate.GiteeUrl+"/releases/download/v3.2.143/Qige-from-v3.2.142.delta" &&
+                gitee.Delta.Fallbacks.Single().AbsoluteUri==AppUpdate.GiteeUrl+"/raw/"+pin+"/Qige-from-v3.2.142.delta",
+                "Gitee uses release attachments even for large patches and pins the raw fallback to the manifest commit");
+            mock.Requests.Clear();
+            mock.Reply=url=>url.AbsolutePath.EndsWith("/qige-updates") ?
+                new HttpResponseMessage(HttpStatusCode.Forbidden) :
+                new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(json)};
+            var limited=await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.Gitee);
+            Assert(mock.Requests.Count==2 && mock.Requests.Last().AbsoluteUri==AppUpdate.GiteeUrl+"/raw/qige-updates/Qige-update.json" &&
+                limited.Download==gitee.Download && limited.Delta.Download==gitee.Delta.Download && limited.Delta.Hash==gitee.Delta.Hash,
+                "a rate-limited Gitee API falls back to the first-party feed with versioned assets and matching digests");
             mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
                 "{\"commit\":{\"sha\":\"../outside\"}}")};
             bool rejected=false;

@@ -15,6 +15,11 @@ function Assert-That($condition, [string]$label) {
     Write-Host "PASS $label"
 }
 function Get-ApiHeaders { return @{} }
+function Sync-GiteeRelease([string]$tag) {
+    if ($state.FailMirror) { throw 'Simulated mirror interruption' }
+    Assert-That ($state.Latest -ceq $tag -and (Test-Path (Join-Path $cache "download-$tag.exe"))) "mirror receives verified $tag"
+    $state.Mirrored = $tag
+}
 $gitNetwork = ${function:Invoke-GitNetwork}
 function Invoke-GitNetwork {
     if ($state.FailPush -and $args[0] -eq 'push') { throw 'Simulated interrupted push' }
@@ -89,7 +94,13 @@ try {
     $state.Releases['v3.2.3'] = @{draft=$false; assets=@(@{name='Qige.exe'; state='uploaded'})}
     Invoke-Git push --set-upstream --tags origin main
 
+    $state.FailMirror = $true
+    try { Publish-Changes; throw 'Expected a failed mirror' }
+    catch { if ($_.Exception.Message -ne 'Simulated mirror interruption') { throw } }
+    $mirrorHead = Invoke-Git rev-parse HEAD
+    $state.FailMirror = $false
     Publish-Changes
+    Assert-That ($state.Mirrored -ceq 'v3.2.4' -and (Invoke-Git rev-parse HEAD) -ceq $mirrorHead) 'retry synchronizes the same release without an extra commit'
     Assert-That ($state.Latest -eq 'v3.2.4') 'continues the published v3.2.3 release as v3.2.4'
     $stamp = Get-SourceStamp
     Publish-Changes -OnlyIfChanged

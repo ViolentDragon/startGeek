@@ -137,16 +137,24 @@ namespace Qige
                 catch(OperationCanceledException) { token.ThrowIfCancellationRequested(); }
             }
             // Only a first-party repository may supply the expected hashes. Never trust proxy metadata.
-            // Resolve the feed once. The manifest and patch must come from the same immutable commit.
-            FeedBranch branch;
-            using(var response=await OpenDownload(client,new Uri(GiteeFeed),token,HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
-            using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                branch=(FeedBranch)new DataContractJsonSerializer(typeof(FeedBranch)).ReadObject(stream);
-            var sha=branch==null || branch.Commit==null ? null : branch.Commit.Sha;
-            if(sha==null || sha.Length!=40 || !sha.All(Uri.IsHexDigit))
-                throw new InvalidDataException("Gitee 未返回有效的更新提交。");
-            string files=GiteeUrl+"/raw/"+sha+"/";
-            var manifest=new Uri(files+"Qige-update.json");
+            string files=null;
+            try
+            {
+                FeedBranch branch;
+                using(var response=await OpenDownload(client,new Uri(GiteeFeed),token,HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
+                using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    branch=(FeedBranch)new DataContractJsonSerializer(typeof(FeedBranch)).ReadObject(stream);
+                var sha=branch==null || branch.Commit==null ? null : branch.Commit.Sha;
+                if(sha==null || sha.Length!=40 || !sha.All(Uri.IsHexDigit))
+                    throw new InvalidDataException("Gitee 未返回有效的更新提交。");
+                files=GiteeUrl+"/raw/"+sha+"/";
+            }
+            catch(HttpRequestException)
+            {
+                // The anonymous API can be rate limited while the public manifest is still available.
+                token.ThrowIfCancellationRequested();
+            }
+            var manifest=new Uri((files ?? GiteeUrl+"/raw/qige-updates/")+"Qige-update.json");
             using(var response=await OpenDownload(client,manifest,token,HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
             using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
             {
@@ -163,12 +171,13 @@ namespace Qige
                 var path="/releases/download/v"+release.Version+"/"+name;
                 var github=new Uri(ProjectUrl+path);
                 var mirror=new Uri(Mirror+github.AbsoluteUri);
-                var gitee=new Uri(asset!=release && pinnedFiles!=null ? pinnedFiles+name : GiteeUrl+path);
+                // Gitee may require a login for large raw blobs. Release assets use the same pinned digest.
+                var gitee=new Uri(GiteeUrl+path);
                 asset.Automatic=source==UpdateSource.Auto;
                 asset.Download=source==UpdateSource.Gitee ? gitee :
                     source==UpdateSource.GitHubMirror ? mirror : github;
                 asset.Fallbacks=asset.Automatic ? new[]{mirror,gitee} :
-                    source==UpdateSource.Gitee && asset!=release ? new Uri[0] :
+                    source==UpdateSource.Gitee && asset!=release && pinnedFiles!=null ? new[]{new Uri(pinnedFiles+name)} :
                     new[]{source==UpdateSource.GitHubMirror ? github : mirror};
             }
             return release;

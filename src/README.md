@@ -121,10 +121,10 @@
 
 - 自动选择优先使用 GitHub。下载失败、连续 8 秒无响应，或 8 秒内平均速度低于 256 KiB/s 且预计还需超过 5 秒时，依次尝试国内镜像和 Gitee。最后一条线路允许低速下载。新线路支持断点续传时接着下载，否则重新下载并校验整个文件。
 - GitHub 优先直连，下载失败会尝试 [GH-Proxy](https://gh-proxy.com/) 加速。选择「GitHub · 国内镜像加速」会优先从镜像下载，失败时重试直连。镜像仅接收公开的下载地址，不提供校验值。
-- Gitee 从[启格更新分支](https://gitee.com/silencedragon/start-geek/tree/qige-updates)获取清单和差量包。完整包优先使用 Gitee 发行版，附件不可用时回退到 GitHub 镜像。GitHub 版本查询遇到网络故障时也会尝试 Gitee。
+- Gitee 从[启格更新分支](https://gitee.com/silencedragon/start-geek/tree/qige-updates)获取清单。完整包和差量包优先使用 Gitee 发行版。差量包下载失败时尝试清单对应提交的文件，完整包下载失败时尝试 GitHub 镜像。GitHub 版本查询遇到网络故障时也会尝试 Gitee。
 - 两个仓库共用同一份正式版本清单。所有下载都要通过大小、SHA-256 和程序版本校验，才会进入安装流程。
 
-发布时，如果已配置启格的 `gitee` 远程，`publish.ps1` 会在 GitHub 校验完成后同步代码、标签和更新分支。要同时上传 Gitee 发行版附件，请给发布账户配置具有项目权限的 `GITEE_TOKEN` 环境变量。补传同一版本时可在项目根目录执行 `pwsh -File .\src\publish-gitee.ps1 -Tag v3.2.144`，把示例版本替换为已校验的最新标签。令牌只在发布端使用。
+运行 `publish.ps1` 前需配置 GitHub 的 `origin` 和 Gitee 的 `gitee` 远程，以及具备项目权限的 `GITEE_TOKEN` 环境变量。令牌只在发布端使用。脚本向两个平台发布同一提交、标签和发行附件，下载并校验一致后再更新 Gitee 的更新分支。中断后重新运行即可续传。单独补齐已校验的历史发行版可运行 `pwsh -File .\src\publish-gitee.ps1 -Tag v3.2.148 -ArchiveOnly`，将示例版本换成目标标签。此操作不移动主分支和更新分支。
 
 「关于」、升级助手和灵动岛的后台下载通知会显示已下载大小、文件总大小、百分比、实时速度和当前下载源。速度每半秒刷新，换源时立即显示新线路并重新测速，续传前已下载的部分不计入新线路的速度。如果差量包无法使用，进度会按完整包大小从零重新计算。
 

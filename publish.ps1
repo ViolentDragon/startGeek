@@ -135,6 +135,17 @@ function Test-GitAncestor([string]$older, [string]$newer) {
     return ($LASTEXITCODE -eq 0)
 }
 
+function Sync-GiteeRelease([string]$tag) {
+    & (Join-Path $root 'src\publish-gitee.ps1') -Tag $tag
+}
+
+function Complete-Mirror([string]$tag, [string]$commit) {
+    $marker = Join-Path $cache "mirror-$tag.pending"
+    if ([IO.File]::ReadAllText($marker) -cne $commit) { throw "Gitee pending commit mismatch for $tag." }
+    Sync-GiteeRelease $tag
+    [IO.File]::Delete($marker)
+}
+
 function Publish-Changes([switch]$OnlyIfChanged) {
     if ($StagedOnly -and $Watch) { throw 'StagedOnly is for a single publish, not watch mode.' }
     if ((Invoke-Git symbolic-ref --short HEAD) -cne 'main') { throw 'Publish from the main branch.' }
@@ -166,6 +177,9 @@ function Publish-Changes([switch]$OnlyIfChanged) {
         $ready = $release -and !$release.draft -and ($release.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' })
         if (!$ready -or (Test-Path -LiteralPath (Join-Path $cache "verify-$latest.pending"))) {
             Complete-Release $latest $latestCommit $headers $metadata
+            $resumed = $true
+        } elseif (Test-Path -LiteralPath (Join-Path $cache "mirror-$latest.pending")) {
+            Complete-Mirror $latest $latestCommit
             $resumed = $true
         }
     }
@@ -233,7 +247,7 @@ function Send-Asset($release, [string]$name, [string]$path, $headers) {
     }
     if (!$asset) {
         $upload = "https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=$name"
-        $asset = Invoke-RestMethod -Method Post -Uri $upload -Headers $headers -InFile $path -ContentType 'application/octet-stream' -TimeoutSec 120
+        $asset = Invoke-RestMethod -Method Post -Uri $upload -Headers $headers -InFile $path -ContentType 'application/octet-stream' -TimeoutSec 1200
         if ($asset.digest -ne "sha256:$(Get-Sha256 $path)") { throw "Upload checksum mismatch: $name" }
     }
     if ($asset.state -ne 'uploaded' -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw "Incomplete asset: $name" }
@@ -373,14 +387,14 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
         Assert-Delta $base.Source $patch $verified
         Write-Host "Verified $($base.Name): $((Get-Item -LiteralPath $patch).Length) bytes"
     }
+    # Persist the handoff before clearing GitHub verification so retries cannot skip Gitee.
+    [IO.File]::WriteAllText((Join-Path $cache "mirror-$tag.pending"), $commit)
     [IO.File]::Delete($pending)
+    Complete-Mirror $tag $commit
     Write-Host "Published: $($release.html_url)"
     Write-Host "Download: $($asset.browser_download_url)"
     Write-Host "Verified file: $download"
     Write-Host "Commit: $commit   SHA-256: $verified"
-    if ($includeAssistant -and 'gitee' -cin @(Invoke-Git remote)) {
-        & (Join-Path $root 'src\publish-gitee.ps1') -Tag $tag
-    }
 }
 
 function Get-SourceStamp {

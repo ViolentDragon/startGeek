@@ -1431,7 +1431,16 @@
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>
-                <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE895;" Content="软件更新"/>
+                <StackPanel Orientation="Horizontal">
+                  <Button x:Name="AboutRefresh" Width="30" Height="30" Margin="-1,-1,9,-1"
+                          Style="{StaticResource IconButton}" ToolTip="刷新最新版本信息" AutomationProperties.Name="刷新最新版本信息">
+                    <Border Height="28" Background="#C0EAF2FF" CornerRadius="8">
+                      <TextBlock Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="15" Foreground="{StaticResource SettingsAccent}"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                  </Button>
+                  <TextBlock Text="软件更新" FontWeight="SemiBold" FontSize="16" Foreground="#142C49" VerticalAlignment="Center"/>
+                </StackPanel>
                 <Grid Margin="0,14,0,0">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
@@ -1439,11 +1448,11 @@
                       <TextBlock Text="最新版本" FontWeight="SemiBold" Margin="0,0,8,0"/>
                       <TextBlock x:Name="AboutLatestVersion" Text="尚未检查" FontWeight="SemiBold" AutomationProperties.Name="最新版本"/>
                     </StackPanel>
-                    <TextBlock x:Name="AboutUpdateStatus" Text="检查 GitHub 上的正式版本。" Foreground="#53657E" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                    <TextBlock x:Name="AboutUpdateStatus" Text="点击刷新图标查看最新版本。" Foreground="#53657E" TextWrapping="Wrap" Margin="0,5,0,0"/>
                   </StackPanel>
                   <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="AboutCancelUpdate" Content="取消" Style="{StaticResource Action}" Visibility="Collapsed" Margin="0,0,8,0"/>
-                    <Button x:Name="AboutUpdate" Content="检查更新" Style="{StaticResource Confirm}" MinWidth="128"/>
+                    <Button x:Name="AboutUpdate" Content="立即更新" ToolTip="检查并更新到最新正式版" Style="{StaticResource Confirm}" MinWidth="128"/>
                   </StackPanel>
                 </Grid>
                 <ProgressBar x:Name="AboutUpdateProgress" Visibility="Collapsed" Minimum="0" Maximum="100" Height="5" Margin="0,12,0,0"

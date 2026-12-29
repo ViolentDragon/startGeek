@@ -91,7 +91,11 @@ namespace Qige
         internal static async Task<UpdateRelease> Check(CancellationToken token,Version installed)
         {
             using(var client=CreateClient())
+            {
+                // Revalidate both the latest-release API and its fallback manifest.
+                client.DefaultRequestHeaders.CacheControl=new System.Net.Http.Headers.CacheControlHeaderValue { NoCache=true };
                 return await CheckLatest(client,token,installed).ConfigureAwait(false);
+            }
         }
 
         internal static async Task<UpdateRelease> CheckLatest(HttpClient client,CancellationToken token,Version installed)

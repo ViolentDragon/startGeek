@@ -5283,8 +5283,79 @@ class Test
         finally { banner.Stop(); window.Close(); }
     }
 
+    static async Task CheckLatestAboutActions()
+    {
+        string folder=Path.Combine(root,"about-actions-"+Guid.NewGuid().ToString("N"));
+        var current=AppUpdate.FromMetadata(AppUpdate.CurrentVersion,1024,new string('a',64));
+        var old=AppUpdate.FromMetadata(new Version(65000,0,0),2048,new string('b',64));
+        var newest=AppUpdate.FromMetadata(new Version(65000,0,1),3072,new string('c',64));
+        Window w;
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
+            w=(Window)System.Windows.Markup.XamlReader.Load(stream);
+        var refresh=Find<Button>(w,"AboutRefresh");
+        var update=Find<Button>(w,"AboutUpdate");
+        var latest=Find<TextBlock>(w,"AboutLatestVersion");
+        int checks=0,restarts=0;
+        var downloads=new List<UpdateRelease>();
+        var response=Task.FromResult(old);
+        string stage=Path.Combine(folder,"fixture");
+        using(var background=new BackgroundUpdate((item,progress,token)=>{
+            downloads.Add(item);
+            if(item==old)
+            {
+                Directory.CreateDirectory(stage);
+                return Task.FromResult(new AppUpdate.PreparedUpdate(stage,AppUpdate.InstallationPath,item));
+            }
+            throw new IOException("stop before installing");
+        }))
+        using(var reminder=new UpdateReminder(folder,token=>{checks++;return response;},(item,time)=>background.SetRelease(item)))
+        try
+        {
+            var editor=new AboutSettings(w,()=>restarts++,reminder,background);
+            Click(refresh);
+            Assert(checks==1 && latest.Text=="v"+old.Version && downloads.Count==0 &&
+                AutomationProperties.GetName(refresh).Contains("刷新") && (string)update.Content=="立即更新",
+                "refresh shows the latest version without downloading it");
+            var waiting=new TaskCompletionSource<UpdateRelease>();
+            response=waiting.Task;
+            Click(update);
+            Click(refresh);
+            Click(update);
+            Assert(editor.Busy && !refresh.IsEnabled && !update.IsEnabled && checks==2 && downloads.Count==0,
+                "update checks again before transfer and blocks duplicate clicks");
+            waiting.SetResult(newest);
+            for(int i=0;i<100 && editor.Busy;i++) await Task.Delay(10);
+            Assert(downloads.Single()==newest && latest.Text=="v"+newest.Version && update.IsEnabled && refresh.IsEnabled,
+                "update downloads the newer release returned at click time, not the displayed version");
+            var failed=new TaskCompletionSource<UpdateRelease>();
+            failed.SetException(new IOException("offline"));
+            response=failed.Task;
+            Click(update);
+            Assert(checks==3 && downloads.Count==1 && latest.Text=="获取失败" && restarts==0,
+                "a failed check never downloads the stale version");
+            response=Task.FromResult(current);
+            Click(update);
+            Assert(checks==4 && downloads.Count==1 && latest.Text=="v"+current.Version &&
+                Find<TextBlock>(w,"AboutUpdateStatus").Text.Contains("已是最新"),
+                "an up-to-date installation needs no transfer or restart");
+            response=Task.FromResult(old);
+            Click(refresh);
+            Assert(await background.Prepare(),"a staged update is available");
+            editor.PresentRelease(old);
+            Click(refresh);
+            Assert(background.State==UpdateState.Ready && downloads.Count==2 && restarts==0,
+                "refresh keeps an identical staged package without installing it");
+            response=Task.FromResult(newest);
+            Click(update);
+            Assert(downloads.Count==3 && downloads.Last()==newest && !Directory.Exists(stage) && restarts==0,
+                "install revalidates and replaces an outdated staged package");
+        }
+        finally { w.Close(); }
+    }
+
     static async Task CheckUpdateIndicators()
     {
+        await CheckLatestAboutActions();
         var folder=Path.Combine(root,"update-indicators-"+Guid.NewGuid().ToString("N"));
         var current=AppUpdate.FromMetadata(AppUpdate.CurrentVersion,1024,new string('a',64));
         var next=AppUpdate.FromMetadata(new Version(65000,0,0),1024,new string('b',64));
@@ -5305,7 +5376,7 @@ class Test
                 reminder.SetEnabled(true);
                 var startup=reminder.CheckNow();
                 Assert(dot.Visibility==Visibility.Collapsed,"an unconfirmed update has no red dot");
-                Click(Find<Button>(settings,"AboutUpdate"));
+                Click(Find<Button>(settings,"AboutRefresh"));
                 Assert(calls==1 && editor.Busy,"About shares an in-flight startup check");
                 Click(Find<Button>(settings,"AboutCancelUpdate"));
                 for(int i=0;i<20 && editor.Busy;i++) await Task.Delay(10);
@@ -5322,7 +5393,7 @@ class Test
                     "a current release clears the update notice and About indicator");
                 response=new TaskCompletionSource<UpdateRelease>();
                 response.SetResult(next);
-                Click(Find<Button>(settings,"AboutUpdate"));
+                Click(Find<Button>(settings,"AboutRefresh"));
                 Assert(calls==3 && received==3 && dot.Visibility==Visibility.Visible && reminder.Arrival.HasValue,
                     "a manual check refreshes both the About dot and notification state");
             }
@@ -5438,7 +5509,7 @@ class Test
             var island=(DesktopIsland)typeof(Launcher).GetField("island",members).GetValue(reopened);
             var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
             await reminder.CheckNow();
-            Assert(calls==2 && reminder.Latest.Version==next.Version && reminder.Arrival>arrival &&
+            Assert(calls==3 && reminder.Latest.Version==next.Version && reminder.Arrival>arrival &&
                 Find<ItemsControl>(window,"IslandNotices").Items.Cast<IslandNotice>().Count(item=>item.UpdateVersion!=null)==1,
                 "a same-day restart checks again and shows exactly one fresh pinned update");
         }

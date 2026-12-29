@@ -11,7 +11,7 @@ namespace Qige
         private readonly TextBlock latest,status;
         private readonly RadioButton tab;
         private readonly FrameworkElement updateDot;
-        private readonly Button update,cancel;
+        private readonly Button refresh,update,cancel;
         private readonly ProgressBar progress;
         private readonly Action restart;
         private readonly UpdateReminder reminder;
@@ -33,6 +33,7 @@ namespace Qige
             ((TextBlock)window.FindName("AboutVersion")).Text="v"+AppUpdate.CurrentVersion;
             latest=(TextBlock)window.FindName("AboutLatestVersion");
             status=(TextBlock)window.FindName("AboutUpdateStatus");
+            refresh=(Button)window.FindName("AboutRefresh");
             update=(Button)window.FindName("AboutUpdate");
             cancel=(Button)window.FindName("AboutCancelUpdate");
             progress=(ProgressBar)window.FindName("AboutUpdateProgress");
@@ -40,7 +41,8 @@ namespace Qige
                 try { DesktopShell.Open(AppUpdate.ProjectUrl); }
                 catch(Exception error) { status.Text="无法打开 GitHub。"+error.GetBaseException().Message; }
             };
-            update.Click+=(sender,args)=>RunUpdate();
+            refresh.Click+=(sender,args)=>RunUpdate(false);
+            update.Click+=(sender,args)=>RunUpdate(true);
             cancel.Click+=(sender,args)=>{ if(operation!=null)operation.Cancel(); };
             window.Closed+=(sender,args)=>{closed=true;if(operation!=null)operation.Cancel();};
             if(reminder!=null) PresentRelease(reminder.Latest);
@@ -50,24 +52,24 @@ namespace Qige
         {
             if(closed || operation!=null || detected==null) return;
             SetRelease(detected);
-            update.IsEnabled=State!=UpdateState.Downloading;
+            UpdateButtons();
             progress.Visibility=State==UpdateState.Downloading ? Visibility.Visible : Visibility.Collapsed;
             if(State==UpdateState.Downloading)
             {
                 ShowTransfer(background.Transfer,true);
-                update.Content="下载中";
-            }
-            else if(State==UpdateState.Ready)
-            {
-                status.Text="更新包已通过校验，安装时会重启启格。";
-                update.Content="立即安装";
             }
             else
             {
                 ShowRelease();
                 if(State==UpdateState.Failed) status.Text="后台更新失败。"+background.Error;
-                update.Content=release.Version>AppUpdate.CurrentVersion ? "立即更新" : "检查更新";
             }
+        }
+
+        private void UpdateButtons()
+        {
+            refresh.IsEnabled=update.IsEnabled=!Busy && State!=UpdateState.Downloading;
+            refresh.Opacity=refresh.IsEnabled ? 1 : .5;
+            update.Content=State==UpdateState.Downloading ? "下载中" : State==UpdateState.Ready ? "立即安装" : "立即更新";
         }
 
         private void ShowTransfer(UpdateProgress transfer,bool silent)
@@ -82,16 +84,21 @@ namespace Qige
         {
             bool changed=release==null || release.Version!=detected.Version;
             release=detected;
+            latest.Text="v"+release.Version;
             if(!changed) return;
             bool available=release.Version>AppUpdate.CurrentVersion;
             updateDot.Visibility=available ? Visibility.Visible : Visibility.Collapsed;
             tab.ToolTip=available ? "启格 v"+release.Version+" 可更新" : null;
             AutomationProperties.SetName(tab,available ? "关于，有新版本 v"+release.Version : "关于");
-            latest.Text="v"+release.Version;
         }
 
         private void ShowRelease()
         {
+            if(State==UpdateState.Ready)
+            {
+                status.Text="更新包已通过校验，安装时会重启启格。";
+                return;
+            }
             var file=UpdateProgress.Initial(release);
             status.Text=release.Version>AppUpdate.CurrentVersion ? "发现新版本，本次下载"+file.Kind+" "+file.Size+"。" : "当前已是最新版本。";
         }
@@ -100,65 +107,66 @@ namespace Qige
         {
             if(reminder==null || !reminder.Arrival.HasValue || Busy) return;
             PresentRelease(reminder.Latest);
-            RunUpdate();
+            RunUpdate(true);
         }
 
-        private async void RunUpdate()
+        private async void RunUpdate(bool install)
         {
             if(closed || Busy || State==UpdateState.Downloading) return;
-            if(State==UpdateState.Ready)
-            {
-                try { background.Install(); restart(); }
-                catch(Exception error) { status.Text="无法启动安装程序。"+error.GetBaseException().Message; }
-                return;
-            }
             var action=new CancellationTokenSource();
             operation=action;
-            bool downloading=release!=null && release.Version>AppUpdate.CurrentVersion;
-            update.IsEnabled=false;
+            bool checking=true;
+            UpdateButtons();
             cancel.Visibility=Visibility.Visible;
             progress.Visibility=Visibility.Visible;
             progress.IsIndeterminate=true;
             progress.Value=0;
             try
             {
-                if(!downloading)
+                status.Text="正在检查 GitHub 最新版本…";
+                var detected=await (reminder==null ? AppUpdate.Check(action.Token) : reminder.CheckRelease(action.Token));
+                if(closed) return;
+                action.Token.ThrowIfCancellationRequested();
+                if(detected==null) throw new InvalidOperationException("未获取到版本信息。");
+                checking=false;
+                // Reuse a prepared package only if its version, size and digest still match.
+                if(background!=null) background.SetRelease(detected);
+                SetRelease(detected);
+                ShowRelease();
+                if(!install || detected.Version<=AppUpdate.CurrentVersion) return;
+                if(State==UpdateState.Ready)
                 {
-                    status.Text="正在检查 GitHub 最新版本…";
-                    var detected=await (reminder==null ? AppUpdate.Check(action.Token) : reminder.CheckRelease(action.Token));
+                    background.Install();
+                    restart();
+                    return;
+                }
+                update.Content="下载中";
+                ShowTransfer(UpdateProgress.Initial(detected),false);
+                var reporting=new Progress<UpdateProgress>(value=>{
+                    if(closed || operation!=action) return;
+                    ShowTransfer(value,false);
+                });
+                using(var prepared=await (background==null ?
+                    AppUpdate.Download(detected,AppUpdate.InstallationPath,reporting,action.Token) :
+                    background.Download(detected,reporting,action.Token)))
+                {
                     if(closed) return;
                     action.Token.ThrowIfCancellationRequested();
-                    SetRelease(detected);
-                    ShowRelease();
-                }
-                else
-                {
-                    ShowTransfer(UpdateProgress.Initial(release),false);
-                    var reporting=new Progress<UpdateProgress>(value=>{
-                        if(closed || operation!=action) return;
-                        ShowTransfer(value,false);
-                    });
-                    using(var prepared=await (background==null ?
-                        AppUpdate.Download(release,AppUpdate.InstallationPath,reporting,action.Token) :
-                        background.Download(release,reporting,action.Token)))
-                    {
-                        if(closed) return;
-                        action.Token.ThrowIfCancellationRequested();
-                        status.Text="校验通过，正在启动内置升级助手…";
-                        cancel.Visibility=Visibility.Collapsed;
-                        prepared.Start();
-                        restart();
-                    }
+                    status.Text="校验通过，正在启动内置升级助手…";
+                    cancel.Visibility=Visibility.Collapsed;
+                    prepared.Start();
+                    restart();
                 }
             }
             catch(Exception error)
             {
                 if(!closed)
                 {
-                    if(action.IsCancellationRequested) status.Text="已取消更新。";
+                    if(checking && !action.IsCancellationRequested) latest.Text="获取失败";
+                    if(action.IsCancellationRequested) status.Text=checking ? "已取消检查。" : "已取消更新。";
                     else if(error is UnauthorizedAccessException) status.Text="程序目录不可写，请以具有写入权限的方式启动启格后重试。";
                     else if(error is OperationCanceledException) status.Text="连接超时，请稍后重试。";
-                    else status.Text=(downloading ? "更新失败。" : "检查更新失败。")+error.GetBaseException().Message;
+                    else status.Text=(checking ? "检查更新失败。" : "更新失败。")+error.GetBaseException().Message;
                 }
             }
             finally
@@ -169,8 +177,7 @@ namespace Qige
                 {
                     progress.Visibility=Visibility.Collapsed;
                     cancel.Visibility=Visibility.Collapsed;
-                    update.Content=release!=null && release.Version>AppUpdate.CurrentVersion ? "立即更新" : "检查更新";
-                    update.IsEnabled=true;
+                    UpdateButtons();
                 }
             }
         }

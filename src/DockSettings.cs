@@ -19,7 +19,6 @@ namespace Qige
         [DataMember] public DockMaterial Material { get; set; }
         [DataMember(EmitDefaultValue=false)] public DockAlignment Alignment { get; set; }
         [DataMember(EmitDefaultValue=false)] public int BottomOffset { get; set; }
-        [DataMember(EmitDefaultValue=false)] public bool OverlayDock { get; set; }
         [DataMember(EmitDefaultValue=false)] public string Monitor { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableMagnification { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideQuickSettings { get; set; }
@@ -47,7 +46,7 @@ namespace Qige
                 Scale=Scale == 0 ? 100 : Math.Max(65,Math.Min(135,Scale)),
                 Material=Enum.IsDefined(typeof(DockMaterial),Material) ? Material : DockMaterial.Clear,
                 Alignment=Enum.IsDefined(typeof(DockAlignment),Alignment) ? Alignment : DockAlignment.Center,
-                BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), OverlayDock=OverlayDock, Monitor=Monitor ?? "",
+                BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), Monitor=Monitor ?? "",
                 DisableMagnification=DisableMagnification, HideQuickSettings=HideQuickSettings, HideSystemTray=HideSystemTray,
                 HideOpenApps=HideOpenApps,
                 DisableGenie=DisableGenie, AnimationDuration=AnimationDuration==0 ? DefaultDuration : ClampDuration(AnimationDuration),
@@ -58,7 +57,7 @@ namespace Qige
         internal bool Matches(DockSettings other)
         {
             return Scale == other.Scale && Material == other.Material && Alignment == other.Alignment &&
-                BottomOffset == other.BottomOffset && OverlayDock == other.OverlayDock &&
+                BottomOffset == other.BottomOffset &&
                 String.Equals(Monitor,other.Monitor,StringComparison.OrdinalIgnoreCase) &&
                 DisableMagnification == other.DisableMagnification && HideQuickSettings == other.HideQuickSettings &&
                 HideSystemTray == other.HideSystemTray && HideOpenApps == other.HideOpenApps &&
@@ -98,7 +97,7 @@ namespace Qige
 
     internal sealed class DockSettingsEditor
     {
-        private readonly CheckBox show, magnify, reserve, quickSettings, systemTray, openApps;
+        private readonly CheckBox show, magnify, quickSettings, systemTray, openApps;
         private readonly CheckBox genie, openAnimation;
         private readonly Slider duration;
         private readonly TextBox durationText;
@@ -132,7 +131,6 @@ namespace Qige
                 return new DockSettings {
                     Scale=(int)scale.Value, Material=(DockMaterial)material.SelectedIndex,
                     Alignment=(DockAlignment)alignment.SelectedIndex, BottomOffset=(int)offset.Value,
-                    OverlayDock=reserve.IsChecked!=true,
                     Monitor=monitor.SelectedValue as string, DisableMagnification=magnify.IsChecked!=true,
                     HideQuickSettings=quickSettings.IsChecked!=true,
                     HideSystemTray=systemTray.IsChecked!=true,
@@ -150,7 +148,6 @@ namespace Qige
             systemTray=(CheckBox)window.FindName("ShowSystemTray");
             openApps=(CheckBox)window.FindName("DockOpenApps");
             magnify=(CheckBox)window.FindName("DockMagnify");
-            reserve=(CheckBox)window.FindName("ReserveDockSpace");
             genie=(CheckBox)window.FindName("DockGenie");
             openAnimation=(CheckBox)window.FindName("DockOpenAnimation");
             duration=(Slider)window.FindName("DockAnimationDuration");
@@ -200,7 +197,7 @@ namespace Qige
             openApps.IsChecked=!settings.HideOpenApps;
             LoadStyle(settings);
             LoadAnimations(settings);
-            foreach(var check in new[]{ show,magnify,reserve,quickSettings,systemTray,openApps })
+            foreach(var check in new[]{ show,magnify,quickSettings,systemTray,openApps })
             {
                 check.Checked+=(s,e)=>UpdatePreview();
                 check.Unchecked+=(s,e)=>UpdatePreview();
@@ -242,7 +239,6 @@ namespace Qige
                 alignment.SelectedIndex=(int)settings.Alignment;
                 monitor.SelectedValue=settings.Monitor;
                 magnify.IsChecked=!settings.DisableMagnification;
-                reserve.IsChecked=!settings.OverlayDock;
             }
             finally { loading=false; }
             UpdatePreview();

@@ -1119,11 +1119,7 @@
                   </StackPanel>
                 </Grid>
                 <Border Style="{StaticResource Rule}" Margin="0,8,0,6"/>
-                <Grid>
-                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="22"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                  <CheckBox x:Name="DockMagnify" Content="悬停放大图标" Style="{StaticResource SettingsSwitch}"/>
-                  <CheckBox x:Name="ReserveDockSpace" Grid.Column="2" Content="为 Dock 预留空间" Style="{StaticResource SettingsSwitch}"/>
-                </Grid>
+                <CheckBox x:Name="DockMagnify" Content="悬停放大图标" Style="{StaticResource SettingsSwitch}"/>
               </StackPanel>
             </Border>
           </StackPanel>

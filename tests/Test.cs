@@ -1047,7 +1047,7 @@ class Test
                 CheckLiveSettingsPreview();
                 CheckTopBarClock();
                 CheckTopBarMenus();
-                await CheckDockSpace();
+                await CheckDockPlacement();
                 await CheckTopBarSpace();
                 CheckDesktopTopBar();
                 ClickSettingsAction(w,"ExitButton");
@@ -1269,7 +1269,7 @@ class Test
                 if(!supported) return null;
                 if(value.HasValue) { light=value.Value;Interlocked.Increment(ref displayWrites); }
                 return light;
-            },destinations.Add,()=>input,availableInputs:()=>new[]{initial,alternate}),appBar:IgnoreAppBar))
+            },destinations.Add,()=>input,availableInputs:()=>new[]{initial,alternate})))
         {
             var style=new DockSettings { DisableGenie=true,HideSystemTray=true };
             var window=(Window)typeof(DesktopDock).GetField("window",fields).GetValue(dock);
@@ -1812,10 +1812,8 @@ class Test
             "only open windows have a Dock strip setting");
         openApps.IsChecked=false;
         Assert(previews==3 && draft.Settings.HideOpenApps,"running-app visibility updates immediately");
-        var reserveDock=Find<CheckBox>(editor,"ReserveDockSpace");
-        Assert(reserveDock.IsChecked==true && !draft.Settings.OverlayDock,"Dock space is reserved by default");
-        reserveDock.IsChecked=false;
-        Assert(previews==4 && draft.Settings.OverlayDock,"disabling Dock space updates the preview");
+        Assert(editor.FindName("ReserveDockSpace")==null && editor.FindName("ReserveTopBarSpace")!=null,
+            "only the information bar offers desktop space reservation");
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
         using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{\"HideTrayApps\":true,\"Scale\":120}")))
         {
@@ -1828,8 +1826,8 @@ class Test
             serializer.WriteObject(buffer,draft.Settings);
             buffer.Position=0;
             var restored=((DockSettings)serializer.ReadObject(buffer)).Normalized();
-            Assert(restored.HideQuickSettings && restored.HideSystemTray && restored.HideOpenApps && restored.OverlayDock,
-                "system button visibility and Dock space survive reopening");
+            Assert(restored.HideQuickSettings && restored.HideSystemTray && restored.HideOpenApps,
+                "system button visibility survives reopening");
         }
         editor.Close();
         var destinations=new List<string>();
@@ -1854,7 +1852,7 @@ class Test
             "an unavailable process retains the snapshot and a high-resolution snapshot is preserved");
         tray.Pinned.Add(new SystemTray.Item { Name="常驻测试",Icon=sharp,Activate=()=>{Interlocked.Increment(ref opened);return true;} });
         using(var animations=new DockWindowAnimations())
-        using(var dock=new DesktopDock((entry,notice)=>{},(entry,index)=>{},order=>reordered=order,animations,root,destinations.Add,()=>destinations.Add("dock"),()=>tray,appBar:IgnoreAppBar))
+        using(var dock=new DesktopDock((entry,notice)=>{},(entry,index)=>{},order=>reordered=order,animations,root,destinations.Add,()=>destinations.Add("dock"),()=>tray))
         {
             var style=new DockSettings {DisableGenie=true};
             var window=(Window)typeof(DesktopDock).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(dock);
@@ -2459,7 +2457,7 @@ class Test
                 using(var dock=new DesktopDock((entry,notice)=>{
                     if (notice==null) { wakes++; if (!fixture.HasExited) ShowWindowAsync(handle,9); }
                     else IslandNoticeActions.Open(notice);
-                },(entry,index)=>{},order=>{},animations,root,appBar:IgnoreAppBar))
+                },(entry,index)=>{},order=>{},animations,root))
                 {
                     dock.Apply(new[]{AppEntry.FromFile(path,"")},Colors.AliceBlue,
                         new DockSettings { DisableGenie=true, HideQuickSettings=true,HideSystemTray=true });
@@ -2879,98 +2877,32 @@ class Test
 
     static UIntPtr IgnoreAppBar(uint message,ref AppBarSpace.AppBarData data) { return UIntPtr.Zero; }
 
-    static async Task CheckDockSpace()
+    static async Task CheckDockPlacement()
     {
-        int registrations=0,placements=0,removals=0;
-        var last=System.Drawing.Rectangle.Empty;
-        AppBarSpace.Send shell=delegate(uint message,ref AppBarSpace.AppBarData data){
-            if(message==0) registrations++;
-            if(message==1) removals++;
-            if(message==2)
-            {
-                if(data.Edge!=3) throw new Exception("Expected the bottom edge");
-                data.Bottom-=48;
-            }
-            if(message==3) { last=data.Bounds; placements++; }
-            return new UIntPtr(1);
-        };
-        var space=new AppBarSpace(AppBarEdge.Bottom,shell);
-        var owner=new IntPtr(234);
-        var screen=new System.Drawing.Rectangle(-1920,0,1920,1080);
-        var work=new System.Drawing.Rectangle(-1920,34,1920,880);
-        Assert(DockWindows.UsesWholeScreen(screen,screen,false) && DockWindows.UsesWholeScreen(screen,work,true),
-            "fullscreen and ordinary maximization both suspend Dock space even above the current reservation");
-        Assert(!DockWindows.UsesWholeScreen(screen,work,false) &&
-            !DockWindows.UsesWholeScreen(screen,new System.Drawing.Rectangle(0,0,1920,1080),true),
-            "restored windows and a maximized window on a different monitor leave the Dock alone");
-        var first=space.Reserve(owner,screen,120);
-        Assert(first.Left==-1920 && first.Right==0 && first.Bottom==1032 && first.Top==912,
-            "Dock reserves space above an existing taskbar on the selected monitor");
-        Assert(space.Reserve(owner,screen,120)==first && placements==1,"repeated notifications do not stack Dock space");
-        Assert(space.Reserve(owner,new System.Drawing.Rectangle(0,0,2560,1440),140).Top==1252 &&
-            last.Left==0 && registrations==1 && placements==2,"moving the Dock reuses the same shell registration");
-        space.Release();
-        registrations=placements=removals=0;
-        bool maximized=false,fullscreen=false;
+        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
+        var area=SystemParameters.WorkArea;
         using(var animations=new DockWindowAnimations())
-        using(var dock=new DesktopDock((a,b)=>{},(a,b)=>{},order=>{},animations,root,readTray:()=>new SystemTray(),appBar:shell,
-            hasMaximizedOrFullscreenWindow:monitor=>DockWindows.UsesWholeScreen(monitor,
-                fullscreen ? monitor : System.Drawing.Rectangle.Inflate(monitor,-8,-80),maximized)))
+        using(var dock=new DesktopDock((a,b)=>{},(a,b)=>{},order=>{},animations,root,readTray:()=>new SystemTray()))
         {
-            var style=new DockSettings {DisableGenie=true,HideSystemTray=true,HideOpenApps=true};
             var window=(Window)typeof(DesktopDock).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(dock);
-            Action apply=()=>dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
-            apply();
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            var dpi=VisualTreeHelper.GetDpi(window);
-            Assert(registrations==1 && Math.Abs(window.Top*dpi.DpiScaleY-last.Top)<2,
-                "Dock sits inside its own bottom strip without an extra gap");
-            int height=last.Height;
-            style.Scale=125;
-            style.BottomOffset=20;
-            apply();
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            Assert(last.Height>height+19*dpi.DpiScaleY && registrations==1,"scale and bottom offset resize the reservation");
-            style.OverlayDock=true;
-            apply();
-            Assert(removals==1,"turning off Dock reservation releases space immediately");
-            style.OverlayDock=false;
-            apply();
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            Assert(registrations==2,"enabling reservation again registers once");
-            style.HideQuickSettings=true;
-            apply();
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            Assert(removals==2,"empty Dock does not take up desktop space");
-            style.HideQuickSettings=false;
-            apply();
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            int expectedHeight=last.Height;
-            maximized=true;
-            for(int i=0;i<30 && removals<3;i++) await Task.Delay(25);
-            Assert(removals==3 && registrations==3,"maximizing releases bottom space without editing the preference");
-            maximized=false;
-            fullscreen=true;
-            style.BottomOffset+=10;
-            apply();
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            Assert(registrations==3,"switching from maximized to fullscreen and changing the offset keeps the space free");
-            fullscreen=false;
-            for(int i=0;i<30 && registrations<4;i++) await Task.Delay(25);
-            Assert(registrations==4 && last.Height>expectedHeight,"restoring resumes the Dock with the latest offset");
-            fullscreen=true;
-            for(int i=0;i<30 && removals<4;i++) await Task.Delay(25);
-            Assert(removals==4,"entering fullscreen directly also releases the Dock strip");
-            style.OverlayDock=true;
-            apply();
-            fullscreen=false;
-            await Task.Delay(175);
-            Assert(registrations==4,"leaving fullscreen respects an explicitly disabled reservation");
-            style.OverlayDock=false;
-            apply();
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            foreach(var value in new[]{"true","false"})
+            {
+                string json="{\"OverlayDock\":"+value+",\"Scale\":110,\"BottomOffset\":20,\"HideOpenApps\":true,\"HideSystemTray\":true,\"DisableGenie\":true}";
+                DockSettings style;
+                using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes(json)))
+                    style=((DockSettings)serializer.ReadObject(legacy)).Normalized();
+                Assert(style.Scale==110 && style.BottomOffset==20,"legacy Dock settings retain size and bottom offset");
+                using(var saved=new MemoryStream())
+                {
+                    serializer.WriteObject(saved,style);
+                    Assert(!Encoding.UTF8.GetString(saved.ToArray()).Contains("OverlayDock"),"obsolete Dock option is discarded on save");
+                }
+                dock.Apply(new AppEntry[0],Colors.SkyBlue,style);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Assert(SystemParameters.WorkArea==area && window.Top+window.ActualHeight<=area.Bottom-19,
+                    "Dock honors the offset without changing the desktop work area");
+            }
         }
-        Assert(removals==5 && registrations==5,"closing Dock releases its reservation");
     }
 
     static async Task CheckTopBarSpace()

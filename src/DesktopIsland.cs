@@ -228,7 +228,7 @@ namespace Qige
             SetAlwaysVisible(settings.IslandAlwaysVisible);
             if(wallpaper!=null)
             {
-                wallpaper.Enable(!settings.HideIsland && !settings.DisablePetWallpaper);
+                wallpaper.Enable(!settings.HideIsland && !settings.DisablePetWallpaper,settings.UseWallpaperEngine);
                 petDrag.WallpaperEnabled=wallpaper.Enabled;
             }
             string nextCity = (settings.IslandCity ?? "").Trim();
@@ -368,8 +368,7 @@ namespace Qige
         {
             if(wallpaper==null || !wallpaper.Enabled) { SetExpanded(true);return; }
             if(wallpaper.Changing) return;
-            petDrag.Message("正在从哲风获取高清壁纸…");
-            var changed=await wallpaper.Change();
+            var changed=await wallpaper.Change(petDrag.Message);
             if(!disposed && changed.HasValue && wallpaper.Enabled)
                 petDrag.Message(changed.Value ? "已更换桌面壁纸" :
                     wallpaper.Failure);

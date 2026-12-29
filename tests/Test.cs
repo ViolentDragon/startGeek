@@ -3501,7 +3501,7 @@ class Test
         Assert(!pointers.IsVisible && !Find<Button>(dialog,"ApplyCursor").IsVisible,
             "cursor actions leave the header on tab change");
         var islandControls=new[]{"ShowIsland","IslandAlwaysVisible","IslandWidgetChoice","IslandCity","IslandMascotChoice","ImportIslandGif",
-            "IslandPetPreview","PetClickWallpaper","IslandMusicChoice","PickIslandMusic","AutoUsbMirror"}
+            "IslandPetPreview","PetClickWallpaper","PetWallpaperSource","IslandMusicChoice","PickIslandMusic","AutoUsbMirror"}
             .Select(id=>Find<FrameworkElement>(dialog,id)).ToArray();
         Assert(title.Text=="灵动岛" && Find<ScrollViewer>(dialog,"IslandPane").IsVisible &&
             islandControls.All(control=>control.IsVisible) && !Find<ScrollViewer>(dialog,"OptionsPane").IsVisible &&
@@ -4764,9 +4764,82 @@ class Test
         }
     }
 
+    static async Task CheckEngineWallpapers()
+    {
+        var apps=Path.Combine(root,"engine-"+Guid.NewGuid().ToString("N"),"steamapps");
+        var install=Path.Combine(apps,"common","wallpaper_engine");
+        var exe=Path.Combine(install,"wallpaper64.exe");
+        var workshop=Path.Combine(apps,"workshop","content","431960");
+        Action<string,string,string,string> make=(dir,type,file,asset)=>{
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir,"project.json"),"{\"type\":\""+type+"\",\"file\":\""+file+"\"}");
+            if(asset!=null) File.WriteAllBytes(Path.Combine(dir,asset),new byte[]{1});
+        };
+        var scene=Path.Combine(workshop,"101");
+        var video=Path.Combine(workshop,"102");
+        make(scene,"scene","scene.json","scene.pkg");
+        make(video,"Video","sample.mp4","sample.mp4");
+        make(Path.Combine(workshop,"103"),"video","missing.mp4",null);
+        make(Path.Combine(workshop,"104"),"application","app.exe","app.exe");
+        make(Path.Combine(workshop,"105"),"video","../102/sample.mp4",null);
+        make(Path.Combine(workshop,"other"),"web","index.html","index.html");
+        make(Path.Combine(install,"projects","defaultprojects","test"),"web","index.html","index.html");
+        File.WriteAllText(Path.Combine(workshop,"103","project.json"),"{");
+        var valid=WallpaperEngine.Folders(exe).Where(WallpaperEngine.Playable).ToList();
+        Assert(valid.Count==2 && valid.Contains(scene) && valid.Contains(video),
+            "only playable Workshop projects are eligible, including packed scenes");
+        int starts=0,downloads=0;
+        var current=Path.Combine(scene,"scene.pkg");
+        var opened=new List<string>();
+        Func<string,string,string> control=(path,project)=>{
+            Assert(path==exe,"controls target the active engine");
+            if(project==null) return current;
+            opened.Add(project);
+            current=project;
+            return null;
+        };
+        var engine=new WallpaperEngine(()=>exe,()=>starts++,control);
+        using(var pet=new PetWallpaper(t=>{downloads++;return Task.FromResult(new byte[]{1});},(b,t)=>downloads++,engine))
+        {
+            pet.Enable(true,true);
+            Assert(opened.Count==0 && starts==0,"choosing Wallpaper Engine does not launch or change it");
+            Assert((await pet.Change())==true && current==Path.Combine(video,"project.json"),"the pet skips the current scene");
+            current=null;
+            Assert((await pet.Change())==true && current==Path.Combine(scene,"project.json") && starts==0 && downloads==0,
+                "no repeat without a current path, no Steam restart and no photo request");
+            File.Delete(Path.Combine(video,"sample.mp4"));
+            Assert((await pet.Change())==false && pet.Failure.Contains("订阅") && opened.Count==2,
+                "a missing asset and no alternatives keep the current wallpaper");
+            var mine=Path.Combine(install,"projects","myprojects","我的作品");
+            make(mine,"web","index.html","index.html");
+            Assert((await pet.Change())==true && current==Path.Combine(mine,"project.json"),"local creations are eligible");
+        }
+        string active=null;
+        var messages=new List<string>();
+        var startup=new WallpaperEngine(()=>active,()=>{starts++;active=exe;},control);
+        using(var pet=new PetWallpaper(null,null,startup))
+        {
+            pet.Enable(true,true);
+            var task=pet.Change(messages.Add);
+            Assert((await pet.Change())==null && (await task)==true && starts==1 && opened.Count==4 &&
+                messages.Any(text=>text.Contains("Steam")),"one login prompt, one switch after startup even with repeated clicks");
+        }
+        var waiting=new WallpaperEngine(()=>null,()=>starts++,control);
+        using(var pet=new PetWallpaper(null,null,waiting))
+        {
+            pet.Enable(true,true);
+            var task=pet.Change();
+            for(int i=0;i<100 && starts<2;i++) await Task.Delay(10);
+            pet.Enable(true,false);
+            Assert(starts==2 && (await task)==null && !pet.Changing && opened.Count==4,
+                "changing source cancels the pending Steam login");
+        }
+    }
+
     static async Task CheckPetWallpaper()
     {
         await CheckWallpaperOriginals();
+        await CheckEngineWallpapers();
         int attempts=0,unexpected=0;
         using(var unavailable=new PetWallpaper(token=>{ Interlocked.Increment(ref attempts);throw new IOException(); },
             (bytes,token)=>Interlocked.Increment(ref unexpected)))
@@ -4782,11 +4855,13 @@ class Test
         var prefs=data.Settings;
         prefs.IslandAlwaysVisible=true;
         prefs.IslandWidgetMode=IslandWidget.Off;
-        Assert(!prefs.DisablePetWallpaper,"pet wallpaper is enabled by default");
-        int downloads=0,sets=0;
+        Assert(!prefs.DisablePetWallpaper && !prefs.UseWallpaperEngine,"the original online source stays enabled by default");
+        int downloads=0,sets=0,steamLaunches=0;
+        var unavailableSteam=new WallpaperEngine(()=>null,()=>{steamLaunches++;throw new FileNotFoundException();},
+            (exe,project)=>{throw new Exception("unexpected engine control");});
         var slow=new TaskCompletionSource<byte[]>();
         var service=new PetWallpaper(token=>Interlocked.Increment(ref downloads)==1 ? Task.FromResult(new byte[]{1}) : slow.Task,
-            (bytes,token)=>Interlocked.Increment(ref sets));
+            (bytes,token)=>Interlocked.Increment(ref sets),unavailableSteam);
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         using(var island=new DesktopIsland(()=>{},(key,time)=>null,null,readUsb:()=>new UsbVolume[0],wallpaper:service))
         {
@@ -4820,8 +4895,20 @@ class Test
             drag.Begin(start);
             drag.End(start);
             Assert(details.IsVisible && downloads==2 && sets==1,"with wallpaper off, pet clicks leave the island open without downloading");
+            prefs.UseWallpaperEngine=true;
+            prefs.DisablePetWallpaper=false;
+            island.Apply(prefs);
+            drag.Begin(start);
+            drag.End(start);
+            for(int i=0;i<100 && service.Changing;i++) await Task.Delay(10);
+            Assert(steamLaunches==1 && service.Failure.Contains("Steam") && downloads==2 && sets==1,
+                "clicking the pet with Steam missing gives guidance without changing the wallpaper or visiting Hao");
+            prefs.DisablePetWallpaper=true;
+            island.Apply(prefs);
             store.Save(data);
-            Assert(store.Load().Settings.DisablePetWallpaper,"the pet wallpaper switch survives relaunch");
+            var saved=store.Load().Settings;
+            Assert(saved.DisablePetWallpaper && saved.UseWallpaperEngine && service.UseEngine && !service.Enabled,
+                "the pet switch and wallpaper source are independent and survive relaunch");
         }
     }
 

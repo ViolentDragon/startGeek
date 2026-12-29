@@ -1832,6 +1832,9 @@ namespace Qige
             islandAlwaysVisible.IsChecked=data.Settings.IslandAlwaysVisible;
             var petWallpaper=(CheckBox)w.FindName("PetClickWallpaper");
             petWallpaper.IsChecked=!data.Settings.DisablePetWallpaper;
+            var wallpaperSource=(ListBox)w.FindName("PetWallpaperSource");
+            wallpaperSource.ItemsSource=new[]{"哲风壁纸","Wallpaper Engine"};
+            wallpaperSource.SelectedIndex=data.Settings.UseWallpaperEngine ? 1 : 0;
             var dockEditor=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? SuggestedDockPins());
             var hideTaskbar=(CheckBox)w.FindName("HideWindowsTaskbar");
             hideTaskbar.IsChecked=data.Settings.HideWindowsTaskbar;
@@ -2055,6 +2058,7 @@ namespace Qige
                     draft.HideIsland=showIsland.IsChecked!=true;
                     draft.IslandAlwaysVisible=islandAlwaysVisible.IsChecked==true;
                     draft.DisablePetWallpaper=petWallpaper.IsChecked!=true;
+                    draft.UseWallpaperEngine=wallpaperSource.SelectedIndex==1;
                     draft.IslandCity=islandCity.Text.Trim();
                     draft.IslandWidgetMode=(IslandWidget)widgetChoice.SelectedIndex;
                     if(islandMascot.SelectedIndex!=IslandMascot.GifChoice || !String.IsNullOrEmpty(mascotGif))
@@ -2112,6 +2116,7 @@ namespace Qige
             islandAlwaysVisible.Unchecked+=(s,e)=>previewIsland(false);
             petWallpaper.Checked+=(s,e)=>previewIsland(false);
             petWallpaper.Unchecked+=(s,e)=>previewIsland(false);
+            wallpaperSource.SelectionChanged+=(s,e)=>previewIsland(false);
             widgetChoice.SelectionChanged+=(s,e)=>previewIsland(true);
             islandMascot.SelectionChanged+=(s,e)=>previewIsland(false);
             islandMusic.SelectionChanged+=(s,e)=>previewIsland(false);

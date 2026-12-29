@@ -12,30 +12,39 @@ namespace Qige
     {
         private readonly Func<CancellationToken,Task<byte[]>> download;
         private readonly Action<byte[],CancellationToken> apply;
+        private readonly WallpaperEngine engine;
         private CancellationTokenSource session;
         private bool changing;
 
         internal PetWallpaper(string dataDirectory) : this(new OnlineWallpaper(new HaoDownload(dataDirectory).Fetch).Next,
             (bytes,token)=>SetDesktop(Path.Combine(dataDirectory,"PetWallpapers"),bytes,token)) {}
 
-        internal PetWallpaper(Func<CancellationToken,Task<byte[]>> download,Action<byte[],CancellationToken> apply)
+        internal PetWallpaper(Func<CancellationToken,Task<byte[]>> download,Action<byte[],CancellationToken> apply,WallpaperEngine engine=null)
         {
             this.download=download;
             this.apply=apply;
+            this.engine=engine ?? new WallpaperEngine();
         }
 
         internal bool Enabled { get { return session!=null; } }
         internal bool Changing { get { return changing; } }
         internal string Failure { get;private set; }
 
-        internal void Enable(bool value)
+        internal bool UseEngine { get;private set; }
+
+        internal void Enable(bool value,bool useEngine=false)
         {
+            if(UseEngine!=useEngine)
+            {
+                Dispose();
+                UseEngine=useEngine;
+            }
             if(value==Enabled) return;
             if(value) session=new CancellationTokenSource();
             else Dispose();
         }
 
-        internal async Task<bool?> Change()
+        internal async Task<bool?> Change(Action<string> status=null)
         {
             if(!Enabled || changing) return null;
             changing=true;
@@ -44,6 +53,14 @@ namespace Qige
             Failure="未获取到高清原图\n已保留当前壁纸";
             try
             {
+                if(UseEngine)
+                {
+                    var failure=await engine.Change(status,token);
+                    token.ThrowIfCancellationRequested();
+                    Failure=failure;
+                    return failure==null;
+                }
+                if(status!=null) status("正在从哲风获取高清壁纸…");
                 var bytes=await download(token);
                 token.ThrowIfCancellationRequested();
                 if(bytes==null) return false;
@@ -60,6 +77,12 @@ namespace Qige
             catch(Exception e)
             {
                 if(current!=session) return null;
+                if(UseEngine)
+                {
+                    Trace.TraceWarning("Wallpaper Engine "+e.Message);
+                    Failure="壁纸引擎暂时无法切换\n请检查运行状态";
+                    return false;
+                }
                 Trace.TraceWarning("哲风壁纸 "+e.Message);
                 if(e is System.Net.Http.HttpRequestException || e is TimeoutException)
                     Failure="哲风暂时无法连接\n请稍后再试";
@@ -82,27 +105,6 @@ namespace Qige
 
         [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
         private static extern bool SystemParametersInfo(uint action,uint param,string value,uint flags);
-
-        private static string ActiveEngine()
-        {
-            foreach(string name in new[]{"wallpaper32","wallpaper64"})
-            {
-                foreach(var process in Process.GetProcessesByName(name))
-                using(process)
-                {
-                    try
-                    {
-                        var exe=process.MainModule.FileName;
-                        if(exe.EndsWith(@"\steamapps\common\wallpaper_engine\"+name+".exe",StringComparison.OrdinalIgnoreCase) &&
-                            FileVersionInfo.GetVersionInfo(exe).ProductName=="Wallpaper Engine") return exe;
-                    }
-                    catch(Win32Exception) { }
-                    catch(InvalidOperationException) { }
-                    catch(IOException) { }
-                }
-            }
-            return null;
-        }
 
         internal static string SavePhoto(string root,byte[] bytes,bool engine)
         {
@@ -143,21 +145,14 @@ namespace Qige
             token.ThrowIfCancellationRequested();
             // The user may have changed displays while the official site was downloading.
             if(!WallpaperOriginals.Fits(bytes,WallpaperOriginals.RequiredSize())) throw new InvalidDataException();
-            string engine=ActiveEngine();
+            string engine=WallpaperEngine.Active();
             string path=SavePhoto(root,bytes,engine!=null);
             token.ThrowIfCancellationRequested();
             if(!SystemParametersInfo(0x0014,0,path,0x0001|0x0002))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             if(engine==null || token.IsCancellationRequested) return;
             var project=Path.Combine(Path.GetDirectoryName(path),"project.json");
-            using(var control=Process.Start(new ProcessStartInfo(engine,"-control openWallpaper -file \""+project+"\"") {
-                UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,
-                WorkingDirectory=Path.GetDirectoryName(engine)
-            }))
-            {
-                if(control==null || (control.WaitForExit(1500) && control.ExitCode!=0))
-                    throw new InvalidOperationException("Wallpaper Engine 未响应");
-            }
+            WallpaperEngine.Control(engine,project);
         }
     }
 }

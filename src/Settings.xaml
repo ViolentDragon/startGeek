@@ -864,14 +864,37 @@
               </Grid>
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0" Padding="18,12">
-              <CheckBox x:Name="PetClickWallpaper" Style="{StaticResource SettingsSwitch}"
-                        IsEnabled="{Binding IsChecked,ElementName=ShowIsland}" AutomationProperties.Name="点击桌宠随机换壁纸">
-                <StackPanel>
+              <StackPanel IsEnabled="{Binding IsChecked,ElementName=ShowIsland}">
+                <CheckBox x:Name="PetClickWallpaper" Style="{StaticResource SettingsSwitch}"
+                          AutomationProperties.Name="点击桌宠随机换壁纸">
                   <TextBlock Text="点击桌宠随机换壁纸" FontWeight="SemiBold" Foreground="#142C49"/>
-                  <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0"
-                             Text="单击从哲风在线随机换高清壁纸。首次使用可能需要登录哲风。"/>
+                </CheckBox>
+                <StackPanel>
+                  <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsChecked,ElementName=PetClickWallpaper}" Value="False">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </StackPanel.Style>
+                  <ListBox x:Name="PetWallpaperSource" Style="{StaticResource Segments}" Margin="0,10,0,0"
+                           AutomationProperties.Name="桌宠壁纸来源"/>
+                  <TextBlock x:Name="PetWallpaperHint" Margin="0,7,0,0">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+                        <Setter Property="Text" Value="从哲风在线随机换高清壁纸。首次使用可能需要登录哲风。"/>
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding SelectedIndex,ElementName=PetWallpaperSource}" Value="1">
+                            <Setter Property="Text" Value="随机切换已下载的订阅壁纸和自制壁纸。首次启动时，按 Steam 提示登录即可。"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
                 </StackPanel>
-              </CheckBox>
+              </StackPanel>
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>

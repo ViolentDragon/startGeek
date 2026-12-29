@@ -68,6 +68,8 @@
         <Button x:Name="Cancel" Content="取消" Width="65" Background="#1AFFFFFF" Margin="0,0,6,0"/>
         <Button x:Name="Connect" Content="连接" Width="78" FontWeight="SemiBold"
                 Background="#AFE2FF" Foreground="#132B47"/>
+        <Button x:Name="Disconnect" Content="断开连接" Width="88" FontWeight="SemiBold"
+                Background="#FFD0CE" Foreground="#562225" Visibility="Collapsed"/>
       </StackPanel>
     </StackPanel>
   </Border>
@@ -90,7 +92,6 @@
                   <DataTrigger Binding="{Binding Connected}" Value="True">
                     <Setter Property="Background" Value="#2073E8C1"/>
                     <Setter Property="Foreground" Value="{StaticResource Mint}"/>
-                    <Setter Property="IsEnabled" Value="False"/>
                   </DataTrigger>
                 </Style.Triggers>
               </Style>

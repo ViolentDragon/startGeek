@@ -1729,6 +1729,16 @@ class Test
             Auth=7,Cipher=4,Quality=q,Secure=true};
         var current=make("春日工作室 5G",67);
         current.Connected=true;
+        current.Profile=current.Name;
+        var live=make(current.Name,88);
+        live.Connected=true;
+        live.Profile=current.Profile;
+        Assert(WifiNetworks.MatchesConnection(current,live),"Wi-Fi disconnect tolerates signal changes");
+        live.Adapter=Guid.NewGuid();
+        Assert(!WifiNetworks.MatchesConnection(current,live),"Wi-Fi disconnect ignores a different adapter");
+        live.Adapter=current.Adapter;
+        live.Ssid=Encoding.UTF8.GetBytes("replacement");
+        Assert(!WifiNetworks.MatchesConnection(current,live),"Wi-Fi disconnect ignores a changed SSID");
         var saved=make("书房",72);
         saved.Profile="书房-2";
         var guest=make("Guest",43);
@@ -1752,6 +1762,8 @@ class Test
         var pending=new TaskCompletionSource<WifiNetwork[]>();
         var scans=0;
         var joins=0;
+        var disconnects=0;
+        var disconnecting=new TaskCompletionSource<bool>();
         var opens=0;
         var cancelled=CancellationToken.None;
         var flyouts=new TopBarFlyouts(view,uri=>opens++,()=>info,scan:token=>{
@@ -1761,7 +1773,11 @@ class Test
             return scans==4 ? pending.Task : Task.FromResult(rows);
         },join:(target,key,token)=>{
             joins++;
+            target.Profile=target.CreatedProfile;
             return Task.FromResult(target==chosen && key=="fixture-only");
+        },disconnect:(target,token)=>{
+            disconnects++;
+            return target==chosen && disconnects==2 ? disconnecting.Task : Task.FromResult(false);
         });
         Action idle=()=>host.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
         try
@@ -1801,10 +1817,21 @@ class Test
                 "available Wi-Fi stays in the anchored Qige popup without a shell action");
             Render(card,"topbar-wifi");
             var feedback=(TextBlock)page.FindName("Feedback");
+            var disconnect=(Button)page.FindName("Disconnect");
+            var activeRow=FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(0));
+            Assert(activeRow.IsEnabled && !disconnect.IsVisible,"Wi-Fi starts with the disconnect button hidden");
+            Click(activeRow);idle();
+            Assert(disconnects==0 && current.Connected && disconnect.IsVisible && !disconnect.IsKeyboardFocused &&
+                !keyField.IsVisible && !feedback.IsVisible && !((Button)page.FindName("Connect")).IsVisible,
+                "selecting connected Wi-Fi only reveals the disconnect action");
+            Render(card,"topbar-wifi-disconnect");
+            Click((Button)page.FindName("Cancel"));idle();
+            Assert(disconnects==0 && !disconnect.IsVisible && current.Connected,"cancelling Wi-Fi selection keeps the connection");
+            Click(activeRow);idle();
             foreach(int row in new[]{2,3,1})
             {
                 Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(row)));idle();
-                Assert(feedback.Visibility==Visibility.Collapsed && String.IsNullOrEmpty(feedback.Text),
+                Assert(!disconnect.IsVisible && disconnects==0 && feedback.Visibility==Visibility.Collapsed && String.IsNullOrEmpty(feedback.Text),
                     "Wi-Fi selection shows no extra instructions");
             }
             Assert(keyField.IsVisible && keyField.IsKeyboardFocused && joins==0,"selecting secured Wi-Fi focuses the password field and waits for confirmation");
@@ -1813,7 +1840,9 @@ class Test
             Click((Button)page.FindName("Connect"));idle();
             Assert(joins==1 && keyField.Password=="" && list.Items[0]==chosen && chosen.Connected && !current.Connected,
                 "confirmed Wi-Fi connection clears the password and updates the connected row");
+            Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(0)));idle();
             Click(refresh);idle();
+            Assert(disconnects==0 && chosen.Connected && !disconnect.IsVisible,"refresh never disconnects Wi-Fi");
             Assert(((TextBlock)page.FindName("Message")).Text=="未找到 Wi-Fi","empty Wi-Fi results allow refresh");
             Click(refresh);idle();
             Assert(((TextBlock)page.FindName("Message")).Text.Contains("定位权限") && refresh.IsEnabled,
@@ -1828,6 +1857,26 @@ class Test
             pending.SetResult(rows);idle();
             Assert(cancelled.IsCancellationRequested && flyouts.Anchor==view.Volume && card.Child==overview && opens==0 && chosen.Connected,
                 "switching panels discards late Wi-Fi results and restores the shared surface");
+            Click(view.Network);idle();
+            Click((Button)((StackPanel)card.FindName("Actions")).Children[0]);idle();
+            page=(FrameworkElement)card.Child;
+            list=(ItemsControl)page.FindName("Networks");
+            disconnect=(Button)page.FindName("Disconnect");
+            Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(list.Items.IndexOf(chosen))));idle();
+            Assert(disconnect.IsVisible && disconnects==0,"Wi-Fi waits for an explicit disconnect click");
+            Click(disconnect);idle();
+            Assert(disconnects==1 && chosen.Connected && disconnect.IsEnabled && ((TextBlock)page.FindName("Feedback")).IsVisible,
+                "failed Wi-Fi disconnect permits manual retry");
+            Click(disconnect);idle();
+            Assert(disconnects==2 && !disconnect.IsEnabled && !list.IsEnabled,"Wi-Fi prevents duplicate disconnect requests");
+            chosen.Connected=false;
+            disconnecting.SetResult(true);idle();
+            Assert(disconnects==2 && scans==7 && !disconnect.IsVisible && list.IsEnabled && chosen.Saved && !chosen.Connected,
+                "manual Wi-Fi disconnect refreshes the list and keeps the saved profile");
+            chosen.Connected=true;
+            Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(list.Items.IndexOf(chosen))));idle();
+            Click((Button)page.FindName("Close"));idle();
+            Assert(disconnects==2 && chosen.Connected && !flyouts.IsOpen,"closing a selected Wi-Fi never disconnects it");
         }
         finally { flyouts.Close();host.Close(); }
     }

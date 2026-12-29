@@ -20,27 +20,31 @@ namespace Qige
         private readonly UIElement overview;
         private readonly FrameworkElement page;
         private readonly ItemsControl list;
-        private readonly Button refresh,connect,cancel;
+        private readonly Button refresh,connect,disconnectButton,cancel;
         private readonly PasswordBox password;
         private readonly TextBlock feedback;
         private readonly CancellationTokenSource lifetime=new CancellationTokenSource();
         private readonly Func<CancellationToken,Task<WifiNetwork[]>> scan;
         private readonly Func<WifiNetwork,string,CancellationToken,Task<bool>> join;
+        private readonly Func<WifiNetwork,CancellationToken,Task<bool>> disconnect;
         private WifiNetwork selected;
         private bool busy;
 
         internal TopBarWifi(Border card,Action back,Action close,Func<CancellationToken,Task<WifiNetwork[]>> scan,
-            Func<WifiNetwork,string,CancellationToken,Task<bool>> join)
+            Func<WifiNetwork,string,CancellationToken,Task<bool>> join,
+            Func<WifiNetwork,CancellationToken,Task<bool>> disconnect)
         {
             this.card=card;
             this.scan=scan;
             this.join=join;
+            this.disconnect=disconnect;
             overview=card.Child;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("TopBarWifi.xaml"))
                 page=(FrameworkElement)XamlReader.Load(stream);
             list=(ItemsControl)page.FindName("Networks");
             refresh=(Button)page.FindName("Refresh");
             connect=(Button)page.FindName("Connect");
+            disconnectButton=(Button)page.FindName("Disconnect");
             cancel=(Button)page.FindName("Cancel");
             password=(PasswordBox)page.FindName("Password");
             feedback=(TextBlock)page.FindName("Feedback");
@@ -54,6 +58,7 @@ namespace Qige
             }));
             cancel.Click+=(s,e)=>ClearSelection();
             connect.Click+=(s,e)=>Connect();
+            disconnectButton.Click+=(s,e)=>Disconnect();
             password.PasswordChanged+=(s,e)=>{
                 using(var value=password.SecurePassword)
                     Part("Placeholder").Visibility=value.Length==0 ? Visibility.Visible : Visibility.Collapsed;
@@ -76,16 +81,23 @@ namespace Qige
 
         private void Select(WifiNetwork item)
         {
-            if(item.Connected) return;
+            if(item.Connected && selected==item) { ClearSelection();return; }
             ClearSelection();
             selected=item;
             var target=(TextBlock)page.FindName("Target");
             target.Text=item.Name;
             target.ToolTip=item.Name;
             Part("Join").Visibility=Visibility.Visible;
-            Part("KeyField").Visibility=item.CanJoin && item.NeedsKey ? Visibility.Visible : Visibility.Collapsed;
-            connect.Visibility=item.CanJoin ? Visibility.Visible : Visibility.Collapsed;
-            ShowError(item.CanJoin ? null : "需要系统网络配置");
+            bool canJoin=!item.Connected && item.CanJoin;
+            Part("KeyField").Visibility=canJoin && item.NeedsKey ? Visibility.Visible : Visibility.Collapsed;
+            connect.Visibility=canJoin ? Visibility.Visible : Visibility.Collapsed;
+            disconnectButton.Visibility=item.Connected ? Visibility.Visible : Visibility.Collapsed;
+            ShowError(item.Connected || canJoin ? null : "需要系统网络配置");
+            if(item.Connected)
+            {
+                AutomationProperties.SetName(disconnectButton,"断开连接 "+item.Name);
+                return;
+            }
             AutomationProperties.SetName(connect,"连接到 "+item.Name);
             if(item.CanJoin && item.NeedsKey)
                 password.Dispatcher.BeginInvoke(new Action(()=>{ if(password.IsVisible && !busy) FocusField(password); }));
@@ -140,12 +152,45 @@ namespace Qige
             finally { busy=false; refresh.IsEnabled=true; }
         }
 
+        private void SetBusy(bool value)
+        {
+            busy=value;
+            refresh.IsEnabled=list.IsEnabled=connect.IsEnabled=disconnectButton.IsEnabled=cancel.IsEnabled=password.IsEnabled=!value;
+        }
+
+        private async void Disconnect()
+        {
+            if(busy || selected==null || !selected.Connected || lifetime.IsCancellationRequested) return;
+            var token=lifetime.Token;
+            SetBusy(true);
+            ShowError(null);
+            disconnectButton.Content="断开中…";
+            try
+            {
+                if(!await disconnect(selected,token))
+                {
+                    if(!token.IsCancellationRequested) ShowError("断开失败");
+                    return;
+                }
+            }
+            catch(Exception)
+            {
+                if(!token.IsCancellationRequested) ShowError("断开失败");
+                return;
+            }
+            finally
+            {
+                disconnectButton.Content="断开连接";
+                SetBusy(false);
+            }
+            if(!token.IsCancellationRequested) Refresh();
+        }
+
         private async void Connect()
         {
-            if(busy || selected==null || !selected.CanJoin || lifetime.IsCancellationRequested) return;
+            if(busy || selected==null || selected.Connected || !selected.CanJoin || lifetime.IsCancellationRequested) return;
             var token=lifetime.Token;
-            busy=true;
-            refresh.IsEnabled=list.IsEnabled=connect.IsEnabled=cancel.IsEnabled=password.IsEnabled=false;
+            SetBusy(true);
             ShowError(null);
             connect.Content="连接中…";
             try
@@ -167,9 +212,8 @@ namespace Qige
             }
             finally
             {
-                busy=false;
                 connect.Content="连接";
-                refresh.IsEnabled=list.IsEnabled=connect.IsEnabled=cancel.IsEnabled=password.IsEnabled=true;
+                SetBusy(false);
             }
         }
 

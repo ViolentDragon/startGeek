@@ -108,6 +108,7 @@ namespace Qige
         [DllImport(Api)] private static extern uint WlanRegisterNotification(IntPtr client,int source,bool ignoreDuplicates,
             Notify callback,IntPtr context,IntPtr reserved,out int previous);
         [DllImport(Api)] private static extern uint WlanConnect(IntPtr client,ref Guid id,ref Parameters parameters,IntPtr reserved);
+        [DllImport(Api)] private static extern uint WlanDisconnect(IntPtr client,ref Guid id,IntPtr reserved);
         [DllImport(Api,CharSet=CharSet.Unicode,ExactSpelling=true)]
         private static extern uint WlanSetProfile(IntPtr client,ref Guid id,uint flags,string xml,IntPtr security,
             bool overwrite,IntPtr reserved,out uint reason);
@@ -230,6 +231,36 @@ namespace Qige
             Check(error);
             target.CreatedProfile=name;
             return name;
+        }
+
+        internal static bool MatchesConnection(WifiNetwork target,WifiNetwork current)
+        {
+            return target.Connected && current.Connected && target.Adapter==current.Adapter &&
+                target.Ssid.SequenceEqual(current.Ssid) && target.Auth==current.Auth && target.Cipher==current.Cipher &&
+                (!target.Saved || target.Profile==current.Profile);
+        }
+
+        internal static Task<bool> Disconnect(WifiNetwork target,CancellationToken token)
+        {
+            return Task.Run(async ()=>{
+                var client=Open();
+                try
+                {
+                    // WlanDisconnect acts on the adapter. Never retry it or act on a stale selection.
+                    var adapter=target.Adapter;
+                    Func<bool> stillConnected=()=>Read(client,adapter).Any(n=>MatchesConnection(target,n));
+                    if(!stillConnected()) return true;
+                    token.ThrowIfCancellationRequested();
+                    Check(WlanDisconnect(client,ref adapter,IntPtr.Zero));
+                    for(int i=0;i<20;i++)
+                    {
+                        await Task.Delay(250,token).ConfigureAwait(false);
+                        if(!stillConnected()) return true;
+                    }
+                    return false;
+                }
+                finally { WlanCloseHandle(client,IntPtr.Zero); }
+            },token);
         }
 
         internal static Task<bool> Connect(WifiNetwork target,string password,CancellationToken token)

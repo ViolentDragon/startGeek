@@ -1968,6 +1968,30 @@ class Test
         Assert(!panel.IsOpen && calls.Count==2 && calls.Last()=="文档 2Close","only the chosen window receives the close command");
     }
 
+    static async Task CheckDockHover(DesktopDock dock,Button first,Button second,Grid artwork,Border plate)
+    {
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var light=(DockHoverLight)typeof(DesktopDock).GetField("hoverLight",flags).GetValue(dock);
+        var hover=typeof(DesktopDock).GetMethod("SetHover",flags);
+        double bottom=artwork.TranslatePoint(new Point(0,artwork.ActualHeight),plate).Y;
+        hover.Invoke(dock,new object[]{ first });
+        await Task.Delay(320);
+        double rise=bottom-artwork.TranslatePoint(new Point(0,artwork.ActualHeight),plate).Y;
+        double scale=((ScaleTransform)first.Tag).ScaleX,neighbor=((ScaleTransform)second.Tag).ScaleX;
+        Assert(scale>1.3 && scale<1.4 && neighbor>1.05 && neighbor<1.2 && rise>10 && rise<14,
+            "the active app floats above its gently enlarged neighbor");
+        Assert(light.Opacity>.85 && !light.IsHitTestVisible && Math.Abs(light.TranslatePoint(new Point(),plate).X-
+            first.TranslatePoint(new Point(first.ActualWidth/2,0),plate).X)<12,
+            "one non-interactive highlight tracks the lifted icon");
+        hover.Invoke(dock,new object[]{null});
+        await Task.Delay(360);
+        Assert(light.Opacity==0 && ((ScaleTransform)first.Tag).ScaleX==1 &&
+            Math.Abs(bottom-artwork.TranslatePoint(new Point(0,artwork.ActualHeight),plate).Y)<.1,
+            "the light and hover transforms clear on exit");
+        hover.Invoke(dock,new object[]{ first });
+        await Task.Delay(250);
+    }
+
     static async Task CheckDockLift(Window window,StackPanel tiles,DockRunningGrid panel)
     {
         var plate=FindVisual<DockPlate>(window,"DockPlate");
@@ -2463,10 +2487,10 @@ class Test
         string folder=Path.Combine(root,"dock-"+Guid.NewGuid().ToString("N"));
         var spring60=new DockSpring(1);
         var spring120=new DockSpring(1);
-        for(int frame=0;frame<12;frame++)spring60.Advance(1.5,1.0/60,24,0.68,0.001);
-        for(int frame=0;frame<24;frame++)spring120.Advance(1.5,1.0/120,24,0.68,0.001);
-        Assert(Math.Abs(spring60.Value-spring120.Value)<0.001 && DockIconMotion.Magnification(0)==1.5 &&
-            DockIconMotion.Magnification(0.5)>DockIconMotion.Magnification(1) && DockIconMotion.Magnification(3)==1,
+        for(int frame=0;frame<12;frame++)spring60.Advance(1.36,1.0/60,32,0.8,0.001);
+        for(int frame=0;frame<24;frame++)spring120.Advance(1.36,1.0/120,32,0.8,0.001);
+        Assert(Math.Abs(spring60.Value-spring120.Value)<0.001 && Math.Abs(DockIconMotion.Magnification(0)-1.36)<.001 &&
+            DockIconMotion.Magnification(0.5)>DockIconMotion.Magnification(1) && DockIconMotion.Magnification(2)==1,
             "Dock magnification follows pointer distance and its spring is independent of display frame rate");
         var store=new LibraryStore(folder);
         var data=store.Load();
@@ -2580,10 +2604,7 @@ class Test
                 CheckDockDestinations(window,coverHandle,pinnedArtwork.Children.OfType<Image>().Single());
             }
             finally { cover.Close(); }
-            typeof(DesktopDock).GetMethod("SetHover",members).Invoke(dock,new object[]{firstButton});
-            await Task.Delay(180);
-            Assert(((ScaleTransform)firstButton.Tag).ScaleX>1.35 && ((ScaleTransform)secondButton.Tag).ScaleX>1.1,
-                "the Dock enlarges the hovered icon and its neighboring icon");
+            await CheckDockHover(dock,firstButton,secondButton,pinnedArtwork,plate);
             Assert(plate.ActualWidth>restPlateWidth+10 && Math.Abs(window.ActualWidth-restingWindowWidth)<1 &&
                 plate.Visibility==Visibility.Visible && ((SolidColorBrush)plate.Background).Color.A==1 &&
                 plate.BorderBrush==DesktopDock.ClearOutline && edge.Source==null && backdrop.Handle==IntPtr.Zero,

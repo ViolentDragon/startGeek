@@ -87,6 +87,43 @@ namespace Qige
         }
     }
 
+    // One pool of light follows the lifted artwork across the Dock. Reuse the
+    // same drawing throughout the gesture, including when two icons share focus.
+    internal sealed class DockHoverLight : FrameworkElement
+    {
+        private readonly TranslateTransform position=new TranslateTransform(0,44);
+        private static readonly Brush halo=Glow(Color.FromArgb(133,104,206,255));
+        private static readonly Brush core=Glow(Color.FromArgb(225,224,249,255));
+
+        private static Brush Glow(Color color)
+        {
+            var brush=new RadialGradientBrush(color,Color.FromArgb(0,color.R,color.G,color.B));
+            brush.Freeze();
+            return brush;
+        }
+
+        internal DockHoverLight()
+        {
+            IsHitTestVisible=false;
+            Opacity=0;
+            RenderTransform=position;
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            dc.DrawEllipse(halo,null,new Point(0,-3),32,13);
+            dc.DrawEllipse(halo,null,new Point(),23,4);
+            dc.DrawEllipse(core,null,new Point(),17,1.9);
+        }
+
+        internal void Follow(double x,double strength)
+        {
+            if(strength>0 && position.X!=x) position.X=x;
+            double opacity=Math.Min(1,strength);
+            if(Opacity!=opacity) Opacity=opacity;
+        }
+    }
+
     internal sealed class DockIconMotion
     {
         internal readonly Button Button;
@@ -123,11 +160,15 @@ namespace Qige
             if(reflection!=null) reflection.SetZoom(Scale.ScaleX);
         }
 
+        internal const double HoverRise=12,HoverZoom=.36;
+        internal double HoverLift { get { return Math.Max(0,-lift.Value); } }
+
         internal static double Magnification(double distanceInSlots)
         {
-            double distance=Math.Min(1,Math.Abs(distanceInSlots)/2.8);
+            // A narrow crest lifts the focused icon while the next slots ease apart.
+            double distance=Math.Min(1,Math.Abs(distanceInSlots)/1.55);
             double falloff=1-distance*distance;
-            return 1+0.5*falloff*falloff;
+            return 1+HoverZoom*falloff*falloff;
         }
 
         internal void Target(double scale,double x=0,double y=0)
@@ -148,9 +189,9 @@ namespace Qige
             }
             else
             {
-                moving=zoom.Advance(targetZoom,seconds,24,0.68,0.0005);
+                moving=zoom.Advance(targetZoom,seconds,32,0.8,0.0005);
                 moving|=horizontal.Advance(targetX,seconds,26,0.78,0.05);
-                moving|=lift.Advance(targetY,seconds,26,0.78,0.05);
+                moving|=lift.Advance(targetY,seconds,35,0.72,0.05);
             }
             if (Scale.ScaleX!=zoom.Value) Scale.ScaleX=Scale.ScaleY=zoom.Value;
             if (reflection!=null) reflection.SetZoom(zoom.Value);

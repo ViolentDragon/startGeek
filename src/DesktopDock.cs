@@ -30,6 +30,7 @@ namespace Qige
         private readonly DockPlate surface;
         private readonly DockBackdrop backdrop = new DockBackdrop();
         private readonly DockGlassEdge glassEdge = new DockGlassEdge();
+        private readonly DockHoverLight hoverLight=new DockHoverLight();
         internal const double ClearOutlineWidth=1.5;
         internal static readonly Brush ClearOutline=CreateClearOutline();
         // Lume dock_window.cpp (a0435a714804): retain the lowest nonzero
@@ -176,6 +177,7 @@ namespace Qige
             plateLayer.Children.Add(surface);
             glassEdge.SetBinding(UIElement.VisibilityProperty,new Binding("Visibility") { Source=surface });
             plateLayer.Children.Add(glassEdge);
+            plateLayer.Children.Add(hoverLight);
             layout.Children.Add(plateLayer);
             layout.Children.Add(body);
             var overlay = new Canvas { IsHitTestVisible=false };
@@ -913,8 +915,8 @@ namespace Qige
                 double center=motion.SlotCenter;
                 double distance=Double.IsNaN(pointer) ? 3 : (center-pointer)/(TileWidth+2);
                 double size=DockIconMotion.Magnification(distance);
-                double influence=(size-1)*2;
-                double slide=hoverPadding > 0 ? 0 : 7.5*distance*influence;
+                double influence=(size-1)/DockIconMotion.HoverZoom;
+                double slide=hoverPadding > 0 ? 0 : 12*distance*influence;
                 if (hoverPadding <= 0 && influence > 0 && scroll.ViewportWidth > 0)
                 {
                     double half=motion.Artwork.Width*size/2;
@@ -922,13 +924,15 @@ namespace Qige
                     double right=scroll.HorizontalOffset+scroll.ViewportWidth-half-center;
                     if (left <= right) slide=Math.Max(left,Math.Min(right,slide));
                 }
-                motion.Target(size,slide,-2*influence);
+                motion.Target(size,slide,-DockIconMotion.HoverRise*influence*influence);
             }
         }
 
         private double RestPointer()
         {
-            if (Double.IsNaN(pointerX)) return pointerX;
+            // At screen edges the slots only slide apart. Reading that slide
+            // back into the pointer would introduce a jump between neighbors.
+            if (Double.IsNaN(pointerX) || hoverPadding<=0) return pointerX;
             // Map each animated slot (including its trailing spacing) back
             // to its full resting pitch, as in Lume's RestOf.
             const double pitch=TileWidth+2;
@@ -936,7 +940,7 @@ namespace Qige
             {
                 var icon=iconMotion[i];
                 double extra=icon.Expansion*expansionRatio;
-                double rest=icon.SlotCenter-icon.Artwork.Width/2;
+                double rest=icon.SlotCenter-pitch/2;
                 double delta=pointerX-(rest+icon.SlotOffset-extra/2);
                 if (delta<0) return rest+delta;
                 if (delta<pitch+extra || i==iconMotion.Count-1) return rest+delta*pitch/(pitch+extra);
@@ -1028,18 +1032,30 @@ namespace Qige
             // Spring the plate's origin separately from the icon widths. Clamp
             // to the reserved viewport at both edges, especially on a fast reversal.
             if (seconds<=0) plateShift.Reset(-growth/2);
-            bool moving=seconds>0 && plateShift.Advance(-growth/2,seconds,26,0.78,0.05);
+            bool moving=seconds>0 && plateShift.Advance(-growth/2,seconds,32,0.85,0.05);
             double shift=Math.Max(-hoverPadding,Math.Min(hoverPadding-growth,plateShift.Value));
-            double x=shift;
+            double x=shift,weightedX=0,totalLift=0;
+            bool showLight=!dragging && !settings.DisableMagnification &&
+                (!Double.IsNaN(pointerX) || hoverLight.Opacity>0);
             for (int index=0;index<iconMotion.Count;index++)
             {
                 var motion=iconMotion[index];
                 double extra=motion.Expansion*expansionRatio;
                 motion.SetHitWidth(TileWidth+2+extra);
                 motion.Place(dragging && motion==iconMotion[dragSource] ? 0 : x+extra/2);
+                double lift=motion.HoverLift;
+                if(showLight && lift>0)
+                {
+                    weightedX+=(motion.SlotCenter+motion.SlotOffset)*lift;
+                    totalLift+=lift;
+                }
                 x+=extra;
             }
             double left=hoverPadding+shift, width=restWidth+growth;
+            // The light shares the icon springs, so a reversal or leaving the
+            // Dock needs neither another timer nor a separate exit animation.
+            double focus=totalLift>0 ? weightedX/totalLift+body.Margin.Left-scroll.HorizontalOffset-shift : 0;
+            hoverLight.Follow(Math.Max(32,Math.Min(width-32,focus)),totalLift/DockIconMotion.HoverRise);
             foreach (FrameworkElement layer in plateLayer.Children)
             {
                 if (Canvas.GetLeft(layer)!=left) Canvas.SetLeft(layer,left);

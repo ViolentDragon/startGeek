@@ -15,6 +15,7 @@ namespace Qige
         internal const string Argument="--taskbar-guard";
         private const string GuardName=@"Local\Qige.TaskbarGuard.15B62A";
         private Process guard;
+        private TaskbarEdge edge;
 
         private static string RecoveryFile
         {
@@ -69,12 +70,15 @@ namespace Qige
                 var ready=guard.StandardOutput.ReadLineAsync();
                 if(!ready.Wait(3500) || ready.Result!="ready")
                     throw new InvalidOperationException("无法完全隐藏任务栏，请检查 Windows 资源管理器后重试。");
+                edge=new TaskbarEdge();
+                edge.Start();
             }
             catch { Dispose(); throw; }
         }
 
         public void Dispose()
         {
+            if(edge!=null) { edge.Dispose(); edge=null; }
             if(guard==null) return;
             using(var worker=guard)
             {
@@ -160,7 +164,7 @@ namespace Qige
 
         internal static IntPtr Primary { get { return FindWindowEx(IntPtr.Zero,IntPtr.Zero,"Shell_TrayWnd",null); } }
 
-        private static HashSet<IntPtr> Taskbars(IntPtr primary)
+        internal static HashSet<IntPtr> Taskbars(IntPtr primary)
         {
             var bars=new HashSet<IntPtr>();
             uint shell,pid;
@@ -176,6 +180,13 @@ namespace Qige
                 }
             }
             return bars;
+        }
+
+        internal static bool IsTransparent(IntPtr bar)
+        {
+            uint key,flags;
+            byte opacity;
+            return GetLayeredWindowAttributes(bar,out key,out opacity,out flags) && (flags&Alpha)!=0 && opacity==0;
         }
 
         internal void Refresh(Action covered=null)

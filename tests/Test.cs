@@ -1232,8 +1232,47 @@ class Test
         finally { File.Delete(file); File.Delete(file+".tmp"); }
     }
 
+    static void CheckTaskbarEdge()
+    {
+        var screen=new System.Drawing.Rectangle(0,0,2560,1440);
+        var work=new System.Drawing.Rectangle(0,43,2560,1397);
+        var bar=new System.Drawing.Rectangle(0,1438,2560,60);
+        var client=new System.Drawing.Rectangle(0,43,2560,1395);
+        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==2,
+            "a maximized custom frame leaves two physical pixels below its client, preserving the top bar");
+        var outer=System.Drawing.Rectangle.Inflate(work,9,9);
+        Assert(TaskbarEdge.SourceRows(client,outer,outer.Size,2)==new System.Drawing.Rectangle(9,1402,2560,2) &&
+            TaskbarEdge.SourceRows(client,work,client.Size,2)==new System.Drawing.Rectangle(0,1393,2560,2),
+            "only the bottom two client rows are mirrored, excluding any invisible frame");
+        Assert(TaskbarEdge.SourceRows(client,outer,new System.Drawing.Size(1280,720),2).IsEmpty,
+            "ignore mismatched thumbnail bounds");
+        Assert(TaskbarEdge.Gap(screen,work,bar,work,true,false)==0 &&
+            TaskbarEdge.Gap(screen,work,bar,screen,false,true)==0,"already filled windows need no correction");
+        Assert(TaskbarEdge.Gap(screen,work,bar,client,false,false)==0 &&
+            TaskbarEdge.Gap(screen,work,bar,client,false,true)==0,"normal windows do not count as full screen");
+        var fullscreen=new System.Drawing.Rectangle(0,0,2560,1439);
+        Assert(TaskbarEdge.Gap(screen,work,bar,fullscreen,false,true)==1,"borderless full screen can leave a single pixel");
+        Assert(TaskbarEdge.Gap(screen,client,bar,client,true,false)==0,
+            "never fill a deliberately reserved bottom work area");
+        client.Width/=2;
+        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==0,"do not resize snapped windows");
+        client.Width*=2;
+        client.Height-=1;
+        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==0,"larger gaps are not the auto-hide strip");
+        client.Height+=1;
+        screen.Offset(-2560,-300); work.Offset(-2560,-300); client.Offset(-2560,-300);
+        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==0,"do not use another monitor's taskbar");
+        bar.Offset(-2560,-300);
+        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==2,"negative screen coordinates use physical pixels");
+        bar.Offset(0,-58);
+        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==2,"a masked taskbar sliding up keeps the edge filled");
+        bar.Offset(0,-screen.Height+60);
+        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==0,"a top taskbar cannot trigger a bottom strip");
+    }
+
     static void CheckTaskbarMask()
     {
+        CheckTaskbarEdge();
         CheckTaskbarRecovery();
         const int extended=-20,layered=0x80000,toolWindow=0x80;
         // A top-level WPF HwndSource vetoes changes to WS_EX_LAYERED.

@@ -4728,7 +4728,7 @@ class Test
                 return Task.FromResult(detail);
             throw new Exception("unexpected wallpaper source");
         });
-        using(var service=new PetWallpaper(t=>source.Next(screen,t),(bytes,t)=>{if(bytes.SequenceEqual(png))sets++;}))
+        using(var service=new PetWallpaper(t=>source.Next(screen,t),(bytes,t)=>{if(bytes.SequenceEqual(png))sets++;source.Applied();}))
         {
             service.Enable(true);
             Assert(visits==0 && requested.Count==0,"no web request or local library read on startup");
@@ -4755,6 +4755,36 @@ class Test
             catalog=one+two;image=png;detail=photo;
             Assert(await service.Change()==true && visits==9 && sets==3,"network recovery takes effect on the next click without cooldown");
         }
+        var history=Path.Combine(folder,"hao-round.txt");
+        var photos=new List<string>();
+        catalog=String.Concat(Enumerable.Range(0,5).Select(i=>one.Replace("1872","187"+i)))+one;
+        Func<OnlineWallpaper> reopen=()=>new OnlineWallpaper((link,token)=>{
+            photos.Add(link);
+            return Task.FromResult(png);
+        },(link,token)=>Task.FromResult(link==OnlineWallpaper.Home ? catalog : photo),history);
+        for(int i=0;i<10;i++)
+        {
+            var online=reopen();
+            using(var pet=new PetWallpaper(t=>online.Next(screen,t),(bytes,t)=>online.Applied()))
+            {
+                pet.Enable(true);
+                if((await pet.Change())!=true) throw new Exception("Hao rotation stalled");
+            }
+        }
+        Assert(photos.Count==10 && photos.Take(5).Distinct().Count()==5 && photos.Skip(5).Distinct().Count()==5 &&
+            photos[4]!=photos[5],"Hao rotates distinct displayed IDs across restarts and skips the previous round's final image");
+
+        catalog+=String.Concat(Enumerable.Range(5,6).Select(i=>one.Replace("1872","187"+i)));
+        var videos=new OnlineWallpaper((link,token)=>{photos.Add(link);return Task.FromResult(png);},
+            (link,token)=>Task.FromResult(link==OnlineWallpaper.Home ? catalog :
+                photos.Contains(link) ? photo : photo.Replace("ImageObject","VideoObject")),history);
+        using(var service=new PetWallpaper(t=>videos.Next(screen,t),(bytes,t)=>videos.Applied()))
+        {
+            service.Enable(true);
+            Assert((await service.Change())==false && (await service.Change())==true && photos.Count==11 && photos[9]!=photos[10],
+                "a page ending in more than five videos does not permanently block the next round");
+        }
+
         foreach(var bytes in new[]{png,jpg})
         {
             string file=PetWallpaper.SavePhoto(folder,bytes,true);
@@ -4836,10 +4866,65 @@ class Test
         }
     }
 
+    static async Task CheckWallpaperRounds()
+    {
+        string path=Path.Combine(root,"round-"+Guid.NewGuid().ToString("N"));
+        string apps=Path.Combine(path,"steamapps");
+        string exe=Path.Combine(apps,"common","wallpaper_engine","wallpaper64.exe");
+        string state=Path.Combine(path,"rounds","engine.txt");
+        string workshop=Path.Combine(apps,"workshop","content","431960");
+        Action<string> add=id=>{
+            var dir=Path.Combine(workshop,id);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir,"project.json"),"{\"type\":\"scene\",\"file\":\"scene.json\"}");
+            File.WriteAllBytes(Path.Combine(dir,"scene.pkg"),new byte[]{1});
+        };
+        var expected=new HashSet<string>(new[]{"101","102","103","104"});
+        foreach(var id in expected) add(id);
+        Directory.CreateDirectory(Path.Combine(workshop,"105"));
+        var opened=new List<string>();
+        bool fail=false;
+        Func<WallpaperEngine> restart=()=>new WallpaperEngine(()=>exe,null,(engine,project)=>{
+            if(project==null) return ""; // Some engine versions give no current path.
+            if(fail) throw new IOException("engine refused the command");
+            opened.Add(Path.GetFileName(Path.GetDirectoryName(project)));
+            return null;
+        },state);
+        var source=restart();
+        for(int round=0;round<3;round++)
+        {
+            int begin=opened.Count;
+            for(int i=0;i<expected.Count;i++)
+            {
+                if(i==2 || i==0) source=restart();
+                if(await source.Change(null,CancellationToken.None)!=null) throw new Exception("rotation unexpectedly stopped");
+            }
+            var drawn=opened.Skip(begin).ToList();
+            Assert(drawn.Count==expected.Count && expected.SetEquals(drawn) &&
+                (begin==0 || opened[begin-1]!=drawn[0]),"each available project once per round across restarts, round "+round);
+        }
+        string previous=File.ReadAllText(state);
+        fail=true;
+        try { await source.Change(null,CancellationToken.None); throw new Exception("command should have failed"); }
+        catch(IOException) { }
+        fail=false;
+        Assert(previous==File.ReadAllText(state),"a failed first pick of the next round does not reset progress");
+        add("106");
+        await restart().Change(null,CancellationToken.None);
+        Assert(opened.Last()=="106","a newly downloaded wallpaper joins the current round before any repeat");
+        File.Delete(Path.Combine(workshop,"106","scene.pkg"));
+        int offset=opened.Count;
+        source=restart();
+        for(int i=0;i<expected.Count;i++) await source.Change(null,CancellationToken.None);
+        Assert(expected.SetEquals(opened.Skip(offset)) && opened.Count==offset+expected.Count,
+            "removed files and incomplete projects do not block the next round");
+    }
+
     static async Task CheckPetWallpaper()
     {
         await CheckWallpaperOriginals();
         await CheckEngineWallpapers();
+        await CheckWallpaperRounds();
         int attempts=0,unexpected=0;
         using(var unavailable=new PetWallpaper(token=>{ Interlocked.Increment(ref attempts);throw new IOException(); },
             (bytes,token)=>Interlocked.Increment(ref unexpected)))

@@ -20,14 +20,15 @@ namespace Qige
         private readonly Func<string> running;
         private readonly Action start;
         private readonly Func<string,string,string> control;
-        private readonly Random random=new Random();
-        private string last;
+        private readonly WallpaperRotation rotation;
+        private readonly object switching=new object();
 
-        internal WallpaperEngine(Func<string> running=null,Action start=null,Func<string,string,string> control=null)
+        internal WallpaperEngine(Func<string> running=null,Action start=null,Func<string,string,string> control=null,string rotationFile=null)
         {
             this.running=running ?? Active;
             this.start=start ?? StartSteam;
             this.control=control ?? Control;
+            rotation=new WallpaperRotation(rotationFile);
         }
 
         internal static string Active()
@@ -83,26 +84,31 @@ namespace Qige
             }
             token.ThrowIfCancellationRequested();
             if(status!=null) status("正在从你的壁纸库随机选择…");
-            return await Task.Run(()=>Switch(engine,token),token);
+            return await Task.Run(()=>{
+                lock(switching)
+                {
+                    token.ThrowIfCancellationRequested();
+                    return Switch(engine,token);
+                }
+            },token);
         }
 
         private string Switch(string engine,CancellationToken token)
         {
             var current=(control(engine,null) ?? "").Trim().Trim('"').Replace('/','\\');
-            var entries=Folders(engine).ToList();
-            var skip=entries.FirstOrDefault(dir=>current.StartsWith(dir+"\\",StringComparison.OrdinalIgnoreCase));
-            if(String.IsNullOrEmpty(current)) skip=last;
-            while(entries.Count>0)
+            // Workshop numbers and local project names are separate namespaces.
+            var entries=Folders(engine).ToDictionary(
+                dir=>Path.GetFileName(Path.GetDirectoryName(dir))+"/"+Path.GetFileName(dir),
+                StringComparer.OrdinalIgnoreCase);
+            var currentId=entries.FirstOrDefault(pair=>current.StartsWith(pair.Value+"\\",StringComparison.OrdinalIgnoreCase)).Key;
+            foreach(var id in rotation.Candidates(entries.Keys,currentId))
             {
                 token.ThrowIfCancellationRequested();
-                int i=random.Next(entries.Count);
-                var dir=entries[i];
-                entries[i]=entries[entries.Count-1];
-                entries.RemoveAt(entries.Count-1);
-                if(String.Equals(dir,skip,StringComparison.OrdinalIgnoreCase) || !Playable(dir)) continue;
+                var dir=entries[id];
+                if(!Playable(dir)) continue;
                 token.ThrowIfCancellationRequested();
                 control(engine,Path.Combine(dir,"project.json"));
-                last=dir;
+                rotation.Record(id);
                 return null;
             }
             return "没有其他可用壁纸\n请在创意工坊订阅并下载";

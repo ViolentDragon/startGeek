@@ -16,8 +16,17 @@ namespace Qige
         private CancellationTokenSource session;
         private bool changing;
 
-        internal PetWallpaper(string dataDirectory) : this(new OnlineWallpaper(new HaoDownload(dataDirectory).Fetch).Next,
-            (bytes,token)=>SetDesktop(Path.Combine(dataDirectory,"PetWallpapers"),bytes,token)) {}
+        internal PetWallpaper(string dataDirectory)
+        {
+            var root=Path.Combine(dataDirectory,"PetWallpapers");
+            var online=new OnlineWallpaper(new HaoDownload(dataDirectory).Fetch,rotationFile:Path.Combine(root,"hao-round.txt"));
+            download=online.Next;
+            apply=(bytes,token)=>{
+                SetDesktop(root,bytes,token);
+                online.Applied();
+            };
+            engine=new WallpaperEngine(rotationFile:Path.Combine(root,"engine-round.txt"));
+        }
 
         internal PetWallpaper(Func<CancellationToken,Task<byte[]>> download,Action<byte[],CancellationToken> apply,WallpaperEngine engine=null)
         {

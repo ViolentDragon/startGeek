@@ -4652,17 +4652,87 @@ class Test
             Assert(edge.IsVisible && !store.Load().Settings.IslandAlwaysVisible,"turning off always visible restores edge hiding");
         }
     }
+    static byte[] WallpaperPhoto(int width,int height,bool jpeg=false)
+    {
+        var pixels=BitmapSource.Create(width,height,96,96,PixelFormats.Gray8,null,new byte[width*height],width);
+        BitmapEncoder encoder=jpeg ? (BitmapEncoder)new JpegBitmapEncoder() : new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(pixels));
+        using(var stream=new MemoryStream()) { encoder.Save(stream);return stream.ToArray(); }
+    }
+
+    static async Task CheckWallpaperOriginals()
+    {
+        const string url="https://img.haowallpaper.com/2026_12_10_file/20172004102394944.png";
+        const string photo="<script type=\"application/ld+json\">{\"@type\":\"ImageObject\",\"width\":4736,\"height\":2688,\"contentUrl\":\""+url+"\"}</script>";
+        const string catalog="<a href=\"/homeViewLook/20067049465271872\">";
+        string preview=photo.Replace(".com/",".com/pre_cache_file/");
+        Assert(OnlineWallpaper.HaoPhoto(photo).Url==url && OnlineWallpaper.HaoPhoto(preview)==null &&
+            OnlineWallpaper.HaoPhoto(preview.Replace("pre_cache","cache"))==null &&
+            OnlineWallpaper.HaoPhoto(photo.Replace("ImageObject","VideoObject"))==null &&
+            OnlineWallpaper.HaoPhoto(photo.Replace("contentUrl","thumbnailUrl"))==null &&
+            OnlineWallpaper.HaoPhoto(photo.Replace("img.","other."))==null,"only advertised, non-preview Hao image URLs qualify");
+
+        var folder=Path.Combine(root,"originals-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var library=WallpaperOriginals.Folder(folder);
+        var screen=new System.Drawing.Size(2560,1440);
+        var small=WallpaperPhoto(1100,624);
+        var png=WallpaperPhoto(2560,1440);
+        var jpg=WallpaperPhoto(2600,1440,true);
+        Assert(!WallpaperOriginals.Fits(small,screen) && WallpaperOriginals.Fits(png,screen) &&
+            !WallpaperOriginals.Fits(WallpaperPhoto(3000,1439),screen) && !WallpaperOriginals.Fits(WallpaperPhoto(2559,1600),screen) &&
+            !WallpaperOriginals.Fits(WallpaperPhoto(2700,2800),screen),"actual width and height must cover the screen in landscape");
+
+        int calls=0,sets=0;
+        string detail=preview;
+        byte[] image=small;
+        Func<string,string,int,CancellationToken,Task<byte[]>> download=(link,referer,limit,token)=>{
+            calls++;
+            if(link==OnlineWallpaper.Home) return Task.FromResult(Encoding.UTF8.GetBytes(catalog));
+            if(link==OnlineWallpaper.Home+"Look/20067049465271872") return Task.FromResult(Encoding.UTF8.GetBytes(detail));
+            if(link==url && referer==OnlineWallpaper.Home+"Look/20067049465271872") return Task.FromResult(image);
+            throw new Exception("unexpected external wallpaper source");
+        };
+        var source=new OnlineWallpaper(library,download);
+        using(var service=new PetWallpaper(t=>source.Next(screen,t),(bytes,t)=>sets++))
+        {
+            service.Enable(true);
+            Assert(await service.Change()==false && await service.Change()==false && sets==0 && calls==2 && service.Missing,
+                "preview-only listings leave the desktop untouched and do not trigger repeated requests");
+        }
+        detail=photo;
+        Assert(await new OnlineWallpaper(library,download).Next(screen,CancellationToken.None)==null && calls==5,
+            "advertised 4736x2688 cannot override an actual 1100x624 file");
+        image=png;
+        Assert(await new OnlineWallpaper(library,download).Next(screen,CancellationToken.None)==null,
+            "screen-size preview still fails when smaller than the advertised original");
+        detail=photo.Replace("4736","2560").Replace("2688","1440");
+        Assert((await new OnlineWallpaper(library,download).Next(screen,CancellationToken.None)).SequenceEqual(png) && calls==11,
+            "a full size public Hao original passes unchanged");
+        var inputs=new[]{"first.png","second.jpg","low.png","invalid.jpg","again.png","truncated.png"}.Select(name=>Path.Combine(folder,name)).ToArray();
+        var photos=new[]{png,jpg,small,new byte[16],png,png.Take(png.Length-12).ToArray()};
+        for(int i=0;i<inputs.Length;i++) File.WriteAllBytes(inputs[i],photos[i]);
+        var imported=WallpaperOriginals.Import(library,inputs,screen);
+        Assert(imported.Added==2 && imported.Duplicate==1 && imported.TooSmall==1 && imported.Invalid==2 &&
+            Directory.GetFiles(library).Length==2 && inputs.All(File.Exists),"batch import preserves originals and skips duplicates, low resolution and corrupt files");
+        var first=await source.Next(screen,CancellationToken.None);
+        var second=await source.Next(screen,CancellationToken.None);
+        Assert(!first.SequenceEqual(second) && calls==11 && (first.SequenceEqual(png) || second.SequenceEqual(png)) &&
+            (first.SequenceEqual(jpg) || second.SequenceEqual(jpg)),"local originals rotate without network access even during retry delay");
+        Assert(await source.Next(new System.Drawing.Size(3840,2160),CancellationToken.None)==null,
+            "a larger screen invalidates undersized local originals");
+        foreach(var bytes in new[]{png,jpg})
+        {
+            string file=PetWallpaper.SavePhoto(folder,bytes,true);
+            Assert(File.ReadAllBytes(file).SequenceEqual(bytes) && Path.GetExtension(file)==(bytes==png ? ".png" : ".jpg") &&
+                File.ReadAllText(Path.Combine(Path.GetDirectoryName(file),"index.html")).Contains(Path.GetFileName(file)),
+                "desktop and local Wallpaper Engine project use the same unmodified "+Path.GetExtension(file));
+        }
+    }
+
     static async Task CheckPetWallpaper()
     {
-        const string jpg="https://img.haowallpaper.com/pre_cache_file/2026_12_10_file/20172004102394944.png";
-        const string photo="{\"@type\":\"ImageObject\",\"contentUrl\":\""+jpg+"\"}";
-        const string steam="https://images.steamusercontent.com/ugc/123/ABCDEF/?imw=1920&ima=fit";
-        const string card="<img class=\"apphub_CardContentPreviewImage\" width=\"1024\" height=\"576\" srcset=\""+steam+" 1920w\">";
-        Assert(OnlineWallpaper.HaoPhoto(photo)==jpg && OnlineWallpaper.HaoPhoto(photo.Replace("ImageObject","VideoObject"))=="" &&
-            OnlineWallpaper.HaoPhoto(photo.Replace("img.","other."))=="","Hao accepts only static photos from the public image host");
-        Assert(OnlineWallpaper.SteamImages(card+card.Replace("1024","512")+card.Replace("steamusercontent","invalid")).Single()==steam,
-            "Wallpaper Engine community accepts landscape images and rejects unrelated hosts");
-
+        await CheckWallpaperOriginals();
         int attempts=0,unexpected=0;
         using(var unavailable=new PetWallpaper(token=>{ Interlocked.Increment(ref attempts);throw new IOException(); },
             (bytes,token)=>Interlocked.Increment(ref unexpected)))

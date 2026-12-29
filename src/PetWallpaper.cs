@@ -16,7 +16,7 @@ namespace Qige
         private Task<byte[]> prepared;
         private bool changing;
 
-        internal PetWallpaper(string dataDirectory) : this(new OnlineWallpaper().Next,
+        internal PetWallpaper(string dataDirectory) : this(new OnlineWallpaper(WallpaperOriginals.Folder(dataDirectory)).Next,
             (bytes,token)=>SetDesktop(Path.Combine(dataDirectory,"PetWallpapers"),bytes,token)) {}
 
         internal PetWallpaper(Func<CancellationToken,Task<byte[]>> download,Action<byte[],CancellationToken> apply)
@@ -26,6 +26,14 @@ namespace Qige
         }
 
         internal bool Enabled { get { return session!=null; } }
+        internal bool Missing { get { return prepared!=null && prepared.IsCompleted && !Ready; } }
+
+        internal void Refresh()
+        {
+            if(!Enabled) return;
+            Dispose();
+            Enable(true);
+        }
         internal bool Ready { get { return prepared!=null && prepared.Status==TaskStatus.RanToCompletion && prepared.Result!=null; } }
 
         internal void Enable(bool value)
@@ -68,7 +76,12 @@ namespace Qige
                 return true;
             }
             catch(OperationCanceledException) { return null; }
-            catch(Exception e) { Trace.TraceWarning("壁纸设置失败 "+e.Message);return false; }
+            catch(Exception e)
+            {
+                Trace.TraceWarning("壁纸设置失败 "+e.Message);
+                if(current==session && e is InvalidDataException) Prepare(token);
+                return false;
+            }
             finally { if(current==session) changing=false; }
         }
 
@@ -112,25 +125,40 @@ namespace Qige
             Directory.CreateDirectory(root);
             // Alternate paths so both Windows and the live renderer notice a change.
             string a=Path.Combine(root,"A"),b=Path.Combine(root,"B");
-            string dir=File.GetLastWriteTimeUtc(Path.Combine(a,"desktop.jpg"))>
-                File.GetLastWriteTimeUtc(Path.Combine(b,"desktop.jpg")) ? b : a;
+            string dir=LastWrite(a)>LastWrite(b) ? b : a;
             Directory.CreateDirectory(dir);
-            string image=Path.Combine(dir,"desktop.jpg");
+            var extension=WallpaperOriginals.Extension(bytes);
+            if(extension==".webp")
+            {
+                bytes=WallpaperOriginals.WebPToPng(bytes);
+                extension=".png";
+            }
+            string file="desktop"+extension;
+            string image=Path.Combine(dir,file);
             File.WriteAllBytes(image,bytes);
             if(engine)
             {
                 // Only our local, script-free page is passed to Wallpaper Engine.
                 File.WriteAllText(Path.Combine(dir,"index.html"),
-                    "<!doctype html><style>body{margin:0;background:#111 url(desktop.jpg) center/cover no-repeat;height:100vh}</style>");
+                    "<!doctype html><style>body{margin:0;background:#111 url("+file+") center/cover no-repeat;height:100vh}</style>");
                 File.WriteAllText(Path.Combine(dir,"project.json"),
-                    "{\"title\":\"Qige Wallpaper\",\"type\":\"web\",\"file\":\"index.html\",\"preview\":\"desktop.jpg\"}");
+                    "{\"title\":\"Qige Wallpaper\",\"type\":\"web\",\"file\":\"index.html\",\"preview\":\""+file+"\"}");
             }
             return image;
+        }
+
+        private static DateTime LastWrite(string folder)
+        {
+            DateTime jpg=File.GetLastWriteTimeUtc(Path.Combine(folder,"desktop.jpg"));
+            DateTime png=File.GetLastWriteTimeUtc(Path.Combine(folder,"desktop.png"));
+            return jpg>png ? jpg : png;
         }
 
         private static void SetDesktop(string root,byte[] bytes,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            // A monitor can change between prefetch and the click.
+            if(!WallpaperOriginals.Fits(bytes,WallpaperOriginals.RequiredSize())) throw new InvalidDataException();
             string engine=ActiveEngine();
             string path=SavePhoto(root,bytes,engine!=null);
             token.ThrowIfCancellationRequested();

@@ -243,8 +243,8 @@ namespace Qige
             Layout();
         }
 
-        // Keep a separate slot immediately before the calendar, outside the system status group.
-        // When the island overlaps the calendar, keep the icons just beyond its left shoulder.
+        // Alerts use the right-hand clock slot even when the clock is elsewhere.
+        // When the island overlaps the slot, stay just clear of its left edge.
         private double ReminderStart(double end,double size,double minimum)
         {
             double start=end-size;
@@ -284,7 +284,6 @@ namespace Qige
                 Performance.Visibility=fits ? Visibility.Visible : Visibility.Hidden;
                 if(fits) right-=Performance.ActualWidth;
             }
-            double performanceLeft=right;
             double dateSpace=Math.Floor(right-left-timeWidth-alerts);
             Date.Visibility=showDate && dateSpace>=compactDateWidth ? Visibility.Visible : Visibility.Collapsed;
             if(Date.Visibility==Visibility.Visible)
@@ -296,33 +295,28 @@ namespace Qige
             }
             if(Clock.Visibility!=Visibility.Collapsed)
                 Clock.Visibility=right-left<Clock.ActualWidth+alerts ? Visibility.Hidden : Visibility.Visible;
-            if(Clock.Visibility==Visibility.Visible || alerts>0)
+            double clockWidth=Clock.Visibility==Visibility.Visible ? Clock.ActualWidth : 0;
+            bool clockRight=clockPosition==TopBarClockPosition.Right;
+            double end=beforeInput-(clockRight ? clockWidth : 0);
+            double reserved=beforeInput-right+(clockRight ? 0 : clockWidth);
+            double start=alerts>0 ? ReminderStart(end,alerts,left+reserved) : end;
+            Canvas.SetLeft(Reminders,start);
+            right-=beforeInput-start;
+            Canvas.SetLeft(Performance,right);
+            if(clockWidth>0)
             {
-                double clockWidth=Clock.Visibility==Visibility.Visible ? Clock.ActualWidth : 0;
                 if(clockPosition==TopBarClockPosition.Left)
                 {
-                    Canvas.SetLeft(Reminders,left);
-                    Canvas.SetLeft(Clock,left+alerts);
-                    left+=clockWidth+alerts;
+                    Canvas.SetLeft(Clock,left);
+                    left+=clockWidth;
                 }
-                else if(clockPosition==TopBarClockPosition.Right)
-                {
-                    Canvas.SetLeft(Clock,beforeInput-clockWidth);
-                    double start=beforeInput-clockWidth;
-                    if(alerts>0) start=ReminderStart(start,alerts,left+beforeInput-right);
-                    Canvas.SetLeft(Reminders,start);
-                    right-=beforeInput-start;
-                    performanceLeft=right;
-                }
+                else if(clockRight) Canvas.SetLeft(Clock,end);
                 else
                 {
-                    right=Math.Max(left+alerts,Math.Min((width-clockWidth)/2,right-clockWidth));
+                    right=Math.Max(left,Math.Min((width-clockWidth)/2,right-clockWidth));
                     Canvas.SetLeft(Clock,right);
-                    if(alerts>0) right=ReminderStart(right,alerts,left);
-                    Canvas.SetLeft(Reminders,right);
                 }
             }
-            Canvas.SetLeft(Performance,performanceLeft);
             if(Weather.Visibility!=Visibility.Collapsed)
             {
                 double space=right-left-(News.Visibility!=Visibility.Collapsed && right-left>=88 ? 44 : 0);

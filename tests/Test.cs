@@ -6502,9 +6502,10 @@ class Test
             bar.Root.Measure(new Size(1000,34));
             bar.Root.Arrange(new Rect(0,0,1000,34));
             bar.Root.UpdateLayout();
+            double end=position==TopBarClockPosition.Right ? Canvas.GetLeft(bar.Clock) : Canvas.GetLeft(bar.Input);
             Assert(bar.Reminders.Parent==bar.Root && bar.Reminders.IsHitTestVisible && bar.Reminders.ActualWidth>0 &&
-                Math.Abs(Canvas.GetLeft(bar.Reminders)+bar.Reminders.ActualWidth-Canvas.GetLeft(bar.Clock))<1,
-                "notification icons sit before the date outside the device group at "+position);
+                Math.Abs(Canvas.GetLeft(bar.Reminders)+bar.Reminders.ActualWidth-end)<1,
+                "notification icons occupy the right clock slot or precede a right-aligned clock at "+position);
         }
         prefs.TopBarItems=TopBarItem.None;
         Click(button);

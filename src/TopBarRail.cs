@@ -72,7 +72,8 @@ namespace Qige
             double height=Root.ActualHeight;
             if(height<=16) return;
             // Leave room for the three-line date, margins and eleven other controls.
-            double slot=Math.Max(20,Math.Min(36,Math.Floor((height-72)/11)));
+            double alerts=Reminders.Visibility==Visibility.Visible ? Reminders.ActualHeight : 0;
+            double slot=Math.Max(20,Math.Min(36,Math.Floor((height-72-alerts)/11)));
             foreach(var button in new[]{Apps,Weather,News,Time,Cpu,Memory,Input,Network,Volume,Battery,Quick})
                 button.Height=slot;
             Date.Height=52;
@@ -89,13 +90,14 @@ namespace Qige
                 bottom-=item.ActualHeight;
                 Canvas.SetTop(item,bottom);
             }
-            double alerts=Reminders.Visibility==Visibility.Visible ? Reminders.ActualHeight : 0;
             double clock=Clock.Visibility==Visibility.Visible ? Clock.ActualHeight : 0;
-            double y=clockPosition==TopBarClockPosition.Left ? top :
-                clockPosition==TopBarClockPosition.Right ? bottom-clock : (height-clock)/2;
-            y=Math.Max(top+alerts,Math.Min(y,bottom-clock));
-            Canvas.SetTop(Clock,y);
-            Canvas.SetTop(Reminders,ReminderStart(y,alerts,top));
+            bool clockBottom=clockPosition==TopBarClockPosition.Right;
+            double end=bottom-(clockBottom ? clock : 0);
+            double start=alerts>0 ? ReminderStart(end,alerts,top+(clockBottom ? 0 : clock)) : end;
+            Canvas.SetLeft(Reminders,(Root.Width-Reminders.ActualWidth)/2);
+            Canvas.SetTop(Reminders,start);
+            double y=clockBottom ? end : clockPosition==TopBarClockPosition.Left ? top : Math.Min((height-clock)/2,start-clock);
+            Canvas.SetTop(Clock,Math.Max(top,y));
             Cover(cover);
         }
     }

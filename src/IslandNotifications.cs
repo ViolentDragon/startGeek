@@ -203,7 +203,7 @@ namespace Qige
             if (listener != null) await WinRtOperation.Call(listener,listenerType.GetMethod("RequestAccessAsync"));
         }
 
-        public async Task<List<IslandNotice>> Read()
+        public async Task<List<IslandNotice>> Read(bool includeBody=true)
         {
             var method = listenerType.GetMethod("GetNotificationsAsync");
             var kind = Enum.Parse(method.GetParameters()[0].ParameterType,"Toast");
@@ -229,6 +229,7 @@ namespace Qige
                 catch (TargetInvocationException) { } // An app may have been removed while its toast is still present.
                 // Skip browser content before extracting text or matching a website to a taskbar sender.
                 if (notice.IsQigeMessage || IslandBrowserSource.Matches(notice)) continue;
+                if (!includeBody) { notices.Add(notice); continue; }
                 try
                 {
                     var visual = Value(Value(record,"Notification"),"Visual");

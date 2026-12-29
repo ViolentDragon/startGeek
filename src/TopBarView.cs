@@ -64,6 +64,7 @@ namespace Qige
         internal readonly Canvas Root;
         internal readonly Button Apps,Date,Time,Input,Weather,News,Cpu,Memory,Network,Volume,Battery,Quick;
         internal readonly StackPanel Clock,Status,Performance;
+        internal readonly StackPanel Reminders=new StackPanel { Orientation=Orientation.Horizontal,Visibility=Visibility.Collapsed };
         private readonly StackPanel calendarDate;
         private readonly TextBlock railWeather,railNews;
         private readonly TextBlock day,lunarDate,time,language,sound,network,batteryIcon,percent,cpu,memory,forecast,headline;
@@ -97,6 +98,7 @@ namespace Qige
             Time=(Button)Root.FindName("TimeButton");
             Input=(Button)Root.FindName("Input");
             Status=(StackPanel)Root.FindName("Status");
+            Reminders.SizeChanged+=(s,e)=>Layout();
             Network=(Button)Root.FindName("NetworkButton");
             Volume=(Button)Root.FindName("VolumeButton");
             Battery=(Button)Root.FindName("BatteryButton");
@@ -240,7 +242,33 @@ namespace Qige
             }
         }
 
-        // The topmost island floats over this fixed desktop layer without changing its layout.
+        internal void RefreshReminders()
+        {
+            bool show=Reminders.Children.Count>0;
+            Reminders.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
+            if(show && Reminders.Parent==null)
+            {
+                Canvas.SetLeft(Reminders,0);
+                Canvas.SetTop(Reminders,0);
+                Root.Children.Add(Reminders);
+            }
+            if(!show) Root.Children.Remove(Reminders);
+            Layout();
+        }
+
+        // Keep a separate slot immediately before the calendar, outside the system status group.
+        // When the island overlaps the calendar, keep the icons just beyond its left shoulder.
+        private double ReminderStart(double end,double size,double minimum)
+        {
+            double start=end-size;
+            if(!cover.IsEmpty && (vertical ? cover.Right>7 && cover.Left<Root.Width-7 : cover.Bottom>7 && cover.Top<Root.Height-7))
+            {
+                double near=vertical ? cover.Top : cover.Left,far=vertical ? cover.Bottom : cover.Right;
+                if(near<end && far>start && near-size-5>=minimum) start=near-size-5;
+            }
+            return Math.Max(minimum,start);
+        }
+
         private void Layout()
         {
             if(vertical) { LayoutRail(); return; }
@@ -259,17 +287,18 @@ namespace Qige
                 Canvas.SetLeft(Input,right);
             }
             double beforeInput=right;
+            double alerts=Reminders.Visibility==Visibility.Visible ? Reminders.ActualWidth : 0;
             double timeWidth=Time.Visibility==Visibility.Visible ? Time.ActualWidth : 0;
             const double compactDateWidth=78;
             bool showDate=(items & TopBarItem.Date)!=0;
             if(Performance.Visibility!=Visibility.Collapsed)
             {
-                bool fits=right-left>=Performance.ActualWidth+timeWidth+(showDate ? compactDateWidth : 0);
+                bool fits=right-left>=Performance.ActualWidth+timeWidth+alerts+(showDate ? compactDateWidth : 0);
                 Performance.Visibility=fits ? Visibility.Visible : Visibility.Hidden;
                 if(fits) right-=Performance.ActualWidth;
             }
             double performanceLeft=right;
-            double dateSpace=Math.Floor(right-left-timeWidth);
+            double dateSpace=Math.Floor(right-left-timeWidth-alerts);
             Date.Visibility=showDate && dateSpace>=compactDateWidth ? Visibility.Visible : Visibility.Collapsed;
             if(Date.Visibility==Visibility.Visible)
             {
@@ -279,24 +308,31 @@ namespace Qige
                 Date.MaxWidth=dateSpace;
             }
             if(Clock.Visibility!=Visibility.Collapsed)
-                Clock.Visibility=right-left<Clock.ActualWidth ? Visibility.Hidden : Visibility.Visible;
-            if(Clock.Visibility==Visibility.Visible)
+                Clock.Visibility=right-left<Clock.ActualWidth+alerts ? Visibility.Hidden : Visibility.Visible;
+            if(Clock.Visibility==Visibility.Visible || alerts>0)
             {
+                double clockWidth=Clock.Visibility==Visibility.Visible ? Clock.ActualWidth : 0;
                 if(clockPosition==TopBarClockPosition.Left)
                 {
-                    Canvas.SetLeft(Clock,left);
-                    left+=Clock.ActualWidth;
+                    Canvas.SetLeft(Reminders,left);
+                    Canvas.SetLeft(Clock,left+alerts);
+                    left+=clockWidth+alerts;
                 }
                 else if(clockPosition==TopBarClockPosition.Right)
                 {
-                    Canvas.SetLeft(Clock,beforeInput-Clock.ActualWidth);
-                    right-=Clock.ActualWidth;
+                    Canvas.SetLeft(Clock,beforeInput-clockWidth);
+                    double start=beforeInput-clockWidth;
+                    if(alerts>0) start=ReminderStart(start,alerts,left+beforeInput-right);
+                    Canvas.SetLeft(Reminders,start);
+                    right-=beforeInput-start;
                     performanceLeft=right;
                 }
                 else
                 {
-                    right=Math.Max(left,Math.Min((width-Clock.ActualWidth)/2,right-Clock.ActualWidth));
+                    right=Math.Max(left+alerts,Math.Min((width-clockWidth)/2,right-clockWidth));
                     Canvas.SetLeft(Clock,right);
+                    if(alerts>0) right=ReminderStart(right,alerts,left);
+                    Canvas.SetLeft(Reminders,right);
                 }
             }
             Canvas.SetLeft(Performance,performanceLeft);
@@ -317,6 +353,12 @@ namespace Qige
         private double newsSpace;
         internal void Cover(Rect bounds)
         {
+            if(!bounds.Equals(cover) && Reminders.Children.Count>0)
+            {
+                cover=bounds;
+                Layout();
+                return;
+            }
             cover=bounds;
             if(!vertical && News.Visibility!=Visibility.Collapsed)
             {

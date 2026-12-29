@@ -165,6 +165,7 @@ namespace Qige
         private DockSettingsEditor activeDockEditor;
         private Preferences CurrentVisualSettings { get { return visualSettings==null ? data.Settings : visualSettings(); } }
         private DesktopIsland island;
+        private MessageReminders messageReminders;
         private DesktopDock dock;
         private DesktopTopBar topBar;
         private TopBarSettings activeBarEditor;
@@ -391,6 +392,7 @@ namespace Qige
             {
                 if (!window.IsVisible) continue;
                 if (island != null && island.CanTrimWorkingSet(window)) continue;
+                if (messageReminders != null && messageReminders.Owns(window)) continue;
                 if (dock != null && dock.CanTrimWorkingSet(window)) continue;
                 if (topBar != null && topBar.CanTrimWorkingSet(window)) continue;
                 return false;
@@ -1552,20 +1554,26 @@ namespace Qige
         private void ApplyIslandDisplay(Preferences settings)
         {
             if (!islandStarted) return;
+            if(messageReminders==null)
+                messageReminders=new MessageReminders(new NoticeMonitor(dataDirectory),()=>dock,
+                    ()=>topBar==null ? null : topBar.MessageHost,()=>data.Settings);
+            messageReminders.Configure(hotkeySource,settings);
             if (island == null && !settings.HideIsland)
             {
                 island = new DesktopIsland(() => OpenSettingsPage("IslandTab"),(channel,clearedThrough) =>
                 {
                     var prefs = data.Settings.Copy();
                     prefs.ClearIslandNotices(channel,clearedThrough);
-                    return Save(data.Entries,prefs) ? data.Settings : null;
+                    if(!Save(data.Entries,prefs)) return null;
+                    messageReminders.Observe();
+                    return data.Settings;
                 },OpenIslandMusic,saveTodos: todos =>
                 {
                     var prefs = data.Settings.Copy();
                     prefs.IslandTodos = todos;
                     return Save(data.Entries,prefs);
                 }, showPhone: () => PhoneWindow().Show(), noticeDirectory: dataDirectory,
-                    wallpaper: new PetWallpaper(dataDirectory),
+                    wallpaper: new PetWallpaper(dataDirectory),sharedMonitor:messageReminders.Monitor,
                     openUpdate: () => ShowSettingsPage("AboutTab",true),downloadUpdate: DownloadUpdate,
                     saveAlwaysVisible: value =>
                     {
@@ -1846,6 +1854,8 @@ namespace Qige
             });
             var showIsland=(CheckBox)w.FindName("ShowIsland");
             showIsland.IsChecked=!data.Settings.HideIsland;
+            var messageSwitch=(CheckBox)w.FindName("MessageReminders");
+            messageSwitch.IsChecked=!data.Settings.DisableMessageReminders;
             var islandAlwaysVisible=(CheckBox)w.FindName("IslandAlwaysVisible");
             islandAlwaysVisible.IsChecked=data.Settings.IslandAlwaysVisible;
             var petWallpaper=(CheckBox)w.FindName("PetClickWallpaper");
@@ -2073,6 +2083,7 @@ namespace Qige
                 if(islandEdited)
                 {
                     draft.HideIsland=showIsland.IsChecked!=true;
+                    draft.DisableMessageReminders=messageSwitch.IsChecked!=true;
                     draft.IslandAlwaysVisible=islandAlwaysVisible.IsChecked==true;
                     draft.DisablePetWallpaper=petWallpaper.IsChecked!=true;
                     draft.UseWallpaperEngine=wallpaperSource.SelectedIndex==1;
@@ -2129,6 +2140,8 @@ namespace Qige
             cityPreview.Tick+=(s,e)=>previewIsland(true);
             showIsland.Checked+=(s,e)=>previewIsland(false);
             showIsland.Unchecked+=(s,e)=>previewIsland(false);
+            messageSwitch.Checked+=(s,e)=>previewIsland(false);
+            messageSwitch.Unchecked+=(s,e)=>previewIsland(false);
             islandAlwaysVisible.Checked+=(s,e)=>previewIsland(false);
             islandAlwaysVisible.Unchecked+=(s,e)=>previewIsland(false);
             petWallpaper.Checked+=(s,e)=>previewIsland(false);
@@ -2294,6 +2307,7 @@ namespace Qige
             if(updateReminder!=null) updateReminder.Dispose();
             if(backgroundUpdate!=null) backgroundUpdate.Dispose();
             if(island != null) island.Dispose();
+            if(messageReminders!=null) messageReminders.Dispose();
             if(topBar != null) topBar.Dispose();
             if(dock != null) dock.Dispose();
             dockAnimations.Dispose();

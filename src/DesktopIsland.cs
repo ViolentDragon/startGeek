@@ -53,23 +53,22 @@ namespace Qige
         private readonly IslandUsb usb;
         private readonly Func<DateTime> localNow;
         private readonly DispatcherTimer timeTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        private readonly DispatcherTimer notificationTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        private readonly NoticeMonitor monitor;
+        private readonly bool ownsMonitor;
         private readonly DispatcherTimer collapse = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
         private readonly HashSet<ulong> seen = new HashSet<ulong>();
         private readonly IslandTaskbarNotices taskbarNotices;
         private Preferences notificationPreferences = Preferences.Default();
-        private List<IslandNotice> windowsNotices = new List<IslandNotice>();
+        private readonly List<IslandNotice> windowsNotices;
         private List<IslandNotice> noticeSnapshot = new List<IslandNotice>();
         private List<IslandNotice> current = new List<IslandNotice>();
         private List<IslandNotice> visible = new List<IslandNotice>();
         private IslandNotice updateNotice;
-        private IslandNotifications feed;
-        private bool reading, requesting, disposed;
+        private bool disposed;
         private bool widgetPreviewOpened;
         private CancellationTokenSource chatRead, noticeOpen;
         private IslandNotice pendingChatAlert;
         private ulong? inspectedAlert;
-        private int visibilityVersion;
         private string filter;
         private string city, noticeError;
         private DateTime displayedClock;
@@ -83,12 +82,15 @@ namespace Qige
             Action<string> openUsbFolder = null, Action showPhone = null, string noticeDirectory = null,
             Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> openNotice = null, Func<DateTime> localNow = null,
             Action openUpdate = null, Action downloadUpdate = null, Func<bool,bool> saveAlwaysVisible = null,
-            Func<IslandAnchor,bool> savePosition = null, PetWallpaper wallpaper = null)
+            Func<IslandAnchor,bool> savePosition = null, PetWallpaper wallpaper = null, NoticeMonitor sharedMonitor = null)
         {
             this.saveClearedThrough = saveClearedThrough;
             this.saveAlwaysVisible = saveAlwaysVisible;
-            noticeHistory = new IslandNoticeHistory(noticeDirectory);
-            taskbarNotices = new IslandTaskbarNotices(noticeHistory.IsRead);
+            ownsMonitor=sharedMonitor==null;
+            monitor=sharedMonitor ?? new NoticeMonitor(noticeDirectory);
+            noticeHistory=monitor.History;
+            taskbarNotices=monitor.Taskbar;
+            windowsNotices=monitor.Toasts;
             this.openNotice = openNotice ?? (async (item,token) => (await IslandNoticeWorker.Run(item,true,token)).Opened);
             this.showPhone = showPhone;
             this.openUpdate = openUpdate;
@@ -172,8 +174,7 @@ namespace Qige
             menu.Closed+=(sender,args)=>{ if(!disposed && !window.IsMouseOver) collapse.Start(); };
             Find<Button>("SystemNotifications").Click += (sender,args) => OpenNotifications();
             timeTick.Tick += (sender,args) => UpdateClock();
-            notificationTick.Tick += async (sender,args) => await RefreshNotifications();
-            taskbarNotices.Changed += UpdateCombinedNotifications;
+            monitor.Changed += MonitorChanged;
             taskbarNotices.Received += ReadConversations;
             collapse.Tick += (sender,args) => {
                 collapse.Stop();
@@ -245,11 +246,9 @@ namespace Qige
             {
                 if (!window.IsVisible) return;
                 placement.Cancel();
-                visibilityVersion++;
                 CancelNoticeWork();
                 timeTick.Stop();
-                notificationTick.Stop();
-                taskbarNotices.Stop();
+                if(ownsMonitor) monitor.Stop();
                 collapse.Stop();
                 CancelWeather();
                 noticePrompt.Stop();
@@ -264,11 +263,9 @@ namespace Qige
                 UpdateClock();
                 noticePrompt.Start();
                 window.Show();
-                taskbarNotices.Start(window);
+                if(ownsMonitor) monitor.Start((System.Windows.Interop.HwndSource)PresentationSource.FromVisual(window),true);
                 timeTick.Start();
-                notificationTick.Start();
-                notificationStatus.Text = "正在读取 Windows 通知…";
-                window.Dispatcher.BeginInvoke(new Action(async () => await RefreshNotifications()),DispatcherPriority.Background);
+                MonitorChanged();
             }
             else if (details.Visibility == Visibility.Visible) RefreshWeather();
         }
@@ -380,7 +377,7 @@ namespace Qige
             if ((details.Visibility == Visibility.Visible) == expanded) return;
             if (!expanded && usb.KeepExpanded) usb.CancelSelection();
             details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            notificationTick.Interval = TimeSpan.FromSeconds(expanded ? 2 : 6);
+            monitor.Poll.Interval = TimeSpan.FromSeconds(expanded ? 2 : 6);
             UpdateHeader();
             if (!expanded)
             {
@@ -394,52 +391,17 @@ namespace Qige
 
         private async Task RequestAccess()
         {
-            if (requesting || feed == null) return;
-            requesting = true;
             access.IsEnabled = false;
-            try { await feed.RequestAccess(); }
-            catch (Exception) { notificationStatus.Text = "无法申请通知权限。可打开系统通知中心查看。"; }
-            finally { requesting = false; access.IsEnabled = true; }
-            await RefreshNotifications();
+            try { await monitor.RequestAccess(); }
+            finally { access.IsEnabled = true; }
         }
 
-        private async Task RefreshNotifications()
+        private void MonitorChanged()
         {
-            if (reading || requesting || disposed || !window.IsVisible) return;
-            reading = true;
-            int version = visibilityVersion;
-            try
-            {
-                if (feed == null) feed = new IslandNotifications();
-                string status = feed.AccessStatus();
-                if (status != "Allowed")
-                {
-                    SetNotificationStatus(status == "Unspecified" ? "授权后可以查看 Windows 通知。" :
-                        status == "Denied" ? "Windows 通知权限未开启。" : "当前系统无法读取 Windows 通知。",status == "Unspecified");
-                    return;
-                }
-                var snapshot = await feed.Read();
-                if (disposed || version != visibilityVersion) return;
-                noticeError = null;
-                access.Visibility = Visibility.Collapsed;
-                noticeHistory.RetainToasts(snapshot);
-                windowsNotices = snapshot;
-                UpdateCombinedNotifications();
-            }
-            catch (Exception)
-            {
-                if (!disposed && version == visibilityVersion)
-                    SetNotificationStatus("暂时无法读取 Windows 通知。可打开系统通知中心查看。",false);
-            }
-            finally { reading = false; }
-        }
-
-        private void SetNotificationStatus(string status,bool canRequest)
-        {
-            noticeError = status;
-            windowsNotices = new List<IslandNotice>();
+            if(disposed || !window.IsVisible) return;
+            noticeError=monitor.Status;
+            access.Visibility=monitor.CanRequest ? Visibility.Visible : Visibility.Collapsed;
             UpdateCombinedNotifications();
-            access.Visibility = canRequest ? Visibility.Visible : Visibility.Collapsed;
         }
 
         internal void SetUpdateNotice(Version version,DateTimeOffset? arrived,UpdateState state=UpdateState.Available,
@@ -486,7 +448,7 @@ namespace Qige
 
         private void ReadConversations(IslandNotice alert)
         {
-            if (alert.Source != "微信" || alert.TargetWindow == IntPtr.Zero || alert.LocalDay != localNow().Date) return;
+            if (!window.IsVisible || alert.Source != "微信" || alert.TargetWindow == IntPtr.Zero || alert.LocalDay != localNow().Date) return;
             pendingChatAlert = alert;
             ReadPendingChat();
         }
@@ -544,6 +506,7 @@ namespace Qige
                     {
                         noticeHistory.MarkRead(item,noticeSnapshot);
                         UpdateNotifications(noticeSnapshot);
+                        if(!ownsMonitor) monitor.Notify();
                         if (result == IslandNoticeOpen.Conversation || item.Conversation == null) return;
                     }
                     noticeOpenStatus.Text = result == IslandNoticeOpen.Application ? "已打开" + item.Source + "，请在应用中选择会话。" :
@@ -731,8 +694,9 @@ namespace Qige
             musicCard.Dispose();
             CancelWeather();
             timeTick.Stop();
-            notificationTick.Stop();
-            taskbarNotices.Stop();
+            monitor.Changed-=MonitorChanged;
+            taskbarNotices.Received-=ReadConversations;
+            if(ownsMonitor) monitor.Dispose();
             collapse.Stop();
             SystemParameters.StaticPropertyChanged -= WorkAreaChanged;
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged;

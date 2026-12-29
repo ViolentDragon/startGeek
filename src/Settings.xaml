@@ -877,6 +877,15 @@
                 </StackPanel>
               </CheckBox>
             </Border>
+            <Border Style="{StaticResource SettingsGroup}" Margin="0,0,0,12" Padding="18,12">
+              <CheckBox x:Name="MessageReminders" Style="{StaticResource SettingsSwitch}" AutomationProperties.Name="桌面消息提醒">
+                <StackPanel>
+                  <TextBlock Text="桌面消息提醒" FontWeight="SemiBold" Foreground="{DynamicResource SettingsText}"/>
+                  <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0" TextWrapping="Wrap"
+                             Text="微信、QQ 等来消息时，Dock 图标轻跳或在屏幕右侧提示。4 秒后，消息图标在信息栏日期左侧闪烁。关闭灵动岛仍可用，全屏时暂停。"/>
+                </StackPanel>
+              </CheckBox>
+            </Border>
             <Border Style="{StaticResource SettingsGroup}" Padding="0" Background="#182F50" BorderThickness="0">
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="1*" MinWidth="124" MaxWidth="230"/><ColumnDefinition Width="2.25*"/></Grid.ColumnDefinitions>

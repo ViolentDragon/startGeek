@@ -682,6 +682,7 @@ class Test
             await CheckIslandReadNotices();
             CheckIslandBrowserNotices();
             CheckIslandTaskbarNotices();
+            CheckDesktopMessages();
             await CheckTrayActivation();
             await CheckIslandNoticeOpen();
             await CheckIslandWidgets();
@@ -6212,6 +6213,69 @@ class Test
             alerts.Record(app,DateTimeOffset.Now);
         Assert(changed==0 && received==0 && alerts.Merge(new List<IslandNotice>()).Count==0,
             "browser taskbar flashes never enter the notification cache or trigger an update");
+    }
+
+    static void CheckDesktopMessages()
+    {
+        Assert(MessageReminders.AppName(@"D:\Tencent\Weixin.exe")=="微信" &&
+            MessageReminders.AppName("QQNT")=="QQ" && MessageReminders.AppName("WeCom")=="企业微信" &&
+            MessageReminders.AppName("chrome")==null && MessageReminders.AppName("explorer")==null,
+            "message reminders normalize chat apps and exclude unrelated software");
+        var prefs=Preferences.Default();
+        Assert(!prefs.DisableMessageReminders,"desktop message reminders are independent and enabled by default");
+        prefs.TopBarItems=TopBarItem.None;
+        var bar=new TopBarView();
+        bar.Configure(prefs);
+        var stack=new StackPanel();
+        var artwork=new Grid();
+        var image=new Image { Width=40,Height=40 };
+        artwork.Children.Add(image);
+        var start=DateTimeOffset.Now;
+        var notice=new IslandNotice { Source="微信",Title="private sender",Message="private text",Created=start };
+        int opened=0;
+        var hint=new MessageHint("微信",notice,item=>opened++);
+        hint.Display(image,true,bar,stack,start);
+        Assert(!SystemParameters.ClientAreaAnimation || (image.RenderTransform is TranslateTransform &&
+            image.RenderTransform.HasAnimatedProperties),"a visible Dock icon bounces on the first message");
+        Assert(artwork.Children.Count==2 && stack.Children.Count==0 && bar.Reminders.Children.Count==0,
+            "visible Dock gets one unread badge without a duplicate edge card");
+        hint.Display(image,false,bar,stack,start.AddSeconds(1));
+        Assert(stack.Children.Count==1 && bar.Reminders.Children.Count==0,"an obscured Dock uses a single edge card");
+        hint.Receive(new IslandNotice { Source="微信",Created=start.AddSeconds(3) });
+        hint.Display(image,false,bar,stack,start.AddMilliseconds(3999));
+        Assert(stack.Children.Count==1 && bar.Reminders.Children.Count==0,"a burst does not shorten the four-second preview");
+        hint.Display(image,false,bar,stack,start.AddSeconds(4));
+        var button=bar.Reminders.Children.OfType<Button>().Single();
+        Assert(stack.Children.Count==0 && bar.Status.Visibility==Visibility.Collapsed && bar.Reminders.Visibility==Visibility.Visible &&
+            (!SystemParameters.ClientAreaAnimation || button.HasAnimatedProperties),
+            "after four seconds an animated app icon appears even with all top bar status items disabled");
+        hint.Display(image,false,bar,stack,start.AddMinutes(12));
+        Assert(bar.Reminders.Children.Count==1 && bar.Reminders.Children[0]==button,
+            "unread app stays in the bar without duplicate buttons");
+        prefs.TopBarItems=TopBarItem.Default;
+        bar.SetTime(new DateTime(2026,12,29,16,35,0));
+        foreach(TopBarClockPosition position in Enum.GetValues(typeof(TopBarClockPosition)))
+        {
+            prefs.TopBarClock=position;
+            bar.Configure(prefs);
+            bar.Root.Measure(new Size(1000,34));
+            bar.Root.Arrange(new Rect(0,0,1000,34));
+            bar.Root.UpdateLayout();
+            Assert(bar.Reminders.Parent==bar.Root && bar.Reminders.IsHitTestVisible && bar.Reminders.ActualWidth>0 &&
+                Math.Abs(Canvas.GetLeft(bar.Reminders)+bar.Reminders.ActualWidth-Canvas.GetLeft(bar.Clock))<1,
+                "notification icons sit before the date outside the device group at "+position);
+        }
+        prefs.TopBarItems=TopBarItem.None;
+        Click(button);
+        Assert(opened==1,"top bar reminder routes the click to its app");
+        prefs.TopBarEdge=AppBarEdge.Right;
+        bar.Configure(prefs);
+        Assert(bar.Reminders.Orientation==Orientation.Vertical,"reminders follow the vertical bar");
+        hint.Display(image,false,null,stack,start.AddMinutes(13));
+        Assert(stack.Children.Count==1 && bar.Reminders.Children.Count==0 && bar.Status.Visibility==Visibility.Collapsed,
+            "turning off the bar transfers the reminder to the edge");
+        hint.Hide();
+        Assert(stack.Children.Count==0 && artwork.Children.Count==1,"clearing removes the Dock badge and the edge card");
     }
 
     static void CheckIslandTaskbarNotices()

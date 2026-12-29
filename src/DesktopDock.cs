@@ -749,6 +749,21 @@ namespace Qige
             catch(Exception ex) { MessageBox.Show("无法打开系统设置。\n"+ex.Message,"启格 Dock"); }
         }
 
+        internal Image MessageIcon(string app,IslandNotice notice)
+        {
+            if(disposed || !window.IsVisible) return null;
+            Image icon;
+            string target=notice.IconTarget;
+            if(target!=null && windowAnimations.Icons.TryGetValue(target,out icon)) return icon;
+            foreach(var pair in windowAnimations.Icons)
+            {
+                var entry=pair.Value.Tag as AppEntry;
+                if(MessageReminders.AppName(pair.Key)==app ||
+                    (entry!=null && MessageReminders.AppName(entry.Name)==app)) return pair.Value;
+            }
+            return null;
+        }
+
         private void ClosePreview()
         {
             if(previews!=null) previews.Close();

@@ -271,6 +271,7 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public string TopBarCity { get; set; }
         internal TopBarItem BarItems { get { return TopBarItems ?? TopBarItem.Default; } }
         [DataMember(EmitDefaultValue=false)] public bool HideIsland { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool DisableMessageReminders { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool IslandAlwaysVisible { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisablePetWallpaper { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool UseWallpaperEngine { get; set; }

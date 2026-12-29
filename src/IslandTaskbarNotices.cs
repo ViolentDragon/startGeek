@@ -33,9 +33,12 @@ namespace Qige
 
         internal void Start(Window window)
         {
-            if (listener != null) return;
-            var source = PresentationSource.FromVisual(window) as HwndSource;
-            if (source == null) return;
+            Listen(PresentationSource.FromVisual(window) as HwndSource);
+        }
+
+        internal void Listen(HwndSource source)
+        {
+            if (listener != null || source == null) return;
             shellMessage = DesktopShell.ListenForWindowEvents(source.Handle);
             if (shellMessage == 0) return;
             listener = source;

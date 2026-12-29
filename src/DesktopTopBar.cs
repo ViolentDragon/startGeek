@@ -16,6 +16,7 @@ namespace Qige
         private Window island;
         private FrameworkElement islandSurface;
         private readonly TopBarView bar=new TopBarView();
+        internal TopBarView MessageHost { get { return !disposed && window.IsVisible ? bar : null; } }
         private readonly DockBackdrop glass=new DockBackdrop();
         private readonly AppBarSpace space;
         private readonly TopBarDrag drag;

@@ -27,7 +27,7 @@ namespace Qige
             vertical=side;
             Root.Width=side ? TopBarPlacement.RailWidth : double.NaN;
             Root.Height=side ? double.NaN : TopBarPlacement.StripHeight;
-            Clock.Orientation=Performance.Orientation=Status.Orientation=calendarDate.Orientation=
+            Reminders.Orientation=Clock.Orientation=Performance.Orientation=Status.Orientation=calendarDate.Orientation=
                 side ? Orientation.Vertical : Orientation.Horizontal;
             foreach(FrameworkElement item in Root.Children)
             {
@@ -89,9 +89,13 @@ namespace Qige
                 bottom-=item.ActualHeight;
                 Canvas.SetTop(item,bottom);
             }
+            double alerts=Reminders.Visibility==Visibility.Visible ? Reminders.ActualHeight : 0;
+            double clock=Clock.Visibility==Visibility.Visible ? Clock.ActualHeight : 0;
             double y=clockPosition==TopBarClockPosition.Left ? top :
-                clockPosition==TopBarClockPosition.Right ? bottom-Clock.ActualHeight : (height-Clock.ActualHeight)/2;
-            Canvas.SetTop(Clock,Math.Max(top,Math.Min(y,bottom-Clock.ActualHeight)));
+                clockPosition==TopBarClockPosition.Right ? bottom-clock : (height-clock)/2;
+            y=Math.Max(top+alerts,Math.Min(y,bottom-clock));
+            Canvas.SetTop(Clock,y);
+            Canvas.SetTop(Reminders,ReminderStart(y,alerts,top));
             Cover(cover);
         }
     }

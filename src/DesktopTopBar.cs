@@ -38,9 +38,7 @@ namespace Qige
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,IntPtr process);
         [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
 
-        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr DefWindowProc(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam);
-
-        internal DesktopTopBar(Action showStart=null,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
+        internal DesktopTopBar(Action toggleLauncher,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
             AppBarSpace space=null,Action<AppBarEdge> move=null)
         {
             this.space=space ?? new AppBarSpace(AppBarEdge.Top);
@@ -68,8 +66,12 @@ namespace Qige
             window.LocationChanged+=(s,e)=>QueuePosition();
             window.IsVisibleChanged+=(s,e)=>{ if(window.IsVisible) QueuePosition(); else this.space.Release(); };
             window.Closing+=(s,e)=>e.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
-            // WM_SYSCOMMAND, SC_TASKLIST opens the Windows Start menu.
-            flyouts=new TopBarFlyouts(bar,showStart ?? (()=>DefWindowProc(handle,0x0112,new IntPtr(0xF130),IntPtr.Zero)),open);
+            flyouts=new TopBarFlyouts(bar,open);
+            bar.Apps.Click+=(s,e)=>{
+                if(!bar.Apps.IsVisible || !bar.Apps.IsHitTestVisible) return;
+                flyouts.Close();
+                toggleLauncher();
+            };
             new TopBarMenus(bar,open,launch:flyouts.Launch);
             timer.Tick+=(s,e)=>{
                 Tick();

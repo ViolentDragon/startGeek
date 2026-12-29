@@ -61,7 +61,7 @@
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
   </Canvas.Resources>
-  <Button x:Name="Apps" AutomationProperties.Name="应用 · Windows 开始菜单">
+  <Button x:Name="Apps" AutomationProperties.Name="应用 · 打开或收起启格启动台">
     <StackPanel Orientation="Horizontal">
       <Path Data="M0,0 H6 V6 H0 Z M8,0 H14 V6 H8 Z M0,8 H6 V14 H0 Z M8,8 H14 V14 H8 Z"
             Fill="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center"/>

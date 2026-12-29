@@ -1473,18 +1473,20 @@ class Test
 
     static void CheckTopBarActions()
     {
-        int starts=0;
+        int launcherToggles=0;
         var destinations=new List<string>();
-        using(var top=new DesktopTopBar(()=>starts++,destinations.Add))
+        using(var top=new DesktopTopBar(()=>launcherToggles++,destinations.Add))
         {
             var view=(TopBarView)typeof(DesktopTopBar).GetField("bar",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(top);
             view.Configure(new Preferences{TopBarItems=TopBarItem.Default|TopBarItem.Cpu|TopBarItem.Memory|TopBarItem.Weather|TopBarItem.News});
             view.SetLanguage(0x804);
             view.SetStatus(new TopBarStatus{Connected=true,Volume=40,Battery=76});
             view.SetFeeds("杭州  20°","测试标题");
-            var buttons=new[]{view.Apps,view.Date,view.Time,view.Input,view.Network,view.Volume,view.Battery,
+            var buttons=new[]{view.Date,view.Time,view.Input,view.Network,view.Volume,view.Battery,
                 view.Quick,view.Cpu,view.Memory,view.Weather,view.News};
-            var names=new[]{"应用","日期","时间","输入法","网络","音量","电池电量","快捷设置","CPU 占用","内存占用","天气","新闻"};
+            var names=new[]{"日期","时间","输入法","网络","音量","电池电量","快捷设置","CPU 占用","内存占用","天气","新闻"};
+            Assert(AutomationProperties.GetName(view.Apps)=="应用 · 打开或收起启格启动台" &&
+                (string)view.Apps.ToolTip==AutomationProperties.GetName(view.Apps),"Apps identifies the Qige launcher");
             for(int n=0;n<buttons.Length;n++)
                 Assert(((string)buttons[n].ToolTip??"").StartsWith(names[n]) &&
                     AutomationProperties.GetName(buttons[n]).StartsWith(names[n]),"top bar hover and accessible name for "+names[n]);
@@ -1518,7 +1520,13 @@ class Test
                 Assert(panels.Anchor==view.Volume && view.Network.Tag==null,"one click switches the popup and clears the previous highlight");
                 Click(view.Volume);
                 settle();
-                Assert(!panels.IsOpen && starts==0 && destinations.Count==0,"repeat click closes without opening Windows settings");
+                Assert(!panels.IsOpen && launcherToggles==0 && destinations.Count==0,"repeat click closes without opening Windows settings");
+                Click(view.Network);
+                settle();
+                Click(view.Apps);
+                settle();
+                Assert(launcherToggles==1 && destinations.Count==0 && !panels.IsOpen && view.Network.Tag==null && view.Apps.Tag==null,
+                    "one click on Apps closes the current flyout and toggles Qige directly");
                 for(int i=0;i<buttons.Length;i++)
                 {
                     Click(buttons[i]);
@@ -1526,7 +1534,7 @@ class Test
                     var popup=(Popup)typeof(TopBarFlyouts).GetField("current",fields).GetValue(panels);
                     var card=(Border)((Border)popup.Child).Child;
                     Assert(popup.IsOpen && popup.PlacementTarget==buttons[i] && AutomationProperties.GetName(card)==names[i] &&
-                        !ToolTipService.GetIsEnabled(buttons[i]) && starts+destinations.Count==i,
+                        !ToolTipService.GetIsEnabled(buttons[i]) && destinations.Count==i,
                         names[i]+" opens its anchored panel before any system component");
                     Click((Button)((StackPanel)card.FindName("Actions")).Children[0]);
                     settle();
@@ -1546,7 +1554,7 @@ class Test
                 TopBarFlyouts.Position(new Rect(-1440,0,40,42),size,screen,9)==new Point(-1431,51) &&
                 TopBarFlyouts.Position(new Rect(-40,820,40,42),size,screen,9)==new Point(-404,581),
                 "flyouts center below, clamp at both edges and flip above on a scaled monitor");
-            Assert(starts==1 && destinations.Count==11 && destinations[0]=="ms-settings:dateandtime" &&
+            Assert(launcherToggles==1 && destinations.Count==11 && destinations[0]=="ms-settings:dateandtime" &&
                 new[]{"ms-clock:","ms-settings:dateandtime"}.Contains(destinations[1]) && destinations[2]=="ms-settings:typing" &&
                 new[]{"ms-availablenetworks:","ms-settings:network-status"}.Contains(destinations[3]) &&
                 destinations[4]=="ms-settings:sound" && destinations[5]=="ms-settings:powersleep" &&
@@ -1562,6 +1570,30 @@ class Test
             ApplicationCommands.Properties.Execute(null,view.Input);
             Assert(destinations.Count==1 && destinations[0].StartsWith("ms-settings:"),
                 "the top bar's context action opens input settings");
+        }
+        var folder=Path.Combine(root,"topbar-apps-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        data.Settings.ShowTopBar=true;
+        data.Settings.OverlayTopBar=true;
+        data.Settings.HideDock=true;
+        data.Settings.Dock=new DockSettings { DisableGenie=true };
+        data.Settings.TopBarItems=TopBarItem.Apps;
+        store.Save(data);
+        using(var launcher=new Launcher(folder))
+        {
+            launcher.StartDock();
+            const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            var live=(DesktopTopBar)typeof(Launcher).GetField("topBar",flags).GetValue(launcher);
+            var apps=((TopBarView)typeof(DesktopTopBar).GetField("bar",flags).GetValue(live)).Apps;
+            Assert(!launcher.Main.IsVisible,"the launcher starts hidden with only the Apps button enabled");
+            Click(apps);
+            apps.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+            Assert(launcher.Main.IsVisible,"Apps opens the Qige launcher and leaves it visible");
+            Click(apps);
+            Assert(!launcher.Main.IsVisible,"clicking Apps again hides the launcher");
+            Click(apps);
+            Assert(launcher.Main.IsVisible,"a third click on Apps reopens the launcher");
         }
     }
 

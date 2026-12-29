@@ -37,7 +37,7 @@ namespace Qige
         internal Button Anchor { get { return current==null ? null : (Button)current.PlacementTarget; } }
         internal bool IsOpen { get { return current!=null; } }
 
-        internal TopBarFlyouts(TopBarView bar,Action showStart,Action<string> open,Func<string[]> network=null,
+        internal TopBarFlyouts(TopBarView bar,Action<string> open,Func<string[]> network=null,
             Func<int?,bool?,IslandAudioOutput.Volume> audio=null)
         {
             this.bar=bar;
@@ -45,7 +45,6 @@ namespace Qige
             this.network=network ?? NetworkDetails;
             this.audio=audio ?? IslandAudioOutput.MasterVolume;
             Action tasks=()=>open(System.IO.Path.Combine(Environment.SystemDirectory,"Taskmgr.exe"));
-            Bind(bar.Apps,"应用","\uE71D","Windows 开始菜单",showStart);
             Bind(bar.Date,"日期","\uE787","日期和时间设置",()=>open("ms-settings:dateandtime"));
             Bind(bar.Time,"时间","\uE823","打开时钟",()=>open(DesktopTopBar.SystemPage("ms-settings:dateandtime","ms-clock")));
             Bind(bar.Network,"网络","\uE774","可用网络",()=>open(DesktopTopBar.SystemPage("ms-settings:network-status","ms-availablenetworks")));
@@ -187,12 +186,7 @@ namespace Qige
 
         private void Populate(Button button)
         {
-            if(button==bar.Apps)
-            {
-                Link("文件资源管理器","\uE8B7",()=>open(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe")));
-                Settings("已安装的应用","ms-settings:appsfeatures");
-            }
-            else if(button==bar.Network)
+            if(button==bar.Network)
             {
                 Link("Wi-Fi 设置","\uE701",()=>open("ms-settings:network-wifi"));
                 Settings("网络和 Internet 设置","ms-settings:network-status");

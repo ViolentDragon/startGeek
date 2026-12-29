@@ -10,7 +10,8 @@ namespace Qige
     internal sealed class CursorSettings
     {
         private readonly CursorSchemes system;
-        private readonly ListBox list;
+        private readonly ListBox list,filter;
+        private readonly ScrollViewer scroll;
         private readonly ItemsControl samples;
         private readonly Button apply,restore;
         private readonly TextBlock current,name,author,count,feedback;
@@ -22,6 +23,8 @@ namespace Qige
         {
             this.system=system ?? new CursorSchemes();
             list=(ListBox)window.FindName("CursorList");
+            filter=(ListBox)window.FindName("CursorFilter");
+            scroll=(ScrollViewer)window.FindName("CursorGalleryScroll");
             samples=(ItemsControl)window.FindName("CursorSamples");
             apply=(Button)window.FindName("ApplyCursor");
             restore=(Button)window.FindName("RestoreCursor");
@@ -31,6 +34,7 @@ namespace Qige
             count=(TextBlock)window.FindName("CursorCount");
             feedback=(TextBlock)window.FindName("CursorFeedback");
             list.SelectionChanged+=(s,e)=>Preview();
+            filter.SelectionChanged+=(s,e)=>ShowCategory(Selected);
             apply.Click+=(s,e)=>Change(false);
             restore.Click+=(s,e)=>Change(true);
             window.Closed+=(s,e)=>{
@@ -49,13 +53,24 @@ namespace Qige
                 if(themes==null)
                 {
                     themes=new CursorThemes(system.Folder);
-                    list.ItemsSource=themes.Gallery;
-                    count.Text=themes.Gallery.Count+" 套内置主题";
+                    ShowCategory(Refresh());
                 }
-                var active=Refresh();
-                if(Selected==null) list.SelectedItem=active ?? themes.Gallery.First();
+                else Refresh();
             }
             catch(Exception ex) { Message("无法读取光标主题。"+ex.Message,true); }
+        }
+
+        private void ShowCategory(CursorSample preferred)
+        {
+            if(themes==null || filter.SelectedItem==null) return;
+            var category=(string)((ListBoxItem)filter.SelectedItem).Content;
+            var items=themes.Gallery.Where(t=>category=="全部" || category==t.Category ||
+                (category=="新增" && t.IsNew)).ToList();
+            list.ItemsSource=items;
+            count.Text=items.Count+" 套主题";
+            list.SelectedItem=items.Contains(preferred) ? preferred : items.FirstOrDefault();
+            scroll.ScrollToTop();
+            if(Selected!=null) list.ScrollIntoView(Selected);
         }
 
         private CursorSample Refresh()

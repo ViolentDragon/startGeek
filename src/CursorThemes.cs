@@ -33,6 +33,8 @@ namespace Qige
         public Cursor Pointer { get; private set; }
         public string Credit { get; private set; }
         internal readonly string Id;
+        internal readonly string Category;
+        internal readonly bool IsNew;
 
         internal static SafeHandle Load(string file)
         {
@@ -42,11 +44,14 @@ namespace Qige
             return new PointerHandle(value);
         }
 
-        internal CursorSample(string file, string label, string id=null, string credit=null)
+        internal CursorSample(string file, string label, string id=null, string credit=null,
+            string category=null, bool isNew=false)
         {
             Id=id;
             Label=label;
             Credit=credit;
+            Category=category;
+            IsNew=isNew;
             var handle=Load(file);
             try
             {
@@ -105,7 +110,8 @@ namespace Qige
                         string site=fields[3].StartsWith("https://www.rw-designer.com/") ? "RealWorld" :
                             fields[3].StartsWith("https://kenney.nl/") ? "Kenney.nl" :
                             fields[3].StartsWith("https://gitlab.com/") ? "GitLab" : "GitHub";
-                        Gallery.Add(new CursorSample(Extract(fields[0],"Arrow"),fields[1],fields[0],fields[2]+"  ·  "+site));
+                        Gallery.Add(new CursorSample(Extract(fields[0],"Arrow"),fields[1],fields[0],
+                            fields[2]+"  ·  "+site,fields[4],fields.Length>5 && fields[5]=="new"));
                     }
                 }
             }

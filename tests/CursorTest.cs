@@ -37,6 +37,32 @@ class CursorTest
     static extern bool GetUserObjectInformation(IntPtr handle,int index,StringBuilder name,int length,out int needed);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [StructLayout(LayoutKind.Sequential)]
+    struct IconInfo { public int icon,x,y; public IntPtr mask,color; }
+    [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr cursor,out IconInfo info);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr bitmap);
+
+    static int VerifyHotspot(string file)
+    {
+        using(var handle=CursorSample.Load(file))
+        {
+            IconInfo info;
+            if(!GetIconInfo(handle.DangerousGetHandle(),out info)) throw new Exception("Cannot read cursor hotspot "+file);
+            try
+            {
+                var image=System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(handle.DangerousGetHandle(),
+                    Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
+                if(info.x<0 || info.y<0 || info.x>=image.PixelWidth || info.y>=image.PixelHeight)
+                    throw new Exception("Invalid hotspot "+file);
+                return info.x;
+            }
+            finally
+            {
+                if(info.mask!=IntPtr.Zero) DeleteObject(info.mask);
+                if(info.color!=IntPtr.Zero) DeleteObject(info.color);
+            }
+        }
+    }
 
     [STAThread] static int Main(string[] args)
     {
@@ -121,15 +147,26 @@ class CursorTest
             current.SetValue("CursorBaseSize",48);
             using(var themes=new CursorThemes(system.Folder))
             {
-                Expect(themes.Gallery.Count==16 && themes.Gallery.Select(t=>t.Id).Distinct().Count()==16,"16 unique themes");
-                int total=0;
+                Expect(themes.Gallery.Count==44 && themes.Gallery.Select(t=>t.Id).Distinct().Count()==44 &&
+                    themes.Gallery.Select(t=>t.Label).Distinct().Count()==44,"44 unique themes");
+                int total=0,left=-1,right=-1;
                 foreach(var theme in themes.Gallery)
                 {
                     var files=themes.Prepare(theme.Id);
+                    if(theme.IsNew)
+                    {
+                        foreach(var pair in files)
+                        {
+                            int x=VerifyHotspot(pair.Value);
+                            if(pair.Key=="Arrow" && theme.Id=="blue-9") right=x;
+                            if(pair.Key=="Arrow" && theme.Id=="blue-9-left") left=x;
+                        }
+                    }
                     Expect(files.Count>=15 && files.Values.All(File.Exists),theme.Id+" "+files.Count+" native handles");
                     total+=files.Count;
                 }
-                Expect(total==262,"all 262 cursor files loaded");
+                Expect(total==724,"all 724 cursor files loaded");
+                Expect(left>right && right>=0,"left-handed arrow moves the hotspot to the right tip");
             }
             Window w;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
@@ -157,24 +194,52 @@ class CursorTest
             w.Show();
             try
             {
-                Expect(list.Items.Count==16 && !restore.IsEnabled && apply.IsEnabled,"open gallery");
-                for(int i=0;i<16;i++)
+                Expect(list.Items.Count==44 && !restore.IsEnabled && apply.IsEnabled,"open gallery");
+                for(int i=0;i<list.Items.Count;i++)
                 {
                     list.SelectedIndex=i; w.UpdateLayout();
                     Expect(samples.Items.Count==6 && samples.Items.Cast<CursorSample>().All(s=>s.Icon!=null && s.Pointer!=null),
                         "preview "+i);
                 }
-                Expect(calls==0 && !system.CanRestore(),"preview does not touch system cursors");
-                list.SelectedIndex=5;
+                var filter=(ListBox)w.FindName("CursorFilter");
+                filter.SelectedIndex=1;
+                w.UpdateLayout();
+                Expect(list.Items.Cast<CursorSample>().Count(s=>s.Category=="萌宠")==11,
+                    "new themes include eleven animal designs");
+                Expect(list.Items.Count==28 && list.Items.Cast<CursorSample>().All(s=>s.IsNew),"new filter includes only the 28 additions");
+                Capture(w,"new-themes");
+                int categorized=0;
+                for(int i=2;i<filter.Items.Count;i++)
+                {
+                    filter.SelectedIndex=i;
+                    string category=(string)((ListBoxItem)filter.SelectedItem).Content;
+                    categorized+=list.Items.Count;
+                    Expect(list.Items.Count>0 && list.Items.Cast<CursorSample>().All(s=>s.Category==category) &&
+                        list.SelectedItem!=null && samples.Items.Count==6,"category preview "+i);
+                    if(category=="萌宠")
+                    {
+                        list.SelectedItem=list.Items.Cast<CursorSample>().Single(s=>s.Id=="pink-yellow-bunny");
+                        w.UpdateLayout();
+                        Capture(w,"pets");
+                    }
+                }
+                Expect(categorized==44 && calls==0 && !system.CanRestore(),"filters cover all themes without applying any pointer");
+                filter.SelectedIndex=0;
+                Action<string> choose=id=>list.SelectedItem=list.Items.Cast<CursorSample>().Single(s=>s.Id==id);
+                choose("blue-9-left");
+                filter.SelectedIndex=2;
+                Expect(((CursorSample)list.SelectedItem).Id=="blue-9-left","filter retains a matching left-handed selection");
+                filter.SelectedIndex=0;
+                choose("mf-mode-2-0-amber");
                 Capture(w,"gallery");
                 apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Expect(system.ActiveId()=="black-neon-pulse" && restore.IsEnabled && !apply.IsEnabled &&
+                Expect(system.ActiveId()=="mf-mode-2-0-amber" && restore.IsEnabled && !apply.IsEnabled &&
                     current.GetValue("Person")!=null && calls==1,"apply animation");
-                list.SelectedIndex=8;
+                choose("kenney-pixel");
                 apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Expect(system.ActiveId()=="kenney-pixel" && current.GetValue("Person")==null &&
                     (string)current.GetValue("Pin")=="original-pin","15 roles restore optional pointers");
-                list.SelectedIndex=13;
+                choose("kawaii-axolotl");
                 fail=true;
                 apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Expect(system.ActiveId()=="kenney-pixel" && calls==4,"refresh failure rolls back");

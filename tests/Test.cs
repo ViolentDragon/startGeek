@@ -3673,7 +3673,8 @@ class Test
         Assert(pointers.Items.Count==0,"the cursor gallery stays unloaded until first use");
         Find<RadioButton>(dialog,"CursorTab").IsChecked=true;
         dialog.UpdateLayout();
-        Assert(title.Text=="鼠标美化" && pointers.IsVisible && pointers.Items.Count==16 &&
+        Assert(title.Text=="鼠标美化" && pointers.IsVisible && pointers.Items.Count==44 &&
+            Find<ListBox>(dialog,"CursorFilter").Items.Count==6 &&
             Find<ItemsControl>(dialog,"CursorSamples").Items.Count==6 &&
             Find<Button>(dialog,"ApplyCursor").IsVisible && Find<Button>(dialog,"RestoreCursor").IsVisible &&
             !Find<Button>(dialog,"ResetAppearance").IsVisible,"the cursor page has local previews and separate system actions");

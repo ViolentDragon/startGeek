@@ -1426,9 +1426,13 @@
                 <TextBlock x:Name="CursorFeedback" Style="{StaticResource Hint}" AutomationProperties.Name="光标应用状态"/>
               </StackPanel>
             </Border>
-            <DockPanel DockPanel.Dock="Top" Margin="0,15,0,6">
+            <DockPanel DockPanel.Dock="Top" Margin="0,12,0,6">
               <TextBlock x:Name="CursorCount" DockPanel.Dock="Right" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
-              <TextBlock Text="选择主题" FontSize="16" FontWeight="SemiBold"/>
+              <ListBox x:Name="CursorFilter" Style="{StaticResource Segments}" Width="378" HorizontalAlignment="Left"
+                       Margin="0,0,10,0" SelectedIndex="0" AutomationProperties.Name="光标主题分类">
+                <ListBoxItem Content="全部"/><ListBoxItem Content="新增"/><ListBoxItem Content="简约"/>
+                <ListBoxItem Content="醒目"/><ListBoxItem Content="萌宠"/><ListBoxItem Content="趣味"/>
+              </ListBox>
             </DockPanel>
           <ScrollViewer x:Name="CursorGalleryScroll" Style="{StaticResource SettingsScroll}" Visibility="Visible" Margin="-4,0,-14,0">
             <ListBox x:Name="CursorList" Margin="0,0,10,0" SelectionMode="Single" AutomationProperties.Name="光标主题"

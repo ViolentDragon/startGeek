@@ -1838,6 +1838,8 @@ namespace Qige
             var entries=(ListBox)w.FindName("Entries");
             foreach(var scroll in new[]{"SettingsNavigationScroll","LibraryScroll","CursorGalleryScroll"})
                 ((ScrollViewer)w.FindName(scroll)).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
+            ((ListBox)w.FindName("SettingMatches")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
+            new SettingsFinder(w);
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");
             ((Button)w.FindName("ClearFilter")).Click+=(s,e)=>{filter.Clear();filter.Focus();};
@@ -1899,10 +1901,7 @@ namespace Qige
             var islandCity=(TextBox)w.FindName("IslandCity");
             islandCity.Text=data.Settings.IslandCity ?? "";
             var widgetChoice=(ListBox)w.FindName("IslandWidgetChoice");
-            var weatherOptions=(StackPanel)w.FindName("IslandWeatherOptions");
             widgetChoice.ItemsSource=new[]{"天气","待办","新闻","关闭组件"};
-            widgetChoice.SelectionChanged+=(sender,args)=>weatherOptions.Visibility=
-                widgetChoice.SelectedIndex==(int)IslandWidget.Weather ? Visibility.Visible : Visibility.Collapsed;
             widgetChoice.SelectedIndex=(int)data.Settings.EffectiveWidget;
             var islandMascot=(ComboBox)w.FindName("IslandMascotChoice");
             islandMascot.ItemsSource=IslandMascot.Names;
@@ -2027,6 +2026,14 @@ namespace Qige
                 {cursorTab, (DockPanel)w.FindName("CursorPane")},
                 {aboutTab, (ScrollViewer)w.FindName("AboutPane")}
             };
+            var switches=(StackPanel)w.FindName("DockVisibility");
+            var content=(Border)w.FindName("SettingsContent");
+            content.SizeChanged+=(s,e)=>{
+                if(e.WidthChanged) switches.Orientation=e.NewSize.Width<730 ? Orientation.Vertical : Orientation.Horizontal;
+                if(e.HeightChanged)
+                    foreach(var tab in pages.Keys) tab.Height=e.NewSize.Height<530 ? 31 : 40;
+            };
+            List<Row> dockRows=null;
             RoutedEventHandler showTab=(sender,args)=>{
                 var selected=(RadioButton)sender;
                 foreach(var page in pages)
@@ -2041,7 +2048,13 @@ namespace Qige
                 apply.Visibility=(selected==aboutTab || selected==cursorTab) && !pending ? Visibility.Collapsed : Visibility.Visible;
                 if(selected==cursorTab)cursorEditor.Open();
                 if(selected==options)indexState();
-                if(selected==dockTab)dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
+                // IndexLibrary replaces the list when the library changes. Keep the existing
+                // filtered Dock grid and its scroll position across unrelated tab changes.
+                if(selected==dockTab && dockRows!=libraryRows)
+                {
+                    dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
+                    dockRows=libraryRows;
+                }
                 UpdateDockPreviewLayer();
                 if(selected!=islandTab && island!=null) island.EndWidgetPreview();
             };
@@ -2165,7 +2178,7 @@ namespace Qige
                 if(expand && islandTab.IsChecked==true && island!=null) island.ShowWidgetPreview();
             };
             previewImportedPet=()=>previewIsland(false);
-            cityPreview.Tick+=(s,e)=>previewIsland(true);
+            cityPreview.Tick+=(s,e)=>previewIsland(widgetChoice.SelectedIndex==(int)IslandWidget.Weather);
             showIsland.Checked+=(s,e)=>previewIsland(false);
             showIsland.Unchecked+=(s,e)=>previewIsland(false);
             messageSwitch.Checked+=(s,e)=>previewIsland(false);
@@ -2249,13 +2262,14 @@ namespace Qige
                 prefs.DisableAutoUsbMirror=autoUsbMirror.IsChecked!=true;
                 bool usbMirrorChanged=prefs.DisableAutoUsbMirror!=data.Settings.DisableAutoUsbMirror;
                 bool desired=autoStart.IsChecked==true;
-                bool optionsChanged=options.IsChecked==true || prefs.Key!=data.Settings.Key || prefs.Modifiers!=data.Settings.Modifiers ||
-                    prefs.EverythingInstance!=(data.Settings.EverythingInstance ?? "") ||
+                // An occupied, unchanged shortcut must not block unrelated saves.
+                bool rebind=prefs.Key!=data.Settings.Key || prefs.Modifiers!=data.Settings.Modifiers;
+                bool instanceChanged=prefs.EverythingInstance!=(data.Settings.EverythingInstance ?? "");
+                bool optionsChanged=rebind || instanceChanged ||
                     prefs.SearchEntireIndex!=data.Settings.SearchEntireIndex ||
                     (autoStart.IsEnabled && desired!=scheduled);
-                if(optionsChanged && prefs.EverythingInstance.IndexOfAny(new[]{'"','\\'})>=0)
+                if(instanceChanged && prefs.EverythingInstance.IndexOfAny(new[]{'"','\\'})>=0)
                 {options.IsChecked=true;status.Text="实例名不能包含引号或反斜杠。";return;}
-                bool rebind=optionsChanged && (!hotkey || prefs.Key!=data.Settings.Key || prefs.Modifiers!=data.Settings.Modifiers);
                 int altId=keyId==7270?7271:7270;
                 if(rebind && !BindHotkey(altId,prefs)){options.IsChecked=true;status.Text="无法注册此快捷键，可能已被占用。请更换组合。";return;}
                 bool changeTask=autoStart.IsEnabled && (desired!=scheduled || (desired && rebind));

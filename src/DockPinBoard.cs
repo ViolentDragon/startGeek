@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -19,8 +18,10 @@ namespace Qige
         private readonly ScrollViewer page;
         private readonly TextBox search;
         private readonly TextBlock count, empty, hint;
-        private readonly ObservableCollection<Row[]> lines=new ObservableCollection<Row[]>();
+        private List<Row[]> lines=new List<Row[]>();
         private List<Row> apps=new List<Row>();
+        private List<Row> displayed;
+        private int displayedColumns;
         private Dictionary<string,Row> lookup;
         private int columns=1;
         private Button pressed;
@@ -43,7 +44,6 @@ namespace Qige
             search=(TextBox)window.FindName("DockSearch");
             count=(TextBlock)window.FindName("DockResultCount");
             empty=(TextBlock)window.FindName("DockNoResults");
-            results.ItemsSource=lines;
             results.SizeChanged+=(s,e)=>{
                 int next=Math.Max(1,(int)((results.ActualWidth-18)/84));
                 if(next==columns) return;
@@ -162,15 +162,41 @@ namespace Qige
         {
             var query=search.Text.Trim();
             var terms=query.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
-            var matches=apps.Where(row=>AppEntry.MatchesTerms(row.SearchText,terms))
-                .OrderByDescending(row=>(row.Name ?? "").StartsWith(query,StringComparison.CurrentCultureIgnoreCase))
-                .ToList();
-            lines.Clear();
+            var matches=apps;
+            if(terms.Length!=0)
+            {
+                matches=new List<Row>();
+                var other=new List<Row>();
+                foreach(var row in apps)
+                {
+                    if(!AppEntry.MatchesTerms(row.SearchText,terms)) continue;
+                    if((row.Name ?? "").StartsWith(query,StringComparison.CurrentCultureIgnoreCase)) matches.Add(row);
+                    else other.Add(row);
+                }
+                matches.AddRange(other);
+            }
+            // Zero matches can mean either an empty library or an unmatched filter.
+            if(matches.Count==0)
+                empty.Text=apps.Count==0 ? "请先在软件管理中收纳软件" : "没有匹配的软件，试试其他关键词";
+            if(columns==displayedColumns && matches.SequenceEqual(displayed))
+            {
+                if(lines.Count>0) results.ScrollIntoView(lines[0]);
+                return;
+            }
+            displayed=matches;
+            displayedColumns=columns;
+            // Publish the grid in one reset. Per-line mutations invalidate WPF layout
+            // hundreds of times for large libraries, even with virtualized containers.
+            lines=new List<Row[]>((matches.Count+columns-1)/columns);
             for(int i=0;i<matches.Count;i+=columns)
-                lines.Add(matches.GetRange(i,Math.Min(columns,matches.Count-i)).ToArray());
+            {
+                var line=new Row[Math.Min(columns,matches.Count-i)];
+                matches.CopyTo(i,line,0,line.Length);
+                lines.Add(line);
+            }
+            results.ItemsSource=lines;
             count.Text=matches.Count+" 个";
             empty.Visibility=matches.Count==0 ? Visibility.Visible : Visibility.Collapsed;
-            empty.Text=apps.Count==0 ? "请先在软件管理中收纳软件" : "没有匹配的软件，试试其他关键词";
             if(lines.Count>0) results.ScrollIntoView(lines[0]);
         }
 

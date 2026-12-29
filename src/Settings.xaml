@@ -318,10 +318,11 @@
       <Setter Property="FontSize" Value="14"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Margin" Value="0,2"/>
+      <Setter Property="Height" Value="40"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="NavSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10" MinHeight="40">
+        <Border x:Name="NavSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10">
           <Grid>
-            <DockPanel Margin="12,6,6,6" VerticalAlignment="Center">
+            <DockPanel Margin="12,3,6,3" VerticalAlignment="Center">
               <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe MDL2 Assets" FontSize="15" FontWeight="Normal"
                          Width="26" VerticalAlignment="Center"/>
               <ContentPresenter VerticalAlignment="Center"/>
@@ -485,11 +486,29 @@
     </Grid.ColumnDefinitions>
     <Border x:Name="SettingsRail" BorderBrush="{DynamicResource SettingsLine}" BorderThickness="0,0,1,0">
       <DockPanel>
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Height="70" Margin="20,0,0,0">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Height="60" Margin="16,0,0,0">
           <Image x:Name="SettingsLogo" Source="{DynamicResource QigeLogo}" Width="35" Height="35"/>
           <TextBlock Text="启格设置" FontSize="18" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center"/>
         </StackPanel>
-        <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource SettingsLine}" BorderThickness="0,1,0,0" Margin="12,0" Padding="0,8">
+        <Grid DockPanel.Dock="Top" Margin="12,0,12,8">
+          <TextBox x:Name="FindSetting" Style="{StaticResource SearchBox}" Padding="30,4,30,4" FontSize="13"
+                   AutomationProperties.Name="搜索设置" AutomationProperties.AcceleratorKey="Ctrl+K" ToolTip="搜索设置和功能 (Ctrl+K)"/>
+          <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{DynamicResource SettingsMuted}"
+                     IsHitTestVisible="False" Margin="10,0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+          <TextBlock Text="搜索设置" Margin="31,0,0,0" FontSize="13" Foreground="{DynamicResource SettingsMuted}"
+                     VerticalAlignment="Center" IsHitTestVisible="False">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding Text,ElementName=FindSetting}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+          <Button x:Name="ClearSettingSearch" Style="{StaticResource SearchReset}" DataContext="{Binding ElementName=FindSetting}"/>
+        </Grid>
+        <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource SettingsLine}" BorderThickness="0,1,0,0" Margin="12,0" Padding="0,4">
           <StackPanel>
             <Button x:Name="HideButton" Style="{StaticResource RailButton}" HorizontalContentAlignment="Left" Padding="13,7" AutomationProperties.Name="隐藏面板">
               <StackPanel Orientation="Horizontal">
@@ -505,6 +524,21 @@
             </Button>
           </StackPanel>
         </Border>
+        <Grid>
+        <ListBox x:Name="SettingMatches" Visibility="Collapsed" BorderThickness="0" Background="Transparent" Margin="8,0,4,0"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ItemContainerStyle="{StaticResource ListRow}"
+                 AutomationProperties.Name="匹配的设置" Cursor="Hand">
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <StackPanel ToolTip="{Binding Title}">
+                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource SettingsText}"/>
+                <TextBlock Text="{Binding Page}" FontSize="12" Foreground="{DynamicResource SettingsMuted}" Margin="0,2,0,0"/>
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock x:Name="NoSettingMatch" Visibility="Collapsed" Style="{StaticResource Hint}" Margin="18,8,12,0"
+                   Text="未找到相关设置，请换个关键词。" IsHitTestVisible="False"/>
         <ScrollViewer x:Name="SettingsNavigationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
         <StackPanel Margin="12,1,12,0" KeyboardNavigation.DirectionalNavigation="Cycle">
           <RadioButton x:Name="LibraryTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE8A9;" Content="软件管理" IsChecked="True"/>
@@ -513,7 +547,7 @@
           <RadioButton x:Name="DockTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xECA5;" Content="Dock"/>
           <RadioButton x:Name="AppearanceTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE790;" Content="外观"/>
           <RadioButton x:Name="CursorTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE962;" Content="鼠标美化"/>
-          <Border Height="1" Background="{DynamicResource SettingsLine}" Margin="6,11"/>
+          <Border Height="1" Background="{DynamicResource SettingsLine}" Margin="6,5"/>
           <Grid>
             <RadioButton x:Name="AboutTab" GroupName="SettingsPage" Style="{StaticResource SettingsNavigation}" Tag="&#xE946;" Content="关于"/>
             <Ellipse x:Name="AboutUpdateDot" Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Center"
@@ -521,12 +555,14 @@
           </Grid>
         </StackPanel>
         </ScrollViewer>
+        </Grid>
       </DockPanel>
     </Border>
     <Border x:Name="SettingsContent" Grid.Column="1" Padding="22,0">
       <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <DockPanel MinHeight="70" LastChildFill="False">
+        <StackPanel>
+        <DockPanel MinHeight="60" LastChildFill="False">
           <TextBlock x:Name="PageTitle" Text="软件管理" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
           <Border Margin="12,0,0,0" Padding="9,3" Background="{DynamicResource SettingsTint}" CornerRadius="7" VerticalAlignment="Center"
                   Visibility="{Binding Visibility,ElementName=LibraryPane}">
@@ -545,19 +581,22 @@
           </StackPanel>
           <CheckBox x:Name="ShowIsland" Content="启用灵动岛" ToolTip="拖动时间或空白处可贴边，右键可复原位置" Style="{StaticResource SettingsSwitch}" DockPanel.Dock="Right"
                     Visibility="{Binding Visibility,ElementName=IslandPane}" VerticalAlignment="Center"/>
-          <Viewbox DockPanel.Dock="Right" Margin="16,0,0,0" StretchDirection="DownOnly" VerticalAlignment="Center"
+          <StackPanel x:Name="DockVisibility" DockPanel.Dock="Right" Margin="12,2,0,2" Orientation="Horizontal" VerticalAlignment="Center"
                    Visibility="{Binding Visibility,ElementName=DockPane}">
-            <StackPanel x:Name="DockVisibility" Orientation="Horizontal">
+            <Grid Margin="16,0,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <CheckBox x:Name="ShowDock" Style="{StaticResource SettingsSwitch}" Content="显示 Dock" ToolTip="在桌面显示 Dock"/>
-              <Border Width="1" Height="20" Background="{DynamicResource SettingsLine}" Margin="15,0"/>
-              <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="系统托盘" Margin="0,0,16,0"
+              <CheckBox Grid.Column="1" x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="系统托盘" Margin="16,0,0,0" Width="148"
                         AutomationProperties.Name="在 Dock 显示系统托盘" ToolTip="在 Dock 显示托盘入口，点击上箭头查看托盘程序"/>
-              <CheckBox x:Name="ShowQuickSettings" Style="{StaticResource SettingsSwitch}" Content="快捷设置" Margin="0,0,16,0"
+            </Grid>
+            <Grid Margin="16,0,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <CheckBox x:Name="ShowQuickSettings" Style="{StaticResource SettingsSwitch}" Content="快捷设置"
                         AutomationProperties.Name="在 Dock 显示快捷设置" ToolTip="在 Dock 显示 Wi-Fi、蓝牙、亮度和音量等快捷控制"/>
-              <CheckBox x:Name="DockOpenApps" Style="{StaticResource SettingsSwitch}" Content="运行中的软件"
+              <CheckBox Grid.Column="1" x:Name="DockOpenApps" Style="{StaticResource SettingsSwitch}" Content="运行中的软件" Margin="16,0,0,0" Width="148"
                         AutomationProperties.Name="在 Dock 显示运行中的软件入口" ToolTip="点击或悬停在最右侧的叠窗图标上，展开未固定的运行软件。点击图标或外部收起。"/>
-            </StackPanel>
-          </Viewbox>
+            </Grid>
+          </StackPanel>
           <Button x:Name="ResetAppearance" Content="恢复默认外观" Tag="&#xE777;" DockPanel.Dock="Right" VerticalAlignment="Center"
                   Style="{StaticResource Action}" Visibility="{Binding Visibility,ElementName=AppearancePane}"/>
           <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center"
@@ -567,6 +606,44 @@
             <Button x:Name="ApplyCursor" Content="应用到系统" Style="{StaticResource Confirm}" IsEnabled="False"/>
           </StackPanel>
         </DockPanel>
+        <Grid x:Name="SettingSections" Margin="-3,0,-3,9" AutomationProperties.Name="跳到设置分区">
+          <Grid.Resources>
+            <Style TargetType="Button" BasedOn="{StaticResource Action}">
+              <Setter Property="Background" Value="{DynamicResource SettingsTint}"/>
+              <Setter Property="Foreground" Value="{DynamicResource SettingsAccent}"/>
+              <Setter Property="BorderBrush" Value="Transparent"/>
+              <Setter Property="FontSize" Value="13"/>
+              <Setter Property="MinHeight" Value="32"/>
+              <Setter Property="Padding" Value="4,4"/>
+              <Setter Property="Margin" Value="3,0"/>
+            </Style>
+          </Grid.Resources>
+          <UniformGrid Rows="1" Visibility="{Binding Visibility,ElementName=OptionsPane}">
+            <Button Content="桌面顶栏" CommandParameter="ShowTopBar"/>
+            <Button Content="任务栏" CommandParameter="HideWindowsTaskbar"/>
+            <Button Content="快捷键与启动" CommandParameter="Hotkey"/>
+            <Button Content="检索服务" CommandParameter="DefaultScope"/>
+          </UniformGrid>
+          <UniformGrid Rows="1" Visibility="{Binding Visibility,ElementName=IslandPane}">
+            <Button Content="显示与提醒" CommandParameter="IslandAlwaysVisible"/>
+            <Button Content="桌宠与壁纸" CommandParameter="PetClickWallpaper"/>
+            <Button Content="展开内容" CommandParameter="IslandWidgetChoice"/>
+            <Button Content="音乐与投屏" CommandParameter="IslandMusicChoice"/>
+          </UniformGrid>
+          <UniformGrid Rows="1" Visibility="{Binding Visibility,ElementName=DockPane}">
+            <Button Content="固定软件" CommandParameter="DockShelf"/>
+            <Button Content="位置与外观" CommandParameter="DockMonitor"/>
+            <Button Content="悬停动效" CommandParameter="DockHoverStyle"/>
+            <Button Content="图标倒影" CommandParameter="DockReflection"/>
+          </UniformGrid>
+          <UniformGrid Rows="1" Visibility="{Binding Visibility,ElementName=AppearancePane}">
+            <Button Content="设置背景" CommandParameter="SettingsTheme"/>
+            <Button Content="软件名称" CommandParameter="LabelMode"/>
+            <Button Content="壁纸与配色" CommandParameter="BackgroundFit"/>
+            <Button Content="窗口动画" CommandParameter="DockGenie"/>
+          </UniformGrid>
+        </Grid>
+        </StackPanel>
         <Grid Grid.Row="1" x:Name="LibraryPane" Background="Transparent">
           <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <ScrollViewer x:Name="LibraryScroll" Style="{StaticResource SettingsScroll}" Visibility="Visible" Focusable="False">
@@ -716,19 +793,24 @@
                   <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE9E9;" Content="桌面顶栏"/>
                 </DockPanel>
                 <StackPanel>
-                  <StackPanel.Style>
-                    <Style TargetType="StackPanel">
-                      <Style.Triggers>
-                        <DataTrigger Binding="{Binding IsChecked,ElementName=ShowTopBar}" Value="False">
-                          <Setter Property="Visibility" Value="Collapsed"/>
-                        </DataTrigger>
-                      </Style.Triggers>
-                    </Style>
-                  </StackPanel.Style>
-                  <Border Margin="0,12,0,8" CornerRadius="10" Background="{DynamicResource ScenicBackdrop}">
+                  <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,6"
+                             Text="开启顶栏后，点击日期或时间管理日程、生日和纪念日，点击网络查看 IP 和管理 Wi-Fi。"/>
+                  <Border Margin="0,6,0,8" CornerRadius="10" Background="{DynamicResource ScenicBackdrop}">
+                    <Border.Style>
+                      <Style TargetType="Border">
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding IsChecked,ElementName=ShowTopBar}" Value="False">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </Border.Style>
                     <Border Background="#2523456A" CornerRadius="10" Padding="0,7">
-                      <ContentControl x:Name="TopBarPreview" Focusable="False" HorizontalContentAlignment="Stretch"
-                                      AutomationProperties.Name="桌面顶栏预览"/>
+                      <!-- Keep a desktop-sized layout so the preview never drops enabled indicators to fit the editor. -->
+                      <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
+                        <ContentControl x:Name="TopBarPreview" MinWidth="960" Focusable="False" HorizontalContentAlignment="Stretch"
+                                        AutomationProperties.Name="桌面顶栏预览"/>
+                      </Viewbox>
                     </Border>
                   </Border>
                   <DockPanel Margin="0,2,0,6">
@@ -769,15 +851,6 @@
                     </UniformGrid>
                   </Border>
                   <DockPanel Margin="0,10,0,0">
-                    <DockPanel.Style>
-                      <Style TargetType="DockPanel">
-                        <Style.Triggers>
-                          <DataTrigger Binding="{Binding IsChecked,ElementName=TopBarWeather}" Value="False">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                          </DataTrigger>
-                        </Style.Triggers>
-                      </Style>
-                    </DockPanel.Style>
                     <Label Content="天气城市" Target="{Binding ElementName=TopBarCity}" Padding="0,0,16,0" VerticalAlignment="Center"/>
                     <TextBlock DockPanel.Dock="Right" Style="{StaticResource Hint}" Margin="12,0,0,0" VerticalAlignment="Center" Text="数据来自 Open-Meteo"/>
                     <TextBox x:Name="TopBarCity" MaxLength="80" MinHeight="36" AutomationProperties.Name="顶栏天气城市" ToolTip="输入城市名，例如杭州"/>
@@ -920,36 +993,25 @@
               </Grid>
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0" Padding="18,12">
-              <StackPanel IsEnabled="{Binding IsChecked,ElementName=ShowIsland}">
+              <StackPanel>
                 <CheckBox x:Name="PetClickWallpaper" Style="{StaticResource SettingsSwitch}"
                           AutomationProperties.Name="点击桌宠随机换壁纸">
                   <TextBlock Text="点击桌宠随机换壁纸" FontWeight="SemiBold" Foreground="{DynamicResource SettingsText}"/>
                 </CheckBox>
-                <StackPanel>
-                  <StackPanel.Style>
-                    <Style TargetType="StackPanel">
-                      <Style.Triggers>
-                        <DataTrigger Binding="{Binding IsChecked,ElementName=PetClickWallpaper}" Value="False">
-                          <Setter Property="Visibility" Value="Collapsed"/>
-                        </DataTrigger>
-                      </Style.Triggers>
-                    </Style>
-                  </StackPanel.Style>
                   <ListBox x:Name="PetWallpaperSource" Style="{StaticResource Segments}" Margin="0,10,0,0"
                            AutomationProperties.Name="桌宠壁纸来源"/>
                   <TextBlock x:Name="PetWallpaperHint" Margin="0,7,0,0">
                     <TextBlock.Style>
                       <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
-                        <Setter Property="Text" Value="从哲风在线随机换高清壁纸。首次使用可能需要登录哲风。"/>
+                        <Setter Property="Text" Value="开启灵动岛和随机换壁纸后，从哲风获取高清壁纸。首次使用可能需要登录。"/>
                         <Style.Triggers>
                           <DataTrigger Binding="{Binding SelectedIndex,ElementName=PetWallpaperSource}" Value="1">
-                            <Setter Property="Text" Value="随机切换已下载的订阅壁纸和自制壁纸。首次启动时，按 Steam 提示登录即可。"/>
+                            <Setter Property="Text" Value="开启灵动岛和随机换壁纸后，切换已下载的订阅壁纸和自制壁纸。首次使用需登录 Steam。"/>
                           </DataTrigger>
                         </Style.Triggers>
                       </Style>
                     </TextBlock.Style>
                   </TextBlock>
-                </StackPanel>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
@@ -960,7 +1022,7 @@
                   <Label Content="天气城市" VerticalAlignment="Center" Padding="0,0,16,0" Target="{Binding ElementName=IslandCity}"/>
                   <Grid>
                     <TextBox x:Name="IslandCity" MaxLength="80" MinHeight="36" AutomationProperties.Name="天气城市"/>
-                    <TextBlock Text="输入城市名称，如杭州" Margin="11,0" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource SettingsMuted}" IsHitTestVisible="False">
+                    <TextBlock Text="选择天气组件后显示，如杭州" Margin="11,0" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource SettingsMuted}" IsHitTestVisible="False">
                       <TextBlock.Style>
                         <Style TargetType="TextBlock">
                           <Setter Property="Visibility" Value="Collapsed"/>
@@ -986,6 +1048,8 @@
                   <CheckBox x:Name="AutoUsbMirror" Content="USB 连接安卓手机时自动投屏" DockPanel.Dock="Right" Style="{StaticResource SettingsSwitch}"/>
                   <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE8EA;" Content="手机投屏"/>
                 </DockPanel>
+                <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0"
+                           Text="展开灵动岛，点击手机图标即可使用 USB、无线配对或蓝牙投屏。"/>
               </StackPanel>
             </Border>
           </StackPanel>
@@ -1222,15 +1286,6 @@
                 <CheckBox x:Name="DockReflection" Content="图标倒影" Style="{StaticResource SettingsSwitch}"
                           AutomationProperties.HelpText="在 Dock 图标下方显示渐隐的镜像，长度按图标高度计算"/>
                 <Grid x:Name="DockReflectionOptions" Margin="0,8,0,0">
-                  <Grid.Style>
-                    <Style TargetType="Grid">
-                      <Style.Triggers>
-                        <DataTrigger Binding="{Binding IsChecked,ElementName=DockReflection}" Value="False">
-                          <Setter Property="Visibility" Value="Collapsed"/>
-                        </DataTrigger>
-                      </Style.Triggers>
-                    </Style>
-                  </Grid.Style>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="22"/><ColumnDefinition/>
                   </Grid.ColumnDefinitions>

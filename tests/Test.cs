@@ -603,6 +603,7 @@ class Test
     {
         try{
             await CheckAppUpdate();
+            CheckInactiveSettings();
             CheckWindowAnimationSettings();
             await CheckPanelLifetime();
             var copies = Path.Combine(root,"copies");
@@ -1060,8 +1061,8 @@ class Test
                     var widgetChoice=Find<ListBox>(dialog,"IslandWidgetChoice");
                     Assert(widgetChoice.SelectedIndex==(int)IslandWidget.Weather && widgetChoice.Items.Count==4,"settings offer all four island widgets with weather as default");
                     widgetChoice.SelectedIndex=(int)IslandWidget.Off;
-                    Assert(Find<StackPanel>(dialog,"IslandWeatherOptions").Visibility==Visibility.Collapsed &&
-                        lib.Load().Settings.IslandWidgetMode==IslandWidget.Weather,"changing the widget only updates the draft until saved");
+                    Assert(Find<StackPanel>(dialog,"IslandWeatherOptions").IsVisible &&
+                        lib.Load().Settings.IslandWidgetMode==IslandWidget.Weather,"the city remains configurable and the widget is only a draft until saved");
                     Click(Find<Button>(dialog,"Apply"));
                 });
                 Assert(settingsButton.IsVisible && !lib.Load().Settings.HideSettingsButton,"F5 can restore the gear and persist the change");
@@ -2975,8 +2976,8 @@ class Test
         var quickIcon=Find<Image>(editor,"DockQuickPreview");
         var running=Find<CheckBox>(editor,"DockOpenApps");
         var runningIcon=Find<Image>(editor,"DockOpenAppsPreview");
-        Assert(header.Children.Contains(tray) && header.Children.Contains(quick) && header.Children.Contains(running) &&
-            header.Children.Contains(Find<CheckBox>(editor,"ShowDock")),
+        Assert(header.IsAncestorOf(tray) && header.IsAncestorOf(quick) && header.IsAncestorOf(running) &&
+            header.IsAncestorOf(Find<CheckBox>(editor,"ShowDock")),
             "Dock visibility switches share the fixed Dock header");
         Assert(trayIcon.Child!=null && quickIcon.Source!=null && runningIcon.Source!=null,"Dock preview uses all three system icons");
         var pins=draft.Pins;
@@ -4118,6 +4119,161 @@ class Test
         Assert(editor.Pins.SequenceEqual(new[]{second.Target,first.Target}),"switching pages keeps the draft pin order");
     }
 
+    static void CheckInactiveSettings()
+    {
+        var folder=Path.Combine(root,"inactive-settings-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(folder);
+        var data=store.Load();
+        data.Settings.HideIsland=true;
+        data.Settings.DisablePetWallpaper=true;
+        data.Settings.IslandWidgetMode=IslandWidget.Off;
+        data.Settings.HideDock=true;
+        data.Settings.TopBarItems=TopBarItem.None;
+        store.Save(data);
+        // Hold the same shortcut in a second fixture, unless it is already occupied.
+        using(var other=new Launcher(Path.Combine(folder,"other")))
+        using(var launcher=new Launcher(folder))
+        {
+            Assert(!(bool)typeof(Launcher).GetField("hotkey",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(launcher),
+                "the unchanged global shortcut is unavailable");
+            var owner=launcher.Main;
+            Action open=()=>typeof(Launcher).GetMethod("OpenSettingsPage",BindingFlags.NonPublic|BindingFlags.Instance)
+                .Invoke(launcher,new object[]{"OptionsTab"});
+            WithDialog(owner,"启格设置",open,w=>{
+                var box=Find<TextBox>(w,"FindSetting");
+                var matches=Find<ListBox>(w,"SettingMatches");
+                var tabs=new[]{"Library","Options","Island","Dock","Appearance","Cursor","About"};
+                var controls=new HashSet<string>();
+                w.Width=w.MinWidth;
+                w.Height=w.MinHeight;
+                foreach(string id in tabs)
+                {
+                    var tab=Find<RadioButton>(w,id+"Tab");
+                    tab.IsChecked=true;
+                    box.Text=(string)tab.Content;
+                    w.UpdateLayout();
+                    var hits=matches.Items.Cast<SettingsFinder.Result>().Where(r=>r.Tab==tab).ToList();
+                    Assert(hits.Count>0 && hits.All(r=>r.Control.IsVisible && controls.Add(r.Control.Name)),
+                        id+" exposes every indexed target once even when features are off ("+hits.Count+")");
+                    foreach(var hit in hits)
+                    {
+                        box.Focus();
+                        box.Text=hit.Title;
+                        Assert(matches.SelectedItem==hit && PressKey(w,Key.Enter),"locate "+hit.Title);
+                        w.UpdateLayout();
+                        var pos=hit.Control.TranslatePoint(new Point(),w);
+                        var footer=Find<Button>(w,"Done").TranslatePoint(new Point(),w).Y;
+                        Assert(pos.Y>=0 && pos.Y<footer && pos.X>=0 && pos.X<w.ActualWidth,
+                            hit.Title+" is reachable at minimum size");
+                    }
+                }
+                box.Text="倒影长度";
+                w.UpdateLayout();
+                var row=(ListBoxItem)matches.ItemContainerGenerator.ContainerFromIndex(0);
+                row.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left){RoutedEvent=Mouse.MouseUpEvent});
+                w.UpdateLayout();
+                Assert(box.Text=="" && Find<Slider>(w,"DockReflectionLength").IsVisible &&
+                    Find<ScrollViewer>(w,"DockPane").VerticalOffset>0,"selecting a search result scrolls to it without switching on the Dock");
+                var editor=(DockSettingsEditor)typeof(Launcher).GetField("activeDockEditor",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(launcher);
+                var empty=Find<TextBlock>(w,"DockNoResults");
+                Find<TextBox>(w,"DockSearch").Text="no-such-application";
+                editor.RefreshEntries(new[]{new AppEntry{Name="sample",Target=Path.Combine(folder,"sample.exe")}},new string[0]);
+                Assert(empty.Text.Contains("没有匹配"),"an unmatched search explains the filter after the first app is added");
+                editor.RefreshEntries(new AppEntry[0],new string[0]);
+                Assert(empty.Text.Contains("收纳软件"),"removing the last app restores the empty library hint");
+                Find<Slider>(w,"DockReflectionLength").Value=18;
+                Find<RadioButton>(w,"IslandTab").IsChecked=true;
+                Find<ListBox>(w,"PetWallpaperSource").SelectedIndex=1;
+                Find<TextBox>(w,"IslandCity").Text="杭州";
+                Find<RadioButton>(w,"OptionsTab").IsChecked=true;
+                Find<CheckBox>(w,"TopBarNews").IsChecked=true;
+                Find<TextBox>(w,"TopBarCity").Text="南京";
+                Click(Find<Button>(w,"Apply"));
+                Assert(!w.IsVisible,"an occupied shortcut does not block unrelated saves from Panel and Startup");
+            });
+            var saved=store.Load().Settings;
+            Assert(!saved.ShowTopBar && saved.BarItems==TopBarItem.News && saved.TopBarCity=="南京" &&
+                saved.HideDock && !saved.Dock.ShowReflection && saved.Dock.ReflectionLength==18 &&
+                saved.HideIsland && saved.DisablePetWallpaper && saved.UseWallpaperEngine &&
+                saved.IslandCity=="杭州" && saved.IslandWidgetMode==IslandWidget.Off,
+                "saving dependent options preserves the master switches across a reload");
+        }
+    }
+
+    static void CheckSettingsFinder(Window dialog)
+    {
+        var box=Find<TextBox>(dialog,"FindSetting");
+        var matches=Find<ListBox>(dialog,"SettingMatches");
+        var nav=Find<ScrollViewer>(dialog,"SettingsNavigationScroll");
+        var sections=Find<Grid>(dialog,"SettingSections");
+        var top=Find<CheckBox>(dialog,"ShowTopBar");
+        var reflection=Find<CheckBox>(dialog,"DockReflection");
+        var source=Find<CheckBox>(dialog,"PetClickWallpaper");
+        var widget=Find<ListBox>(dialog,"IslandWidgetChoice");
+        bool? wasTop=top.IsChecked,wasReflection=reflection.IsChecked,wasSource=source.IsChecked;
+        int wasWidget=widget.SelectedIndex;
+        dialog.Width=dialog.MinWidth;
+        dialog.Height=dialog.MinHeight;
+        dialog.UpdateLayout();
+        Assert(nav.ScrollableHeight<1 && box.IsVisible,"all seven pages and settings search fit at minimum size");
+        Action<string,string> locate=(term,control)=>{
+            box.Focus();
+            box.Text=term;
+            dialog.UpdateLayout();
+            var result=matches.SelectedItem as SettingsFinder.Result;
+            Assert(matches.IsVisible && result!=null && result.Control.Name==control,"settings match "+term+" -> "+control);
+            Assert(PressKey(dialog,Key.Enter) && box.Text=="" && nav.IsVisible && result.Tab.IsChecked==true,
+                "Enter restores navigation and selects "+result.Page);
+            dialog.UpdateLayout();
+            var target=result.Control;
+            var pos=target.TranslatePoint(new Point(),dialog);
+            Assert(target.IsVisible && pos.Y>=0 && pos.Y+target.ActualHeight<=Find<Button>(dialog,"Done").TranslatePoint(new Point(),dialog).Y,
+                control+" is in view above the footer");
+        };
+        box.Focus();
+        box.Text="no-matching-preference";
+        dialog.UpdateLayout();
+        Assert(!matches.HasItems && Find<TextBlock>(dialog,"NoSettingMatch").IsVisible && PressKey(dialog,Key.Escape) &&
+            nav.IsVisible && dialog.IsVisible,"empty settings search can be dismissed without closing the window");
+        box.Text="倒影";
+        dialog.UpdateLayout();
+        Assert(matches.Items.Count>=3 && PressKey(dialog,Key.Down) && matches.SelectedIndex==1 &&
+            PressKey(dialog,Key.Up) && matches.SelectedIndex==0,"arrow keys move between search results");
+        Render(dialog,"settings-find");
+        Click(Find<Button>(dialog,"ClearSettingSearch"));
+        Assert(nav.IsVisible && box.Text=="","clearing restores the original settings navigation");
+        locate("分组标签","TabStyle");
+        locate("日历","TopBarDate");
+        locate("wifi","TopBarNetwork");
+        locate("顶栏 天气城市","TopBarCity");
+        locate("任务栏","HideWindowsTaskbar");
+        locate("桌面消息","MessageReminders");
+        locate("wallpaper engine","PetWallpaperSource");
+        locate("投屏","AutoUsbMirror");
+        locate("运行软件","DockOpenApps");
+        locate("扇形展开","DockHoverStyle");
+        locate("倒影长度","DockReflectionLength");
+        Render(dialog,"settings-reflections");
+        var dock=Find<ScrollViewer>(dialog,"DockPane");
+        var jumps=sections.Children.OfType<UniformGrid>().Single(group=>group.IsVisible);
+        Click(jumps.Children.OfType<Button>().First());
+        dialog.UpdateLayout();
+        Assert(dock.VerticalOffset<1,"Dock section navigation returns to the pin shelf");
+        Click(jumps.Children.OfType<Button>().Last());
+        dialog.UpdateLayout();
+        Assert(dock.VerticalOffset>0 && reflection.TranslatePoint(new Point(),dock).Y<dock.ViewportHeight,
+            "the reflection shortcut scrolls to controls without toggling them");
+        var oldGrid=Find<ListBox>(dialog,"DockAvailableApps").ItemsSource;
+        locate("神灯","DockGenie");
+        locate("指针","CursorFilter");
+        locate("更新源","AboutUpdateSource");
+        locate("Dock 大小","DockScale");
+        Assert(ReferenceEquals(oldGrid,Find<ListBox>(dialog,"DockAvailableApps").ItemsSource),
+            "returning to an unchanged Dock reuses its filtered grid");
+        Assert(top.IsChecked==wasTop && reflection.IsChecked==wasReflection && source.IsChecked==wasSource &&
+            widget.SelectedIndex==wasWidget,"finding settings does not alter master switches or the selected widget");
+    }
+
     static void CheckSettingsLayout(Window dialog)
     {
         var title=Find<TextBlock>(dialog,"PageTitle");
@@ -4245,6 +4401,7 @@ class Test
             animationOptions.TranslatePoint(new Point(0,animationOptions.ActualHeight),dialog).Y<=save.TranslatePoint(new Point(),dialog).Y &&
             save.IsVisible,"window animation controls stay above Save at minimum size");
         Render(dialog,"appearance-animation-narrow");
+        CheckSettingsFinder(dialog);
         islandTab.IsChecked=true;
         dialog.UpdateLayout();
         var islandPane=Find<ScrollViewer>(dialog,"IslandPane");
@@ -5232,6 +5389,7 @@ class Test
             var w=(Window)typeof(DesktopIsland).GetField("window",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(island);
             island.Apply(prefs);
             w.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+            w.UpdateLayout();
             Assert(Find<StackPanel>(w,"IslandWeatherPanel").IsVisible && reads==0,"existing settings show weather without loading news");
             prefs.IslandWidgetMode=IslandWidget.Todos;
             island.Apply(prefs);
@@ -5401,10 +5559,10 @@ class Test
         var previous=store.Load().Settings;
         Assert(!previous.IslandAlwaysVisible && previous.IslandCity=="杭州","old manual tuck settings load in edge mode without losing other preferences");
         int settingsOpened=0,phoneOpened=0;
-        using(var island=new DesktopIsland(()=>settingsOpened++,(key,time)=>null,null,readUsb:()=>new UsbVolume[0],showPhone:()=>phoneOpened++))
+        // Supply an idle monitor rather than polling the user's notification feed.
+        using(var monitor=new NoticeMonitor(folder))
+        using(var island=new DesktopIsland(()=>settingsOpened++,(key,time)=>null,null,readUsb:()=>new UsbVolume[0],showPhone:()=>phoneOpened++,sharedMonitor:monitor))
         {
-            // Keep this display test independent of the machine's Windows notification access.
-            typeof(DesktopIsland).GetField("reading",members).SetValue(island,true);
             var window=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
             var edge=Find<FrameworkElement>(window,"IslandEdge");
             var clock=Find<FrameworkElement>(window,"IslandToggle");
@@ -5714,9 +5872,9 @@ class Test
         var service=new PetWallpaper(token=>Interlocked.Increment(ref downloads)==1 ? Task.FromResult(new byte[]{1}) : slow.Task,
             (bytes,token)=>Interlocked.Increment(ref sets),unavailableSteam);
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
-        using(var island=new DesktopIsland(()=>{},(key,time)=>null,null,readUsb:()=>new UsbVolume[0],wallpaper:service))
+        using(var monitor=new NoticeMonitor(folder))
+        using(var island=new DesktopIsland(()=>{},(key,time)=>null,null,readUsb:()=>new UsbVolume[0],wallpaper:service,sharedMonitor:monitor))
         {
-            typeof(DesktopIsland).GetField("reading",members).SetValue(island,true);
             island.Apply(prefs);
             var w=(Window)typeof(DesktopIsland).GetField("window",members).GetValue(island);
             var drag=(IslandPetDrag)typeof(DesktopIsland).GetField("petDrag",members).GetValue(island);
@@ -7296,7 +7454,7 @@ class Test
             Assert(card.IsVisible && !Find<StackPanel>(window,"IslandDetails").IsVisible,
                 "music stays visible when the normal island details are folded");
             var islandButton=Find<Button>(window,"IslandToggle");
-            OpenContextMenuAt(window,islandButton.TranslatePoint(new Point(10,10),window));
+            OpenContextMenuAt(window,islandButton.TranslatePoint(new Point(islandButton.ActualWidth/2,islandButton.ActualHeight/2),window));
             Assert(window.ContextMenu.IsOpen,"right-clicking the island header shows its settings menu");
             Render(window.ContextMenu,"island-menu");
             var settingsItem=window.ContextMenu.Items.Cast<MenuItem>().Single(item=>(string)item.Header=="灵动岛设置");
@@ -7315,9 +7473,7 @@ class Test
             var blackCat=mascot.Content;
             settings.IslandMascot=3; island.Apply(settings);
             Assert(blackCat is Viewbox && mascot.Content is Viewbox && !ReferenceEquals(blackCat,mascot.Content),"animated mascot can switch between built-in characters");
-            string gif=Path.Combine(root,"island-test.gif");
-            // Two one-pixel frames (coral and cyan), each with an explicit 100 ms delay.
-            File.WriteAllBytes(gif,Convert.FromBase64String("R0lGODlhAQABAIAAAP9ba2DP/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw=="));
+            string gif=PetGifFixture();
             settings.IslandMascotGif=IslandMascot.ImportGif(gif);
             settings.IslandMascot=IslandMascot.GifChoice; island.Apply(settings);
             Assert(mascot.Content is Image && ((Image)mascot.Content).Source!=null,"a local GIF can replace the built-in mascot");
@@ -7473,13 +7629,21 @@ class Test
     static extern int TestSqliteExec(IntPtr handle,byte[] sql,IntPtr callback,IntPtr context,IntPtr error);
     [DllImport("winsqlite3.dll",EntryPoint="sqlite3_close",CallingConvention=CallingConvention.Cdecl)]
     static extern int TestSqliteClose(IntPtr handle);
+    static string PetGifFixture()
+    {
+        // Two one-pixel frames (coral and cyan), each with an explicit 100 ms delay.
+        string gif=Path.Combine(root,"island-test.gif");
+        File.WriteAllBytes(gif,Convert.FromBase64String("R0lGODlhAQABAIAAAP9ba2DP/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw=="));
+        return gif;
+    }
+
     static async Task CheckPetSettings(Preferences settings)
     {
-        string folder=Path.Combine(root,"pet-preview");
+        string folder=Path.Combine(root,"pet-preview-"+Guid.NewGuid().ToString("N"));
         var store=new LibraryStore(folder);
         var library=store.Load();
         library.Settings=settings.Copy();
-        library.Settings.IslandMascotGif=IslandMascot.ImportGif(Path.Combine(root,"island-test.gif"));
+        library.Settings.IslandMascotGif=IslandMascot.ImportGif(PetGifFixture());
         library.Settings.DisableAutoUsbMirror=true;
         store.Save(library);
         var launcher=new Launcher(folder);
@@ -7532,8 +7696,13 @@ class Test
                 return initial[offset]==initial[offset+1] && initial[offset+1]==initial[offset+2];
             }),"the Luo Xiaohei pose and its companion use a grayscale palette");
             Render(window,"island-xiaohei");
-            await Task.Delay(600);
-            Assert(!initial.SequenceEqual(PetPixels(activePet)),"the visible island advances its pet animation automatically");
+            bool advanced=false;
+            for(int i=0;i<20 && !advanced;i++)
+            {
+                await Task.Delay(100);
+                advanced=!initial.SequenceEqual(PetPixels(activePet));
+            }
+            Assert(advanced,"the visible island advances its pet animation automatically");
             var gifPrefs=store.Load().Settings;
             gifPrefs.IslandMascot=IslandMascot.GifChoice;
             ((DesktopIsland)island).Apply(gifPrefs);
@@ -7549,7 +7718,8 @@ class Test
             Assert(!first.SequenceEqual(current),"imported multi-frame GIFs advance on the same island surface");
             var placement=(IslandPlacement)typeof(DesktopIsland).GetField("placement",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(island);
             var area=SystemParameters.WorkArea;
-            placement.Begin(Find<Button>(window,"IslandToggle"),new Point(window.Left+125,window.Top+20));
+            Assert(placement.Begin(Find<Button>(window,"IslandToggle"),new Point(window.Left+125,window.Top+20)),
+                "the island captures the pointer before dragging");
             placement.End(new Point(area.Right-1,area.Top+area.Height/2));
             Assert(store.Load().Settings.IslandPosition.Side==Dock.Right,"the launcher persists a drag to the right edge");
             var manual=window.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"贴边隐藏"));

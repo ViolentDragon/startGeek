@@ -85,8 +85,7 @@ namespace Qige
             Part("Join").Visibility=Visibility.Visible;
             Part("KeyField").Visibility=item.CanJoin && item.NeedsKey ? Visibility.Visible : Visibility.Collapsed;
             connect.Visibility=item.CanJoin ? Visibility.Visible : Visibility.Collapsed;
-            feedback.Text=!item.CanJoin ? "此网络需要已有的系统配置。" : item.Saved ? "使用已保存的网络配置。" :
-                item.NeedsKey ? "由 Windows 保存，退出启格后保持连接。" : "这是开放网络，无需密码。";
+            ShowError(item.CanJoin ? null : "需要系统网络配置");
             AutomationProperties.SetName(connect,"连接到 "+item.Name);
             if(item.CanJoin && item.NeedsKey)
                 password.Dispatcher.BeginInvoke(new Action(()=>{ if(password.IsVisible && !busy) FocusField(password); }));
@@ -104,6 +103,12 @@ namespace Qige
             Keyboard.Focus(field);
         }
 
+        private void ShowError(string text)
+        {
+            feedback.Text=text;
+            feedback.Visibility=text==null ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         private void Notice(string text,bool loading)
         {
             ((TextBlock)Part("Message")).Text=text;
@@ -118,7 +123,7 @@ namespace Qige
             busy=true;
             refresh.IsEnabled=false;
             ClearSelection();
-            Notice("正在查找附近的 Wi-Fi…",true);
+            Notice("搜索中…",true);
             var token=lifetime.Token;
             try
             {
@@ -126,7 +131,7 @@ namespace Qige
                 if(token.IsCancellationRequested) return;
                 list.ItemsSource=networks;
                 ((ScrollViewer)Part("Scroll")).ScrollToTop();
-                Notice(networks.Length==0 ? "附近没有可用的 Wi-Fi，请稍后刷新。" : null,false);
+                Notice(networks.Length==0 ? "未找到 Wi-Fi" : null,false);
             }
             catch(Exception error)
             {
@@ -141,14 +146,15 @@ namespace Qige
             var token=lifetime.Token;
             busy=true;
             refresh.IsEnabled=list.IsEnabled=connect.IsEnabled=cancel.IsEnabled=password.IsEnabled=false;
-            feedback.Text="正在连接…";
+            ShowError(null);
+            connect.Content="连接中…";
             try
             {
                 var attempt=join(selected,password.Password,token);
                 password.Clear();
                 var success=await attempt;
                 if(token.IsCancellationRequested) return;
-                if(!success) { feedback.Text="连接未成功，请检查网络或密码后重试。";return; }
+                if(!success) { ShowError("连接失败");return; }
                 foreach(WifiNetwork item in list.Items)
                     if(item.Adapter==selected.Adapter) item.Connected=item==selected;
                 list.ItemsSource=WifiNetworks.Sort((WifiNetwork[])list.ItemsSource);
@@ -157,11 +163,12 @@ namespace Qige
             }
             catch(Exception error)
             {
-                if(!token.IsCancellationRequested) feedback.Text=ErrorText(error,true);
+                if(!token.IsCancellationRequested) ShowError(ErrorText(error,true));
             }
             finally
             {
                 busy=false;
+                connect.Content="连接";
                 refresh.IsEnabled=list.IsEnabled=connect.IsEnabled=cancel.IsEnabled=password.IsEnabled=true;
             }
         }
@@ -173,14 +180,14 @@ namespace Qige
             {
                 switch((uint)native.NativeErrorCode)
                 {
-                    case 5: return connecting ? "Windows 未允许保存或使用此网络配置。" : "无法访问 Wi-Fi，请检查系统的定位权限和网络访问权限。";
-                    case 1062: return "无线网络服务未启动，请启动后刷新。";
-                    case 0x80342002: return "Wi-Fi 已关闭，请开启后刷新。";
+                    case 5: return connecting ? "无网络配置权限" : "请检查定位权限";
+                    case 1062: return "无线服务未启动";
+                    case 0x80342002: return "Wi-Fi 已关闭";
                 }
             }
-            if(error is ArgumentException && connecting) return "请检查 Wi-Fi 密码的长度与格式。";
-            if(error is InvalidOperationException && !connecting) return "未检测到无线网卡。";
-            return connecting ? "无法连接到此网络，请重试。" : "暂时无法读取 Wi-Fi 列表，请刷新重试。";
+            if(error is ArgumentException && connecting) return "密码格式不正确";
+            if(error is InvalidOperationException && !connecting) return "未检测到无线网卡";
+            return connecting ? "连接失败" : "无法获取 Wi-Fi 列表";
         }
 
         public void Dispose()

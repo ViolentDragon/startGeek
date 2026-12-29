@@ -1761,7 +1761,13 @@ class Test
             Assert(opens==0 && flyouts.Anchor==view.Network && list.Items.Count==4 && list.IsVisible,
                 "available Wi-Fi stays in the anchored Qige popup without a shell action");
             Render(card,"topbar-wifi");
-            Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(1)));idle();
+            var feedback=(TextBlock)page.FindName("Feedback");
+            foreach(int row in new[]{2,3,1})
+            {
+                Click(FindLaunch(list.ItemContainerGenerator.ContainerFromIndex(row)));idle();
+                Assert(feedback.Visibility==Visibility.Collapsed && String.IsNullOrEmpty(feedback.Text),
+                    "Wi-Fi selection shows no extra instructions");
+            }
             Assert(keyField.IsVisible && keyField.IsKeyboardFocused && joins==0,"selecting secured Wi-Fi focuses the password field and waits for confirmation");
             Render(card,"topbar-wifi-join");
             keyField.Password="fixture-only";
@@ -1769,7 +1775,7 @@ class Test
             Assert(joins==1 && keyField.Password=="" && list.Items[0]==chosen && chosen.Connected && !current.Connected,
                 "confirmed Wi-Fi connection clears the password and updates the connected row");
             Click(refresh);idle();
-            Assert(((TextBlock)page.FindName("Message")).Text.Contains("附近没有"),"empty Wi-Fi results allow refresh");
+            Assert(((TextBlock)page.FindName("Message")).Text=="未找到 Wi-Fi","empty Wi-Fi results allow refresh");
             Click(refresh);idle();
             Assert(((TextBlock)page.FindName("Message")).Text.Contains("定位权限") && refresh.IsEnabled,
                 "Wi-Fi permission denial stays in the popup and permits retry");

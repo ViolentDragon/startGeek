@@ -350,7 +350,7 @@ namespace Qige
             {
                 networkInfo.Visibility=Visibility.Collapsed;
                 details.Children.Clear();
-                Line(connected ? "正在读取连接信息…" : "没有活动的网络连接");
+                details.Visibility=Visibility.Collapsed;
             }
             if(!connected) return;
             NetworkConnection info=null;
@@ -362,7 +362,7 @@ namespace Qige
                 if(info==null)
                 {
                     networkInfo.Visibility=Visibility.Collapsed;
-                    Line("暂时无法读取连接详情");
+                    Line("无法读取网络信息");
                     return;
                 }
                 details.Visibility=Visibility.Collapsed;

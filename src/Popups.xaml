@@ -40,6 +40,7 @@
           </Grid.ColumnDefinitions>
           <TextBlock x:Name="Icon" FontFamily="Segoe MDL2 Assets" FontSize="15" Foreground="#47678D"
                      Text="{TemplateBinding Tag}" VerticalAlignment="Center"/>
+          <ContentPresenter Content="{TemplateBinding Icon}" VerticalAlignment="Center"/>
           <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{TemplateBinding Header}" TextTrimming="CharacterEllipsis"/>
           <Border Grid.Column="2" x:Name="Shortcut" BorderThickness="1" BorderBrush="#D9E3F0" CornerRadius="5"
                   Background="#F6F9FE" Margin="18,0,0,0" Padding="6,1" VerticalAlignment="Center">

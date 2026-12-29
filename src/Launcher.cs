@@ -1383,11 +1383,22 @@ namespace Qige
             if(!settings.ShowTopBar)
             {
                 if(topBar!=null) { topBar.Dispose(); topBar=null; }
+                if(messageReminders!=null) messageReminders.Refresh();
                 return;
             }
-            if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true),move:MoveTopBar,schedules:schedules);
+            if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true),move:MoveTopBar,schedules:schedules,
+                dock:()=>dock,reorder:ReorderTopBar);
             topBar.Apply(settings,preview);
             topBar.ObserveIsland(island==null ? null : island.HostWindow);
+            if(messageReminders!=null) messageReminders.Refresh();
+        }
+
+        private void ReorderTopBar(TopBarAppOrder order)
+        {
+            if(activeBarEditor!=null) { activeBarEditor.Reorder(order);return; }
+            var prefs=data.Settings.Copy();
+            prefs.TopBarOrder=order;
+            if(Save(data.Entries,prefs)) ApplyTopBar(data.Settings);
         }
 
         private void MoveTopBar(AppBarEdge edge)
@@ -1421,7 +1432,8 @@ namespace Qige
                 return;
             }
             if (dock == null) dock=new DesktopDock(OpenDockApp,PinDockAt,ReorderDock,dockAnimations,dataDirectory,
-                openDockSettings:()=>OpenSettingsPage("DockTab")) { OpenLauncher=()=>TogglePanel(true),QuitLauncher=ExitLauncher };
+                openDockSettings:()=>OpenSettingsPage("DockTab")) { OpenLauncher=()=>TogglePanel(true),QuitLauncher=ExitLauncher,
+                    RunningChanged=apps=>{if(topBar!=null) topBar.ShowRunning(apps);} };
             var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
             var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
@@ -1804,6 +1816,7 @@ namespace Qige
                 if(startUpdate) w.Loaded+=(s,e)=>activeAboutEditor.StartUpdateFromNotice();
                 if(island!=null) KeepWidgetInteractive(w,island.HostWindow);
                 if(dock!=null) KeepWidgetInteractive(w,dock.HostWindow);
+                if(topBar!=null) KeepWidgetInteractive(w,topBar.HostWindow);
                 w.Activated+=(s,e)=>UpdateDockPreviewLayer();
                 w.Deactivated+=(s,e)=>{if(dock!=null) dock.PreviewBehind(null);};
                 w.ShowDialog();

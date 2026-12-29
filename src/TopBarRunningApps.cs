@@ -1,0 +1,444 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
+
+namespace Qige
+{
+    // Two edge groups share one icon layer. Window snapshots and unread
+    // messages can change independently, including while the user is dragging.
+    internal sealed class TopBarRunningApps
+    {
+        private const double Slot=32;
+        private static readonly StringComparer Keys=TopBarAppOrder.Keys;
+        private readonly Canvas root;
+        private readonly Action layout;
+        internal readonly Canvas Strip=new Canvas();
+        internal double Minimum { get { return Enabled ? Math.Min(tiles.Count,3)*Slot : 0; } }
+        internal bool Packed { get; private set; }
+        internal Action<TopBarAppOrder> Reorder;
+        internal Action<DockApplication> Activate;
+        internal bool Enabled { get; private set; }
+        private bool vertical;
+        private AppBarEdge edge;
+        private TopBarAppOrder order,saved;
+        private readonly Dictionary<string,MessageHint> unread=new Dictionary<string,MessageHint>(Keys);
+        private readonly Dictionary<string,Tile> tiles=new Dictionary<string,Tile>(Keys);
+        private List<DockApplication> windows=new List<DockApplication>();
+        private List<Tile> left=new List<Tile>(),right=new List<Tile>();
+        private List<Tile> sequence=new List<Tile>();
+        private int visible=-1;
+        private double leading,trailing;
+        private bool pending;
+        private Tile pressed;
+        private readonly Border marker=new Border { Background=Brushes.White,CornerRadius=new CornerRadius(2),
+            IsHitTestVisible=false,Visibility=Visibility.Collapsed };
+        private readonly Border ghost=new Border { Width=22,Height=22,Opacity=.85,
+            IsHitTestVisible=false,Visibility=Visibility.Collapsed };
+
+        private sealed class Tile
+        {
+            internal string Key,Name,Target;
+            internal DockApplication App;
+            internal MessageHint Hint;
+            internal Button Button;
+            internal Image Icon;
+            internal Ellipse Badge;
+        }
+
+        internal TopBarRunningApps(Canvas root,Action layout)
+        {
+            this.root=root;
+            this.layout=layout;
+            Panel.SetZIndex(ghost,9);
+            Panel.SetZIndex(marker,10);
+        }
+
+        internal void Configure(Preferences prefs,AppBarEdge placement)
+        {
+            bool enabled=prefs.ShowTopBar && prefs.TopBarRunningApps;
+            if(enabled==Enabled && edge==placement && prefs.TopBarOrder==saved) return;
+            Cancel();
+            edge=placement;
+            vertical=TopBarPlacement.IsSide(edge);
+            saved=prefs.TopBarOrder;
+            if(enabled!=Enabled)
+            {
+                Enabled=enabled;
+                if(enabled)
+                {
+                    Canvas.SetTop(Strip,0);
+                    Canvas.SetLeft(Strip,0);
+                    root.Children.Add(Strip);
+                }
+                if(!enabled)
+                {
+                    root.Children.Remove(Strip);
+                    unread.Clear();
+                    windows=new List<DockApplication>();
+                    tiles.Clear();
+                    left.Clear();
+                    right.Clear();
+                    sequence.Clear();
+                    Strip.Children.Clear();
+                    visible=-1;
+                    return;
+                }
+            }
+            if(!enabled) return;
+            Refresh();
+        }
+
+        internal void SetWindows(List<DockApplication> apps)
+        {
+            if(!Enabled || windows==apps) return;
+            bool same=windows.Count==apps.Count;
+            if(same)
+                for(int i=0;i<apps.Count;i++)
+                    if(windows[i].Entry!=apps[i].Entry || windows[i].ShellTarget!=apps[i].ShellTarget)
+                    { same=false;break; }
+            windows=apps;
+            if(!same) Refresh();
+            else
+            {
+                // Foreground order can change without changing a single icon.
+                foreach(var app in apps)
+                {
+                    Tile tile;
+                    if(tiles.TryGetValue(TopBarAppOrder.Key(app),out tile)) tile.App=app;
+                }
+            }
+        }
+
+        internal void SetMessage(MessageHint hint,bool visible)
+        {
+            if(!Enabled) return;
+            string key="chat:"+hint.App;
+            MessageHint current;
+            unread.TryGetValue(key,out current);
+            if(visible)
+            {
+                if(current==hint) return;
+                unread[key]=hint;
+            }
+            else if(current==hint) unread.Remove(key);
+            else return;
+            Refresh();
+        }
+
+        private void Refresh()
+        {
+            if(pressed!=null) { pending=true;return; }
+            var active=new List<string>();
+            var seen=new HashSet<string>(Keys);
+            foreach(var app in windows)
+            {
+                var key=TopBarAppOrder.Key(app);
+                if(!seen.Add(key)) continue;
+                active.Add(key);
+                Bind(key,app);
+            }
+            foreach(var key in unread.Keys)
+                if(seen.Add(key)) { active.Add(key);Bind(key,null); }
+            foreach(var key in tiles.Keys.Where(k=>!seen.Contains(k)).ToList()) tiles.Remove(key);
+            order=TopBarAppOrder.Resolve(saved,active);
+            left=order.Left.Where(seen.Contains).Select(k=>tiles[k]).ToList();
+            right=order.Right.Where(seen.Contains).Select(k=>tiles[k]).ToList();
+            sequence=left.Concat(right).ToList();
+            visible=-1;
+            layout();
+        }
+
+        private void Bind(string key,DockApplication app)
+        {
+            MessageHint hint;
+            unread.TryGetValue(key,out hint);
+            string name=key.StartsWith("chat:",StringComparison.Ordinal) ? key.Substring(5) : app.Entry.Name;
+            string target=app!=null ? app.Entry.Target : hint.Notice.IconTarget;
+            Tile tile;
+            if(!tiles.TryGetValue(key,out tile) || !Keys.Equals(tile.Target,target) || tile.Name!=name)
+            {
+                var art=new Grid { Width=20,Height=20 };
+                var text=new TextBlock { Text=String.IsNullOrEmpty(name) ? "?" : name.Substring(0,1),
+                    HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
+                var icon=new Image { Stretch=Stretch.Uniform };
+                RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
+                var dot=Badge();
+                art.Children.Add(text);
+                art.Children.Add(icon);
+                art.Children.Add(dot);
+                var button=new Button { Content=art,Padding=new Thickness(0),ContextMenu=new ContextMenu() };
+                tile=new Tile { Key=key,Name=name,Target=target,Button=button,Icon=icon,Badge=dot };
+                tiles[key]=tile;
+                button.Tag=tile;
+                button.Click+=(s,e)=>{e.Handled=true;Open(tile);};
+                button.ContextMenuOpening+=(s,e)=>PopulateOptions(tile);
+                if(!String.IsNullOrEmpty(target))
+                    DesktopDock.LoadIcon(app!=null ? app.Entry : new AppEntry { Name=name,Target=target },icon,text);
+            }
+            tile.App=app;
+            tile.Hint=hint;
+            tile.Badge.Visibility=hint!=null ? Visibility.Visible : Visibility.Collapsed;
+            SizeButton(tile.Button);
+            AutomationProperties.SetName(tile.Button,Label(tile));
+        }
+
+        private static Ellipse Badge()
+        {
+            return new Ellipse { Width=8,Height=8,Fill=new SolidColorBrush(Color.FromRgb(255,54,79)),
+                Stroke=Brushes.White,StrokeThickness=1,HorizontalAlignment=HorizontalAlignment.Right,
+                VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,-2,-2,0),IsHitTestVisible=false };
+        }
+
+        private void SizeButton(Button button)
+        {
+            button.Width=vertical ? TopBarPlacement.RailWidth : Slot;
+            button.Height=vertical ? Slot : TopBarPlacement.StripHeight;
+            ToolTipService.SetPlacement(button,Placement);
+        }
+
+        private PlacementMode Placement
+        {
+            get { return edge==AppBarEdge.Left ? PlacementMode.Right : edge==AppBarEdge.Right ? PlacementMode.Left :
+                edge==AppBarEdge.Bottom ? PlacementMode.Top : PlacementMode.Bottom; }
+        }
+
+        private static string Label(Tile tile)
+        {
+            return tile.Name+(tile.Hint!=null ? " · 有新消息，点击查看" : "");
+        }
+
+        private void Open(Tile tile)
+        {
+            if(!Enabled || !tiles.ContainsKey(tile.Key)) return;
+            if(tile.Hint!=null) tile.Hint.Open();
+            else if(tile.App!=null && Activate!=null) Activate(tile.App);
+        }
+
+        private static MenuItem Command(string label,Action action)
+        {
+            var item=new MenuItem { Header=label };
+            item.Click+=(s,e)=>{e.Handled=true;action();};
+            return item;
+        }
+
+        private void PopulateOptions(Tile tile)
+        {
+            var menu=tile.Button.ContextMenu;
+            if(menu.Items.Count==0) PopupUi.ApplyMenu(menu);
+            menu.Items.Clear();
+            if(tile.App!=null && tile.App.Handles.Count>1)
+            {
+                foreach(var handle in tile.App.Handles)
+                {
+                    var target=DockWindows.PreviewTarget(handle,tile.App.Entry.Target);
+                    if(target!=null) menu.Items.Add(Command(target.Title,()=>IslandNoticeActions.Open(target)));
+                }
+                if(menu.Items.Count>0) menu.Items.Add(new Separator());
+            }
+            menu.Items.Add(Command(vertical ? "移到上端" : "移到左端",()=>Move(tile,false,FirstOther(left,tile))));
+            menu.Items.Add(Command(vertical ? "移到下端" : "移到右端",()=>Move(tile,true,null)));
+        }
+
+        private static string FirstOther(IEnumerable<Tile> group,Tile tile)
+        {
+            return group.Where(t=>t!=tile).Select(t=>t.Key).FirstOrDefault();
+        }
+
+        private void Move(Tile tile,bool toRight,string before)
+        {
+            if(!Enabled || !tiles.ContainsKey(tile.Key) || Reorder==null) return;
+            Reorder(order.Move(tile.Key,toRight,before));
+        }
+
+        private struct Span
+        {
+            internal double Start,End;
+            internal int Slots { get { return (int)((End-Start)/Slot); } }
+        }
+
+        // Read actual occupied ranges, including the island. Never split the space
+        // at the clock or midpoint when one group has more icons than its share.
+        private List<Span> FreeSpace(Rect cover,double length)
+        {
+            var blocks=new List<Span>();
+            foreach(FrameworkElement item in root.Children)
+            {
+                if(item==Strip || item.Visibility!=Visibility.Visible || item.Opacity==0) continue;
+                double start=Offset(item);
+                double size=vertical ? item.ActualHeight : item.ActualWidth;
+                if(size>0 && !double.IsNaN(start)) blocks.Add(new Span { Start=start,End=start+size });
+            }
+            if(!cover.IsEmpty && (vertical ? cover.Right>7 && cover.Left<root.Width-7 :
+                cover.Bottom>7 && cover.Top<root.Height-7))
+                blocks.Add(new Span { Start=vertical ? cover.Top : cover.Left,End=vertical ? cover.Bottom : cover.Right });
+            var gaps=new List<Span>();
+            double cursor=8;
+            foreach(var block in blocks.OrderBy(b=>b.Start))
+            {
+                double end=Math.Min(length-8,Math.Floor(block.Start));
+                if(end-cursor>=Slot) gaps.Add(new Span { Start=cursor,End=end });
+                cursor=Math.Max(cursor,Math.Ceiling(block.End));
+            }
+            if(length-8-cursor>=Slot) gaps.Add(new Span { Start=cursor,End=length-8 });
+            return gaps;
+        }
+
+        internal void Place(Rect cover)
+        {
+            if(!Enabled) return;
+            Strip.Width=root.ActualWidth;
+            Strip.Height=root.ActualHeight;
+            double length=vertical ? Strip.Height : Strip.Width;
+            var gaps=FreeSpace(cover,length);
+            int count=Math.Min(sequence.Count,gaps.Sum(g=>g.Slots));
+            if(visible!=count)
+            {
+                visible=count;
+                Strip.Children.Clear();
+                int shown=count<sequence.Count ? Math.Max(0,count-1) : count;
+                for(int i=0;i<shown;i++) Strip.Children.Add(sequence[i].Button);
+                if(count>shown) Strip.Children.Add(More(sequence.Skip(shown).ToList()));
+                Strip.Children.Add(ghost);
+                Strip.Children.Add(marker);
+            }
+            if(count==0) return;
+            leading=gaps[0].Start;
+            trailing=gaps[gaps.Count-1].End;
+            double middle=length/2;
+            Packed=(left.Count>0 && leading+left.Count*Slot>Math.Min(gaps[0].End,middle)) ||
+                (right.Count>0 && trailing-right.Count*Slot<Math.Max(gaps[gaps.Count-1].Start,middle));
+            int iSlot=0;
+            if(Packed)
+            {
+                foreach(var gap in gaps)
+                    for(int i=0;i<gap.Slots && iSlot<count;i++)
+                        Position((Button)Strip.Children[iSlot++],gap.Start+i*Slot);
+            }
+            else
+            {
+                for(int i=0;i<left.Count;i++) Position(left[i].Button,leading+i*Slot);
+                for(int i=0;i<right.Count;i++) Position(right[i].Button,trailing-(right.Count-i)*Slot);
+            }
+        }
+
+        private double Offset(FrameworkElement element)
+        {
+            return vertical ? Canvas.GetTop(element) : Canvas.GetLeft(element);
+        }
+
+        private void Position(Button button,double offset)
+        {
+            Canvas.SetLeft(button,vertical ? 0 : offset);
+            Canvas.SetTop(button,vertical ? offset : 0);
+        }
+
+        private Button More(List<Tile> hidden)
+        {
+            var art=new Grid { Width=20,Height=20 };
+            art.Children.Add(new TextBlock { Text="•••",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center });
+            if(hidden.Any(t=>t.Hint!=null)) art.Children.Add(Badge());
+            var more=new Button { Content=art,Padding=new Thickness(0) };
+            SizeButton(more);
+            AutomationProperties.SetName(more,"更多运行软件 · "+hidden.Count);
+            more.Click+=(s,e)=>{
+                e.Handled=true;
+                var menu=new ContextMenu { PlacementTarget=more,Placement=Placement };
+                PopupUi.ApplyMenu(menu);
+                foreach(var tile in hidden)
+                {
+                    var row=new MenuItem { Header=Label(tile),Icon=new Image { Source=tile.Icon.Source,Width=16,Height=16 } };
+                    row.Items.Add(Command("切换到软件",()=>Open(tile)));
+                    row.Items.Add(Command(vertical ? "移到上端" : "移到左端",()=>Move(tile,false,FirstOther(left,tile))));
+                    row.Items.Add(Command(vertical ? "移到下端" : "移到右端",()=>Move(tile,true,null)));
+                    menu.Items.Add(row);
+                }
+                menu.IsOpen=true;
+            };
+            return more;
+        }
+
+        internal bool Press(DependencyObject source)
+        {
+            if(!Enabled) return false;
+            while(source is Visual && source!=root)
+            {
+                var button=source as Button;
+                if(button!=null)
+                {
+                    pressed=button.Tag as Tile;
+                    return pressed!=null;
+                }
+                source=VisualTreeHelper.GetParent(source);
+            }
+            return false;
+        }
+
+        private bool toRight;
+        private string before;
+        internal bool Track(Point point)
+        {
+            if(pressed==null) return false;
+            pressed.Button.Opacity=.5;
+            double pos=vertical ? point.Y : point.X;
+            double length=vertical ? root.ActualHeight : root.ActualWidth;
+            double cross=vertical ? point.X : point.Y;
+            if(pos<0 || pos>length || cross< -12 || cross>(vertical ? root.ActualWidth : root.ActualHeight)+12)
+            {
+                ghost.Visibility=marker.Visibility=Visibility.Collapsed;
+                return false;
+            }
+            if(ghost.Background==null) ghost.Background=new VisualBrush((Visual)pressed.Button.Content);
+            Canvas.SetLeft(ghost,vertical ? (root.Width-22)/2 : pos-11);
+            Canvas.SetTop(ghost,vertical ? pos-11 : 6);
+            ghost.Visibility=Visibility.Visible;
+            toRight=pos>=length/2;
+            double gap=toRight ? trailing : leading;
+            before=null;
+            for(int i=0;i<visible;i++)
+            {
+                if(!Packed && (i>=left.Count)!=toRight) continue;
+                var button=(Button)Strip.Children[i];
+                var tile=sequence[i];
+                gap=Offset(button);
+                if(tile!=pressed && (pos<gap+Slot/2 || button.Tag==null))
+                {
+                    before=tile.Key;
+                    if(Packed) toRight=i>=left.Count && i>0;
+                    break;
+                }
+                gap+=Slot;
+            }
+            if(Packed && before==null && right.Count>0) toRight=true;
+            marker.Width=vertical ? 26 : 3;
+            marker.Height=vertical ? 3 : 26;
+            Canvas.SetLeft(marker,vertical ? (root.Width-26)/2 : gap-1);
+            Canvas.SetTop(marker,vertical ? gap-1 : 4);
+            marker.Visibility=Visibility.Visible;
+            return true;
+        }
+
+        internal void Drop(Point point)
+        {
+            var item=pressed;
+            bool valid=Track(point);
+            Cancel();
+            if(valid) Move(item,toRight,before);
+        }
+
+        internal void Cancel()
+        {
+            if(pressed!=null) pressed.Button.Opacity=1;
+            pressed=null;
+            ghost.Background=null;
+            ghost.Visibility=marker.Visibility=Visibility.Collapsed;
+            if(pending) { pending=false;Refresh(); }
+        }
+    }
+}

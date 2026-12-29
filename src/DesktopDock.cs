@@ -70,6 +70,8 @@ namespace Qige
             IsHitTestVisible=false, Visibility=Visibility.Collapsed };
         private List<AppEntry> pins = new List<AppEntry>();
         private List<DockApplication> running = new List<DockApplication>();
+        internal List<DockApplication> RunningSnapshot { get { return running; } }
+        internal Action<List<DockApplication>> RunningChanged;
         private HashSet<string> backgroundApps = new HashSet<string>(Paths);
         private readonly HashSet<string> checkingPins=new HashSet<string>(Paths);
         private Task refreshTask;
@@ -449,6 +451,7 @@ namespace Qige
                 }
             if(changed && TrayPanel!=null && !TrayPanel.IsOpen) TrayPanel.Warm();
             running=next;
+            if(changed && RunningChanged!=null) RunningChanged(next);
             if(previews!=null && !previews.Matches(running)) ClosePreview();
             backgroundApps=background;
             if (trayOrigins.Count>0)
@@ -486,7 +489,7 @@ namespace Qige
             windowAnimations.QueueLayout();
         }
 
-        private async void OpenRunningApp(AppEntry entry)
+        internal async void OpenRunningApp(AppEntry entry)
         {
             if(disposed || dragging) return;
             if(TrayPanel!=null && TrayPanel.IsOpen) TrayPanel.Close();

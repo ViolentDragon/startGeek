@@ -55,6 +55,8 @@ namespace Qige
     internal sealed class TopBarDrag
     {
         private readonly Window window;
+        private readonly TopBarRunningApps apps;
+        private bool movingIcon;
         private readonly Action<AppBarEdge> move;
         private readonly DispatcherTimer poll=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(16) };
         private readonly Popup guide;
@@ -65,9 +67,10 @@ namespace Qige
 
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
 
-        internal TopBarDrag(Window host,Action<AppBarEdge> move)
+        internal TopBarDrag(Window host,Action<AppBarEdge> move,TopBarRunningApps apps=null)
         {
             window=host;
+            this.apps=apps;
             this.move=move;
             guide=new Popup { PlacementTarget=window,Placement=PlacementMode.Relative,IsHitTestVisible=false,
                 AllowsTransparency=true,StaysOpen=true,Child=new Border {
@@ -75,6 +78,7 @@ namespace Qige
                     Padding=new Thickness(16,9,16,9),Child=caption } };
             window.PreviewMouseLeftButtonDown+=(s,e)=>{
                 Cancel();
+                movingIcon=apps!=null && apps.Press(e.OriginalSource as DependencyObject);
                 start=Pointer();
                 poll.Start();
             };
@@ -113,7 +117,12 @@ namespace Qige
                 dragging=true;
                 // Take capture away from a pressed button so dropping never opens it.
                 window.CaptureMouse();
-                window.Cursor=Cursors.SizeAll;
+                window.Cursor=movingIcon ? Cursors.Hand : Cursors.SizeAll;
+            }
+            if(movingIcon)
+            {
+                apps.Track(p-new Vector(window.Left,window.Top));
+                return;
             }
             var next=Target(p);
             if(next==target) return;
@@ -137,7 +146,19 @@ namespace Qige
         private bool Finish()
         {
             // A short flick can end between two polling ticks.
-            var edge=Target(Pointer());
+            Point point=Pointer();
+            if(movingIcon)
+            {
+                bool moved=dragging || TopBarPlacement.Moved(start,point);
+                if(moved)
+                {
+                    if(window.IsMouseCaptureWithin) Mouse.Capture(null);
+                    apps.Drop(point-new Vector(window.Left,window.Top));
+                }
+                Cancel();
+                return moved;
+            }
+            var edge=Target(point);
             bool handled=dragging || edge.HasValue;
             if(!dragging && handled && window.IsMouseCaptureWithin) Mouse.Capture(null);
             Cancel();
@@ -148,6 +169,8 @@ namespace Qige
         internal void Cancel()
         {
             poll.Stop();
+            if(movingIcon) apps.Cancel();
+            movingIcon=false;
             target=null;
             guide.IsOpen=false;
             if(!dragging) return;

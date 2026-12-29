@@ -137,7 +137,7 @@ namespace Qige
             pending.Remove(app);
         }
 
-        private void Refresh()
+        internal void Refresh()
         {
             if(pending.Count==0) { Sleep();return; }
             var foreground=GetForegroundWindow();
@@ -161,7 +161,8 @@ namespace Qige
             {
                 if(hint.Notice.LocalDay!=now.LocalDateTime.Date) { Remove(hint.App);continue; }
                 if(quiet) { hint.Hide(); continue; }
-                var icon=desktop==null ? null : desktop.MessageIcon(hint.App,hint.Notice);
+                var icon=desktop==null || (host!=null && host.Running.Enabled && hint.Notice.Schedule==null) ?
+                    null : desktop.MessageIcon(hint.App,hint.Notice);
                 hint.Display(icon,Visible(icon),host,stack,now);
             }
             if(stack.Children.Count==0) CloseEdge();

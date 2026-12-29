@@ -17,6 +17,7 @@ namespace Qige
         private readonly Action<MessageHint> open;
         private DateTimeOffset? foldAt;
         private TopBarView host;
+        private TopBarRunningApps merged;
         private Button indicator;
         private Border card;
         private Image dockImage,smallIcon,largeIcon;
@@ -49,10 +50,28 @@ namespace Qige
             if(card!=null) UpdateCard();
         }
 
+        internal void Open() { open(this); }
+
+        private void Merge(TopBarRunningApps next)
+        {
+            if(merged==next) return;
+            if(merged!=null) merged.SetMessage(this,false);
+            merged=next;
+            if(next!=null)
+            {
+                RemoveCard();
+                AttachBar(null);
+                AttachBadge(null);
+                next.SetMessage(this,true);
+            }
+        }
+
         internal void Display(Image icon,bool visible,TopBarView bar,StackPanel stack,DateTimeOffset now)
         {
             bool first=!foldAt.HasValue;
             if(first) foldAt=now.AddSeconds(4);
+            Merge(bar!=null && bar.Running.Enabled && Notice.Schedule==null ? bar.Running : null);
+            if(merged!=null) return;
             if(dockImage!=icon) AttachBadge(icon);
             if(first && visible && SystemParameters.ClientAreaAnimation) Bounce();
             folded=now>=foldAt;
@@ -230,6 +249,7 @@ namespace Qige
 
         internal void Hide()
         {
+            Merge(null);
             RemoveCard();
             AttachBar(null);
             AttachBadge(null);

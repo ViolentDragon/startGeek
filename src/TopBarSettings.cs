@@ -8,7 +8,9 @@ namespace Qige
 {
     internal sealed class TopBarSettings
     {
-        private readonly CheckBox show,reserve;
+        private readonly CheckBox show,reserve,running;
+        private TopBarAppOrder order;
+        private readonly Action changed;
         private readonly Dictionary<CheckBox,TopBarItem> items=new Dictionary<CheckBox,TopBarItem>();
         private readonly ListBox material,clockPosition,edge;
         private static readonly AppBarEdge[] edges={AppBarEdge.Top,AppBarEdge.Bottom,AppBarEdge.Left,AppBarEdge.Right};
@@ -18,6 +20,10 @@ namespace Qige
 
         internal TopBarSettings(Window window,Preferences settings,Action changed)
         {
+            this.changed=changed;
+            order=settings.TopBarOrder;
+            running=(CheckBox)window.FindName("TopBarRunningApps");
+            running.IsChecked=settings.TopBarRunningApps;
             show=(CheckBox)window.FindName("ShowTopBar");
             reserve=(CheckBox)window.FindName("ReserveTopBarSpace");
             material=(ListBox)window.FindName("TopBarMaterial");
@@ -51,6 +57,8 @@ namespace Qige
             grid.AddHandler(ToggleButton.UncheckedEvent,update);
             show.Checked+=update;
             show.Unchecked+=update;
+            running.Checked+=update;
+            running.Unchecked+=update;
             reserve.Checked+=update;
             reserve.Unchecked+=update;
             material.SelectionChanged+=(s,e)=>changed();
@@ -65,6 +73,12 @@ namespace Qige
 
         internal void SelectEdge(AppBarEdge value) { edge.SelectedIndex=Array.IndexOf(edges,value); }
 
+        internal void Reorder(TopBarAppOrder next)
+        {
+            order=next;
+            changed();
+        }
+
         private bool changingLabels;
         private void SetClockLabels(int selected)
         {
@@ -78,6 +92,8 @@ namespace Qige
         internal void Read(Preferences draft)
         {
             draft.ShowTopBar=show.IsChecked==true;
+            draft.TopBarRunningApps=running.IsChecked==true;
+            draft.TopBarOrder=order;
             if(edge.SelectedIndex>=0) draft.TopBarEdge=edges[edge.SelectedIndex];
             draft.OverlayTopBar=reserve.IsChecked!=true;
             draft.ClearTopBar=material.SelectedIndex==1;

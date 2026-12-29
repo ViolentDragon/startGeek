@@ -604,6 +604,7 @@ class Test
         try{
             await CheckAppUpdate();
             CheckInactiveSettings();
+            await CheckTopBarRunningApps();
             CheckWindowAnimationSettings();
             await CheckPanelLifetime();
             var copies = Path.Combine(root,"copies");
@@ -2056,10 +2057,13 @@ class Test
         Assert(!panel.IsOpen && plate.Lift==0 && rest==panel.Artwork.TranslatePoint(new Point(),tiles),
             "closing the running group restores the plate and icon");
         Click(panel.Anchor);
-        await Task.Delay(350);
+        // Check the same settled state as on first open, even under rendering load.
+        for(int i=0;i<80 && plate.Lift<DockPlate.Rise;i++) await Task.Delay(10);
+        await window.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
         var bottom=panel.Card.PointToScreen(new Point(0,panel.Card.ActualHeight));
         var crest=plate.PointToScreen(new Point(plate.ActualWidth-36,-plate.Lift));
-        Assert(panel.IsOpen && bottom.Y<crest.Y && crest.Y-bottom.Y<10,"reopening keeps the strip just above the raised plate");
+        Assert(panel.IsOpen && plate.Lift==DockPlate.Rise && bottom.Y<crest.Y && crest.Y-bottom.Y<10,
+            "reopening keeps the strip just above the raised plate, lift "+plate.Lift+", gap "+(crest.Y-bottom.Y));
     }
 
     static async Task CheckDockRunningGrid(Button anchor)
@@ -3636,6 +3640,192 @@ class Test
         }
     }
 
+    static DockApplication RunningSample(int i)
+    {
+        string name=i==0 ? "Weixin" : "Sample"+i;
+        var entry=new AppEntry { Name=name,Target=Path.Combine(dir,name+".exe"),IconPng=BuiltInIcon.All[i%6].Png };
+        var app=new DockApplication { Entry=entry,Window=new IslandNotice {TargetProcessName=name} };
+        app.Handles.Add(new IntPtr(100+i));
+        return app;
+    }
+
+    static async Task CheckTopBarRunningApps()
+    {
+        var view=new TopBarView();
+        var apps=view.Running;
+        var prefs=new Preferences {ShowTopBar=true,TopBarItems=TopBarItem.None};
+        var all=Enumerable.Range(0,6).Select(RunningSample).ToList();
+        all[0].Handles.Add(new IntPtr(200));
+        var keys=all.Select(TopBarAppOrder.Key).ToList();
+        Action<double,double> size=(width,height)=>{
+            for(int i=0;i<3;i++)
+            {
+                view.Root.Measure(new Size(width,height));
+                view.Root.Arrange(new Rect(0,0,width,height));
+                view.Root.UpdateLayout();
+            }
+        };
+        Action layout=()=>size(1100,34);
+        Func<Button[]> buttons=()=>apps.Strip.Children.OfType<Button>().ToArray();
+        Func<int,Button> at=i=>buttons()[i];
+        Func<Button,string> label=b=>AutomationProperties.GetName(b);
+        view.Configure(prefs);
+        apps.SetWindows(all);
+        Assert(!apps.Enabled && apps.Strip.Parent==null,"running apps are opt-in");
+        prefs.TopBarRunningApps=true;
+        prefs.DockPins=new List<string>{all[1].Entry.Target};
+        view.Configure(prefs);
+        apps.SetWindows(all);
+        view.Root.Background=Brushes.SlateGray;
+        layout();
+        Assert(buttons().Length==6 && !apps.Packed && label(at(1))=="Sample1",
+            "one button per app including pinned and multi-window apps");
+        int actions=0;
+        apps.Activate=app=>{if(app==all[1])actions++;};
+        Click(at(1));
+        Assert(actions==1,"a normal click activates its running app");
+        apps.Reorder=order=>{prefs.TopBarOrder=order;view.Configure(prefs);};
+        Action<Button,double> drag=(button,x)=>{
+            Assert(apps.Press((Grid)button.Content),"an icon press belongs to the icon instead of the bar");
+            var p=new Point(x,17);
+            Assert(apps.Track(p),"the insertion guide accepts the drop");
+            apps.Drop(p);
+            layout();
+        };
+        drag(at(1),900);
+        drag(at(1),800);
+        Assert(prefs.TopBarOrder.Right.SequenceEqual(new[]{keys[2],keys[1]}) &&
+            Math.Abs(Canvas.GetLeft(at(5))+at(5).ActualWidth-1092)<1 && actions==1,
+            "drops on empty space pack the right group against the edge without opening an app");
+        drag(at(4),1091);
+        Assert(label(at(4))=="Sample1" && label(at(5))=="Sample2","right group can be reordered");
+        drag(at(5),43);
+        Assert(label(at(1))=="Sample2" && prefs.TopBarOrder.Right.Count==1,"right-to-left insertion uses icon midpoints");
+        drag(at(0),167);
+        Assert(label(at(4))=="微信","same-side insertion handles the original gap");
+        var previous=prefs.TopBarOrder;
+        var held=at(0);
+        apps.Press(held);
+        apps.Track(new Point(1000,10));
+        apps.SetWindows(all.Where(a=>a!=all[2]).ToList());
+        Assert(held.Parent==apps.Strip,"a window refresh cannot move a pressed target");
+        apps.Drop(new Point(1000,500));
+        Assert(previous==prefs.TopBarOrder && buttons().Length==5,"outside drop cancels then applies a deferred exit");
+        apps.SetWindows(all.AsEnumerable().Reverse().ToList());
+        layout();
+        Assert(label(at(0))=="Sample2" && label(at(5))=="Sample1","reopening restores side and order independently of enumeration");
+        var store=new LibraryStore(Path.Combine(root,"top-running-"+Guid.NewGuid().ToString("N")));
+        store.Save(new LibraryData { Settings=prefs,Entries=new List<AppEntry>() });
+        var saved=store.Load().Settings;
+        Assert(saved.TopBarRunningApps && saved.TopBarOrder.Left.SequenceEqual(previous.Left) &&
+            saved.TopBarOrder.Right.SequenceEqual(previous.Right),"running app order survives a restart");
+        var normalized=TopBarAppOrder.Resolve(new TopBarAppOrder {Left=new List<string>{null,"x","X"},Right=new List<string>{"x","y"}},new[]{"Y","z"});
+        Assert(normalized.Left.SequenceEqual(new[]{"x","z"}) && normalized.Right.SequenceEqual(new[]{"y"}),"invalid or duplicate saved keys cannot duplicate tiles");
+
+        var stack=new StackPanel();
+        var now=DateTimeOffset.Now;
+        var notice=new IslandNotice { Source="微信",TargetProcessName="WeChat",Created=now };
+        int opened=0;
+        var hint=new MessageHint("微信",notice,item=>opened++);
+        var legacy=new Grid();
+        var pin=new Image {Width=40,Height=40};
+        legacy.Children.Add(pin);
+        hint.Display(pin,false,view,stack,now);
+        hint.Display(pin,false,view,stack,now.AddSeconds(6));
+        layout();
+        var chat=at(4);
+        Assert(buttons().Length==6 && label(chat).Contains("新消息") && view.Reminders.Children.Count==0 &&
+            stack.Children.Count==0 && legacy.Children.Count==1,"chat merges immediately without a second alert or badge");
+        Click(chat);
+        Assert(opened==1,"clicking unread artwork opens the message");
+        var schedule=new MessageHint("日程",new IslandNotice { Created=now,Schedule=new CalendarEntry() },item=>{});
+        schedule.Display(null,false,view,stack,now);
+        schedule.Display(null,false,view,stack,now.AddSeconds(6));
+        Assert(view.Reminders.Children.Count==1 && buttons().Length==6,"calendar alerts remain separate from application badges");
+        schedule.Hide();
+        var hidden=all.Skip(1).ToList();
+        apps.SetWindows(hidden);
+        Assert(buttons().Length==6 && label(at(4)).Contains("新消息"),"a tray-only chat keeps one temporary unread icon");
+        hint.Hide();
+        Assert(buttons().Length==5,"acknowledging a tray-only chat removes its temporary icon");
+        apps.SetWindows(all);
+        hint.Display(null,false,view,stack,now);
+        hint.Hide();
+        Assert(label(at(4))=="微信","clearing a badge keeps the open application");
+        hint.Display(null,false,view,stack,now);
+        prefs.TopBarRunningApps=false;
+        view.Configure(prefs);
+        hint.Display(null,false,view,stack,now.AddSeconds(5));
+        Assert(view.Reminders.Children.Count==1 && apps.Strip.Parent==null,"turning off running icons restores the standalone reminder");
+        prefs.TopBarRunningApps=true;
+        view.Configure(prefs);
+        apps.SetWindows(all);
+        hint.Display(null,false,view,stack,now.AddSeconds(6));
+        Assert(view.Reminders.Children.Count==0 && buttons().Length==6,"re-enabling merges an existing standalone reminder");
+        await Task.Delay(180);
+        layout();
+        view.Root.Background=Brushes.SlateGray;
+        Render(view.Root,"running-badges");
+        var many=Enumerable.Range(0,50).Select(RunningSample).ToList();
+        var original=prefs.TopBarOrder;
+        foreach(bool heavyRight in new[]{false,true})
+        {
+            var line=many.Take(10).Select(TopBarAppOrder.Key).ToList();
+            int split=heavyRight ? 1 : 9;
+            prefs.TopBarOrder=new TopBarAppOrder { Left=line.Take(split).ToList(),Right=line.Skip(split).ToList() };
+            view.Configure(prefs);
+            apps.SetWindows(many.Take(10).ToList());
+            size(350,34);
+            Assert(apps.Packed && buttons().Length==10 && buttons().Select((b,i)=>Canvas.GetLeft(b)==8+32*i &&
+                !label(b).Contains("更多")).All(v=>v),"either side can use the entire strip before overflow: "+heavyRight);
+            layout();
+            Assert(!apps.Packed && Canvas.GetLeft(at(9))==1060 && Canvas.GetLeft(at(0))==8,"expanding restores the two saved groups");
+            size(350,34);
+            var last=at(9);
+            apps.Press(last);
+            apps.Drop(new Point(9,17));
+            size(350,34);
+            Assert(at(0)==last && buttons().Length==10,"packed icons can move across the former center boundary");
+            layout();
+            Assert(!apps.Packed && at(0)==last && Canvas.GetLeft(at(0))==8 &&
+                prefs.TopBarOrder.Right.Count==9-split,"expanding preserves the new side chosen during packed sorting");
+        }
+        prefs.TopBarOrder=original;
+        view.Configure(prefs);
+        apps.SetWindows(many);
+        size(350,34);
+        Assert(buttons().Length==10 && label(at(9)).Contains("更多"),
+            "narrow strips condense excess apps into an accessible menu");
+        view.Cover(new Rect(130,0,70,100));
+        size(350,34);
+        Assert(buttons().Length==7 && buttons().All(b=>Canvas.GetLeft(b)+32<=130 || Canvas.GetLeft(b)>=200) && apps.Strip.IsHitTestVisible,
+            "the central island cannot cover the entire leading group");
+        view.Cover(Rect.Empty);
+        prefs.TopBarItems=TopBarItem.Default|TopBarItem.Cpu|TopBarItem.Memory|TopBarItem.Weather|TopBarItem.News;
+        view.SetTime(new DateTime(2026,12,30,10,30,0));
+        view.SetLanguage(0x804);
+        view.SetFeeds("晴 18°C","新闻");
+        foreach(var edge in new[]{AppBarEdge.Left,AppBarEdge.Right,AppBarEdge.Bottom,AppBarEdge.Top})
+        {
+            prefs.TopBarEdge=edge;
+            view.Configure(prefs);
+            bool rail=TopBarPlacement.IsSide(edge);
+            if(rail) size(84,768);else size(1280,34);
+            var offsets=buttons().Select(b=>rail ? Canvas.GetTop(b) : Canvas.GetLeft(b)).ToArray();
+            Assert(offsets.Length>=3 && offsets.Skip(1).Select((x,i)=>x-offsets[i]>=32).All(ok=>ok),"no overlapping app groups at "+edge);
+            foreach(var control in view.Root.Children.OfType<FrameworkElement>().Where(v=>v!=apps.Strip && v.Visibility==Visibility.Visible))
+            {
+                double start=rail ? Canvas.GetTop(control) : Canvas.GetLeft(control);
+                double length=rail ? control.ActualHeight : control.ActualWidth;
+                Assert(offsets.All(x=>x>=start+length || x+32<=start),"app icons avoid "+control.Name+" on "+edge);
+            }
+            await Task.Delay(90);
+            view.Root.Background=Brushes.SlateGray;
+            if(edge==AppBarEdge.Top || edge==AppBarEdge.Left) Render(view.Root,"running-"+edge);
+        }
+        hint.Hide();
+    }
+
     static void CheckDesktopTopBar()
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -3673,6 +3863,14 @@ class Test
                 var host=Find<ContentControl>(w,"TopBarPreview");
                 var strip=(Canvas)host.Content;
                 Assert(host.IsVisible && strip.ActualWidth>200,"the in-settings preview follows the desktop strip");
+                var running=Find<CheckBox>(w,"TopBarRunningApps");
+                Assert(running.IsVisible && running.IsChecked==false,"a separate switch opts in to top bar applications");
+                running.IsChecked=true;
+                live().ShowRunning(Enumerable.Range(0,3).Select(RunningSample).ToList());
+                w.UpdateLayout();
+                Assert(live().MessageHost.Running.Strip.Children.OfType<Button>().Count()==3 &&
+                    strip.Children.OfType<Canvas>().Single().Children.OfType<Button>().Count()==3,
+                    "desktop and preview share the running list even when Dock is disabled");
                 Find<CheckBox>(w,"TopBarCpu").IsChecked=true;
                 Find<CheckBox>(w,"TopBarMemory").IsChecked=true;
                 Find<CheckBox>(w,"TopBarWeather").IsChecked=true;
@@ -3694,9 +3892,17 @@ class Test
                     ((Button)strip.FindName("Input")).IsVisible,"clear background and independent items preview immediately");
                 Assert(!store.Load().Settings.ShowTopBar,"preview does not write to the library");
             });
-            Assert(live()==null,"closing without saving releases the preview bar");
+            Assert(live()==null && !store.Load().Settings.TopBarRunningApps,"cancel releases the preview bar and its running icons");
             WithDialog(launcher.Main,"启格设置",open,w=>{
                 Find<CheckBox>(w,"ShowTopBar").IsChecked=true;
+                Find<CheckBox>(w,"TopBarRunningApps").IsChecked=true;
+                live().ShowRunning(Enumerable.Range(0,3).Select(RunningSample).ToList());
+                live().HostWindow.UpdateLayout();
+                var icons=live().MessageHost.Running;
+                var first=icons.Strip.Children.OfType<Button>().First();
+                icons.Press(first);
+                icons.Drop(new Point(icons.Strip.ActualWidth-15,17));
+                Assert(store.Load().Settings.TopBarOrder==null,"rearranging the live preview only edits the draft");
                 Find<ListBox>(w,"TopBarMaterial").SelectedIndex=1;
                 Find<CheckBox>(w,"TopBarInput").IsChecked=false;
                 Find<CheckBox>(w,"TopBarApps").IsChecked=false;
@@ -3707,15 +3913,20 @@ class Test
                 Click(Find<Button>(w,"Apply"));
             });
             var saved=store.Load().Settings;
+            Assert(saved.TopBarRunningApps && saved.TopBarOrder.Right.SequenceEqual(new[]{"chat:微信"}),
+                "saving commits both the running switch and the drag order");
             Assert(live()!=null && saved.ShowTopBar && saved.OverlayTopBar && saved.ClearTopBar && saved.TopBarCity=="杭州" &&
                 saved.TopBarClock==TopBarClockPosition.Right &&
                 saved.BarItems==((TopBarItem.Default|TopBarItem.Cpu) & ~(TopBarItem.Input|TopBarItem.Time|TopBarItem.Apps)),
                 "saved items persist independently of Dock visibility");
             WithDialog(launcher.Main,"启格设置",open,w=>{
+                Assert(Find<CheckBox>(w,"TopBarRunningApps").IsChecked==true,"saved running apps switch is restored on reopen");
+                Find<CheckBox>(w,"TopBarRunningApps").IsChecked=false;
+                Assert(!live().MessageHost.Running.Enabled,"disabling the switch removes the icon strip immediately");
                 Find<CheckBox>(w,"ShowTopBar").IsChecked=false;
                 Assert(live()==null,"disabling the top bar removes it immediately");
             });
-            Assert(live()!=null,"cancel restores the previously saved bar");
+            Assert(live()!=null && live().MessageHost.Running.Enabled,"cancel restores the previously saved bar and running icons");
         }
         var view=new TopBarView();
         view.Configure(Preferences.Default());
@@ -4244,6 +4455,7 @@ class Test
         Assert(nav.IsVisible && box.Text=="","clearing restores the original settings navigation");
         locate("分组标签","TabStyle");
         locate("日历","TopBarDate");
+        locate("顶栏运行","TopBarRunningApps");
         locate("wifi","TopBarNetwork");
         locate("顶栏 天气城市","TopBarCity");
         locate("任务栏","HideWindowsTaskbar");

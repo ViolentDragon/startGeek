@@ -27,12 +27,15 @@ namespace Qige
             using(var process=OpenProcess(0x1000,false,pid))
             {
                 long created,exit,kernel,user;
+                uint content=ContentProcess(window,pid);
                 if(process.IsInvalid || !GetProcessTimes(process,out created,out exit,out kernel,out user) ||
-                    !String.Equals(path,ProcessImage(pid),StringComparison.OrdinalIgnoreCase)) return null;
+                    !String.Equals(path,ProcessImage(content),StringComparison.OrdinalIgnoreCase)) return null;
+                string owner=content==pid ? path : ProcessImage(pid);
+                if(owner==null) return null;
                 var title=new StringBuilder(512);
                 if(GetWindowText(window,title,title.Capacity)==0) return null;
                 return new IslandNotice { Title=title.ToString(),TargetWindow=window,TargetProcess=pid,
-                    TargetProcessStarted=DateTime.FromFileTime(created),TargetProcessName=Path.GetFileNameWithoutExtension(path) };
+                    TargetProcessStarted=DateTime.FromFileTime(created),TargetProcessName=Path.GetFileNameWithoutExtension(owner) };
             }
         }
 

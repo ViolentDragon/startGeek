@@ -73,7 +73,7 @@ namespace Qige
             if(height<=16) return;
             // Leave room for the three-line date, margins and eleven other controls.
             double alerts=Reminders.Visibility==Visibility.Visible ? Reminders.ActualHeight : 0;
-            double slot=Math.Max(20,Math.Min(36,Math.Floor((height-72-alerts)/11)));
+            double slot=Math.Max(20,Math.Min(36,Math.Floor((height-72-alerts-Running.Minimum)/11)));
             foreach(var button in new[]{Apps,Weather,News,Time,Cpu,Memory,Input,Network,Volume,Battery,Quick})
                 button.Height=slot;
             Date.Height=52;

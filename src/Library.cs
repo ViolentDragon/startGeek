@@ -252,6 +252,8 @@ namespace Qige
         [DataMember] public int TabMode { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideSettingsButton { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool ShowTopBar { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool TopBarRunningApps { get; set; }
+        [DataMember(EmitDefaultValue=false)] internal TopBarAppOrder TopBarOrder { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool OverlayTopBar { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool ClearTopBar { get; set; }
         [DataMember(EmitDefaultValue=false)] public TopBarClockPosition TopBarClock { get; set; }

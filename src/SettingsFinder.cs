@@ -181,6 +181,7 @@ namespace Qige
             add("RemoveEntry","移出收纳库","删除软件");
             tab=(RadioButton)window.FindName("OptionsTab");
             add("ShowTopBar","桌面顶栏","信息栏 状态栏 显示顶栏 在主屏幕显示");
+            add("TopBarRunningApps","顶栏运行中的软件","信息栏 任务栏 状态栏 运行软件 运行应用 图标排序 拖动 左右 消息合并");
             add("TopBarPosition","顶栏停靠位置","拖动 信息栏");
             add("ReserveTopBarSpace","顶栏预留空间","信息栏 遮挡");
             add("TopBarMaterial","顶栏背景材质","信息栏");
@@ -220,7 +221,7 @@ namespace Qige
             add("ShowDock","显示 Dock","程序坞");
             add("ShowSystemTray","系统托盘","托盘图标");
             add("ShowQuickSettings","快捷设置","亮度 蓝牙 音量 Wi-Fi wifi 输入法");
-            add("DockOpenApps","运行中的软件","运行软件 运行区 未固定 应用 浮条 叠窗 缩略图");
+            add("DockOpenApps","运行软件","运行中的软件 运行区 未固定 应用 浮条 叠窗 缩略图");
             add("DockSearch","固定软件","搜索 软件库 添加 排序 取消固定");
             add("DockMonitor","显示器","主屏 副屏 多屏");
             add("DockAlignment","底部对齐","位置");

@@ -62,6 +62,7 @@ namespace Qige
     internal sealed partial class TopBarView
     {
         internal readonly Canvas Root;
+        internal readonly TopBarRunningApps Running;
         internal readonly Button Apps,Date,Time,Input,Weather,News,Cpu,Memory,Network,Volume,Battery,Quick;
         internal readonly StackPanel Clock,Status,Performance;
         internal readonly StackPanel Reminders=new StackPanel { Orientation=Orientation.Horizontal,Visibility=Visibility.Collapsed };
@@ -85,6 +86,7 @@ namespace Qige
         {
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("TopBar.xaml"))
                 Root=(Canvas)XamlReader.Load(stream);
+            Running=new TopBarRunningApps(Root,Layout);
             Apps=(Button)Root.FindName("Apps");
             Clock=(StackPanel)Root.FindName("Clock");
             Date=(Button)Root.FindName("DateButton");
@@ -124,6 +126,7 @@ namespace Qige
         internal void Configure(Preferences prefs,bool preview=false)
         {
             SetOrientation(preview ? AppBarEdge.Top : prefs.BarEdge);
+            Running.Configure(prefs,edge);
             Root.Background=SystemParameters.HighContrast ? SystemColors.WindowBrush :
                 prefs.ClearTopBar ? Brushes.Transparent : frost;
             foreach(var button in new[]{Apps,Weather,News,Date,Time,Cpu,Memory,Input,Network,Volume,Battery,Quick})
@@ -273,18 +276,19 @@ namespace Qige
                 right-=Input.ActualWidth;
                 Canvas.SetLeft(Input,right);
             }
-            double beforeInput=right;
             double alerts=Reminders.Visibility==Visibility.Visible ? Reminders.ActualWidth : 0;
             double timeWidth=Time.Visibility==Visibility.Visible ? Time.ActualWidth : 0;
             const double compactDateWidth=78;
             bool showDate=(items & TopBarItem.Date)!=0;
+            double appSpace=Running.Minimum;
+            double beforeInput=right;
             if(Performance.Visibility!=Visibility.Collapsed)
             {
-                bool fits=right-left>=Performance.ActualWidth+timeWidth+alerts+(showDate ? compactDateWidth : 0);
+                bool fits=right-left>=Performance.ActualWidth+timeWidth+alerts+appSpace+(showDate ? compactDateWidth : 0);
                 Performance.Visibility=fits ? Visibility.Visible : Visibility.Hidden;
                 if(fits) right-=Performance.ActualWidth;
             }
-            double dateSpace=Math.Floor(right-left-timeWidth-alerts);
+            double dateSpace=Math.Floor(right-left-timeWidth-alerts-appSpace);
             Date.Visibility=showDate && dateSpace>=compactDateWidth ? Visibility.Visible : Visibility.Collapsed;
             if(Date.Visibility==Visibility.Visible)
             {
@@ -313,10 +317,11 @@ namespace Qige
                 else if(clockRight) Canvas.SetLeft(Clock,end);
                 else
                 {
-                    right=Math.Max(left,Math.Min((width-clockWidth)/2,right-clockWidth));
+                    right=Math.Max(left,Math.Min(Math.Max(left+appSpace,(width-clockWidth)/2),right-clockWidth));
                     Canvas.SetLeft(Clock,right);
                 }
             }
+            right-=appSpace;
             if(Weather.Visibility!=Visibility.Collapsed)
             {
                 double space=right-left-(News.Visibility!=Visibility.Collapsed && right-left>=88 ? 44 : 0);
@@ -334,7 +339,7 @@ namespace Qige
         private double newsSpace;
         internal void Cover(Rect bounds)
         {
-            if(!bounds.Equals(cover) && Reminders.Children.Count>0)
+            if(!bounds.Equals(cover) && (Reminders.Children.Count>0 || Running.Enabled))
             {
                 cover=bounds;
                 Layout();
@@ -353,13 +358,14 @@ namespace Qige
             // Do not let a second clock show through the translucent island. Keep all slots fixed.
             foreach(FrameworkElement item in Root.Children)
             {
-                if(item.Visibility==Visibility.Collapsed) continue;
+                if(item.Visibility==Visibility.Collapsed || item==Running.Strip) continue;
                 var overlap=Rect.Intersect(new Rect(Canvas.GetLeft(item),vertical ? Canvas.GetTop(item) : 0,
                     item.ActualWidth,item.ActualHeight),bounds);
                 bool hidden=overlap.Height>7 && overlap.Width>7;
                 item.Opacity=hidden ? 0 : 1;
                 item.IsHitTestVisible=!hidden;
             }
+            Running.Place(bounds);
         }
     }
 }

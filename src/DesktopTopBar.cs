@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -13,6 +14,11 @@ namespace Qige
     internal sealed class DesktopTopBar : IDisposable
     {
         private readonly Window window;
+        internal Window HostWindow { get { return window; } }
+        private readonly Func<DesktopDock> dock;
+        private readonly DockWindows.WindowToggle toggle=new DockWindows.WindowToggle();
+        private List<DockApplication> snapshot;
+        private bool readingWindows;
         private Window island;
         private FrameworkElement islandSurface;
         private readonly TopBarView bar=new TopBarView();
@@ -40,8 +46,12 @@ namespace Qige
         [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
 
         internal DesktopTopBar(Action toggleLauncher,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
-            AppBarSpace space=null,Action<AppBarEdge> move=null,CalendarSchedules schedules=null)
+            AppBarSpace space=null,Action<AppBarEdge> move=null,CalendarSchedules schedules=null,
+            Func<DesktopDock> dock=null,Action<TopBarAppOrder> reorder=null)
         {
+            this.dock=dock ?? (()=>null);
+            bar.Running.Reorder=reorder;
+            bar.Running.Activate=ActivateApp;
             this.space=space ?? new AppBarSpace(AppBarEdge.Top);
             this.readStatus=readStatus ?? TopBarStatus.Read;
             Action<string> open=openSettings ?? OpenSettings;
@@ -55,7 +65,7 @@ namespace Qige
             };
             drag=new TopBarDrag(window,edge=>{
                 if(!disposed && settings!=null && settings.BarEdge!=edge && move!=null) move(edge);
-            });
+            },bar.Running);
             bar.Root.Cursor=System.Windows.Input.Cursors.SizeAll;
             window.SourceInitialized+=(s,e)=>{
                 handle=new WindowInteropHelper(window).Handle;
@@ -122,11 +132,14 @@ namespace Qige
                 {
                     previewHost=previewTarget;
                     preview=new TopBarView();
+                    preview.Running.Strip.IsHitTestVisible=false;
                     previewHost.Content=preview.Root;
                 }
             }
             bar.Configure(settings);
             if(preview!=null) preview.Configure(settings,true);
+            if(!bar.Running.Enabled) snapshot=null;
+            else if(snapshot!=null) ShowRunning(snapshot);
             feeds.Configure(settings);
             minute=-1;
             language=-1;
@@ -193,6 +206,8 @@ namespace Qige
         {
             if(disposed) return;
             DockWindows.KeepOnDesktop(handle,glass.Handle);
+            if(bar.Running.Enabled && !readingWindows)
+                window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(RefreshWindows));
             var now=DateTime.Now;
             var items=settings.BarItems;
             if((items & (TopBarItem.Date|TopBarItem.Time))!=0 && minute!=now.Ticks/TimeSpan.TicksPerMinute)
@@ -225,6 +240,44 @@ namespace Qige
                 // Start on the WPF dispatcher even on login, before Application.Run has started.
                 window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(RefreshStatus));
             }
+        }
+
+        internal void ShowRunning(List<DockApplication> apps)
+        {
+            if(disposed || !bar.Running.Enabled) return;
+            snapshot=apps;
+            bar.Running.SetWindows(apps);
+            if(preview!=null) preview.Running.SetWindows(apps);
+        }
+
+        private async void RefreshWindows()
+        {
+            if(disposed || !bar.Running.Enabled) return;
+            var desktop=dock();
+            if(desktop!=null) { ShowRunning(desktop.RunningSnapshot);return; }
+            if(readingWindows) return;
+            readingWindows=true;
+            try
+            {
+                // With Dock hidden, enumerate independently without blocking input.
+                var previous=snapshot;
+                var recent=toggle.Recent;
+                var apps=await Task.Run(()=>DockWindows.Read(previous,recent));
+                if(!disposed && dock()==null) ShowRunning(apps);
+            }
+            catch(Exception ex) { System.Diagnostics.Trace.TraceWarning(ex.Message); }
+            finally { readingWindows=false; }
+        }
+
+        private void ActivateApp(DockApplication app)
+        {
+            flyouts.Close();
+            var desktop=dock();
+            if(desktop!=null) { desktop.OpenRunningApp(app.Entry);return; }
+            var target=app.Window;
+            if(!IslandNoticeActions.OwnsWindow(target) || !DockWindows.IsWindowVisible(target.TargetWindow))
+            { RefreshWindows();return; }
+            if(!toggle.TryMinimize(target)) IslandNoticeActions.Open(target);
         }
 
         private void ShowFeeds()

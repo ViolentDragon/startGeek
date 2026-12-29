@@ -14,6 +14,8 @@ namespace Qige
         internal AppEntry Entry;
         internal IslandNotice Window;
         internal string ShellTarget;
+        internal uint ContentProcess;
+        internal DateTime ContentStarted;
         internal readonly List<IntPtr> Handles=new List<IntPtr>();
 
         internal bool Matches(string target)
@@ -164,7 +166,8 @@ namespace Qige
                 // Window handles and running indicators are always enumerated afresh.
                 if (previous!=null)
                     foreach (var app in previous)
-                        if (app.Window.TargetProcess==id && app.Window.TargetProcessStarted==started)
+                        if (app.ContentProcess==0 ? app.Window.TargetProcess==id && app.Window.TargetProcessStarted==started :
+                            app.ContentProcess==id && app.ContentStarted==started)
                         {
                             shellTarget=app.ShellTarget;
                             return app.Entry;
@@ -193,6 +196,17 @@ namespace Qige
             }
         }
 
+        // Several packaged apps can share one ApplicationFrameHost. Group by the
+        // actual content executable, but keep activation bound to the frame owner.
+        private static uint ContentProcess(IntPtr window,uint owner)
+        {
+            var type=new StringBuilder(64);
+            if(GetClassName(window,type,type.Capacity)==0 || type.ToString()!="ApplicationFrameWindow") return owner;
+            var child=FindWindowEx(window,IntPtr.Zero,"Windows.UI.Core.CoreWindow",null);
+            uint pid;
+            return child!=IntPtr.Zero && GetWindowThreadProcessId(child,out pid)!=0 && pid!=0 ? pid : owner;
+        }
+
         internal static List<DockApplication> Read(List<DockApplication> previous=null,IslandNotice recent=null,
             ISet<string> background=null)
         {
@@ -212,9 +226,12 @@ namespace Qige
                     // A client sent to the tray can still own its hidden main window.
                     // Its dot stays on, but never offer a hidden window as a click target.
                     bool visible=IsWindowVisible(window);
+                    uint owner=pid;
                     if (visible)
                     {
                         if (!IsIsolatedAppWindow(window,recent)) return true;
+                        pid=ContentProcess(window,owner);
+                        if(pid==me.Id) return true;
                     }
                     else
                     {
@@ -245,14 +262,26 @@ namespace Qige
                         }
                         if (!apps.TryGetValue(entry.Target,out app))
                         {
+                            var windowStarted=started;
+                            var windowProcess=System.IO.Path.GetFileNameWithoutExtension(entry.Target);
+                            if(owner!=pid)
+                            {
+                                using(var frame=Process.GetProcessById((int)owner))
+                                {
+                                    windowProcess=frame.ProcessName;
+                                    if(!String.Equals(windowProcess,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase)) return true;
+                                    windowStarted=frame.StartTime;
+                                }
+                            }
                             app=new DockApplication
                             {
                                 Entry = entry,
                                 ShellTarget = shellTarget,
+                                ContentProcess = owner==pid ? 0 : pid, ContentStarted = started,
                                 Window = new IslandNotice
                                 {
-                                    TargetWindow = window, TargetProcess = pid, TargetProcessStarted = started,
-                                    TargetProcessName = System.IO.Path.GetFileNameWithoutExtension(entry.Target)
+                                    TargetWindow = window, TargetProcess = owner, TargetProcessStarted = windowStarted,
+                                    TargetProcessName = windowProcess
                                 }
                             };
                             apps.Add(entry.Target,app);

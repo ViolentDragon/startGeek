@@ -795,6 +795,10 @@
                 <StackPanel>
                   <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,6"
                              Text="开启顶栏后，点击日期或时间管理日程、生日和纪念日，点击网络查看 IP 和管理 Wi-Fi。"/>
+                  <CheckBox x:Name="TopBarRunningApps" Style="{StaticResource SettingsSwitch}" Content="在顶栏显示运行中的软件"
+                            AutomationProperties.HelpText="{Binding Text,ElementName=RunningAppsHint}"/>
+                  <TextBlock x:Name="RunningAppsHint" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,2,0,5"
+                             Text="包含已固定到 Dock 的软件。拖动图标可在两端排序，一侧放不下时自动连排。新消息显示在对应图标上。"/>
                   <Border Margin="0,6,0,8" CornerRadius="10" Background="{DynamicResource ScenicBackdrop}">
                     <Border.Style>
                       <Style TargetType="Border">
@@ -959,7 +963,7 @@
                 <StackPanel>
                   <TextBlock Text="桌面消息提醒" FontWeight="SemiBold" Foreground="{DynamicResource SettingsText}"/>
                   <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0" TextWrapping="Wrap"
-                             Text="微信、QQ 等来消息时，Dock 图标轻跳或在屏幕右侧提示。4 秒后，消息图标在信息栏日期左侧闪烁。关闭灵动岛仍可用，全屏时暂停。"/>
+                             Text="顶栏显示运行软件时，微信、QQ 等新消息会合并到对应图标。其他情况下，Dock 图标轻跳或在屏幕右侧提示，4 秒后转到顶栏。全屏时暂停。"/>
                 </StackPanel>
               </CheckBox>
             </Border>

@@ -22,7 +22,6 @@ namespace Qige
         private readonly Button refresh,back;
         private readonly StackPanel actions;
         private readonly ScrollViewer list;
-        private readonly DockGlassEdge edge=new DockGlassEdge { Margin=new Thickness(-1) };
         private readonly DispatcherTimer poll=new DispatcherTimer(DispatcherPriority.Background) { Interval=TimeSpan.FromSeconds(5) };
         private readonly Func<SystemTray> read;
         private readonly Action launcher,settings,quit;
@@ -39,7 +38,7 @@ namespace Qige
         internal Border Card { get { return card; } }
 
         internal DockTrayPanel(Button anchor,Func<SystemTray> read,Action launcher,Action settings,
-            DockMaterial material=DockMaterial.Solid,Action quit=null)
+            Action quit=null)
         {
             this.read=read;
             this.anchor=anchor;
@@ -47,7 +46,7 @@ namespace Qige
             this.settings=settings;
             this.quit=quit;
             card=(Border)XamlReader.Parse(Layout);
-            ((Grid)card.FindName("Layers")).Children.Insert(0,edge);
+            DockPopup.AddQuickGlass(card);
             actions=(StackPanel)card.FindName("Actions");
             list=(ScrollViewer)card.FindName("List");
             back=(Button)card.FindName("Back");
@@ -67,7 +66,6 @@ namespace Qige
                 }
             };
             behavior=new DockPopup(popup,card);
-            SetMaterial(material);
             poll.Tick+=(s,e)=>{
                 if(IsOpen && !busy && refresh.IsEnabled && actions.Visibility!=Visibility.Visible &&
                     Mouse.LeftButton==MouseButtonState.Released && Mouse.RightButton==MouseButtonState.Released) Refresh(true);
@@ -86,13 +84,6 @@ namespace Qige
 
         internal void ObserveOutside(IntPtr active,Point? press) { behavior.ObserveOutside(active,press); }
         internal void Close() { behavior.Close(); }
-        internal void SetMaterial(DockMaterial material)
-        {
-            behavior.SetTrayMaterial(material,edge);
-            var shadow=material==DockMaterial.Clear ? (System.Windows.Media.Effects.Effect)card.Resources["LabelShadow"] : null;
-            ((DockPanel)card.FindName("Header")).Effect=shadow;
-            actions.Effect=status.Effect=shadow;
-        }
 
         internal void Toggle()
         {
@@ -426,10 +417,10 @@ namespace Qige
 <Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
         xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
         Width=""294"" CornerRadius=""22"" BorderThickness=""1""
+        Background=""{DynamicResource QuickGlassFill}"" BorderBrush=""{DynamicResource QuickGlassEdge}""
         UseLayoutRounding=""True"" Focusable=""True"" TextElement.FontFamily=""Microsoft YaHei UI, Segoe UI""
         TextElement.Foreground=""#F6FAFF"" KeyboardNavigation.TabNavigation=""Cycle"" AutomationProperties.Name=""启格系统托盘"">
   <Border.Resources>
-    <DropShadowEffect x:Key=""LabelShadow"" BlurRadius=""5"" ShadowDepth=""1"" Opacity=""0.75""/>
     <Style TargetType=""Button"">
       <Setter Property=""Width"" Value=""30""/><Setter Property=""Height"" Value=""30""/>
       <Setter Property=""Cursor"" Value=""Hand""/><Setter Property=""Foreground"" Value=""#EAF4FF""/>
@@ -450,7 +441,6 @@ namespace Qige
       </ControlTemplate></Setter.Value></Setter>
     </Style>
   </Border.Resources>
-  <Grid x:Name=""Layers"">
   <StackPanel Margin=""16,12,16,15"">
     <DockPanel x:Name=""Header"" Margin=""5,0,0,8"">
       <Button x:Name=""Back"" DockPanel.Dock=""Left"" ToolTip=""返回"" AutomationProperties.Name=""返回""
@@ -473,7 +463,6 @@ namespace Qige
     </ScrollViewer>
     <TextBlock x:Name=""Status"" HorizontalAlignment=""Center"" TextWrapping=""Wrap"" TextAlignment=""Center"" FontSize=""12"" Margin=""0,12,0,10""/>
   </StackPanel>
-  </Grid>
 </Border>";
     }
 }

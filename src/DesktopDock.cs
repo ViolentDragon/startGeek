@@ -375,7 +375,6 @@ namespace Qige
             ClosePreview();
             bool stopHover=!settings.DisableMagnification && updated.DisableMagnification;
             settings=updated;
-            if(TrayPanel!=null) TrayPanel.SetMaterial(settings.Material);
             if (changed)
             {
                 double factor=settings.Scale/100.0;
@@ -708,7 +707,7 @@ namespace Qige
             DockTrayPanel panel=null;
             var button=Tile(null,content,()=>panel.Toggle(),artwork,"系统托盘");
             panel=new DockTrayPanel(button,readTray,OpenLauncher,
-                openDockSettings ?? (()=>openSystemPage("ms-settings:taskbar")),settings.Material,QuitLauncher);
+                openDockSettings ?? (()=>openSystemPage("ms-settings:taskbar")),QuitLauncher);
             panel.OpenFromTray=OpenFromTray;
             TrayPanel=panel;
             button.MouseEnter+=(s,e)=>panel.Warm();

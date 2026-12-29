@@ -1580,15 +1580,9 @@ class Test
         model.MergeWindows(new[]{running,separate});
         Assert(model.Pinned.Count==2 && item.Windows.Count==2 && item.Activate() && calls.Single()=="文档 1Activate",
             "tray merges windows by executable, preserving separate apps with similar names and default activation");
-        foreach(var material in new[]{DockMaterial.Solid,DockMaterial.Glass,DockMaterial.Clear})
-        {
-            panel.SetMaterial(material);
-            var expected=new Border();
-            DesktopDock.StylePlate(expected,material,material==DockMaterial.Glass && panel.Card.BorderBrush==Brushes.Transparent);
-            Assert(panel.Card.Background==expected.Background && panel.Card.BorderBrush==expected.BorderBrush &&
-                panel.Card.BorderThickness==expected.BorderThickness,"tray matches the Dock plate for "+material);
-        }
-        panel.SetMaterial(DockMaterial.Solid);
+        Assert(panel.Card.Background is LinearGradientBrush && panel.Card.Background==panel.Card.FindResource("QuickGlassFill") &&
+            panel.Card.BorderBrush is LinearGradientBrush && panel.Card.BorderBrush==panel.Card.FindResource("QuickGlassEdge") &&
+            panel.Card.BorderThickness==new Thickness(1),"tray uses the quick settings glass fill and outline");
         panel.ShowActions(item);
         panel.Card.UpdateLayout();
         Render(panel.Card,"tray-actions");

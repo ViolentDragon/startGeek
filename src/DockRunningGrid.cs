@@ -5,8 +5,9 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Forms=System.Windows.Forms;
 
@@ -18,72 +19,92 @@ namespace Qige
         internal Action LoadIcon;
     }
 
+    // A single Dock destination for all unpinned windows. Only build the
+    // individual buttons (and decode their artwork) while the popup is open.
     internal sealed class DockRunningGrid
     {
-        internal const int CellWidth=84, CellHeight=76;
+        private const int Cell=56;
         internal readonly Button Anchor;
-        private readonly Func<AppEntry,DockAppButton> tile;
-        private readonly Func<bool> canOpen;
-        private readonly TextBlock badge=new TextBlock { FontSize=15,FontWeight=FontWeights.SemiBold,
-            FontFamily=new FontFamily("Segoe UI"),Foreground=Brushes.White,
-            Effect=new System.Windows.Media.Effects.DropShadowEffect { ShadowDepth=1,BlurRadius=4,Opacity=.95 } };
-        private readonly TextBlock total=new TextBlock { Foreground=Brushes.White,Opacity=.78,FontSize=12,
-            VerticalAlignment=VerticalAlignment.Center };
+        internal readonly Image Artwork;
+        internal readonly Border Card;
+        private readonly Action<AppEntry> activate;
+        private readonly Action<Button,AppEntry> attachPreview;
         private readonly DockGlassEdge edge=new DockGlassEdge { Margin=new Thickness(-1) };
-        private readonly Border backing=new Border { CornerRadius=new CornerRadius(18),Padding=new Thickness(12,14,12,10) };
-        private readonly Popup popup;
-        private readonly DockPopup behavior;
         private readonly UniformGrid icons=new UniformGrid { Name="RunningIcons" };
         private readonly ScrollViewer list=new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled };
-        private readonly DispatcherTimer enter=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(120) };
-        private readonly DispatcherTimer leave=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(280) };
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false,Margin=new Thickness(7,1,7,1) };
+        private readonly TextBlock empty=new TextBlock { Text="暂无其他运行中的软件",Foreground=Brushes.White,
+            FontSize=13,FontFamily=new FontFamily("Microsoft YaHei UI"),Margin=new Thickness(20,0,20,0),
+            VerticalAlignment=VerticalAlignment.Center,Effect=new System.Windows.Media.Effects.DropShadowEffect {
+                BlurRadius=4,ShadowDepth=1,Opacity=.9 } };
+        private readonly Popup popup;
+        private readonly DockPopup behavior;
+        private readonly Func<bool> prepareOpen;
+        private readonly DispatcherTimer hover=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(200) };
         private List<AppEntry> apps=new List<AppEntry>();
         private DockWindowPreview preview;
+        private DockMaterial material;
+        private bool magnify;
+        private double scale=1;
         internal bool IsOpen { get { return popup.IsOpen; } }
-        internal readonly Border Card;
 
-        internal DockRunningGrid(Button anchor,Func<AppEntry,DockAppButton> tile,Func<bool> canOpen)
+        internal static ImageSource Icon()
+        {
+            var drawing=new DrawingGroup();
+            using(var dc=drawing.Open())
+            {
+                var blue=new LinearGradientBrush(Color.FromRgb(82,164,255),Color.FromRgb(42,77,197),90);
+                dc.DrawRoundedRectangle(blue,null,new Rect(0,0,42,42),11,11);
+                dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(170,224,247,255)),null,
+                    new Rect(7,9,22,17),3.5,3.5);
+                dc.DrawRoundedRectangle(Brushes.White,new Pen(blue,2),new Rect(13,15,22,18),4,4);
+                dc.DrawLine(new Pen(blue,2),new Point(16,20),new Point(32,20));
+            }
+            var image=new DrawingImage(drawing);
+            image.Freeze();
+            return image;
+        }
+
+        internal DockRunningGrid(Button anchor,Image artwork,Action<AppEntry> activate,Action<Button,AppEntry> attachPreview,
+            Func<bool> prepareOpen)
         {
             Anchor=anchor;
-            this.tile=tile;
-            this.canOpen=canOpen;
-            Anchor.Name="MoreOpenApps";
-            Anchor.Content=new Viewbox { MaxWidth=32,StretchDirection=StretchDirection.DownOnly,Child=badge };
-            var content=new StackPanel();
-            var header=new DockPanel { Margin=new Thickness(8,0,8,9) };
-            DockPanel.SetDock(total,Dock.Right);
-            header.Children.Add(total);
-            header.Children.Add(new TextBlock { Text="运行中的软件",FontWeight=FontWeights.SemiBold,
-                Foreground=Brushes.White,FontSize=14 });
-            content.Children.Add(header);
-            content.Children.Add(new Border { Height=1,Background=Brushes.White,Opacity=.16,Margin=new Thickness(6,0,6,6) });
+            Artwork=artwork;
+            this.activate=activate;
+            this.attachPreview=attachPreview;
+            this.prepareOpen=prepareOpen;
             list.Content=icons;
-            content.Children.Add(list);
-            backing.Child=content;
-            var layers=new Grid();
+            var layers=new Grid { MinHeight=Cell+2 };
             layers.Children.Add(edge);
-            layers.Children.Add(backing);
-            Card=new Border { Child=layers,CornerRadius=new CornerRadius(20),UseLayoutRounding=true };
-            TextElement.SetFontFamily(Card,new FontFamily("Microsoft YaHei UI, Segoe UI"));
+            layers.Children.Add(list);
+            layers.Children.Add(empty);
+            Card=new Border { Child=layers,UseLayoutRounding=true,Focusable=true };
             popup=new Popup { PlacementTarget=anchor,Child=Card,StaysOpen=true,AllowsTransparency=true,
                 PopupAnimation=PopupAnimation.None,Placement=PlacementMode.Custom,
-                CustomPopupPlacementCallback=(size,target,offset)=>new[]{
-                    new CustomPopupPlacement(new Point((target.Width-size.Width)/2,-size.Height-10),PopupPrimaryAxis.Horizontal)
+                CustomPopupPlacementCallback=(size,target,offset)=>{
+                    // Match the trailing inset of the main Dock. WPF slides
+                    // the strip sideways to fit a left-aligned Dock.
+                    double factor=target.Width/Math.Max(1,anchor.ActualWidth);
+                    double inset=8*factor;
+                    // The magnified button slides back to its rest position on click.
+                    double shift=anchor.RenderTransform.Value.OffsetX*factor;
+                    return new[]{new CustomPopupPlacement(new Point(target.Width+inset-shift-size.Width,
+                        -size.Height-inset),PopupPrimaryAxis.Horizontal)};
                 } };
             behavior=new DockPopup(popup,Card);
-            enter.Tick+=(s,e)=>{ enter.Stop();Open(); };
-            leave.Tick+=(s,e)=>{
-                leave.Stop();
-                if(preview==null && !Card.IsMouseOver && !Anchor.IsMouseOver && !Card.IsMouseCaptureWithin) Close();
+            // Only a deliberate pause opens the strip. Once open, crossing
+            // the gap to the icons must not dismiss it or restart the delay.
+            hover.Tick+=(s,e)=>{
+                hover.Stop();
+                if(Mouse.LeftButton==MouseButtonState.Released && Mouse.RightButton==MouseButtonState.Released)
+                    Open(true);
             };
-            Anchor.MouseEnter+=(s,e)=>{ leave.Stop();if(!IsOpen) enter.Start(); };
-            Anchor.MouseLeave+=(s,e)=>{ enter.Stop();if(IsOpen) leave.Start(); };
-            Anchor.Unloaded+=(s,e)=>Close();
-            Anchor.Click+=(s,e)=>{ e.Handled=true;enter.Stop();if(behavior.BeginToggle()) Open(); };
-            Card.MouseEnter+=(s,e)=>leave.Stop();
-            Card.MouseLeave+=(s,e)=>leave.Start();
-            Card.LostMouseCapture+=(s,e)=>{ if(IsOpen && !Card.IsMouseOver) leave.Start(); };
+            anchor.MouseEnter+=(s,e)=>{ if(!IsOpen) hover.Start(); };
+            anchor.MouseLeave+=(s,e)=>hover.Stop();
+            anchor.PreviewMouseDown+=(s,e)=>hover.Stop();
+            anchor.IsVisibleChanged+=(s,e)=>{ if(!anchor.IsVisible) hover.Stop(); };
+            anchor.Unloaded+=(s,e)=>hover.Stop();
+            ToolTipService.SetInitialShowDelay(anchor,500);
             list.ScrollChanged+=(s,e)=>{
                 if(e.VerticalChange!=0 && preview!=null) preview.Close();
                 LoadVisible();
@@ -91,27 +112,34 @@ namespace Qige
             popup.Closed+=(s,e)=>{
                 if(IsOpen) return;
                 if(preview!=null) preview.Close();
-                leave.Stop();
                 icons.Children.Clear();
             };
         }
 
-        internal void Update(List<AppEntry> next,int hidden,DockSettings settings)
+        internal void Update(List<AppEntry> next,DockSettings settings)
         {
-            bool changed=apps.Count!=next.Count || !apps.SequenceEqual(next);
+            bool changed=!apps.SequenceEqual(next);
             apps=next;
-            badge.Text="+"+hidden;
-            AutomationProperties.SetName(Anchor,"另有 "+hidden+" 个软件，查看全部 "+apps.Count+" 个未固定的运行软件");
-            total.Text=apps.Count+" 个";
-            behavior.SetTrayMaterial(settings.Material,edge);
-            backing.Background=settings.Material==DockMaterial.Clear
-                ? new SolidColorBrush(Color.FromArgb(184,15,26,45)) : null;
+            magnify=!settings.DisableMagnification && SystemParameters.ClientAreaAnimation;
+            scale=settings.Scale/100.0;
+            AutomationProperties.SetItemStatus(Anchor,apps.Count+" 个未固定的运行软件");
+            material=settings.Material;
             if(IsOpen && changed) Render();
         }
 
-        private void Open()
+        internal void Toggle()
         {
-            if(IsOpen || !Anchor.IsVisible || !canOpen()) return;
+            hover.Stop();
+            if(behavior.BeginToggle()) Open(false);
+        }
+
+        private void Open(bool fromHover)
+        {
+            if(IsOpen || !Anchor.IsVisible || !prepareOpen()) return;
+            // A hover must leave keyboard focus with the active application.
+            Card.Focusable=!fromHover;
+            ((FrameworkElement)Card.Child).LayoutTransform=new ScaleTransform(scale,scale);
+            behavior.SetTrayMaterial(material,edge);
             list.ScrollToTop();
             Render();
             popup.IsOpen=true;
@@ -123,23 +151,26 @@ namespace Qige
             var origin=Anchor.PointToScreen(new Point(Anchor.ActualWidth/2,0));
             var area=Forms.Screen.FromPoint(new System.Drawing.Point((int)origin.X,(int)origin.Y)).WorkingArea;
             var dpi=VisualTreeHelper.GetDpi(Anchor);
-            int fit=Math.Max(1,(int)((area.Width/dpi.DpiScaleX-64)/CellWidth));
-            int columns=Math.Min(fit,Math.Min(6,Math.Max(3,(int)Math.Ceiling(Math.Sqrt(apps.Count)))));
-            int rows=(apps.Count+columns-1)/columns;
-            int visible=Math.Max(1,Math.Min(5,(int)(((origin.Y-area.Top)/dpi.DpiScaleY-96)/CellHeight)));
+            int fit=Math.Max(1,Math.Min(9,(int)((area.Width/dpi.DpiScaleX/scale-64)/Cell)));
+            int rows=Math.Max(1,(apps.Count+fit-1)/fit);
+            int columns=Math.Max(1,(apps.Count+rows-1)/rows);
+            int visible=Math.Max(1,Math.Min(4,(int)(((origin.Y-area.Top)/dpi.DpiScaleY/scale-24)/Cell)));
+            Card.CornerRadius=new CornerRadius((rows==1 ? 30 : 23)*scale);
+            empty.Visibility=apps.Count==0 ? Visibility.Visible : Visibility.Collapsed;
+            list.Visibility=apps.Count==0 ? Visibility.Collapsed : Visibility.Visible;
             icons.Columns=columns;
-            list.Width=columns*CellWidth+(rows>visible ? SystemParameters.VerticalScrollBarWidth : 0);
-            list.MaxHeight=visible*CellHeight;
+            list.Width=columns*Cell+(rows>visible ? SystemParameters.VerticalScrollBarWidth : 0);
+            list.MaxHeight=visible*Cell;
             icons.Children.Clear();
-            foreach(var app in apps) icons.Children.Add(tile(app));
+            foreach(var app in apps) icons.Children.Add(Tile(app));
             LoadVisible();
         }
 
-        // Only decode icons in or immediately adjacent to the viewport.
+        // Decode only the visible rows and their immediate neighbors.
         private void LoadVisible()
         {
-            int first=Math.Max(0,(int)(list.VerticalOffset/CellHeight)-1)*icons.Columns;
-            int end=Math.Min(icons.Children.Count,((int)Math.Ceiling((list.VerticalOffset+list.MaxHeight)/CellHeight)+1)*icons.Columns);
+            int first=Math.Max(0,(int)(list.VerticalOffset/Cell)-1)*icons.Columns;
+            int end=Math.Min(icons.Children.Count,((int)Math.Ceiling((list.VerticalOffset+list.MaxHeight)/Cell)+1)*icons.Columns);
             for(int i=first;i<end;i++)
             {
                 var button=(DockAppButton)icons.Children[i];
@@ -149,20 +180,59 @@ namespace Qige
             }
         }
 
+        private DockAppButton Tile(AppEntry item)
+        {
+            var art=new Grid { Width=40,Height=40 };
+            var placeholder=new TextBlock { Text="\uE756",FontFamily=new FontFamily("Segoe MDL2 Assets"),
+                Foreground=Brushes.White,FontSize=28,HorizontalAlignment=HorizontalAlignment.Center,
+                VerticalAlignment=VerticalAlignment.Center };
+            var icon=new Image { Stretch=Stretch.Uniform,Tag=item };
+            RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
+            art.Children.Add(placeholder);
+            art.Children.Add(icon);
+            var button=new DockAppButton { Width=Cell,Height=Cell,Icon=icon,Tag=item,Content=art,
+                ToolTip=item.Name,Template=Anchor.Template,Cursor=Cursors.Hand,
+                LoadIcon=()=>DesktopDock.LoadIcon(item,icon,placeholder) };
+            AutomationProperties.SetName(button,item.Name);
+            ToolTipService.SetInitialShowDelay(button,300);
+            ToolTipService.SetPlacement(button,PlacementMode.Top);
+            if(magnify)
+            {
+                var zoom=new ScaleTransform();
+                art.RenderTransform=zoom;
+                art.RenderTransformOrigin=new Point(.5,.5);
+                Action<double> scaleTo=value=>{
+                    var animation=new DoubleAnimation(value,TimeSpan.FromMilliseconds(130)){
+                        EasingFunction=new QuadraticEase { EasingMode=EasingMode.EaseOut } };
+                    zoom.BeginAnimation(ScaleTransform.ScaleXProperty,animation);
+                    zoom.BeginAnimation(ScaleTransform.ScaleYProperty,animation);
+                };
+                button.MouseEnter+=(s,e)=>scaleTo(1.2);
+                button.MouseLeave+=(s,e)=>scaleTo(1);
+            }
+            button.Click+=(s,e)=>{
+                e.Handled=true;
+                if(!Owns(button)) return;
+                Close();
+                activate(item);
+            };
+            attachPreview(button,item);
+            return button;
+        }
+
         internal bool Owns(Button button) { return IsOpen && button.Parent==icons; }
 
         internal void SetPreview(DockWindowPreview child)
         {
             preview=child;
             behavior.Flyout=child==null ? null : child.Surface;
-            leave.Stop();
-            if(child==null && IsOpen && !Card.IsMouseOver && !Anchor.IsMouseOver) leave.Start();
         }
+
+        internal void ObserveOutside(IntPtr active,Point? press) { behavior.ObserveOutside(active,press); }
 
         internal void Close()
         {
-            enter.Stop();
-            leave.Stop();
+            hover.Stop();
             if(preview!=null) preview.Close();
             behavior.Close();
         }

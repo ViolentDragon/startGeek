@@ -1923,56 +1923,75 @@ class Test
     {
         var apps=Enumerable.Range(1,51).Select(i=>new AppEntry { Name="应用 "+i,Target="tool"+i+".exe",
             IconPng=BuiltInIcon.All[0].Png }).ToList();
-        var settings=new DockSettings { Material=DockMaterial.Clear };
+        var settings=new DockSettings { Material=DockMaterial.Clear }.Normalized();
         AppEntry selected=null;
-        var side=new DockSide(anchor.Template,app=>selected=app,()=>{},(button,entry)=>{});
-        var host=new Window { Content=side.Plate,ShowActivated=false,ShowInTaskbar=false,
+        var image=new Image { Source=DockRunningGrid.Icon() };
+        var button=new Button { Template=anchor.Template,Width=55,Height=63,Content=image };
+        var grid=new DockRunningGrid(button,image,app=>selected=app,(b,entry)=>{},()=>true);
+        button.Click+=(s,e)=>grid.Toggle();
+        var host=new Window { Content=button,ShowActivated=false,ShowInTaskbar=false,
             Width=400,Height=130,WindowStyle=WindowStyle.None,Top=SystemParameters.WorkArea.Bottom-140 };
         try
         {
-            side.Set(apps.Take(6).ToList(),440,settings);
+            grid.Update(apps.Take(1).ToList(),settings);
             host.Show();
-            Assert(side.Row.Children.Count==6 && side.Overflow==null,"six running apps need no overflow");
-            side.Set(apps.Take(7).ToList(),440,settings);
             host.UpdateLayout();
-            var grid=side.Overflow;
-            Func<string> badge=()=>((TextBlock)((Viewbox)grid.Anchor.Content).Child).Text;
-            Assert(badge()=="+1" && side.Images.Count==6,"the badge counts only off-page apps");
-            Action<UIElement,RoutedEvent> mouse=(target,evt)=>target.RaiseEvent(
-                new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){ RoutedEvent=evt });
-            mouse(grid.Anchor,Mouse.MouseEnterEvent);
+            Action<RoutedEvent> mouse=evt=>button.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=evt});
+            mouse(Mouse.MouseEnterEvent);
+            mouse(Mouse.MouseLeaveEvent);
+            await Task.Delay(260);
+            Assert(!grid.IsOpen,"passing across the anchor does not open the running strip");
+            mouse(Mouse.MouseEnterEvent);
             for(int i=0;i<60 && !grid.IsOpen;i++) await Task.Delay(10);
+            Assert(grid.IsOpen && !grid.Card.Focusable,"hover opens the strip without taking keyboard focus");
+            mouse(Mouse.MouseLeaveEvent);
+            await Task.Delay(60);
             grid.Card.UpdateLayout();
             var icons=FindVisual<UniformGrid>(grid.Card,"RunningIcons");
-            Assert(grid.IsOpen && icons.Children.Count==7,"hover opens a grid including the six visible icons");
-            mouse(grid.Anchor,Mouse.MouseLeaveEvent);
-            mouse(grid.Card,Mouse.MouseEnterEvent);
+            Assert(grid.IsOpen && icons.Children.Count==1 && grid.Card.PointToScreen(new Point(0,grid.Card.ActualHeight)).Y<
+                button.PointToScreen(new Point()).Y,"even a single running app is shown above the button");
+            grid.Update(apps.Take(6).ToList(),settings);
+            grid.Card.UpdateLayout();
+            grid.Card.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=Mouse.MouseLeaveEvent});
             await Task.Delay(330);
-            side.Set(apps.Take(16).ToList(),440,settings);
-            side.Turn(1);
-            side.Turn(1);
-            Assert(grid.IsOpen && badge()=="+10" && icons.Children.OfType<Button>().Select(b=>b.Tag).SequenceEqual(apps.Take(16)),
-                "moving onto the popup and paging preserve all 16 apps and the hidden count");
+            Assert(grid.IsOpen && icons.Columns==6 && icons.Children.Count==6 && grid.Card.ActualHeight<=64,
+                "the single row remains open after the pointer leaves");
+            grid.ObserveOutside(IntPtr.Zero,icons.PointToScreen(new Point(20,20)));
+            Assert(grid.IsOpen,"inside clicks are left to the running apps");
+            grid.ObserveOutside(IntPtr.Zero,button.PointToScreen(new Point(15,25)));
+            Click(button);
+            Assert(!grid.IsOpen,"a second click closes without reopening");
+            await Task.Delay(40);
+            mouse(Mouse.MouseEnterEvent);
+            Click(button);
+            Assert(grid.IsOpen,"a click opens immediately before the hover delay expires");
+            await Task.Delay(280);
+            Assert(grid.IsOpen,"delayed hover cannot toggle a clicked popup closed");
+            grid.ObserveOutside(IntPtr.Zero,host.PointToScreen(new Point(10,100)));
+            Assert(!grid.IsOpen && selected==null,"outside clicks dismiss without activation");
+            await Task.Delay(40);
+            Click(button);
+            await Task.Delay(40);
             var stale=(Button)icons.Children[2];
-            side.Set(apps,440,settings);
+            grid.Update(apps,settings);
             await Task.Delay(70);
             Assert(icons.Children.Count==51 && ((DockAppButton)icons.Children[50]).LoadIcon!=null,
-                "large grids defer decoding off-screen icons");
-            stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert(selected==null && grid.IsOpen,"an obsolete grid button cannot switch windows");
+                "large groups wrap and defer decoding off-screen icons");
+            Click(stale);
+            Assert(selected==null && grid.IsOpen,"an obsolete button cannot switch windows");
             var last=(DockAppButton)icons.Children[50];
             last.BringIntoView();
             for(int i=0;i<50 && last.LoadIcon!=null;i++) await Task.Delay(10);
             Assert(last.LoadIcon==null,"scrolling to the last row loads its icons");
-            last.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Click(last);
             await Task.Delay(40);
-            Assert(selected==apps.Last() && !grid.IsOpen && icons.Children.Count==0,"selection closes the grid and releases its tiles");
-            side.Set(apps.Take(5).ToList(),174,settings);
-            host.UpdateLayout();
-            grid.Anchor.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert(grid.IsOpen && badge()=="+2" && side.Space<=174,"a narrow Dock reserves space for the badge");
-            side.Set(apps.Take(3).ToList(),174,settings);
-            Assert(!grid.IsOpen && side.Overflow==null && side.Row.Children.Count==3,"the grid closes once all apps fit");
+            Assert(selected==apps.Last() && !grid.IsOpen && icons.Children.Count==0,"selection closes and releases the tiles");
+            grid.Update(new List<AppEntry>(),settings);
+            Click(button);
+            await Task.Delay(40);
+            Assert(grid.IsOpen && icons.Children.Count==0 && grid.Card.ActualWidth>100,"an empty strip shows a message");
+            button.Visibility=Visibility.Collapsed;
+            Assert(!grid.IsOpen,"hiding the anchor dismisses the strip");
         }
         finally { host.Close(); }
     }
@@ -2235,8 +2254,9 @@ class Test
             var grid=(WrapPanel)panel.Card.FindName("Icons");
             for(int i=0;i<100 && grid.Children.Count==0;i++) await Task.Delay(10);
             Assert(panel.IsOpen && grid.Children.Count==1 && trayButton.ContextMenu==null,"click displays a custom Qige popup without native overflow");
-            Assert(FindVisual<Border>(window,"DockTraySide")==null && FindVisual<Border>(window,"DockOpenSide")!=null,
-                "tray items do not create a second Dock strip");
+            Assert(FindVisual<Border>(window,"DockTraySide")==null && FindVisual<Border>(window,"DockOpenSide")==null &&
+                tiles.Children.Count==3 && tiles.Children[2]==dock.OpenApps.Anchor,
+                "running apps share one final tile inside the Dock");
             var quick=(Button)tiles.Children[1];
             Assert(quick.Name=="DockQuickSettings" && quick.IsVisible,"the system shortcut works without any app pins");
             var refresh=(Button)panel.Card.FindName("Refresh");
@@ -2309,8 +2329,16 @@ class Test
             var pins=new[]{new AppEntry { Name="测试",Target="example.exe",IconPng=BuiltInIcon.All[0].Png }};
             dock.Apply(pins,Colors.SkyBlue,style);
             window.UpdateLayout();
-            Assert(tiles.Children.Count==3 && ((Button)tiles.Children[2]).Name=="DockQuickSettings" && animations.Icons.Count==1,
-                "quick settings remain at the right and do not enter the app animation map");
+            var runningPanel=dock.OpenApps;
+            Assert(tiles.Children.Count==4 && ((Button)tiles.Children[2]).Name=="DockQuickSettings" &&
+                tiles.Children[3]==runningPanel.Anchor && animations.Icons.ContainsKey(pins[0].Target),
+                "the running button stays after quick settings when apps are pinned");
+            Click(runningPanel.Anchor);
+            Assert(runningPanel.IsOpen,"the last Dock button opens the running group");
+            style.HideOpenApps=true;
+            dock.Apply(pins,Colors.SkyBlue,style);
+            Assert(!runningPanel.IsOpen && dock.OpenApps==null && tiles.Children.Count==3 && animations.Icons.Count==1,
+                "hiding running apps releases the open popup and preserves the other controls");
             Render((Grid)window.Content,"dock-system-controls");
             style.HideQuickSettings=true;
             dock.Apply(pins,Colors.SkyBlue,style);
@@ -2366,7 +2394,7 @@ class Test
         var second=new AppEntry { Name="图像工具", Target=Path.Combine(dir,"PortableStudio.exe"), Category="测试",
             KeepOnPanel=true, IconPng=BuiltInIcon.All[1].Png, LastOpenedUtcTicks=1 };
         data.Settings.DockOrder=new List<string>{"old-running.exe",second.Target,first.Target};
-        data.Settings.Dock=new DockSettings {HideQuickSettings=true,HideSystemTray=true};
+        data.Settings.Dock=new DockSettings {HideQuickSettings=true,HideSystemTray=true,HideOpenApps=true};
         using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{\"Scale\":110,\"HideRunningApps\":true}")))
             Assert(((DockSettings)materialSerializer.ReadObject(legacy)).Scale==110,
                 "old running-section preferences do not affect the saved Dock style");
@@ -2556,13 +2584,11 @@ class Test
             var savedTile=(Button)tiles.Children[0];
             var secondRunning=new DockApplication{Entry=second,Window=new IslandNotice()};
             showRunning(new List<DockApplication>{secondRunning});
-            var openRow=FindVisual<StackPanel>(window,"DockOpenRow");
             Assert(tiles.Children.Count==1 && tiles.Children[0]==savedTile && markFor(savedTile)==null &&
-                openRow.Children.Count==1 && AutomationProperties.GetName(openRow.Children[0])==second.Name,
-                "opening an unpinned app adds one side tile and keeps the center pin in place");
+                dock.OpenApps==null,"opening an unpinned app respects the hidden running button and keeps the pin in place");
             pin.Invoke(launcher,new object[]{second});
             window.UpdateLayout();
-            Assert(tiles.Children.Count==2 && markFor((Button)tiles.Children[1])!=null && openRow.Children.Count==0,
+            Assert(tiles.Children.Count==2 && markFor((Button)tiles.Children[1])!=null,
                 "pinning an already open app immediately lights its own icon");
             var livePin=(Button)tiles.Children[1];
             showRunning(new List<DockApplication>());
@@ -2581,7 +2607,7 @@ class Test
             Assert(tiles.Children.Count==0 && !plate.IsVisible,"an empty pin list stays empty when other apps open");
             var packaged=new AppEntry {Name="Store app", Target=AppEntry.ShellPrefix+"Vendor.Product_123!App"};
             var processApp=new DockApplication { Entry=second,Window=new IslandNotice(),ShellTarget=packaged.Target };
-            dock.Apply(new[]{packaged},Colors.Crimson);
+            dock.Apply(new[]{packaged},Colors.Crimson,data.Settings.Dock);
             showRunning(new List<DockApplication>{processApp});
             var packageMark=markFor((Button)tiles.Children[0]);
             Assert(tiles.Children.Count==1 && packageMark!=null && ((SolidColorBrush)packageMark.Fill).Color.G>180 &&
@@ -2784,26 +2810,31 @@ class Test
         var quick=Find<CheckBox>(editor,"ShowQuickSettings");
         var trayIcon=Find<Viewbox>(editor,"DockTrayPreview");
         var quickIcon=Find<Image>(editor,"DockQuickPreview");
-        Assert(header.Children.Contains(tray) && header.Children.Contains(quick) && header.Children.Contains(Find<CheckBox>(editor,"ShowDock")),
-            "Dock and both system buttons share the fixed Dock header");
-        Assert(trayIcon.Child!=null && quickIcon.Source!=null,"Dock preview uses both system icons");
+        var running=Find<CheckBox>(editor,"DockOpenApps");
+        var runningIcon=Find<Image>(editor,"DockOpenAppsPreview");
+        Assert(header.Children.Contains(tray) && header.Children.Contains(quick) && header.Children.Contains(running) &&
+            header.Children.Contains(Find<CheckBox>(editor,"ShowDock")),
+            "Dock visibility switches share the fixed Dock header");
+        Assert(trayIcon.Child!=null && quickIcon.Source!=null && runningIcon.Source!=null,"Dock preview uses all three system icons");
         var pins=draft.Pins;
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
-        foreach(int mask in new[]{0,1,2,3})
+        for(int mask=0;mask<8;mask++)
         {
-            bool showTray=(mask & 1)!=0,showQuick=(mask & 2)!=0;
+            bool showTray=(mask & 1)!=0,showQuick=(mask & 2)!=0,showRunning=(mask & 4)!=0;
+            running.IsChecked=showRunning;
             tray.IsChecked=showTray;
             quick.IsChecked=showQuick;
             Assert(trayIcon.Visibility==(showTray ? Visibility.Visible : Visibility.Collapsed) &&
-                quickIcon.Visibility==(showQuick ? Visibility.Visible : Visibility.Collapsed) && draft.Pins.SequenceEqual(pins),
-                "tray and quick preview follow independent switches without changing pins "+mask);
+                quickIcon.Visibility==(showQuick ? Visibility.Visible : Visibility.Collapsed) &&
+                runningIcon.Visibility==(showRunning ? Visibility.Visible : Visibility.Collapsed) && draft.Pins.SequenceEqual(pins),
+                "Dock preview follows all three switches without changing pins "+mask);
             using(var buffer=new MemoryStream())
             {
                 serializer.WriteObject(buffer,draft.Settings);
                 buffer.Position=0;
                 var restored=((DockSettings)serializer.ReadObject(buffer)).Normalized();
-                Assert(restored.HideSystemTray==!showTray && restored.HideQuickSettings==!showQuick,
-                    "Dock preserves both visibility choices "+mask);
+                Assert(restored.HideSystemTray==!showTray && restored.HideQuickSettings==!showQuick && restored.HideOpenApps==!showRunning,
+                    "Dock preserves all visibility choices "+mask);
             }
         }
     }
@@ -2838,7 +2869,7 @@ class Test
                 },(entry,index)=>{},order=>{},animations,root))
                 {
                     dock.Apply(new[]{AppEntry.FromFile(path,"")},Colors.AliceBlue,
-                        new DockSettings { DisableGenie=true, HideQuickSettings=true,HideSystemTray=true });
+                        new DockSettings { DisableGenie=true, HideQuickSettings=true,HideSystemTray=true,HideOpenApps=true });
                     var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="启格 Dock");
                     window.UpdateLayout();
                     var items=FindVisual<StackPanel>(window,"DockItems");
@@ -3952,6 +3983,7 @@ class Test
                 Find<CheckBox>(dialog,"ShowDock").IsVisible==(name=="Dock") &&
                 Find<CheckBox>(dialog,"ShowSystemTray").IsVisible==(name=="Dock") &&
                 Find<CheckBox>(dialog,"ShowQuickSettings").IsVisible==(name=="Dock") &&
+                Find<CheckBox>(dialog,"DockOpenApps").IsVisible==(name=="Dock") &&
                 Find<CheckBox>(dialog,"DockGenie").IsVisible==(name=="Appearance") &&
                 Find<StackPanel>(dialog,"DockAnimationOptions").IsVisible==(name=="Appearance") &&
                 Find<Button>(dialog,"ResetAppearance").IsVisible==(name=="Appearance") &&

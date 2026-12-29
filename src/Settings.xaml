@@ -545,15 +545,19 @@
           </StackPanel>
           <CheckBox x:Name="ShowIsland" Content="启用灵动岛" ToolTip="拖动时间或空白处可贴边，右键可复原位置" Style="{StaticResource SettingsSwitch}" DockPanel.Dock="Right"
                     Visibility="{Binding Visibility,ElementName=IslandPane}" VerticalAlignment="Center"/>
-          <StackPanel x:Name="DockVisibility" Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center"
-                      Visibility="{Binding Visibility,ElementName=DockPane}">
-            <CheckBox x:Name="ShowDock" Style="{StaticResource SettingsSwitch}" Content="显示 Dock" ToolTip="在桌面显示 Dock"/>
-            <Border Width="1" Height="20" Background="{DynamicResource SettingsLine}" Margin="18,0"/>
-            <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="系统托盘" Margin="0,0,20,0"
-                      AutomationProperties.Name="在 Dock 显示系统托盘" ToolTip="在 Dock 显示托盘入口，点击上箭头查看托盘程序"/>
-            <CheckBox x:Name="ShowQuickSettings" Style="{StaticResource SettingsSwitch}" Content="快捷设置"
-                      AutomationProperties.Name="在 Dock 显示快捷设置" ToolTip="在 Dock 显示 Wi-Fi、蓝牙、亮度和音量等快捷控制"/>
-          </StackPanel>
+          <Viewbox DockPanel.Dock="Right" Margin="16,0,0,0" StretchDirection="DownOnly" VerticalAlignment="Center"
+                   Visibility="{Binding Visibility,ElementName=DockPane}">
+            <StackPanel x:Name="DockVisibility" Orientation="Horizontal">
+              <CheckBox x:Name="ShowDock" Style="{StaticResource SettingsSwitch}" Content="显示 Dock" ToolTip="在桌面显示 Dock"/>
+              <Border Width="1" Height="20" Background="{DynamicResource SettingsLine}" Margin="15,0"/>
+              <CheckBox x:Name="ShowSystemTray" Style="{StaticResource SettingsSwitch}" Content="系统托盘" Margin="0,0,16,0"
+                        AutomationProperties.Name="在 Dock 显示系统托盘" ToolTip="在 Dock 显示托盘入口，点击上箭头查看托盘程序"/>
+              <CheckBox x:Name="ShowQuickSettings" Style="{StaticResource SettingsSwitch}" Content="快捷设置" Margin="0,0,16,0"
+                        AutomationProperties.Name="在 Dock 显示快捷设置" ToolTip="在 Dock 显示 Wi-Fi、蓝牙、亮度和音量等快捷控制"/>
+              <CheckBox x:Name="DockOpenApps" Style="{StaticResource SettingsSwitch}" Content="运行中的软件"
+                        AutomationProperties.Name="在 Dock 显示运行中的软件入口" ToolTip="点击或悬停在最右侧的叠窗图标上，展开未固定的运行软件。点击图标或外部收起。"/>
+            </StackPanel>
+          </Viewbox>
           <Button x:Name="ResetAppearance" Content="恢复默认外观" Tag="&#xE777;" DockPanel.Dock="Right" VerticalAlignment="Center"
                   Style="{StaticResource Action}" Visibility="{Binding Visibility,ElementName=AppearancePane}"/>
           <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center"
@@ -1022,6 +1026,7 @@
                         <StackPanel x:Name="DockPreviewControls" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                           <Viewbox x:Name="DockTrayPreview" Width="38" Height="38" Margin="8" ToolTip="系统托盘"/>
                           <Image x:Name="DockQuickPreview" Width="38" Height="38" Margin="8" ToolTip="快捷设置"/>
+                          <Image x:Name="DockOpenAppsPreview" Width="38" Height="38" Margin="8" ToolTip="运行中的软件"/>
                         </StackPanel>
                         <TextBlock x:Name="DockEmpty" Text="把软件拖到这里" VerticalAlignment="Center" Margin="25,14" FontWeight="SemiBold"/>
                         <ListBox x:Name="DockPinnedApps" ItemContainerStyle="{StaticResource DockCell}" AutomationProperties.Name="Dock 固定软件"
@@ -1160,13 +1165,6 @@
                 </Border>
               </Canvas>
             </Grid>
-            <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
-              <StackPanel>
-                <ContentControl Style="{StaticResource GroupHeading}" Tag="&#xE8A9;" Content="运行中的软件"/>
-                <CheckBox x:Name="DockOpenApps" Style="{StaticResource SettingsSwitch}" Content="在右侧显示有窗口的未固定软件"/>
-                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="最小化后保留图标，收回托盘后隐藏。悬停「+N」查看全部未固定的运行软件，也可滚轮翻页。"/>
-              </StackPanel>
-            </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>
                 <DockPanel>

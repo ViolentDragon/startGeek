@@ -125,7 +125,7 @@ namespace Qige
         private readonly Border previewPlate;
         private readonly StackPanel previewControls;
         private readonly Viewbox trayPreview;
-        private readonly Image quickPreview;
+        private readonly Image quickPreview,openAppsPreview;
         private readonly Brush previewBorder;
         private readonly TextBlock empty;
         private readonly List<string> paths;
@@ -201,6 +201,8 @@ namespace Qige
             trayPreview.Child=DesktopDock.TrayArtwork();
             quickPreview=(Image)window.FindName("DockQuickPreview");
             quickPreview.Source=DockQuickSettings.Icon();
+            openAppsPreview=(Image)window.FindName("DockOpenAppsPreview");
+            openAppsPreview.Source=DockRunningGrid.Icon();
             empty=(TextBlock)window.FindName("DockEmpty");
             PrepareReflections((StackPanel)window.FindName("DockReflectionSample"));
             paths=ValidPinPaths(initialPins).ToList();
@@ -442,6 +444,7 @@ namespace Qige
             double factor=settings.Scale/100.0;
             trayPreview.Visibility=settings.HideSystemTray ? Visibility.Collapsed : Visibility.Visible;
             quickPreview.Visibility=settings.HideQuickSettings ? Visibility.Collapsed : Visibility.Visible;
+            openAppsPreview.Visibility=settings.HideOpenApps ? Visibility.Collapsed : Visibility.Visible;
             pinned.LayoutTransform=previewControls.LayoutTransform=new ScaleTransform(factor,factor);
             foreach(var slot in previewIcons) ReflectPreview(slot,settings);
             if(notify && Changed!=null) Changed();

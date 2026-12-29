@@ -45,9 +45,8 @@ namespace Qige
             { Color=Color.FromRgb(9,17,33), BlurRadius=14, ShadowDepth=3, Opacity=0.32 };
         private readonly StackPanel items = new StackPanel { Name="DockItems", Orientation=Orientation.Horizontal };
         private readonly StackPanel body = new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(8,0,8,0) };
-        private readonly DockSide openSide;
+        internal DockRunningGrid OpenApps { get; private set; }
         private DockWindowPreview previews;
-        private double leftSpace,rightSpace;
         private readonly ScrollViewer scroll;
         private readonly DockWindowAnimations windowAnimations;
         private readonly DockWindows.WindowToggle windowToggle=new DockWindows.WindowToggle();
@@ -155,6 +154,7 @@ namespace Qige
             scroll.ScrollChanged += (sender,args) =>
             {
                 if (args.HorizontalChange==0) return;
+                if(OpenApps!=null) OpenApps.Close();
                 if (dragging) TrackPinDrag(dragPoint);
                 windowAnimations.QueueLayout();
             };
@@ -178,9 +178,6 @@ namespace Qige
             plateLayer.Children.Add(glassEdge);
             layout.Children.Add(plateLayer);
             layout.Children.Add(body);
-            openSide=new DockSide(tileTemplate,OpenSideItem,SyncSideIcons,AttachWindowPreview);
-            openSide.CanPreview=CanPreviewApps;
-            layout.Children.Add(openSide.Plate);
             var overlay = new Canvas { IsHitTestVisible=false };
             Canvas.SetTop(dropMarker,HoverSpace+(TileHeight-dropMarker.Height)/2);
             overlay.Children.Add(dropMarker);
@@ -212,7 +209,8 @@ namespace Qige
             window.PreviewMouseDown += (sender,args) =>
             {
                 ClosePreview();
-                if(openSide.GridOpen && !openSide.Overflow.Anchor.IsMouseOver) openSide.Overflow.Close();
+                if(OpenApps!=null && OpenApps.IsOpen)
+                    OpenApps.ObserveOutside(IntPtr.Zero,window.PointToScreen(args.GetPosition(window)));
                 if(TrayPanel!=null && TrayPanel.IsOpen)
                     TrayPanel.ObserveOutside(IntPtr.Zero,window.PointToScreen(args.GetPosition(window)));
                 if(quickSettings!=null && quickSettings.IsOpen)
@@ -238,8 +236,10 @@ namespace Qige
             };
             window.PreviewKeyDown += (sender,args) =>
             {
-                if (args.Key != Key.Escape || !dragging) return;
-                CancelPinDrag();
+                if(args.Key!=Key.Escape) return;
+                if(dragging) CancelPinDrag();
+                else if(OpenApps!=null && OpenApps.IsOpen) OpenApps.Close();
+                else return;
                 args.Handled=true;
             };
             windowAnimations.Attach(window);
@@ -248,6 +248,7 @@ namespace Qige
             {
                 disposed=true;
                 ClosePreview();
+                if(OpenApps!=null) OpenApps.Close();
                 if(quickSettings!=null) quickSettings.Close();
                 if (shellMessage!=0) DesktopShell.DeregisterShellHookWindow(handle);
                 timer.Stop();
@@ -367,11 +368,12 @@ namespace Qige
             var updated=(preferences ?? new DockSettings()).Normalized();
             windowAnimations.Configure(updated);
             bool changed=!settings.Matches(updated);
-            int count=next.Count+(updated.HideQuickSettings ? 0 : 1)+(updated.HideSystemTray ? 0 : 1);
+            int count=next.Count+(updated.HideQuickSettings ? 0 : 1)+(updated.HideSystemTray ? 0 : 1)+(updated.HideOpenApps ? 0 : 1);
             bool rebuild=!pins.SequenceEqual(next) || accent.Color!=color || items.Children.Count!=count ||
-                settings.HideQuickSettings!=updated.HideQuickSettings || settings.HideSystemTray!=updated.HideSystemTray;
+                settings.HideQuickSettings!=updated.HideQuickSettings || settings.HideSystemTray!=updated.HideSystemTray ||
+                settings.HideOpenApps!=updated.HideOpenApps;
             if (!changed && !rebuild) return;
-            if(openSide.Overflow!=null) openSide.Overflow.Close();
+            if(OpenApps!=null) OpenApps.Close();
             ClosePreview();
             bool stopHover=!settings.DisableMagnification && updated.DisableMagnification;
             settings=updated;
@@ -401,7 +403,7 @@ namespace Qige
         {
             return window == candidate && !window.IsMouseOver && !window.IsMouseCaptureWithin &&
                 !window.IsKeyboardFocusWithin && !animating && !dragging && dragSource < 0 &&
-                !openSide.GridOpen && (quickSettings==null || !quickSettings.IsOpen) && (TrayPanel==null || !TrayPanel.IsOpen);
+                (OpenApps==null || !OpenApps.IsOpen) && (quickSettings==null || !quickSettings.IsOpen) && (TrayPanel==null || !TrayPanel.IsOpen);
         }
 
         internal void BeginLaunch(AppEntry entry)
@@ -452,36 +454,25 @@ namespace Qige
         private void UpdateOpenApps()
         {
             // Never change a hit target under a held button or move a pin during a drag.
-            openAppsPending=dragging || dragSource>=0 || window.IsMouseCaptureWithin;
+            openAppsPending=dragging || dragSource>=0 || window.IsMouseCaptureWithin ||
+                (OpenApps!=null && OpenApps.Card.IsMouseCaptureWithin);
             if(disposed || openAppsPending) return;
             var fixedPaths=new HashSet<string>(pins.Select(app=>app.DockTarget),Paths);
-            double width=workArea.Width/(settings.Scale/100.0)-55;
-            double available=Math.Max(98,(width-Math.Min(width*.57,iconMotion.Count*(TileWidth+2)+36))/2);
-            // The tray popup is independent. Only windows reported by DockWindows.Read belong here.
-            var entries=settings.HideOpenApps ? new List<AppEntry>() : running
-                .Where(app=>!fixedPaths.Contains(app.Entry.Target) &&
+            // Keep animation destinations on the shared button even when its popup is closed.
+            foreach(var key in windowAnimations.Icons.Keys.Where(key=>!fixedPaths.Contains(key)).ToArray())
+                windowAnimations.Icons.Remove(key);
+            if(OpenApps!=null)
+            {
+                var entries=running.Where(app=>!fixedPaths.Contains(app.Entry.Target) &&
                     (app.ShellTarget==null || !fixedPaths.Contains(app.ShellTarget)))
-                .Select(app=>app.Entry).ToList();
-            openSide.Set(entries,available,settings);
-            rightSpace=openSide.Space;
-            // Keep centered pins stationary when applications open or return to the tray.
-            leftSpace=settings.Alignment==DockAlignment.Center && iconMotion.Count!=0 ? rightSpace : 0;
-            body.Margin=new Thickness(8+leftSpace,0,8+rightSpace,0);
-            scroll.MaxWidth=Math.Max(64,width-leftSpace-rightSpace);
-            UpdateHoverPadding();
-            SyncSideIcons();
-        }
-
-        private void SyncSideIcons()
-        {
-            foreach(var key in windowAnimations.Icons.Keys.ToArray())
-                if(!openSide.Images.ContainsKey(key) && !pins.Any(pin=>Paths.Equals(key,pin.DockTarget)))
-                    windowAnimations.Icons.Remove(key);
-            foreach(var pair in openSide.Images) windowAnimations.Icons[pair.Key]=pair.Value;
+                    .Select(app=>app.Entry).ToList();
+                OpenApps.Update(entries,settings);
+                foreach(var entry in entries) windowAnimations.Icons[entry.Target]=OpenApps.Artwork;
+            }
             windowAnimations.QueueLayout();
         }
 
-        private async void OpenSideItem(AppEntry entry)
+        private async void OpenRunningApp(AppEntry entry)
         {
             if(disposed || dragging) return;
             if(TrayPanel!=null && TrayPanel.IsOpen) TrayPanel.Close();
@@ -585,6 +576,7 @@ namespace Qige
         private void Rebuild()
         {
             if (disposed) return;
+            if(OpenApps!=null) { OpenApps.Close();OpenApps=null; }
             if(quickSettings!=null) { quickSettings.Close();quickSettings=null; }
             if(TrayPanel!=null) { TrayPanel.Close();TrayPanel=null; }
             ResetHover();
@@ -596,6 +588,7 @@ namespace Qige
                 items.Children.Add(AppTile(pins[index],index,previousIcons));
             if (!settings.HideSystemTray) items.Children.Add(SystemTrayTile());
             if (!settings.HideQuickSettings) items.Children.Add(QuickSettingsTile());
+            if (!settings.HideOpenApps) items.Children.Add(RunningAppsTile());
             UpdateRunningMarks();
             UpdateHoverPadding();
             UpdatePlateVisibility();
@@ -744,6 +737,25 @@ namespace Qige
             return button;
         }
 
+        private Button RunningAppsTile()
+        {
+            var content=new Grid { Width=43,Height=59 };
+            var artwork=new Image { Width=IconSize,Height=IconSize,Margin=new Thickness(0,1,0,0),Source=DockRunningGrid.Icon() };
+            content.Children.Add(artwork);
+            DockRunningGrid panel=null;
+            var button=Tile(null,content,()=>panel.Toggle(),artwork,"运行中的软件");
+            button.Name="DockRunningApps";
+            AutomationProperties.SetHelpText(button,"点击或悬停展开未固定的运行软件，悬停软件预览窗口，右键管理窗口");
+            panel=new DockRunningGrid(button,artwork,OpenRunningApp,AttachWindowPreview,()=>{
+                if(panel!=OpenApps || !CanPreviewApps()) return false;
+                ClosePreview();
+                SetHover(null);
+                return true;
+            });
+            OpenApps=panel;
+            return button;
+        }
+
         private static async void OpenSystemPage(string uri)
         {
             try { await DesktopShell.RunAsync(()=>DesktopShell.Open(uri)); }
@@ -788,7 +800,7 @@ namespace Qige
                 var targets=DockWindowPreview.Resolve(app.Entry.Target,app.Handles);
                 if(targets.Count==0) return;
                 ClosePreview();
-                if(openSide.GridOpen) openSide.Overflow.Close();
+                if(OpenApps!=null) OpenApps.Close();
                 DockWindowPreview.WindowMenu(targets,targets[0]).IsOpen=true;
             };
             button.ToolTipOpening+=(s,e)=>{
@@ -797,7 +809,7 @@ namespace Qige
                 string path=entry.DockTarget;
                 var app=running.FirstOrDefault(x=>x.Matches(path));
                 if(app==null) return;
-                var grid=openSide.GridOpen && openSide.Overflow.Owns(button) ? openSide.Overflow : null;
+                var grid=OpenApps!=null && OpenApps.Owns(button) ? OpenApps : null;
                 Image icon;
                 if(grid!=null) icon=((DockAppButton)button).Icon;
                 else windowAnimations.Icons.TryGetValue(path,out icon);
@@ -851,13 +863,14 @@ namespace Qige
             ToolTipService.SetShowDuration(button,Int32.MaxValue);
             button.ToolTipOpening += (sender,args) =>
             {
-                if (dragging) { args.Handled=true; return; }
+                if (dragging || (OpenApps!=null && OpenApps.IsOpen)) { args.Handled=true;return; }
                 motion.UpdateNamePosition(nameTip);
             };
             nameTip.Opened += (sender,args) => motion.UpdateNamePosition(nameTip);
             button.Click += (sender,args) =>
             {
                 if(dragging) return;
+                if(OpenApps!=null && OpenApps.Anchor!=button) OpenApps.Close();
                 if(TrayPanel!=null && TrayPanel.IsOpen && !TrayPanel.IsAnchor(button)) TrayPanel.Close();
                 if(quickSettings!=null && quickSettings.IsOpen && !quickSettings.IsAnchor(button)) quickSettings.Close();
                 action();
@@ -872,15 +885,14 @@ namespace Qige
 
         private void TrackHover(Point viewport)
         {
-            bool inside=!openSide.Plate.IsMouseOver &&
-                viewport.X >= 0 && viewport.X <= scroll.ActualWidth && viewport.Y >= 0 &&
+            bool inside=viewport.X >= 0 && viewport.X <= scroll.ActualWidth && viewport.Y >= 0 &&
                 viewport.Y <= HoverSpace+TileHeight;
             MoveHover(inside ? viewport.X+scroll.HorizontalOffset-items.Margin.Left : Double.NaN);
         }
 
         private void MoveHover(double pointer)
         {
-            if (dragging || settings.DisableMagnification) pointer=Double.NaN;
+            if (dragging || settings.DisableMagnification || (OpenApps!=null && OpenApps.IsOpen)) pointer=Double.NaN;
             if (Double.IsNaN(pointer) ? Double.IsNaN(pointerX) : Math.Abs(pointer-pointerX)<0.05) return;
             pointerX=pointer;
             // Consume only the latest coordinate at the next render, even for
@@ -994,7 +1006,7 @@ namespace Qige
 
         private bool UpdateMagnifiedLayout(double seconds=0)
         {
-            double restWidth=plateLayer.ActualWidth-2*hoverPadding-leftSpace-rightSpace;
+            double restWidth=plateLayer.ActualWidth-2*hoverPadding;
             double height=items.ActualHeight-3;
             if (restWidth <= 0 || height <= 0) return false;
             double total=0;
@@ -1015,8 +1027,7 @@ namespace Qige
                 motion.Place(dragging && motion==iconMotion[dragSource] ? 0 : x+extra/2);
                 x+=extra;
             }
-            double left=leftSpace+hoverPadding+shift, width=restWidth+growth;
-            openSide.Place(left+width,plateLayer.ActualWidth);
+            double left=hoverPadding+shift, width=restWidth+growth;
             foreach (FrameworkElement layer in plateLayer.Children)
             {
                 if (Canvas.GetLeft(layer)!=left) Canvas.SetLeft(layer,left);
@@ -1169,6 +1180,8 @@ namespace Qige
                 Forms.Screen.AllScreens.FirstOrDefault(candidate=>Paths.Equals(candidate.DeviceName,settings.Monitor)) ?? Forms.Screen.PrimaryScreen;
             workArea=screen==null || screen.Primary ? SystemParameters.WorkArea :
                 ToWorkArea(screen.WorkingArea,VisualTreeHelper.GetDpi(window));
+            scroll.MaxWidth=Math.Max(64,workArea.Width/(settings.Scale/100.0)-55);
+            UpdateHoverPadding();
             UpdateOpenApps();
             Position();
         }

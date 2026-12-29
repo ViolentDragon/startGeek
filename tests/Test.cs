@@ -4662,65 +4662,63 @@ class Test
 
     static async Task CheckWallpaperOriginals()
     {
-        const string url="https://img.haowallpaper.com/2026_12_10_file/20172004102394944.png";
-        const string photo="<script type=\"application/ld+json\">{\"@type\":\"ImageObject\",\"width\":4736,\"height\":2688,\"contentUrl\":\""+url+"\"}</script>";
-        const string catalog="<a href=\"/homeViewLook/20067049465271872\">";
-        string preview=photo.Replace(".com/",".com/pre_cache_file/");
-        Assert(OnlineWallpaper.HaoPhoto(photo).Url==url && OnlineWallpaper.HaoPhoto(preview)==null &&
-            OnlineWallpaper.HaoPhoto(preview.Replace("pre_cache","cache"))==null &&
-            OnlineWallpaper.HaoPhoto(photo.Replace("ImageObject","VideoObject"))==null &&
-            OnlineWallpaper.HaoPhoto(photo.Replace("contentUrl","thumbnailUrl"))==null &&
-            OnlineWallpaper.HaoPhoto(photo.Replace("img.","other."))==null,"only advertised, non-preview Hao image URLs qualify");
-
-        var folder=Path.Combine(root,"originals-"+Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(folder);
-        var library=WallpaperOriginals.Folder(folder);
+        const string photo="<script type=\"application/ld+json\">{\"@type\":\"ImageObject\",\"width\":2560,\"height\":1440,\"contentUrl\":\"https://img.haowallpaper.com/pre_cache_file/123.png\"}</script>";
+        const string one="<a href=\"/homeViewLook/20067049465271872\">";
+        const string two="<a href=\"/homeViewLook/20067049465271873\">";
+        var folder=Path.Combine(root,"online-"+Guid.NewGuid().ToString("N"));
         var screen=new System.Drawing.Size(2560,1440);
         var small=WallpaperPhoto(1100,624);
         var png=WallpaperPhoto(2560,1440);
         var jpg=WallpaperPhoto(2600,1440,true);
+        Assert(OnlineWallpaper.PhotoSize(photo)==screen && OnlineWallpaper.PhotoSize(photo.Replace("ImageObject","VideoObject")).IsEmpty,
+            "read dimensions of static originals even when the only advertised CDN link is a preview");
         Assert(!WallpaperOriginals.Fits(small,screen) && WallpaperOriginals.Fits(png,screen) &&
             !WallpaperOriginals.Fits(WallpaperPhoto(3000,1439),screen) && !WallpaperOriginals.Fits(WallpaperPhoto(2559,1600),screen) &&
-            !WallpaperOriginals.Fits(WallpaperPhoto(2700,2800),screen),"actual width and height must cover the screen in landscape");
+            !WallpaperOriginals.Fits(WallpaperPhoto(2700,2800),screen),"both dimensions must cover the screen in landscape");
+        Assert(HaoPage.IsDownload("blob:https://haowallpaper.com/a") && HaoPage.IsDownload("https://img.haowallpaper.com/a.jpg") &&
+            !HaoPage.IsDownload("https://not-haowallpaper.com/a") && !HaoPage.IsDownload("file:///C:/foo.jpg") &&
+            !HaoPage.IsDownload("http://haowallpaper.com/a.png"),"download only from the official HTTPS page or its blob");
 
-        int calls=0,sets=0;
-        string detail=preview;
-        byte[] image=small;
-        Func<string,string,int,CancellationToken,Task<byte[]>> download=(link,referer,limit,token)=>{
-            calls++;
-            if(link==OnlineWallpaper.Home) return Task.FromResult(Encoding.UTF8.GetBytes(catalog));
-            if(link==OnlineWallpaper.Home+"Look/20067049465271872") return Task.FromResult(Encoding.UTF8.GetBytes(detail));
-            if(link==url && referer==OnlineWallpaper.Home+"Look/20067049465271872") return Task.FromResult(image);
-            throw new Exception("unexpected external wallpaper source");
-        };
-        var source=new OnlineWallpaper(library,download);
-        using(var service=new PetWallpaper(t=>source.Next(screen,t),(bytes,t)=>sets++))
+        int visits=0,sets=0;
+        string detail=photo,catalog=one+one+two+"<a href=\"https://foreign.test/homeViewLook/123456789\">";
+        byte[] image=png;
+        var requested=new List<string>();
+        var source=new OnlineWallpaper((link,token)=>{
+            requested.Add(link);
+            return Task.FromResult(image);
+        },(link,token)=>{
+            if(link==OnlineWallpaper.Home){visits++;return Task.FromResult(catalog);}
+            if(link==OnlineWallpaper.Home+"Look/20067049465271872" || link==OnlineWallpaper.Home+"Look/20067049465271873")
+                return Task.FromResult(detail);
+            throw new Exception("unexpected wallpaper source");
+        });
+        using(var service=new PetWallpaper(t=>source.Next(screen,t),(bytes,t)=>{if(bytes.SequenceEqual(png))sets++;}))
         {
             service.Enable(true);
-            Assert(await service.Change()==false && await service.Change()==false && sets==0 && calls==2 && service.Missing,
-                "preview-only listings leave the desktop untouched and do not trigger repeated requests");
+            Assert(visits==0 && requested.Count==0,"no web request or local library read on startup");
+            Assert(await service.Change()==true && visits==1 && requested.Count==1 && sets==1,
+                "one click visits Hao and obtains one original from the official download action");
+            Assert(await service.Change()==true && visits==2 && requested.Count==2 && requested[0]!=requested[1] && sets==2,
+                "a new catalog request per click, without repeating the previous photo");
+            image=small;
+            Assert(await service.Change()==false && requested.Count==3 && sets==2,
+                "a 1100x624 file never replaces the desktop and never spends a second download");
+            image=jpg;
+            Assert(await service.Change()==false && requested.Count==4 && sets==2,
+                "reject dimensions different from the selected original");
+            image=null;
+            Assert(await service.Change()==false && requested.Count==5 && sets==2,
+                "no local fallback when the website declines the download");
+            detail=photo.Replace("2560","1920");
+            Assert(await service.Change()==false && requested.Count==5 && sets==2,
+                "skip unsuitable sizes before the official download");
+            detail=photo.Replace("ImageObject","VideoObject");
+            Assert(await service.Change()==false && requested.Count==5 && sets==2,"videos never trigger a download");
+            catalog="";
+            Assert(await service.Change()==false && sets==2 && visits==8,"empty catalog leaves current wallpaper unchanged");
+            catalog=one+two;image=png;detail=photo;
+            Assert(await service.Change()==true && visits==9 && sets==3,"network recovery takes effect on the next click without cooldown");
         }
-        detail=photo;
-        Assert(await new OnlineWallpaper(library,download).Next(screen,CancellationToken.None)==null && calls==5,
-            "advertised 4736x2688 cannot override an actual 1100x624 file");
-        image=png;
-        Assert(await new OnlineWallpaper(library,download).Next(screen,CancellationToken.None)==null,
-            "screen-size preview still fails when smaller than the advertised original");
-        detail=photo.Replace("4736","2560").Replace("2688","1440");
-        Assert((await new OnlineWallpaper(library,download).Next(screen,CancellationToken.None)).SequenceEqual(png) && calls==11,
-            "a full size public Hao original passes unchanged");
-        var inputs=new[]{"first.png","second.jpg","low.png","invalid.jpg","again.png","truncated.png"}.Select(name=>Path.Combine(folder,name)).ToArray();
-        var photos=new[]{png,jpg,small,new byte[16],png,png.Take(png.Length-12).ToArray()};
-        for(int i=0;i<inputs.Length;i++) File.WriteAllBytes(inputs[i],photos[i]);
-        var imported=WallpaperOriginals.Import(library,inputs,screen);
-        Assert(imported.Added==2 && imported.Duplicate==1 && imported.TooSmall==1 && imported.Invalid==2 &&
-            Directory.GetFiles(library).Length==2 && inputs.All(File.Exists),"batch import preserves originals and skips duplicates, low resolution and corrupt files");
-        var first=await source.Next(screen,CancellationToken.None);
-        var second=await source.Next(screen,CancellationToken.None);
-        Assert(!first.SequenceEqual(second) && calls==11 && (first.SequenceEqual(png) || second.SequenceEqual(png)) &&
-            (first.SequenceEqual(jpg) || second.SequenceEqual(jpg)),"local originals rotate without network access even during retry delay");
-        Assert(await source.Next(new System.Drawing.Size(3840,2160),CancellationToken.None)==null,
-            "a larger screen invalidates undersized local originals");
         foreach(var bytes in new[]{png,jpg})
         {
             string file=PetWallpaper.SavePhoto(folder,bytes,true);
@@ -4762,22 +4760,22 @@ class Test
             var drag=(IslandPetDrag)typeof(DesktopIsland).GetField("petDrag",members).GetValue(island);
             var details=Find<StackPanel>(w,"IslandDetails");
             w.UpdateLayout();
-            for(int i=0;i<100 && !service.Ready;i++) await Task.Delay(10);
+            Assert(downloads==0 && sets==0,"enabling the pet does not preload any image");
             var start=new Point(25,20);
             drag.Begin(start);
             drag.End(new Point(45,20));
-            Assert(service.Ready && downloads==1 && sets==0 && Find<TextBlock>(w,"PetHint").Text.Contains("壁纸"),
-                "preloading and dragging the pet do not replace the desktop");
+            Assert(!service.Changing && downloads==0 && sets==0 && Find<TextBlock>(w,"PetHint").Text.Contains("壁纸"),
+                "dragging the pet makes no download and does not replace the desktop");
             var before=details.Visibility;
             drag.Begin(start);
             drag.End(start);
-            for(int i=0;i<100 && downloads<2;i++) await Task.Delay(10);
-            Assert(sets==1 && downloads==2 && details.Visibility==before,"one click applies exactly one image and prepares another");
+            for(int i=0;i<100 && service.Changing;i++) await Task.Delay(10);
+            Assert(sets==1 && downloads==1 && details.Visibility==before,"one click applies one image without fetching another");
             drag.Begin(start);
             drag.End(new Point(500,20));
             Assert(!drag.AlwaysVisible && sets==1,"a committed drag switches mode without changing the wallpaper");
             var pending=service.Change();
-            Assert((await service.Change())==null,"rapid pet clicks share the pending change");
+            Assert((await service.Change())==null && downloads==2,"rapid clicks never request a second download");
             prefs.DisablePetWallpaper=true;
             island.Apply(prefs);
             slow.SetResult(new byte[]{2});

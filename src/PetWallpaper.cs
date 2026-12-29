@@ -13,10 +13,9 @@ namespace Qige
         private readonly Func<CancellationToken,Task<byte[]>> download;
         private readonly Action<byte[],CancellationToken> apply;
         private CancellationTokenSource session;
-        private Task<byte[]> prepared;
         private bool changing;
 
-        internal PetWallpaper(string dataDirectory) : this(new OnlineWallpaper(WallpaperOriginals.Folder(dataDirectory)).Next,
+        internal PetWallpaper(string dataDirectory) : this(new OnlineWallpaper(new HaoDownload(dataDirectory).Fetch).Next,
             (bytes,token)=>SetDesktop(Path.Combine(dataDirectory,"PetWallpapers"),bytes,token)) {}
 
         internal PetWallpaper(Func<CancellationToken,Task<byte[]>> download,Action<byte[],CancellationToken> apply)
@@ -26,36 +25,14 @@ namespace Qige
         }
 
         internal bool Enabled { get { return session!=null; } }
-        internal bool Missing { get { return prepared!=null && prepared.IsCompleted && !Ready; } }
-
-        internal void Refresh()
-        {
-            if(!Enabled) return;
-            Dispose();
-            Enable(true);
-        }
-        internal bool Ready { get { return prepared!=null && prepared.Status==TaskStatus.RanToCompletion && prepared.Result!=null; } }
+        internal bool Changing { get { return changing; } }
+        internal string Failure { get;private set; }
 
         internal void Enable(bool value)
         {
-            if(Enabled==value) return;
-            if(!value) { Dispose();return; }
-            session=new CancellationTokenSource();
-            Prepare(session.Token);
-        }
-
-        // Hold just the next encoded image in memory. Prefetch never applies it.
-        private void Prepare(CancellationToken token)
-        {
-            prepared=Task.Run(async ()=>{
-                try
-                {
-                    token.ThrowIfCancellationRequested();
-                    return await download(token).ConfigureAwait(false);
-                }
-                catch(OperationCanceledException) { return null; }
-                catch(Exception e) { Trace.TraceWarning("壁纸下载失败 "+e.Message);return null; }
-            });
+            if(value==Enabled) return;
+            if(value) session=new CancellationTokenSource();
+            else Dispose();
         }
 
         internal async Task<bool?> Change()
@@ -64,22 +41,30 @@ namespace Qige
             changing=true;
             var current=session;
             var token=current.Token;
+            Failure="未获取到高清原图\n已保留当前壁纸";
             try
             {
-                if(prepared.IsCompleted && !Ready) Prepare(token);
-                var bytes=await prepared;
+                var bytes=await download(token);
                 token.ThrowIfCancellationRequested();
                 if(bytes==null) return false;
                 await Task.Run(()=>apply(bytes,token),token);
                 token.ThrowIfCancellationRequested();
-                Prepare(token);
                 return true;
             }
-            catch(OperationCanceledException) { return null; }
+            catch(OperationCanceledException)
+            {
+                if(token.IsCancellationRequested) return null;
+                Failure="已取消换壁纸";
+                return false;
+            }
             catch(Exception e)
             {
-                Trace.TraceWarning("壁纸设置失败 "+e.Message);
-                if(current==session && e is InvalidDataException) Prepare(token);
+                if(current!=session) return null;
+                Trace.TraceWarning("哲风壁纸 "+e.Message);
+                if(e is System.Net.Http.HttpRequestException || e is TimeoutException)
+                    Failure="哲风暂时无法连接\n请稍后再试";
+                else if(e is FileNotFoundException || e is DllNotFoundException)
+                    Failure="请检查系统 WebView2 运行时";
                 return false;
             }
             finally { if(current==session) changing=false; }
@@ -90,7 +75,6 @@ namespace Qige
             if(session==null) return;
             var old=session;
             session=null;
-            prepared=null;
             changing=false;
             old.Cancel();
             old.Dispose();
@@ -157,7 +141,7 @@ namespace Qige
         private static void SetDesktop(string root,byte[] bytes,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            // A monitor can change between prefetch and the click.
+            // The user may have changed displays while the official site was downloading.
             if(!WallpaperOriginals.Fits(bytes,WallpaperOriginals.RequiredSize())) throw new InvalidDataException();
             string engine=ActiveEngine();
             string path=SavePhoto(root,bytes,engine!=null);

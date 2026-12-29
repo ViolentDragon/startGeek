@@ -864,25 +864,14 @@
               </Grid>
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0" Padding="18,12">
-              <StackPanel>
-                <CheckBox x:Name="PetClickWallpaper" Style="{StaticResource SettingsSwitch}"
-                          IsEnabled="{Binding IsChecked,ElementName=ShowIsland}" AutomationProperties.Name="点击桌宠随机换壁纸">
-                  <StackPanel>
-                    <TextBlock Text="点击桌宠随机换壁纸" FontWeight="SemiBold" Foreground="#142C49"/>
-                    <TextBlock x:Name="WallpaperRequirement" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
-                  </StackPanel>
-                </CheckBox>
-                <WrapPanel Margin="0,8,0,0">
-                  <Button x:Name="ImportPetPhotos" Style="{StaticResource Confirm}" Tag="&#xE8E5;" Content="导入原图"
-                          Margin="0,4,8,0" ToolTip="选择从哲风官网下载的横屏原图，支持多选。导入时复制到图库，保留源文件。"/>
-                  <Button x:Name="VisitHao" Style="{StaticResource Action}" Tag="&#xE8A7;" Content="哲风官网"
-                          Margin="0,4,8,0" ToolTip="前往 haowallpaper.com 下载原图"/>
-                  <Button x:Name="PetPhotoFolder" Style="{StaticResource Action}" Tag="&#xE838;" Content="打开图库"
-                          Margin="0,4,0,0" ToolTip="管理已导入的哲风原图"/>
-                </WrapPanel>
-                <TextBlock x:Name="PetPhotoFeedback" Style="{StaticResource Hint}" Margin="0,9,0,0"
-                           Text="优先使用已导入的原图。没有合适的图片时，保留当前壁纸。"/>
-              </StackPanel>
+              <CheckBox x:Name="PetClickWallpaper" Style="{StaticResource SettingsSwitch}"
+                        IsEnabled="{Binding IsChecked,ElementName=ShowIsland}" AutomationProperties.Name="点击桌宠随机换壁纸">
+                <StackPanel>
+                  <TextBlock Text="点击桌宠随机换壁纸" FontWeight="SemiBold" Foreground="#142C49"/>
+                  <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0"
+                             Text="单击从哲风在线随机换高清壁纸。首次使用可能需要登录哲风。"/>
+                </StackPanel>
+              </CheckBox>
             </Border>
             <Border Style="{StaticResource SettingsGroup}" Margin="0,12,0,0">
               <StackPanel>

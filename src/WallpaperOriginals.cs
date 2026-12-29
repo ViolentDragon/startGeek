@@ -1,7 +1,6 @@
 using System;
 using System.Drawing;
 using System.IO;
-using System.Security.Cryptography;
 using System.Windows.Media.Imaging;
 using Forms=System.Windows.Forms;
 
@@ -26,18 +25,10 @@ namespace Qige
             return new Size(width,height);
         }
 
-        internal static string Folder(string dataDirectory)
+        internal static bool Suitable(int width,int height,Size screen)
         {
-            return Path.Combine(dataDirectory,"PetWallpapers","Originals");
-        }
-
-        internal static bool Picture(string file)
-        {
-            switch(Path.GetExtension(file).ToLowerInvariant())
-            {
-                case ".jpg": case ".jpeg": case ".png": case ".webp": return true;
-                default: return false;
-            }
+            return width>height && width>=screen.Width && height>=screen.Height &&
+                width<=8192 && (long)width*height<=36000000;
         }
 
         internal static byte[] Read(string file)
@@ -76,9 +67,9 @@ namespace Qige
                 var decoder=BitmapDecoder.Create(stream,BitmapCreateOptions.IgnoreColorProfile,BitmapCacheOption.OnDemand);
                 var frame=decoder.Frames[0];
                 int w=frame.PixelWidth,h=frame.PixelHeight;
-                if(decoder.Frames.Count!=1 || w>8192 || h>8192 || (long)w*h>36000000)
+                if(decoder.Frames.Count!=1)
                     throw new InvalidDataException("图片超出静态壁纸规格");
-                return w>h && w>=screen.Width && h>=screen.Height &&
+                return Suitable(w,h,screen) &&
                     (advertised.Width==0 || w==advertised.Width) && (advertised.Height==0 || h==advertised.Height);
             }
         }
@@ -97,53 +88,5 @@ namespace Qige
             }
         }
 
-        internal sealed class ImportResult
-        {
-            internal int Added,Duplicate,TooSmall,Invalid;
-            public override string ToString()
-            {
-                return "已导入 "+Added+" 张"+(Duplicate>0 ? "，重复 "+Duplicate+" 张" : "")+
-                    (TooSmall>0 ? "，尺寸不符 "+TooSmall+" 张" : "")+(Invalid>0 ? "，无法读取 "+Invalid+" 张" : "");
-            }
-        }
-
-        internal static ImportResult Import(string folder,string[] paths,Size screen)
-        {
-            Directory.CreateDirectory(folder);
-            var result=new ImportResult();
-            using(var hash=SHA256.Create())
-            foreach(string path in paths)
-            {
-                try
-                {
-                    byte[] bytes=Read(path);
-                    if(!Fits(bytes,screen)) {result.TooSmall++;continue;}
-                    string key=BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","");
-                    string dest=Path.Combine(folder,key+Extension(bytes));
-                    if(File.Exists(dest)) {result.Duplicate++;continue;}
-                    string temp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".tmp");
-                    try
-                    {
-                        File.WriteAllBytes(temp,bytes);
-                        File.Move(temp,dest);
-                        result.Added++;
-                    }
-                    finally { if(File.Exists(temp)) File.Delete(temp); }
-                }
-                catch(Exception e)
-                {
-                    if(!Unreadable(e)) throw;
-                    result.Invalid++;
-                }
-            }
-            return result;
-        }
-
-        internal static bool Unreadable(Exception error)
-        {
-            return error is IOException || error is InvalidDataException || error is FileFormatException ||
-                error is NotSupportedException || error is UnauthorizedAccessException || error is ArgumentException ||
-                error is System.Runtime.InteropServices.COMException;
-        }
     }
 }

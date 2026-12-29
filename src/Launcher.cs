@@ -1832,7 +1832,6 @@ namespace Qige
             islandAlwaysVisible.IsChecked=data.Settings.IslandAlwaysVisible;
             var petWallpaper=(CheckBox)w.FindName("PetClickWallpaper");
             petWallpaper.IsChecked=!data.Settings.DisablePetWallpaper;
-            new PetWallpaperSettings(w,dataDirectory,()=>{ if(island!=null) island.RefreshWallpaper(); });
             var dockEditor=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? SuggestedDockPins());
             var hideTaskbar=(CheckBox)w.FindName("HideWindowsTaskbar");
             hideTaskbar.IsChecked=data.Settings.HideWindowsTaskbar;

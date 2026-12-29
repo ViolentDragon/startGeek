@@ -28,6 +28,7 @@ $arguments += "/resource:$PSScriptRoot\UpgradeAssistant.xaml,UpgradeAssistant.xa
 $arguments += "/resource:$PSScriptRoot\AndroidPhone.xaml,AndroidPhone.xaml"
 $arguments += "/resource:$PSScriptRoot\QigeLogo.xaml,QigeLogo.xaml"
 $arguments += "/resource:$PSScriptRoot\CursorThemes.zip,CursorThemes.zip"
+$arguments += & (Join-Path $PSScriptRoot 'hao-resources.ps1')
 $arguments += & (Join-Path $PSScriptRoot 'phone-resources.ps1')
 $arguments += & (Join-Path $PSScriptRoot 'genie-resources.ps1')
 $arguments += '/reference:' + (Join-Path $framework 'System.IO.Compression.dll')

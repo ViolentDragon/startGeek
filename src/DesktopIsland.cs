@@ -365,19 +365,15 @@ namespace Qige
             UpdateCombinedNotifications();
         }
 
-        internal void RefreshWallpaper()
-        {
-            if(wallpaper!=null) wallpaper.Refresh();
-        }
-
         private async void ClickPet()
         {
             if(wallpaper==null || !wallpaper.Enabled) { ToggleDetails();return; }
-            if(!wallpaper.Ready) petDrag.Message("正在查找高清原图…");
+            if(wallpaper.Changing) return;
+            petDrag.Message("正在从哲风获取高清壁纸…");
             var changed=await wallpaper.Change();
             if(!disposed && changed.HasValue && wallpaper.Enabled)
                 petDrag.Message(changed.Value ? "已更换桌面壁纸" :
-                    wallpaper.Missing ? "暂无高清原图\n请在灵动岛设置导入" : "暂时无法更换壁纸\n请稍后再试");
+                    wallpaper.Failure);
         }
 
         private void ToggleDetails()

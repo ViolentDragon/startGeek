@@ -25,6 +25,7 @@ namespace Qige
         private readonly Func<WifiNetwork,string,CancellationToken,Task<bool>> join;
         private readonly Func<WifiNetwork,CancellationToken,Task<bool>> disconnect,forget;
         private TopBarWifi wifi;
+        private DockPopup networkPopup;
         private readonly Func<int?,bool?,IslandAudioOutput.Volume> audio;
         private readonly Dictionary<Button,Action> components=new Dictionary<Button,Action>();
         private Border card;
@@ -74,6 +75,11 @@ namespace Qige
         }
 
         internal void Launch(Button button) { Close(); components[button](); }
+        internal void CloseForReposition()
+        {
+            if(wifi==null) Close();
+        }
+
         internal void Close()
         {
             var popup=current;
@@ -89,7 +95,7 @@ namespace Qige
             Anchor.ClearValue(FrameworkElement.TagProperty);
             current=null;
             request++;
-            if(wifi!=null) { wifi.Dispose();wifi=null; }
+            ReleaseWifi();
             address.ContextMenu.IsOpen=false;
             networkInfo.Visibility=Visibility.Collapsed;
             address.Select(0,0);
@@ -110,9 +116,14 @@ namespace Qige
                 if(popup==null)
                 {
                     var host=new Border { CornerRadius=new CornerRadius(19),Focusable=true };
+                    if(button==bar.Network)
+                        host.PreviewKeyDown+=(sender,args)=>{
+                            if(args.Key==System.Windows.Input.Key.Escape && wifi!=null && wifi.CancelForget()) args.Handled=true;
+                        };
                     popup=new Popup { Child=host,PlacementTarget=button,AllowsTransparency=true,StaysOpen=true,
                         Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>Place(button,size,target) };
                     behavior=new DockPopup(popup,host);
+                    if(button==bar.Network) networkPopup=behavior;
                     popup.Closed+=(sender,args)=>Release(popup);
                     button.IsHitTestVisibleChanged+=(sender,args)=>{if(!button.IsHitTestVisible) behavior.Close();};
                 }
@@ -378,12 +389,21 @@ namespace Qige
         {
             if(Anchor!=bar.Network || wifi!=null) return;
             request++;
+            // A scan or the password field can change focus without an outside click.
+            networkPopup.KeepOpenOnFocusChange=true;
             wifi=new TopBarWifi(card,()=>{
-                wifi.Dispose();
-                wifi=null;
+                ReleaseWifi();
                 RefreshDevices();
                 actions.Children[0].Focus();
             },Close,scan,join,disconnect,forget);
+        }
+
+        private void ReleaseWifi()
+        {
+            if(wifi==null) return;
+            networkPopup.KeepOpenOnFocusChange=false;
+            wifi.Dispose();
+            wifi=null;
         }
     }
 }

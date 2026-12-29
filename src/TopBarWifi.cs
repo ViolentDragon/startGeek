@@ -27,7 +27,7 @@ namespace Qige
         private readonly Func<CancellationToken,Task<WifiNetwork[]>> scan;
         private readonly Func<WifiNetwork,string,CancellationToken,Task<bool>> join;
         private readonly Func<WifiNetwork,CancellationToken,Task<bool>> disconnect,forget;
-        private WifiNetwork selected;
+        private WifiNetwork selected,pendingForget;
         private bool busy;
 
         internal TopBarWifi(Border card,Action back,Action close,Func<CancellationToken,Task<WifiNetwork[]>> scan,
@@ -65,10 +65,9 @@ namespace Qige
                 if(selected!=null && selected.Connected)
                     RunNetworkAction(disconnectButton,disconnect,"断开中…","断开失败");
             };
-            forgetButton.Click+=(s,e)=>{
-                if(selected!=null && selected.Saved && !selected.Connected)
-                    RunNetworkAction(forgetButton,forget,"移除中…","无法忘记网络");
-            };
+            forgetButton.Click+=(s,e)=>AskForget();
+            ((Button)Part("CancelForget")).Click+=(s,e)=>CancelForget();
+            ((Button)Part("ConfirmForget")).Click+=(s,e)=>FinishForget(true);
             password.PasswordChanged+=(s,e)=>{
                 using(var value=password.SecurePassword)
                     Part("Placeholder").Visibility=value.Length==0 ? Visibility.Visible : Visibility.Collapsed;
@@ -81,6 +80,37 @@ namespace Qige
         }
 
         private FrameworkElement Part(string name) { return (FrameworkElement)page.FindName(name); }
+
+        private void AskForget()
+        {
+            if(busy || pendingForget!=null || lifetime.IsCancellationRequested ||
+                selected==null || !selected.Saved || selected.Connected) return;
+            pendingForget=selected;
+            ((TextBlock)Part("ForgetName")).Text=selected.Name;
+            AutomationProperties.SetName(Part("ConfirmForget"),"确认忘记 "+selected.Name);
+            Part("WifiPage").IsEnabled=false;
+            Part("ForgetDialog").Visibility=Visibility.Visible;
+            FocusField((Button)Part("CancelForget"));
+        }
+
+        internal bool CancelForget()
+        {
+            if(pendingForget==null) return false;
+            FinishForget(false);
+            return true;
+        }
+
+        private void FinishForget(bool confirmed)
+        {
+            var target=pendingForget;
+            if(target==null || lifetime.IsCancellationRequested) return;
+            pendingForget=null;
+            Part("ForgetDialog").Visibility=Visibility.Collapsed;
+            Part("WifiPage").IsEnabled=true;
+            if(!confirmed) { forgetButton.Focus();return; }
+            if(target==selected && target.Saved && !target.Connected)
+                RunNetworkAction(forgetButton,forget,"移除中…","无法忘记网络");
+        }
 
         private void ClearSelection()
         {
@@ -253,6 +283,7 @@ namespace Qige
 
         public void Dispose()
         {
+            pendingForget=null;
             lifetime.Cancel();
             password.Clear();
             card.Child=overview;

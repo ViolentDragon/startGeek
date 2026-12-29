@@ -1771,6 +1771,7 @@ class Test
         view.SetStatus(new TopBarStatus{Connected=true,Volume=40});
         var host=new Window {Content=view.Root,Width=800,Height=34,Left=0,Top=0,ShowActivated=false,
             WindowStyle=WindowStyle.None,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize};
+        var initialScan=new TaskCompletionSource<WifiNetwork[]>();
         var pending=new TaskCompletionSource<WifiNetwork[]>();
         var scans=0;
         var joins=0;
@@ -1782,7 +1783,8 @@ class Test
         var cancelled=CancellationToken.None;
         var flyouts=new TopBarFlyouts(view,uri=>opens++,()=>info,scan:token=>{
             cancelled=token;
-            if(++scans==2) return Task.FromResult(new WifiNetwork[0]);
+            if(++scans==1) return initialScan.Task;
+            if(scans==2) return Task.FromResult(new WifiNetwork[0]);
             if(scans==3) throw new System.ComponentModel.Win32Exception(5);
             return scans==4 ? pending.Task : Task.FromResult(rows);
         },join:(target,key,token)=>{
@@ -1829,6 +1831,15 @@ class Test
             Click(available);idle();
             var page=(FrameworkElement)card.Child;
             var list=(ItemsControl)page.FindName("Networks");
+            var networkPopup=(DockPopup)typeof(TopBarFlyouts).GetField("networkPopup",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(flyouts);
+            networkPopup.ObserveOutside(new IntPtr(-2),null);
+            flyouts.CloseForReposition();idle();
+            Assert(flyouts.IsOpen && !list.IsVisible && !cancelled.IsCancellationRequested,
+                "opening available Wi-Fi keeps the initial asynchronous scan alive");
+            initialScan.SetResult(rows);idle();
+            networkPopup.ObserveOutside(new IntPtr(-5),card.PointToScreen(new Point(22,24)));idle();
+            Assert(flyouts.IsOpen && card.Child==page && list.IsVisible,
+                "available Wi-Fi survives a foreground change and top bar reposition");
             var refresh=(Button)page.FindName("Refresh");
             var keyField=(PasswordBox)page.FindName("Password");
             Assert(opens==0 && flyouts.Anchor==view.Network && list.Items.Count==4 && list.IsVisible,
@@ -1877,9 +1888,13 @@ class Test
                 "Wi-Fi permission denial stays in the popup and permits retry");
             Click(refresh);idle();
             flyouts.RefreshDevices();
-            Assert(card.Child==page && !refresh.IsEnabled,"status refresh leaves a pending Wi-Fi scan alone");
+            networkPopup.ObserveOutside(new IntPtr(-3),null);
+            flyouts.CloseForReposition();idle();
+            Assert(flyouts.IsOpen && card.Child==page && !refresh.IsEnabled && !cancelled.IsCancellationRequested,
+                "status, focus and layout changes leave a pending Wi-Fi scan open");
             Click((Button)page.FindName("Back"));idle();
-            Assert(cancelled.IsCancellationRequested && card.Child==overview && flyouts.IsOpen,"back cancels scanning and restores network details");
+            Assert(cancelled.IsCancellationRequested && card.Child==overview && flyouts.IsOpen && !networkPopup.KeepOpenOnFocusChange,
+                "back cancels scanning and restores normal network dismissal");
             Click(available);idle();
             Click(view.Volume);idle();
             pending.SetResult(rows);idle();
@@ -1911,10 +1926,27 @@ class Test
             selectNetwork(saved);
             Assert(!forget.IsVisible && forgets==0,"selecting saved Wi-Fi twice closes the actions without forgetting");
             selectNetwork(saved);
+            var dialog=(Border)page.FindName("ForgetDialog");
+            var cancelForget=(Button)page.FindName("CancelForget");
+            var confirmForget=(Button)page.FindName("ConfirmForget");
             Click(forget);idle();
+            Assert(forgets==0 && dialog.IsVisible && cancelForget.IsKeyboardFocused && !confirmForget.IsDefault &&
+                !list.IsEnabled && !connect.IsEnabled && ((TextBlock)page.FindName("ForgetName")).Text==saved.Name,
+                "forget shows the Wi-Fi name and focuses cancel without deleting the profile");
+            networkPopup.ObserveOutside(new IntPtr(-4),null);
+            flyouts.RefreshDevices();idle();
+            Assert(dialog.IsVisible && flyouts.IsOpen && forgets==0,"Wi-Fi confirmation stays open across focus changes");
+            Render(card,"topbar-wifi-confirm");
+            Click(cancelForget);idle();
+            Assert(forgets==0 && saved.Saved && !dialog.IsVisible && list.IsEnabled && forget.IsEnabled && connect.IsEnabled,
+                "cancelling forget restores the selected Wi-Fi and keeps the profile");
+            Click(forget);idle();
+            Click(confirmForget);idle();
             Assert(forgets==1 && saved.Saved && forget.IsEnabled && ((TextBlock)page.FindName("Feedback")).IsVisible,
                 "failed Wi-Fi forget leaves the profile available for retry");
             Click(forget);idle();
+            Assert(dialog.IsVisible && forgets==1,"retrying forget requires a fresh confirmation");
+            Click(confirmForget);idle();
             Assert(forgets==2 && !forget.IsEnabled && !connect.IsEnabled && !list.IsEnabled,"Wi-Fi forget prevents simultaneous actions");
             saved.Profile=null;
             forgetting.SetResult(true);idle();
@@ -1926,6 +1958,21 @@ class Test
             selectNetwork(current);
             Click((Button)page.FindName("Close"));idle();
             Assert(disconnects==2 && forgets==2 && current.Connected && !flyouts.IsOpen,"closing a selected Wi-Fi never disconnects or forgets it");
+            Click(view.Network);idle();
+            Click((Button)((StackPanel)card.FindName("Actions")).Children[0]);idle();
+            page=(FrameworkElement)card.Child;
+            list=(ItemsControl)page.FindName("Networks");
+            selectNetwork(chosen);
+            Click((Button)page.FindName("Forget"));idle();
+            Assert(((Border)page.FindName("ForgetDialog")).IsVisible,"another saved Wi-Fi opens a fresh confirmation");
+            networkPopup.ObserveOutside(IntPtr.Zero,card.PointToScreen(new Point(-15,10)));idle();
+            Assert(!flyouts.IsOpen && forgets==2 && chosen.Saved && current.Connected,
+                "an outside press dismisses Wi-Fi confirmation without forgetting anything");
+            Click(view.Network);idle();
+            Click((Button)((StackPanel)card.FindName("Actions")).Children[0]);idle();
+            Click(view.Network);idle();
+            Assert(!flyouts.IsOpen && !networkPopup.KeepOpenOnFocusChange,
+                "clicking the network icon again still closes available Wi-Fi");
         }
         finally { flyouts.Close();host.Close(); }
     }

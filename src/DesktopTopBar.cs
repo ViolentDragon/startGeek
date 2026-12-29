@@ -274,7 +274,7 @@ namespace Qige
         private void QueuePosition()
         {
             if(disposed || positionPending) return;
-            flyouts.Close();
+            flyouts.CloseForReposition();
             positionPending=true;
             window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{
                 positionPending=false;

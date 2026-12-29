@@ -28,6 +28,7 @@ namespace Qige
         private bool anchorPressed;
         internal FrameworkElement Flyout { get; set; }
         internal Action Dismissed { get; set; }
+        internal bool KeepOpenOnFocusChange { get; set; }
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out System.Drawing.Point point);
@@ -155,7 +156,7 @@ namespace Qige
             if(active!=IntPtr.Zero && active!=foreground)
             {
                 var source=PresentationSource.FromVisual(card) as HwndSource;
-                if(source!=null && active!=source.Handle) { Close();return; }
+                if(!KeepOpenOnFocusChange && source!=null && active!=source.Handle) { Close();return; }
                 foreground=active;
             }
             if(!press.HasValue || !card.IsVisible || !anchor.IsVisible) return;

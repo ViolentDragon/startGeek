@@ -2067,8 +2067,66 @@ class Test
         finally { blocked.TrySetResult(cached);panel.Close(); }
     }
 
+    static void CheckDockReflections()
+    {
+        var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
+        using(var legacy=new MemoryStream(Encoding.UTF8.GetBytes("{}")))
+        {
+            var initial=((DockSettings)serializer.ReadObject(legacy)).Normalized();
+            Assert(!initial.ShowReflection && initial.ReflectionOpacity==50 && initial.ReflectionLength==24,
+                "existing Dock layouts start without reflections");
+        }
+        var limits=new DockSettings { ReflectionOpacity=200,ReflectionLength=-10 }.Normalized();
+        Assert(limits.ReflectionOpacity==80 && limits.ReflectionLength==10,"reflection preferences stay within the tile");
+        Window editor;
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
+            editor=(Window)System.Windows.Markup.XamlReader.Load(stream);
+        var prefs=Preferences.Default();
+        prefs.Dock=new DockSettings { Scale=120 };
+        var draft=new DockSettingsEditor(editor,prefs,new string[0]);
+        var sample=Find<StackPanel>(editor,"DockReflectionSample").Children.OfType<Grid>().First();
+        int changes=0;
+        draft.Changed+=()=>changes++;
+        var toggle=Find<CheckBox>(editor,"DockReflection");
+        toggle.IsChecked=true;
+        var enabled=draft.Settings;
+        Find<Slider>(editor,"DockReflectionOpacity").Value=65;
+        var stronger=draft.Settings;
+        Find<Slider>(editor,"DockReflectionLength").Value=30;
+        var updated=draft.Settings;
+        Assert(changes==3 && !enabled.Matches(prefs.Dock.Normalized()) && !stronger.Matches(enabled) &&
+            !updated.Matches(stronger) && !prefs.Dock.ShowReflection,"reflection preview does not mutate saved settings");
+        Assert(sample.Children.OfType<DockReflection>().Single().Opacity==0.65 &&
+            updated.ShowReflection && updated.ReflectionLength==30 && updated.Scale==120,"reflection sample tracks both sliders");
+        using(var buffer=new MemoryStream())
+        {
+            serializer.WriteObject(buffer,updated);
+            buffer.Position=0;
+            Assert(updated.Matches(((DockSettings)serializer.ReadObject(buffer)).Normalized()),"reflection settings round trip");
+        }
+        var slot=new Grid { Width=43,Height=59 };
+        var art=new Image { Width=41,Height=41,Source=BuiltInIcon.All[0].Image,Margin=new Thickness(0,1,0,0) };
+        slot.Children.Add(art);
+        var motion=new DockIconMotion(new Button { Content=slot },slot,art,null);
+        motion.SetReflection(updated);
+        motion.SetReflection(stronger);
+        var mirror=slot.Children.OfType<DockReflection>().Single();
+        Assert(!mirror.IsHitTestVisible && ((VisualBrush)mirror.Background).Visual==art && mirror.OpacityMask!=null &&
+            mirror.Height==10 && mirror.Margin.Top+mirror.Height<=slot.Height,"one fading reflection fits under the artwork");
+        motion.Target(1.5,3,-2);
+        motion.Step(0,true);
+        Assert(mirror.RenderTransform.Value.M11==1.5 && mirror.RenderTransform.Value.OffsetY==-2,
+            "hover zoom and lift are shared by the reflection");
+        Find<Button>(editor,"DockResetStyle").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        motion.SetReflection(draft.Settings);
+        Assert(!draft.Settings.ShowReflection && !sample.Children.OfType<DockReflection>().Any() &&
+            !slot.Children.Contains(mirror) && art.Margin==new Thickness(0,1,0,0),"reset restores original Dock and preview");
+        editor.Close();
+    }
+
     static async Task CheckWindowsControls()
     {
+        CheckDockReflections();
         await CheckQuickPanel();
         CheckTaskbarMask();
         await CheckTrayAutomation();

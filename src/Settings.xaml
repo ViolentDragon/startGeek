@@ -1054,7 +1054,9 @@
                           <ListBox.ItemTemplate><DataTemplate>
                             <Grid Width="54" Height="54">
                               <Button x:Name="DragPin" Style="{StaticResource IconButton}" Cursor="SizeAll" ToolTip="{Binding Name}" AutomationProperties.Name="{Binding Name}">
-                                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource SoftwareIcon}" Width="38" Height="38"/>
+                                <Grid Width="52" Height="52" Style="{DynamicResource DockPreviewIcon}">
+                                  <ContentControl Content="{Binding}" ContentTemplate="{StaticResource SoftwareIcon}" Width="38" Height="38"/>
+                                </Grid>
                               </Button>
                               <Button x:Name="UnpinApp" Width="26" Height="26" Content="×" ToolTip="取消固定" AutomationProperties.Name="取消固定"
                                       Cursor="Hand" HorizontalAlignment="Right" VerticalAlignment="Top" Focusable="False">
@@ -1205,6 +1207,41 @@
                 </Grid>
                 <Border Style="{StaticResource Rule}" Margin="0,8,0,6"/>
                 <CheckBox x:Name="DockMagnify" Content="悬停放大图标" Style="{StaticResource SettingsSwitch}"/>
+                <Border Style="{StaticResource Rule}" Margin="0,8,0,6"/>
+                <CheckBox x:Name="DockReflection" Content="图标倒影" Style="{StaticResource SettingsSwitch}"
+                          AutomationProperties.HelpText="在 Dock 图标下方显示渐隐的镜像，长度按图标高度计算"/>
+                <Grid x:Name="DockReflectionOptions" Margin="0,8,0,0">
+                  <Grid.Style>
+                    <Style TargetType="Grid">
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsChecked,ElementName=DockReflection}" Value="False">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Grid.Style>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="22"/><ColumnDefinition/>
+                  </Grid.ColumnDefinitions>
+                  <Border Background="#1C2B43" CornerRadius="12" Padding="6,2" Margin="0,0,16,0" IsHitTestVisible="False">
+                    <StackPanel x:Name="DockReflectionSample" Orientation="Horizontal" AutomationProperties.Name="图标倒影预览"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Right" Style="{StaticResource Readout}" Text="{Binding Value,ElementName=DockReflectionOpacity,StringFormat='{}{0:0}%'}"/>
+                      <Label Content="倒影强度" Padding="0" Target="{Binding ElementName=DockReflectionOpacity}"/>
+                    </DockPanel>
+                    <Slider x:Name="DockReflectionOpacity" TickFrequency="1" IsSnapToTickEnabled="True" AutomationProperties.Name="倒影强度"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Right" Style="{StaticResource Readout}" Text="{Binding Value,ElementName=DockReflectionLength,StringFormat='{}{0:0}%'}"/>
+                      <Label Content="倒影长度" Padding="0" Target="{Binding ElementName=DockReflectionLength}"/>
+                    </DockPanel>
+                    <Slider x:Name="DockReflectionLength" TickFrequency="1" IsSnapToTickEnabled="True" AutomationProperties.Name="倒影长度"
+                            ToolTip="长度按图标高度的百分比计算"/>
+                  </StackPanel>
+                </Grid>
               </StackPanel>
             </Border>
           </StackPanel>

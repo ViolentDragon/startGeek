@@ -382,6 +382,7 @@ namespace Qige
                 UpdatePlateVisibility();
                 QueueWorkArea();
                 if(quickSettings!=null && !rebuild) quickSettings.SetScale(settings.Scale);
+                if(!rebuild) foreach(var motion in iconMotion) motion.SetReflection(settings);
             }
             if(stopHover) SetHover(null);
             if(rebuild)
@@ -826,6 +827,7 @@ namespace Qige
             var button=new Button { Content=content, Width=TileWidth, Height=TileHeight, Margin=new Thickness(1,0,1,0),
                 Cursor=Cursors.Hand, Template=tileTemplate };
             var motion=new DockIconMotion(button,content,artwork,entry);
+            motion.SetReflection(settings);
             iconMotion.Add(motion);
             button.Tag=motion.Scale;
             AutomationProperties.SetName(button,name);

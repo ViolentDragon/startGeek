@@ -21,6 +21,9 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public int BottomOffset { get; set; }
         [DataMember(EmitDefaultValue=false)] public string Monitor { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableMagnification { get; set; }
+        [DataMember(EmitDefaultValue=false)] public bool ShowReflection { get; set; }
+        [DataMember(EmitDefaultValue=false)] public int ReflectionOpacity { get; set; }
+        [DataMember(EmitDefaultValue=false)] public int ReflectionLength { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideQuickSettings { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideSystemTray { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool HideOpenApps { get; set; }
@@ -29,6 +32,9 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public bool DisableOpenAnimation { get; set; }
 
         internal const int DefaultDuration=400, MinDuration=50, MaxDuration=2000;
+        internal const int DefaultReflectionOpacity=50, DefaultReflectionLength=24;
+        internal const int MinReflectionOpacity=10, MaxReflectionOpacity=80;
+        internal const int MinReflectionLength=10, MaxReflectionLength=30;
         internal static int ClampDuration(int value) { return Math.Max(MinDuration,Math.Min(MaxDuration,value)); }
 
         public DockSettings() { Material=DockMaterial.Clear; }
@@ -47,6 +53,11 @@ namespace Qige
                 Material=Enum.IsDefined(typeof(DockMaterial),Material) ? Material : DockMaterial.Clear,
                 Alignment=Enum.IsDefined(typeof(DockAlignment),Alignment) ? Alignment : DockAlignment.Center,
                 BottomOffset=Math.Max(0,Math.Min(80,BottomOffset)), Monitor=Monitor ?? "",
+                ShowReflection=ShowReflection,
+                ReflectionOpacity=ReflectionOpacity==0 ? DefaultReflectionOpacity :
+                    Math.Max(MinReflectionOpacity,Math.Min(MaxReflectionOpacity,ReflectionOpacity)),
+                ReflectionLength=ReflectionLength==0 ? DefaultReflectionLength :
+                    Math.Max(MinReflectionLength,Math.Min(MaxReflectionLength,ReflectionLength)),
                 DisableMagnification=DisableMagnification, HideQuickSettings=HideQuickSettings, HideSystemTray=HideSystemTray,
                 HideOpenApps=HideOpenApps,
                 DisableGenie=DisableGenie, AnimationDuration=AnimationDuration==0 ? DefaultDuration : ClampDuration(AnimationDuration),
@@ -58,6 +69,8 @@ namespace Qige
         {
             return Scale == other.Scale && Material == other.Material && Alignment == other.Alignment &&
                 BottomOffset == other.BottomOffset &&
+                ShowReflection == other.ShowReflection && ReflectionOpacity == other.ReflectionOpacity &&
+                ReflectionLength == other.ReflectionLength &&
                 String.Equals(Monitor,other.Monitor,StringComparison.OrdinalIgnoreCase) &&
                 DisableMagnification == other.DisableMagnification && HideQuickSettings == other.HideQuickSettings &&
                 HideSystemTray == other.HideSystemTray && HideOpenApps == other.HideOpenApps &&
@@ -104,6 +117,9 @@ namespace Qige
         private readonly ComboBox monitor;
         private readonly ListBox material, alignment;
         private readonly Slider scale, offset;
+        private readonly CheckBox reflection;
+        private readonly Slider reflectionOpacity, reflectionLength;
+        private readonly HashSet<Grid> previewIcons=new HashSet<Grid>();
         private readonly ListBox pinned;
         private readonly DockPinBoard board;
         private readonly Border previewPlate;
@@ -132,6 +148,8 @@ namespace Qige
                     Scale=(int)scale.Value, Material=(DockMaterial)material.SelectedIndex,
                     Alignment=(DockAlignment)alignment.SelectedIndex, BottomOffset=(int)offset.Value,
                     Monitor=monitor.SelectedValue as string, DisableMagnification=magnify.IsChecked!=true,
+                    ShowReflection=reflection.IsChecked==true, ReflectionOpacity=(int)reflectionOpacity.Value,
+                    ReflectionLength=(int)reflectionLength.Value,
                     HideQuickSettings=quickSettings.IsChecked!=true,
                     HideSystemTray=systemTray.IsChecked!=true,
                     HideOpenApps=openApps.IsChecked!=true,
@@ -148,6 +166,13 @@ namespace Qige
             systemTray=(CheckBox)window.FindName("ShowSystemTray");
             openApps=(CheckBox)window.FindName("DockOpenApps");
             magnify=(CheckBox)window.FindName("DockMagnify");
+            reflection=(CheckBox)window.FindName("DockReflection");
+            reflectionOpacity=(Slider)window.FindName("DockReflectionOpacity");
+            reflectionLength=(Slider)window.FindName("DockReflectionLength");
+            reflectionOpacity.Maximum=DockSettings.MaxReflectionOpacity;
+            reflectionOpacity.Minimum=DockSettings.MinReflectionOpacity;
+            reflectionLength.Maximum=DockSettings.MaxReflectionLength;
+            reflectionLength.Minimum=DockSettings.MinReflectionLength;
             genie=(CheckBox)window.FindName("DockGenie");
             openAnimation=(CheckBox)window.FindName("DockOpenAnimation");
             duration=(Slider)window.FindName("DockAnimationDuration");
@@ -177,6 +202,7 @@ namespace Qige
             quickPreview=(Image)window.FindName("DockQuickPreview");
             quickPreview.Source=DockQuickSettings.Icon();
             empty=(TextBlock)window.FindName("DockEmpty");
+            PrepareReflections((StackPanel)window.FindName("DockReflectionSample"));
             paths=ValidPinPaths(initialPins).ToList();
             Order=preferences.DockOrder;
             original=new List<string>(paths);
@@ -197,7 +223,7 @@ namespace Qige
             openApps.IsChecked=!settings.HideOpenApps;
             LoadStyle(settings);
             LoadAnimations(settings);
-            foreach(var check in new[]{ show,magnify,quickSettings,systemTray,openApps })
+            foreach(var check in new[]{ show,magnify,quickSettings,systemTray,openApps,reflection })
             {
                 check.Checked+=(s,e)=>UpdatePreview();
                 check.Unchecked+=(s,e)=>UpdatePreview();
@@ -206,6 +232,14 @@ namespace Qige
                 combo.SelectionChanged+=(s,e)=>UpdatePreview();
             scale.ValueChanged+=(s,e)=>UpdatePreview();
             offset.ValueChanged+=(s,e)=>UpdatePreview();
+            reflectionOpacity.ValueChanged+=(s,e)=>UpdatePreview();
+            reflectionLength.ValueChanged+=(s,e)=>UpdatePreview();
+            reflection.Checked+=(s,e)=>{
+                if(loading || !reflection.IsVisible) return;
+                var options=(Grid)window.FindName("DockReflectionOptions");
+                options.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded,
+                    new Action(()=>{ if(options.IsVisible) options.BringIntoView(); }));
+            };
             foreach(var check in new[]{ genie,openAnimation })
             {
                 check.Checked+=(s,e)=>NotifyAnimations();
@@ -239,6 +273,9 @@ namespace Qige
                 alignment.SelectedIndex=(int)settings.Alignment;
                 monitor.SelectedValue=settings.Monitor;
                 magnify.IsChecked=!settings.DisableMagnification;
+                reflection.IsChecked=settings.ShowReflection;
+                reflectionOpacity.Value=settings.ReflectionOpacity;
+                reflectionLength.Value=settings.ReflectionLength;
             }
             finally { loading=false; }
             UpdatePreview();
@@ -354,6 +391,40 @@ namespace Qige
             UpdatePreview(notify);
         }
 
+        private void PrepareReflections(StackPanel sample)
+        {
+            // Pinned items are created and recycled by the list's data template.
+            var style=new Style(typeof(Grid));
+            style.Setters.Add(new EventSetter(FrameworkElement.LoadedEvent,new RoutedEventHandler((s,e)=>{
+                var slot=(Grid)s;
+                previewIcons.Add(slot);
+                ReflectPreview(slot,Settings);
+            })));
+            style.Setters.Add(new EventSetter(FrameworkElement.UnloadedEvent,new RoutedEventHandler((s,e)=>previewIcons.Remove((Grid)s))));
+            pinned.Resources["DockPreviewIcon"]=style;
+
+            foreach(int index in new[]{3,4,8})
+                sample.Children.Add(new Image { Width=32,Height=32,Source=BuiltInIcon.All[index].Image });
+            foreach(var strip in new[]{previewControls,sample})
+            {
+                foreach(var icon in strip.Children.Cast<FrameworkElement>().ToList())
+                {
+                    strip.Children.Remove(icon);
+                    icon.Margin=new Thickness();
+                    var slot=new Grid { Width=strip==sample ? 40 : 54,Height=strip==sample ? 48 : 54 };
+                    slot.SetBinding(UIElement.VisibilityProperty,new System.Windows.Data.Binding("Visibility"){ Source=icon });
+                    slot.Children.Add(icon);
+                    strip.Children.Add(slot);
+                    previewIcons.Add(slot);
+                }
+            }
+        }
+
+        private static void ReflectPreview(Grid slot,DockSettings settings)
+        {
+            DockReflection.Apply(slot,(FrameworkElement)slot.Children[0],settings,slot.Children.OfType<DockReflection>().FirstOrDefault());
+        }
+
         private void UpdatePreview(bool notify=true)
         {
             if(loading) return;
@@ -372,6 +443,7 @@ namespace Qige
             trayPreview.Visibility=settings.HideSystemTray ? Visibility.Collapsed : Visibility.Visible;
             quickPreview.Visibility=settings.HideQuickSettings ? Visibility.Collapsed : Visibility.Visible;
             pinned.LayoutTransform=previewControls.LayoutTransform=new ScaleTransform(factor,factor);
+            foreach(var slot in previewIcons) ReflectPreview(slot,settings);
             if(notify && Changed!=null) Changed();
         }
 

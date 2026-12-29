@@ -33,6 +33,60 @@ namespace Qige
         }
     }
 
+    // Mirror just the icon. The green running indicator and pin controls are siblings.
+    internal sealed class DockReflection : Border
+    {
+        private readonly Thickness originalMargin;
+        private readonly ScaleTransform stretch=new ScaleTransform();
+
+        private DockReflection(Grid slot,FrameworkElement artwork,TranslateTransform lift)
+        {
+            Name="IconReflection";
+            IsHitTestVisible=false;
+            originalMargin=artwork.Margin;
+            // Use the existing space inside the tile, keeping the Dock and hit areas unchanged.
+            artwork.Margin=new Thickness(originalMargin.Left,originalMargin.Top,originalMargin.Right,originalMargin.Bottom+8);
+            Width=artwork.Width;
+            VerticalAlignment=VerticalAlignment.Top;
+            HorizontalAlignment=HorizontalAlignment.Center;
+            double bottom=(slot.Height+artwork.Height+artwork.Margin.Top-artwork.Margin.Bottom)/2;
+            Margin=new Thickness(0,Math.Round(bottom)+1,0,0);
+            Background=new VisualBrush(artwork) {
+                AutoLayoutContent=false, ViewboxUnits=BrushMappingMode.RelativeToBoundingBox,
+                Viewbox=new Rect(0,0.45,1,0.55), RelativeTransform=new ScaleTransform(1,-1,0.5,0.5)
+            };
+            OpacityMask=new LinearGradientBrush(Colors.Black,Colors.Transparent,new Point(0,0),new Point(0,1));
+            RenderTransformOrigin=new Point(0.5,0);
+            if(lift!=null) RenderTransform=new TransformGroup { Children=new TransformCollection { stretch,lift } };
+            Panel.SetZIndex(this,-1);
+            slot.Children.Add(this);
+        }
+
+        internal static DockReflection Apply(Grid slot,FrameworkElement artwork,DockSettings settings,
+            DockReflection current,TranslateTransform lift=null)
+        {
+            if(!settings.ShowReflection)
+            {
+                if(current!=null)
+                {
+                    artwork.Margin=current.originalMargin;
+                    slot.Children.Remove(current);
+                    current.Background=null;
+                }
+                return null;
+            }
+            var reflection=current ?? new DockReflection(slot,artwork,lift);
+            reflection.Opacity=settings.ReflectionOpacity/100.0;
+            reflection.Height=Math.Round(artwork.Height*settings.ReflectionLength/100.0);
+            return reflection;
+        }
+
+        internal void SetZoom(double value)
+        {
+            if(stretch.ScaleX!=value) stretch.ScaleX=value;
+        }
+    }
+
     internal sealed class DockIconMotion
     {
         internal readonly Button Button;
@@ -45,6 +99,7 @@ namespace Qige
         private readonly ScaleTransform hitScale=new ScaleTransform();
         private readonly DockSpring zoom=new DockSpring(1), horizontal=new DockSpring(0), lift=new DockSpring(0);
         private readonly Grid content;
+        private DockReflection reflection;
         private double targetZoom=1, targetX, targetY;
 
         internal DockIconMotion(Button button,Grid content,FrameworkElement artwork,AppEntry entry)
@@ -60,6 +115,12 @@ namespace Qige
                 RenderTransformOrigin=new Point(0.5,1), RenderTransform=hitScale });
             artwork.RenderTransformOrigin=new Point(0.5,1);
             artwork.RenderTransform=new TransformGroup { Children=new TransformCollection { Scale,offset } };
+        }
+
+        internal void SetReflection(DockSettings settings)
+        {
+            reflection=DockReflection.Apply(content,Artwork,settings,reflection,offset);
+            if(reflection!=null) reflection.SetZoom(Scale.ScaleX);
         }
 
         internal static double Magnification(double distanceInSlots)
@@ -92,6 +153,7 @@ namespace Qige
                 moving|=lift.Advance(targetY,seconds,26,0.78,0.05);
             }
             if (Scale.ScaleX!=zoom.Value) Scale.ScaleX=Scale.ScaleY=zoom.Value;
+            if (reflection!=null) reflection.SetZoom(zoom.Value);
             if (offset.Y!=lift.Value) offset.Y=lift.Value;
             return moving;
         }

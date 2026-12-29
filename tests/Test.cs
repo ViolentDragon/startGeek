@@ -3193,7 +3193,21 @@ class Test
                 var transform=((Grid)dockWindow().Content).LayoutTransform as ScaleTransform;
                 return transform==null ? 1 : transform.ScaleX;
             };
+            var islandHandle=new WindowInteropHelper(islandWindow).Handle;
+            var ownerHandle=new WindowInteropHelper(owner).Handle;
             WithDialog(owner,"启格设置",()=>Click(Find<Button>(owner,"SettingsButton")),dialog=>{
+                // Raising a WPF event alone bypasses the native input block imposed by ShowDialog.
+                Assert(IsWindowEnabled(islandHandle) && !IsWindowEnabled(ownerHandle),
+                    "settings accept Island input while keeping the launcher modal");
+                WithDialog(dialog,"管理分组",()=>Click(Find<Button>(dialog,"ManageGroups")),groupDialog=>{
+                    Assert(!IsWindowEnabled(islandHandle),"a nested dialog still blocks Island input");
+                });
+                Assert(IsWindowEnabled(islandHandle),"closing a nested dialog restores Island input");
+                islandWindow.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
+                islandWindow.UpdateLayout();
+                Assert(Find<StackPanel>(islandWindow,"IslandDetails").IsVisible && dialog.IsVisible,
+                    "hovering the tucked Island expands it without closing settings");
+                Click(Find<Button>(islandWindow,"IslandToggle"));
                 Find<RadioButton>(dialog,"DockTab").IsChecked=true;
                 Find<Slider>(dialog,"DockScale").Value=130;
                 Find<ListBox>(dialog,"DockAlignment").SelectedIndex=(int)DockAlignment.Left;
@@ -3252,6 +3266,8 @@ class Test
                     "real panel wallpaper, transparency and Dock previews survive switching settings pages");
                 Click(Find<Button>(dialog,"Done"));
             });
+            Assert(IsWindowEnabled(ownerHandle) && IsWindowEnabled(islandHandle),
+                "closing settings leaves both the launcher and Island enabled");
             Assert(dockScale()==1 && Find<Button>(owner,"SettingsButton").IsVisible &&
                 DockPanel.GetDock(Find<ListBox>(owner,"Groups"))==Dock.Bottom && widgets.Mode==IslandWidget.Off &&
                 Math.Abs(((ImageBrush)Find<Border>(owner,"WallpaperLayer").Background).Opacity-0.32)<0.001 &&

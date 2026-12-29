@@ -1736,6 +1736,13 @@ namespace Qige
             {
                 ConfigureSettings(w);
                 if(tab!=null) ((RadioButton)w.FindName(tab)).IsChecked = true;
+                // ShowDialog disables all visible windows on this thread before creating the dialog.
+                // Restore only the Island, and only if it was interactive before opening settings.
+                if(island!=null && island.HostWindow.IsVisible)
+                {
+                    var handle=new WindowInteropHelper(island.HostWindow).Handle;
+                    if(IsWindowEnabled(handle)) w.SourceInitialized+=(s,e)=>EnableWindow(handle,true);
+                }
                 w.ShowDialog();
             }
             finally
@@ -2269,6 +2276,8 @@ namespace Qige
         [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);
         [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd,int id);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr hwnd,bool enable);
         [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
         [DllImport("kernel32.dll")] private static extern bool K32EmptyWorkingSet(IntPtr process);
     }

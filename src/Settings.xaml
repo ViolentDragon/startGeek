@@ -1204,7 +1204,12 @@
                   </StackPanel>
                 </Grid>
                 <Border Style="{StaticResource Rule}" Margin="0,8,0,6"/>
-                <CheckBox x:Name="DockMagnify" Content="悬停放大图标" Style="{StaticResource SettingsSwitch}"/>
+                <StackPanel Orientation="Horizontal">
+                  <CheckBox x:Name="DockMagnify" Content="悬停动效" Style="{StaticResource SettingsSwitch}"/>
+                  <ComboBox x:Name="DockHoverStyle" Width="156" Margin="16,0,0,0" MaxDropDownHeight="360"
+                            IsEnabled="{Binding IsChecked,ElementName=DockMagnify}" AutomationProperties.Name="Dock 悬停样式"
+                            ToolTip="选好样式后，将鼠标移到桌面 Dock 上预览"/>
+                </StackPanel>
                 <Border Style="{StaticResource Rule}" Margin="0,8,0,6"/>
                 <CheckBox x:Name="DockReflection" Content="图标倒影" Style="{StaticResource SettingsSwitch}"
                           AutomationProperties.HelpText="在 Dock 图标下方显示渐隐的镜像，长度按图标高度计算"/>

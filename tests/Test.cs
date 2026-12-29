@@ -1971,23 +1971,21 @@ class Test
     static async Task CheckDockHover(DesktopDock dock,Button first,Button second,Grid artwork,Border plate)
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
-        var light=(DockHoverLight)typeof(DesktopDock).GetField("hoverLight",flags).GetValue(dock);
+        var effect=(DockHover)typeof(DesktopDock).GetField("hoverEffect",flags).GetValue(dock);
         var hover=typeof(DesktopDock).GetMethod("SetHover",flags);
         double bottom=artwork.TranslatePoint(new Point(0,artwork.ActualHeight),plate).Y;
         hover.Invoke(dock,new object[]{ first });
         await Task.Delay(320);
         double rise=bottom-artwork.TranslatePoint(new Point(0,artwork.ActualHeight),plate).Y;
         double scale=((ScaleTransform)first.Tag).ScaleX,neighbor=((ScaleTransform)second.Tag).ScaleX;
-        Assert(scale>1.3 && scale<1.4 && neighbor>1.05 && neighbor<1.2 && rise>10 && rise<14,
-            "the active app floats above its gently enlarged neighbor");
-        Assert(light.Opacity>.85 && !light.IsHitTestVisible && Math.Abs(light.TranslatePoint(new Point(),plate).X-
-            first.TranslatePoint(new Point(first.ActualWidth/2,0),plate).X)<12,
-            "one non-interactive highlight tracks the lifted icon");
+        Assert(scale>1.45 && scale<=1.53 && neighbor>1.18 && neighbor<scale && Math.Abs(rise)<.1,
+            "the default wave enlarges from a shared baseline");
+        Assert(effect.Opacity==0 && !effect.IsHitTestVisible,"the wave leaves the material and hit targets clear");
         hover.Invoke(dock,new object[]{null});
         await Task.Delay(360);
-        Assert(light.Opacity==0 && ((ScaleTransform)first.Tag).ScaleX==1 &&
+        Assert(effect.Opacity==0 && ((ScaleTransform)first.Tag).ScaleX==1 &&
             Math.Abs(bottom-artwork.TranslatePoint(new Point(0,artwork.ActualHeight),plate).Y)<.1,
-            "the light and hover transforms clear on exit");
+            "hover transforms clear on exit");
         hover.Invoke(dock,new object[]{ first });
         await Task.Delay(250);
     }
@@ -2487,10 +2485,11 @@ class Test
         string folder=Path.Combine(root,"dock-"+Guid.NewGuid().ToString("N"));
         var spring60=new DockSpring(1);
         var spring120=new DockSpring(1);
-        for(int frame=0;frame<12;frame++)spring60.Advance(1.36,1.0/60,32,0.8,0.001);
-        for(int frame=0;frame<24;frame++)spring120.Advance(1.36,1.0/120,32,0.8,0.001);
-        Assert(Math.Abs(spring60.Value-spring120.Value)<0.001 && Math.Abs(DockIconMotion.Magnification(0)-1.36)<.001 &&
-            DockIconMotion.Magnification(0.5)>DockIconMotion.Magnification(1) && DockIconMotion.Magnification(2)==1,
+        for(int frame=0;frame<12;frame++)spring60.Advance(1.52,1.0/60,38,0.97,0.001);
+        for(int frame=0;frame<24;frame++)spring120.Advance(1.52,1.0/120,38,0.97,0.001);
+        var wave=DockHoverStyle.Wave;
+        Assert(Math.Abs(spring60.Value-spring120.Value)<0.001 && DockHover.Influence(wave,0)==1 &&
+            DockHover.Influence(wave,.5)>DockHover.Influence(wave,1) && DockHover.Influence(wave,3)==0,
             "Dock magnification follows pointer distance and its spring is independent of display frame rate");
         var store=new LibraryStore(folder);
         var data=store.Load();
@@ -2920,6 +2919,24 @@ class Test
         Assert(trayIcon.Child!=null && quickIcon.Source!=null && runningIcon.Source!=null,"Dock preview uses all three system icons");
         var pins=draft.Pins;
         var serializer=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(DockSettings));
+        var hover=Find<ComboBox>(editor,"DockHoverStyle");
+        int previous=hover.SelectedIndex;
+        Assert(hover.Items.Count==Enum.GetValues(typeof(DockHoverStyle)).Length &&
+            new DockSettings { HoverStyle=(DockHoverStyle)999 }.Normalized().HoverStyle==DockHoverStyle.Wave,
+            "all Dock effects are selectable and unknown styles fall back to the wave");
+        foreach(DockHoverStyle kind in Enum.GetValues(typeof(DockHoverStyle)))
+        {
+            hover.SelectedIndex=(int)kind;
+            using(var stream=new MemoryStream())
+            {
+                serializer.WriteObject(stream,draft.Settings);
+                stream.Position=0;
+                var saved=((DockSettings)serializer.ReadObject(stream)).Normalized();
+                Assert(saved.HoverStyle==kind && saved.Matches(draft.Settings) && draft.Pins.SequenceEqual(pins),
+                    "Dock hover style persists independently of pins "+kind);
+            }
+        }
+        hover.SelectedIndex=previous;
         for(int mask=0;mask<8;mask++)
         {
             bool showTray=(mask & 1)!=0,showQuick=(mask & 2)!=0,showRunning=(mask & 4)!=0;

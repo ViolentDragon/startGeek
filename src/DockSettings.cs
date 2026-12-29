@@ -11,6 +11,7 @@ namespace Qige
 {
     public enum DockMaterial { Glass, Solid, Clear }
     public enum DockAlignment { Center, Left, Right }
+    public enum DockHoverStyle { Wave, Fan, Lens, Magnet, Ink, Spotlight, Spring, Bookmark, Orbit, Cards }
 
     [DataContract]
     public sealed class DockSettings
@@ -21,6 +22,7 @@ namespace Qige
         [DataMember(EmitDefaultValue=false)] public int BottomOffset { get; set; }
         [DataMember(EmitDefaultValue=false)] public string Monitor { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableMagnification { get; set; }
+        [DataMember(EmitDefaultValue=false)] public DockHoverStyle HoverStyle { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool ShowReflection { get; set; }
         [DataMember(EmitDefaultValue=false)] public int ReflectionOpacity { get; set; }
         [DataMember(EmitDefaultValue=false)] public int ReflectionLength { get; set; }
@@ -58,6 +60,7 @@ namespace Qige
                     Math.Max(MinReflectionOpacity,Math.Min(MaxReflectionOpacity,ReflectionOpacity)),
                 ReflectionLength=ReflectionLength==0 ? DefaultReflectionLength :
                     Math.Max(MinReflectionLength,Math.Min(MaxReflectionLength,ReflectionLength)),
+                HoverStyle=Enum.IsDefined(typeof(DockHoverStyle),HoverStyle) ? HoverStyle : DockHoverStyle.Wave,
                 DisableMagnification=DisableMagnification, HideQuickSettings=HideQuickSettings, HideSystemTray=HideSystemTray,
                 HideOpenApps=HideOpenApps,
                 DisableGenie=DisableGenie, AnimationDuration=AnimationDuration==0 ? DefaultDuration : ClampDuration(AnimationDuration),
@@ -68,7 +71,7 @@ namespace Qige
         internal bool Matches(DockSettings other)
         {
             return Scale == other.Scale && Material == other.Material && Alignment == other.Alignment &&
-                BottomOffset == other.BottomOffset &&
+                BottomOffset == other.BottomOffset && HoverStyle==other.HoverStyle &&
                 ShowReflection == other.ShowReflection && ReflectionOpacity == other.ReflectionOpacity &&
                 ReflectionLength == other.ReflectionLength &&
                 String.Equals(Monitor,other.Monitor,StringComparison.OrdinalIgnoreCase) &&
@@ -114,7 +117,7 @@ namespace Qige
         private readonly CheckBox genie, openAnimation;
         private readonly Slider duration;
         private readonly TextBox durationText;
-        private readonly ComboBox monitor;
+        private readonly ComboBox monitor,hoverStyle;
         private readonly ListBox material, alignment;
         private readonly Slider scale, offset;
         private readonly CheckBox reflection;
@@ -148,6 +151,7 @@ namespace Qige
                     Scale=(int)scale.Value, Material=(DockMaterial)material.SelectedIndex,
                     Alignment=(DockAlignment)alignment.SelectedIndex, BottomOffset=(int)offset.Value,
                     Monitor=monitor.SelectedValue as string, DisableMagnification=magnify.IsChecked!=true,
+                    HoverStyle=(DockHoverStyle)hoverStyle.SelectedIndex,
                     ShowReflection=reflection.IsChecked==true, ReflectionOpacity=(int)reflectionOpacity.Value,
                     ReflectionLength=(int)reflectionLength.Value,
                     HideQuickSettings=quickSettings.IsChecked!=true,
@@ -166,6 +170,9 @@ namespace Qige
             systemTray=(CheckBox)window.FindName("ShowSystemTray");
             openApps=(CheckBox)window.FindName("DockOpenApps");
             magnify=(CheckBox)window.FindName("DockMagnify");
+            hoverStyle=(ComboBox)window.FindName("DockHoverStyle");
+            hoverStyle.ItemsSource=new[]{"平滑波浪","扇形展开","磨砂透镜","磁吸跟随","墨滴相连",
+                "聚光追踪","弹线落点","抽屉书签","星环环绕","层叠卡片"};
             reflection=(CheckBox)window.FindName("DockReflection");
             reflectionOpacity=(Slider)window.FindName("DockReflectionOpacity");
             reflectionLength=(Slider)window.FindName("DockReflectionLength");
@@ -230,7 +237,7 @@ namespace Qige
                 check.Checked+=(s,e)=>UpdatePreview();
                 check.Unchecked+=(s,e)=>UpdatePreview();
             }
-            foreach(var combo in new System.Windows.Controls.Primitives.Selector[]{ material,alignment,monitor })
+            foreach(var combo in new System.Windows.Controls.Primitives.Selector[]{ material,alignment,monitor,hoverStyle })
                 combo.SelectionChanged+=(s,e)=>UpdatePreview();
             scale.ValueChanged+=(s,e)=>UpdatePreview();
             offset.ValueChanged+=(s,e)=>UpdatePreview();
@@ -275,6 +282,7 @@ namespace Qige
                 alignment.SelectedIndex=(int)settings.Alignment;
                 monitor.SelectedValue=settings.Monitor;
                 magnify.IsChecked=!settings.DisableMagnification;
+                hoverStyle.SelectedIndex=(int)settings.HoverStyle;
                 reflection.IsChecked=settings.ShowReflection;
                 reflectionOpacity.Value=settings.ReflectionOpacity;
                 reflectionLength.Value=settings.ReflectionLength;

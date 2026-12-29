@@ -87,43 +87,6 @@ namespace Qige
         }
     }
 
-    // One pool of light follows the lifted artwork across the Dock. Reuse the
-    // same drawing throughout the gesture, including when two icons share focus.
-    internal sealed class DockHoverLight : FrameworkElement
-    {
-        private readonly TranslateTransform position=new TranslateTransform(0,44);
-        private static readonly Brush halo=Glow(Color.FromArgb(133,104,206,255));
-        private static readonly Brush core=Glow(Color.FromArgb(225,224,249,255));
-
-        private static Brush Glow(Color color)
-        {
-            var brush=new RadialGradientBrush(color,Color.FromArgb(0,color.R,color.G,color.B));
-            brush.Freeze();
-            return brush;
-        }
-
-        internal DockHoverLight()
-        {
-            IsHitTestVisible=false;
-            Opacity=0;
-            RenderTransform=position;
-        }
-
-        protected override void OnRender(DrawingContext dc)
-        {
-            dc.DrawEllipse(halo,null,new Point(0,-3),32,13);
-            dc.DrawEllipse(halo,null,new Point(),23,4);
-            dc.DrawEllipse(core,null,new Point(),17,1.9);
-        }
-
-        internal void Follow(double x,double strength)
-        {
-            if(strength>0 && position.X!=x) position.X=x;
-            double opacity=Math.Min(1,strength);
-            if(Opacity!=opacity) Opacity=opacity;
-        }
-    }
-
     internal sealed class DockIconMotion
     {
         internal readonly Button Button;
@@ -132,12 +95,14 @@ namespace Qige
         internal string Path { get { return Entry.Target; } }
         internal readonly ScaleTransform Scale=new ScaleTransform(1,1);
         private readonly TranslateTransform offset=new TranslateTransform();
+        private readonly RotateTransform tilt=new RotateTransform();
+        private readonly DockSpring angle=new DockSpring(0);
         private readonly TranslateTransform position=new TranslateTransform();
         private readonly ScaleTransform hitScale=new ScaleTransform();
         private readonly DockSpring zoom=new DockSpring(1), horizontal=new DockSpring(0), lift=new DockSpring(0);
         private readonly Grid content;
         private DockReflection reflection;
-        private double targetZoom=1, targetX, targetY;
+        private double targetZoom=1, targetX, targetY, targetAngle;
 
         internal DockIconMotion(Button button,Grid content,FrameworkElement artwork,AppEntry entry)
         {
@@ -151,7 +116,8 @@ namespace Qige
             content.Children.Insert(0,new Border { Background=Brushes.Transparent,
                 RenderTransformOrigin=new Point(0.5,1), RenderTransform=hitScale });
             artwork.RenderTransformOrigin=new Point(0.5,1);
-            artwork.RenderTransform=new TransformGroup { Children=new TransformCollection { Scale,offset } };
+            tilt.CenterY=-artwork.Height/2;
+            artwork.RenderTransform=new TransformGroup { Children=new TransformCollection { tilt,Scale,offset } };
         }
 
         internal void SetReflection(DockSettings settings)
@@ -160,22 +126,12 @@ namespace Qige
             if(reflection!=null) reflection.SetZoom(Scale.ScaleX);
         }
 
-        internal const double HoverRise=12,HoverZoom=.36;
-        internal double HoverLift { get { return Math.Max(0,-lift.Value); } }
-
-        internal static double Magnification(double distanceInSlots)
-        {
-            // A narrow crest lifts the focused icon while the next slots ease apart.
-            double distance=Math.Min(1,Math.Abs(distanceInSlots)/1.55);
-            double falloff=1-distance*distance;
-            return 1+HoverZoom*falloff*falloff;
-        }
-
-        internal void Target(double scale,double x=0,double y=0)
+        internal void Target(double scale,double x=0,double y=0,double degrees=0)
         {
             targetZoom=scale;
             targetX=x;
             targetY=y;
+            targetAngle=degrees;
         }
 
         internal bool Step(double seconds,bool reducedMotion,double rise=0)
@@ -186,13 +142,16 @@ namespace Qige
                 zoom.Reset(targetZoom);
                 horizontal.Reset(targetX);
                 lift.Reset(targetY);
+                angle.Reset(targetAngle);
             }
             else
             {
-                moving=zoom.Advance(targetZoom,seconds,32,0.8,0.0005);
+                moving=zoom.Advance(targetZoom,seconds,38,0.97,0.0005);
                 moving|=horizontal.Advance(targetX,seconds,26,0.78,0.05);
                 moving|=lift.Advance(targetY,seconds,35,0.72,0.05);
+                moving|=angle.Advance(targetAngle,seconds,35,0.86,0.02);
             }
+            if(tilt.Angle!=angle.Value) tilt.Angle=angle.Value;
             if (Scale.ScaleX!=zoom.Value) Scale.ScaleX=Scale.ScaleY=zoom.Value;
             if (reflection!=null) reflection.SetZoom(zoom.Value);
             if (offset.Y!=lift.Value-rise) offset.Y=lift.Value-rise;

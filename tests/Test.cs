@@ -300,9 +300,9 @@ class Test
         }
     }
 
-    static UpdateRelease ParseUpdate(string json)
+    static UpdateRelease ParseUpdate(string json,Version installed=null)
     {
-        using(var stream=new MemoryStream(Encoding.UTF8.GetBytes(json))) return AppUpdate.ReadRelease(stream);
+        using(var stream=new MemoryStream(Encoding.UTF8.GetBytes(json))) return AppUpdate.ReadRelease(stream,installed);
     }
 
     static async Task CheckAppUpdate()
@@ -6846,6 +6846,37 @@ class Test
             try { await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.Gitee); }
             catch(InvalidDataException) { rejected=true; }
             Assert(rejected,"a Gitee metadata redirect outside the trusted hosts is refused");
+
+            string single=json.Substring(0,json.IndexOf("},{",StringComparison.Ordinal)+1)+"]}";
+            string feed=json.Replace("\"assets\":","\"update_branch\":\"qige-updates\",\"assets\":")
+                .Replace(prefix+"Qige-from-",AppUpdate.GitHubUpdates+"Qige-from-");
+            mock.Requests.Clear();
+            mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
+                url.Host=="api.github.com" ? single : feed)};
+            var split=await AppUpdate.CheckLatest(client,CancellationToken.None,installed);
+            Assert(mock.Requests.Count==2 && mock.Requests.Last().AbsoluteUri==AppUpdate.GitHubUpdates+"Qige-update.json" &&
+                split.Download.AbsoluteUri==prefix+"Qige.exe" && split.Delta.Download.AbsoluteUri==AppUpdate.GitHubUpdates+"Qige-from-v3.2.142.delta" &&
+                split.Delta.Fallbacks.Last().AbsoluteUri==AppUpdate.GiteeUrl+"/raw/qige-updates/Qige-from-v3.2.142.delta",
+                "single-asset release obtains matching patches from separate first-party branches");
+            mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
+                url.Host=="api.github.com" ? single : feed.Replace(new string('a',64),new string('c',64)))};
+            var mismatch=await AppUpdate.CheckLatest(client,CancellationToken.None,installed);
+            Assert(mismatch.Delta==null && mismatch.Hash==split.Hash,"a stale branch cannot replace the release hash");
+            mock.Reply=url=>url.Host=="api.github.com" ? new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(single)} :
+                new HttpResponseMessage(HttpStatusCode.NotFound);
+            var full=await AppUpdate.CheckLatest(client,CancellationToken.None,installed);
+            Assert(full.Delta==null && full.Download==split.Download,"a missing branch preserves full-package updates");
+            mock.Reply=url=>url.Host=="api.github.com" ? new HttpResponseMessage(HttpStatusCode.Forbidden) :
+                new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(feed)};
+            var fromBranch=await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.GitHub);
+            Assert(fromBranch.Delta.Download==split.Delta.Download,"GitHub API throttling falls back to its update branch");
+            mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
+                url.AbsolutePath.EndsWith("/qige-updates") ? "{\"commit\":{\"sha\":\""+pin+"\"}}" : feed)};
+            var pinned=await AppUpdate.CheckLatest(client,CancellationToken.None,installed,UpdateSource.Gitee);
+            Assert(pinned.Download==gitee.Download && pinned.Delta.Download==gitee.Delta.Fallbacks.Single() &&
+                pinned.Delta.Fallbacks.Single()==split.Delta.Download,"Gitee branch patches are pinned and full packages remain release attachments");
+            var untrusted=ParseUpdate(feed.Replace(AppUpdate.GitHubUpdates,"https://example.org/"),installed);
+            Assert(untrusted.Delta==null,"untrusted patch links are not imported");
         }
         var folder=Path.Combine(root,"update-source-"+Guid.NewGuid().ToString("N"));
         int calls=0;

@@ -30,6 +30,7 @@ namespace Qige
     {
         internal Version Version;
         internal UpdateAsset Delta;
+        internal bool SeparateUpdates;
     }
 
     internal sealed class UpdateProgress
@@ -51,7 +52,7 @@ namespace Qige
             IsDelta=!(asset is UpdateRelease);
             // The current request can be a fallback, even for a manually chosen source.
             url=url ?? asset.Download;
-            if(url!=null) Channel=url.Host=="github.com" ? "GitHub" : url.Host=="gitee.com" ? "Gitee" :
+            if(url!=null) Channel=url.Host=="github.com" || url.Host=="raw.githubusercontent.com" ? "GitHub" : url.Host=="gitee.com" ? "Gitee" :
                 url.Host=="gh-proxy.com" ? "国内镜像" : url.Host;
             BytesPerSecond=bytesPerSecond;
             Received=received;
@@ -75,6 +76,7 @@ namespace Qige
     {
         internal const string ProjectUrl="https://github.com/ViolentDragon/startGeek";
         internal const string GiteeUrl="https://gitee.com/silencedragon/start-geek";
+        internal const string GitHubUpdates="https://raw.githubusercontent.com/ViolentDragon/startGeek/qige-updates/";
         private const string GiteeFeed="https://gitee.com/api/v5/repos/silencedragon/start-geek/branches/qige-updates";
         private const string Mirror="https://gh-proxy.com/";
         internal const string InstallArgument="--install-update", CleanupArgument="--updated";
@@ -169,14 +171,16 @@ namespace Qige
                 if(asset==null) continue;
                 var name=asset.Download.Segments.Last();
                 var path="/releases/download/v"+release.Version+"/"+name;
-                var github=new Uri(ProjectUrl+path);
+                bool separate=asset!=release && release.SeparateUpdates;
+                var github=new Uri(separate ? GitHubUpdates+name : ProjectUrl+path);
                 var mirror=new Uri(Mirror+github.AbsoluteUri);
-                // Gitee may require a login for large raw blobs. Release assets use the same pinned digest.
-                var gitee=new Uri(GiteeUrl+path);
+                // Full packages always come from Releases. Pin Gitee updates when its API is available.
+                var gitee=new Uri(separate ? (pinnedFiles ?? GiteeUrl+"/raw/qige-updates/")+name : GiteeUrl+path);
                 asset.Automatic=source==UpdateSource.Auto;
                 asset.Download=source==UpdateSource.Gitee ? gitee :
                     source==UpdateSource.GitHubMirror ? mirror : github;
                 asset.Fallbacks=asset.Automatic ? new[]{mirror,gitee} :
+                    source==UpdateSource.Gitee && separate ? new[]{github} :
                     source==UpdateSource.Gitee && asset!=release && pinnedFiles!=null ? new[]{new Uri(pinnedFiles+name)} :
                     new[]{source==UpdateSource.GitHubMirror ? github : mirror};
             }
@@ -185,6 +189,7 @@ namespace Qige
 
         private static async Task<UpdateRelease> CheckGitHub(HttpClient client,CancellationToken token,Version installed)
         {
+            UpdateRelease latest=null;
             try
             {
                 using(var request=new HttpRequestMessage(HttpMethod.Get,"https://api.github.com/repos/ViolentDragon/startGeek/releases/latest"))
@@ -194,16 +199,38 @@ namespace Qige
                     using(var response=await client.SendAsync(request,token).ConfigureAwait(false))
                     {
                         response.EnsureSuccessStatusCode();
-                        using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false)) return ReadRelease(stream,installed);
+                        using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false)) latest=ReadRelease(stream,installed);
                     }
                 }
             }
             catch(HttpRequestException) { token.ThrowIfCancellationRequested(); }
             catch(OperationCanceledException) { token.ThrowIfCancellationRequested(); }
 
-            // Anonymous API requests can be rate-limited independently of release downloads.
-            // Apply the same URL, version, size and digest checks to both sources.
-            var manifest=new Uri(ProjectUrl+"/releases/latest/download/Qige-update.json");
+            if(latest==null) return await ReadGitHubFeed(client,installed,token).ConfigureAwait(false);
+            if(latest.Delta!=null || !UpdateDelta.Supports(installed,latest.Version)) return latest;
+            // The release may be live before the update branch. Never pair different builds.
+            using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                deadline.CancelAfter(TimeSpan.FromSeconds(4));
+                try
+                {
+                    var feed=await ReadGitHubFeed(client,installed,deadline.Token).ConfigureAwait(false);
+                    if(feed.Version==latest.Version && feed.Size==latest.Size && feed.Delta!=null &&
+                        String.Equals(feed.Hash,latest.Hash,StringComparison.OrdinalIgnoreCase)) return feed;
+                }
+                catch(Exception error)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(!(error is HttpRequestException || error is OperationCanceledException || error is IOException ||
+                        error is InvalidDataException || error is SerializationException || error is InvalidOperationException)) throw;
+                }
+            }
+            return latest;
+        }
+
+        private static async Task<UpdateRelease> ReadGitHubFeed(HttpClient client,Version installed,CancellationToken token)
+        {
+            var manifest=new Uri(GitHubUpdates+"Qige-update.json");
             using(var response=await OpenDownload(client,manifest,token,HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
             using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false)) return ReadRelease(stream,installed);
         }
@@ -244,9 +271,12 @@ namespace Qige
             var asset=assets.SingleOrDefault(a=>a!=null && a.Name==PackageName);
             string deltaName=UpdateDelta.AssetName(installed ?? CurrentVersion);
             var delta=assets.FirstOrDefault(a=>a!=null && a.Name==deltaName);
+            bool separate=release.UpdateBranch=="qige-updates";
             var result=asset==null ? null : FromMetadata(version,asset.Size,AssetHash(asset,directory),
-                delta==null ? 0 : delta.Size,AssetHash(delta,directory),installed);
+                delta==null ? 0 : delta.Size,AssetHash(delta,separate ? GitHubUpdates : directory),installed);
             if(result==null) throw new InvalidDataException("最新版安装包尚未就绪或缺少有效的校验信息。");
+            result.SeparateUpdates=separate;
+            if(separate && result.Delta!=null) result.Delta.Download=new Uri(GitHubUpdates+deltaName);
             return result;
         }
 
@@ -263,8 +293,11 @@ namespace Qige
             if(origin.Host=="gitee.com")
                 return uri.Host=="gitee.com" || uri.Host=="foruda.gitee.com" ||
                     uri.Host=="raw.giteeusercontent.com" || uri.Host=="giteeusercontent.com";
+            if(origin.Host=="raw.githubusercontent.com")
+                return uri.AbsoluteUri.StartsWith(GitHubUpdates,StringComparison.Ordinal);
             if(uri.Host=="gh-proxy.com")
-                return origin.Host==uri.Host && uri.AbsoluteUri.StartsWith(Mirror+ProjectUrl+"/releases/download/",StringComparison.Ordinal);
+                return origin.Host==uri.Host && (uri.AbsoluteUri.StartsWith(Mirror+ProjectUrl+"/releases/download/",StringComparison.Ordinal) ||
+                    uri.AbsoluteUri.StartsWith(Mirror+GitHubUpdates,StringComparison.Ordinal));
             return uri.Host=="github.com" || uri.Host=="release-assets.githubusercontent.com" ||
                 uri.Host=="objects.githubusercontent.com" || uri.Host=="github-releases.githubusercontent.com";
         }
@@ -799,6 +832,7 @@ namespace Qige
             [DataMember(Name="tag_name")] public string Tag { get; set; }
             [DataMember(Name="draft")] public bool Draft { get; set; }
             [DataMember(Name="prerelease")] public bool Prerelease { get; set; }
+            [DataMember(Name="update_branch")] public string UpdateBranch { get; set; }
             [DataMember(Name="assets")] public AssetInfo[] Assets { get; set; }
         }
 

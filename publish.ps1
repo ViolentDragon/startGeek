@@ -9,6 +9,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
+. (Join-Path $root 'src\publish-feed.ps1')
+$rawGitHub = 'https://raw.githubusercontent.com/ViolentDragon/startGeek'
 $repo = 'ViolentDragon/startGeek'
 $remoteUrl = 'https://github.com/ViolentDragon/startGeek.git'
 $api = "https://api.github.com/repos/$repo"
@@ -287,10 +289,11 @@ function Write-UpdateManifest([string]$tag, $assets, [string]$file) {
         if ($asset.state -cne 'uploaded' -or $asset.size -le 0 -or $asset.digest -cnotmatch '^sha256:[a-f0-9]{64}$') {
             throw "Missing published metadata for $($asset.name)"
         }
-        [ordered]@{ name=$asset.name; state='uploaded'; size=$asset.size; digest=$asset.digest
-            browser_download_url="https://github.com/$repo/releases/download/$tag/$($asset.name)" }
+        $url=if($asset.name -ceq 'Qige.exe'){"https://github.com/$repo/releases/download/$tag/Qige.exe"}
+             else{"$rawGitHub/qige-updates/$($asset.name)"}
+        [ordered]@{ name=$asset.name; state='uploaded'; size=$asset.size; digest=$asset.digest; browser_download_url=$url }
     })
-    $json = [ordered]@{ tag_name=$tag; draft=$false; prerelease=$false; assets=$entries } | ConvertTo-Json -Depth 5 -Compress
+    $json = [ordered]@{ tag_name=$tag; draft=$false; prerelease=$false; update_branch='qige-updates'; assets=$entries } | ConvertTo-Json -Depth 5 -Compress
     [IO.File]::WriteAllText($file,$json,[Text.UTF8Encoding]::new($false))
 }
 
@@ -311,82 +314,48 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $assistantName='Qige-Upgrade.exe'
     $manifestName='Qige-update.json'
     $assistant=Join-Path (Split-Path $exe -Parent) $assistantName
-    $includeAssistant=Test-Path -LiteralPath $assistant -PathType Leaf
-    $notes = "Windows desktop launcher. Download Qige.exe below.$([Environment]::NewLine)$([Environment]::NewLine)Commit: $commit$([Environment]::NewLine)SHA-256: $localHash"
-    if ($includeAssistant) {
-        Assert-PackageVersion $assistant $tag
-        $notes="已安装启格请在「设置 → 关于」点击「立即更新」。支持内置助手的版本会自动安装并重启。`n`n[首次下载](https://github.com/$repo/releases/download/$tag/Qige.exe) · [旧版更新失败时使用修复助手](https://github.com/$repo/releases/latest/download/$assistantName)`n`n$notes"
-    }
+    Assert-PackageVersion $assistant $tag
+    $notes = "[下载 Qige.exe](https://github.com/$repo/releases/download/$tag/Qige.exe) · [下载源码 ZIP](https://github.com/$repo/archive/refs/tags/$tag.zip)`n`n已安装启格可在「设置 → 关于」中点击「立即更新」。`n`n提交 $commit`n`nSHA-256 $localHash"
     if (!$release) {
         $release = Send-ReleaseJson Post "$api/releases" @{tag_name=$tag;target_commitish=$commit;name="启格 $tag";body=$notes;draft=$true} $headers
     }
 
-    $bases = @(Get-DeltaBases $tag $headers $metadata)
-    $asset = $release.assets | Where-Object { $_.name -ceq 'Qige.exe' } | Select-Object -First 1
-    if ($release.draft -or !$asset -or $asset.state -ne 'uploaded') {
-        $asset = Send-Asset $release 'Qige.exe' $exe $headers
-        $updateAssets=@($asset)
-        if ($includeAssistant) { [void](Send-Asset $release $assistantName $assistant $headers) }
-        $expected = $asset.digest.Substring(7)
-        if ($expected -ne $localHash) {
-            # A resumed draft can contain a previous machine's build.
-            $exe = Join-Path $cache "draft-$tag.exe"
-            Receive-Asset $asset $exe $headers $true
-            Assert-PackageVersion $exe $tag
-        }
-        foreach ($base in $bases) {
-            $patch = Join-Path $cache "$tag-$($base.Name)"
-            $existing = $release.assets | Where-Object { $_.name -ceq $base.Name -and $_.state -eq 'uploaded' } | Select-Object -First 1
-            if ($existing) {
-                Receive-Asset $existing $patch $headers $true
-            } else {
-                Write-Host "Creating $($base.Name) for $tag"
-                [Qige.UpdateDelta]::Create($base.Source,$exe,$patch)
-            }
-            Assert-Delta $base.Source $patch $expected
-            if (!$existing) { $existing=Send-Asset $release $base.Name $patch $headers }
-            $updateAssets+=$existing
-        }
-        if ($includeAssistant) {
-            $manifest=Join-Path $cache "$tag-$manifestName"
-            Write-UpdateManifest $tag $updateAssets $manifest
-            $uploaded=Send-Asset $release $manifestName $manifest $headers
-            if ($uploaded.digest -cne "sha256:$(Get-Sha256 $manifest)") { throw 'Update manifest differs from release assets.' }
-        }
-        $notes = $notes.Replace($localHash,$expected)
+    if (@($release.assets | Where-Object name -cne 'Qige.exe').Count) { throw "Unexpected attachments on $tag. Existing files were preserved." }
+    $asset = Send-Asset $release 'Qige.exe' $exe $headers
+    if ($asset.digest -cne "sha256:$localHash") { throw "Published $tag does not match the build snapshot." }
+    if ($release.draft) {
         $release = Send-ReleaseJson Patch "$api/releases/$($release.id)" @{draft=$false;body=$notes;make_latest='true'} $headers
     }
-
-    $asset = $release.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' } | Select-Object -First 1
-    if (!$asset) { throw "Release $tag has no uploaded Qige.exe." }
+    if ($release.draft -or $release.prerelease -or @($release.assets).Count -ne 1 -or $release.assets[0].name -cne 'Qige.exe') {
+        throw "Expected only Qige.exe on the official release for $tag."
+    }
     $download = Join-Path $cache "download-$tag.exe"
     Receive-Asset $asset $download $headers $metadata.private
     $verified = Get-Sha256 $download
-    if ("sha256:$verified" -ne $asset.digest -or $release.body -notmatch $verified) { throw 'Downloaded release checksum mismatch.' }
+    if ($verified -cne $localHash -or $release.body -notmatch $verified) { throw 'Downloaded release checksum mismatch.' }
     Assert-PackageVersion $download $tag
-    if ($includeAssistant) {
-        $updateTool=$release.assets | Where-Object { $_.name -ceq $assistantName } | Select-Object -First 1
-        $copy=Join-Path $cache "download-$tag-$assistantName"
-        Receive-Asset $updateTool $copy $headers $metadata.private
-        Assert-PackageVersion $copy $tag
-        Write-Host "Verified $assistantName for $tag"
-        $manifestAsset=$release.assets | Where-Object { $_.name -ceq $manifestName } | Select-Object -First 1
-        $downloadedManifest=Join-Path $cache "download-$tag-$manifestName"
-        Receive-Asset $manifestAsset $downloadedManifest $headers $metadata.private
-        $updates=@($asset)
-        foreach ($base in $bases) { $updates+=@($release.assets | Where-Object { $_.name -ceq $base.Name }) }
-        $expectedManifest=Join-Path $cache "$tag-$manifestName"
-        Write-UpdateManifest $tag $updates $expectedManifest
-        if ((Get-Sha256 $downloadedManifest) -cne (Get-Sha256 $expectedManifest)) { throw 'Incorrect published update manifest.' }
-        Write-Host "Verified $manifestName for $tag"
-    }
+
+    # MSDelta records the target timestamp. Repeat the same bytes on a verification retry.
+    [IO.File]::SetLastWriteTimeUtc($download,[datetime]::new(2000,1,1,0,0,0,[DateTimeKind]::Utc))
+    $updates=@($asset)
+    $files=[ordered]@{}
+    $files[$assistantName]=$assistant
+    $bases=@(Get-DeltaBases $tag $headers $metadata)
     foreach ($base in $bases) {
-        $delta = $release.assets | Where-Object { $_.name -ceq $base.Name } | Select-Object -First 1
-        $patch = Join-Path $cache "download-$tag-$($base.Name)"
-        Receive-Asset $delta $patch $headers $metadata.private
+        $patch=Join-Path $cache "$tag-$($base.Name)"
+        [Qige.UpdateDelta]::Create($base.Source,$download,$patch)
         Assert-Delta $base.Source $patch $verified
-        Write-Host "Verified $($base.Name): $((Get-Item -LiteralPath $patch).Length) bytes"
+        $files[$base.Name]=$patch
+        $updates += [pscustomobject]@{name=$base.Name;state='uploaded';size=(Get-Item -LiteralPath $patch).Length;digest="sha256:$(Get-Sha256 $patch)"}
     }
+    $files[$manifestName]=Join-Path $cache "$tag-$manifestName"
+    Write-UpdateManifest $tag $updates $files[$manifestName]
+    $feed=Publish-UpdateFeed $root origin $tag $files $rawGitHub (Join-Path $cache "download-$tag-")
+    Assert-PackageVersion (Join-Path $cache "download-$tag-$assistantName") $tag
+    foreach ($base in $bases) {
+        Assert-Delta $base.Source (Join-Path $cache "download-$tag-$($base.Name)") $verified
+    }
+    Write-Host "GitHub update branch verified: $feed"
     # Persist the handoff before clearing GitHub verification so retries cannot skip Gitee.
     [IO.File]::WriteAllText((Join-Path $cache "mirror-$tag.pending"), $commit)
     [IO.File]::Delete($pending)

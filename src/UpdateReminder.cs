@@ -44,7 +44,7 @@ namespace Qige
                 {
                     string[] lines=File.ReadAllLines(file);
                     Version version; long size;
-                    if(lines.Length==10 ? lines[9]==Source.ToString() : Source==UpdateSource.Auto && (lines.Length==6 || lines.Length==9))
+                    if(lines.Length==10 || lines.Length==11 ? lines[9]==Source.ToString() : Source==UpdateSource.Auto && (lines.Length==6 || lines.Length==9))
                     {
                         // Keep the package metadata for About. Check dates and notification arrivals
                         // belong to this process so even a same-day restart checks again.
@@ -53,7 +53,11 @@ namespace Qige
                             Int64.TryParse(lines[7],NumberStyles.None,CultureInfo.InvariantCulture,out deltaSize);
                         if(Version.TryParse(lines[3],out version) && Int64.TryParse(lines[4],NumberStyles.None,CultureInfo.InvariantCulture,out size))
                             Latest=AppUpdate.FromMetadata(version,size,lines[5],deltaSize,deltaSize>0 ? lines[8] : null);
-                        if(Latest!=null) AppUpdate.Route(Latest,Source);
+                        if(Latest!=null)
+                        {
+                            Latest.SeparateUpdates=lines.Length==11 && lines[10]=="qige-updates";
+                            AppUpdate.Route(Latest,Source);
+                        }
                     }
                 }
             }
@@ -163,7 +167,8 @@ namespace Qige
                     Arrival.HasValue ? Latest.Version.ToString(3) : "",Arrival.GetValueOrDefault().UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture),
                     Latest.Version.ToString(3),Latest.Size.ToString(CultureInfo.InvariantCulture),
                     Latest.Hash,AppUpdate.CurrentVersion.ToString(3),
-                    delta==null ? "0" : delta.Size.ToString(CultureInfo.InvariantCulture),delta==null ? "" : delta.Hash,Source.ToString()});
+                    delta==null ? "0" : delta.Size.ToString(CultureInfo.InvariantCulture),delta==null ? "" : delta.Hash,Source.ToString(),
+                    Latest.SeparateUpdates ? "qige-updates" : ""});
                 if(File.Exists(file)) File.Replace(temporary,file,null);
                 else File.Move(temporary,file);
             }

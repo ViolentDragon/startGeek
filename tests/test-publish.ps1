@@ -1,4 +1,4 @@
-# Exercise the publisher with real builds and Git pushes to a temporary local bare repository.
+﻿# Exercise the publisher with real builds and Git pushes to a temporary local bare repository.
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 . (Join-Path $project 'publish.ps1')
@@ -42,7 +42,7 @@ function Send-ReleaseJson($method, $uri, $values, $headers) {
 }
 function Invoke-RestMethod($method, $uri, $headers, $inFile, $contentType, $timeoutSec) {
     if ($uri -eq $api) { return @{ permissions=@{push=$true}; private=$false } }
-    if ($method -ne 'Post' -or $uri -notmatch '/releases/(v[0-9]+\.[0-9]+\.[0-9]+)/assets\?name=(Qige\.exe|Qige-from-v\d+\.\d+\.\d+\.delta|Qige-Upgrade\.exe|Qige-update\.json)$') { throw "Unexpected HTTP call: $uri" }
+    if ($method -ne 'Post' -or $uri -notmatch '/releases/(v[0-9]+\.[0-9]+\.[0-9]+)/assets\?name=(Qige\.exe)$') { throw "Unexpected HTTP call: $uri" }
     $tag = $Matches[1]
     $name = $Matches[2]
     $id = "$tag-$name"
@@ -54,6 +54,17 @@ function Invoke-RestMethod($method, $uri, $headers, $inFile, $contentType, $time
 }
 function Invoke-WebRequest([switch]$UseBasicParsing, $uri, $headers, $outFile, $timeoutSec) {
     if ($state.FailDownload) { throw 'Simulated interrupted download' }
+    if ($uri -cmatch '^https://raw\.githubusercontent\.com/ViolentDragon/startGeek/([a-f0-9]{40})/([^/]+)$') {
+        $feed=$Matches[1]; $name=$Matches[2]
+        if($feed -cne (Invoke-Git --git-dir $remoteUrl rev-parse refs/heads/qige-updates)){throw 'Feed not pinned'}
+        if($state.FailFeed){throw 'Simulated update branch interruption'}
+        $zip=Join-Path $cache 'feed.zip'
+        Invoke-Git --git-dir $remoteUrl archive --format=zip "--output=$zip" $feed -- $name
+        $archive=[IO.Compression.ZipFile]::OpenRead($zip)
+        try { [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry($name),$outFile,$true) }
+        finally { $archive.Dispose() }
+        return
+    }
     [IO.File]::Copy($state.Files[$uri.Split('/')[-1]], $outFile, $true)
 }
 
@@ -86,6 +97,10 @@ try {
     # Build the real managed launcher without regenerating large embedded third-party archives for each tag.
     foreach ($resource in @('phone-resources.ps1','genie-resources.ps1')) {
         [IO.File]::WriteAllText((Join-Path $root "src\$resource"),'# No native resources in publisher fixture')
+    }
+    # Static artwork doesn't affect the release protocol. Shrink only the isolated copies.
+    foreach ($picture in (Get-ChildItem -Path (Join-Path $root 'src') -File | Where-Object { $_.Name -match '^(CursorThemes\.zip|Wallpaper.*\.(png|jpg))$' })) {
+        [IO.File]::WriteAllText($picture.FullName,'release test')
     }
     Invoke-Git add -A
     Invoke-Git commit -m 'Fixture with historical tags'
@@ -137,11 +152,13 @@ try {
     Assert-That ($remoteTag -ceq $localHead -and (Invoke-Git --git-dir $remoteUrl rev-parse main) -ceq $localHead) 'remote tag and branch match the published source'
     Assert-PackageVersion (Join-Path $cache 'download-v3.2.10.exe') 'v3.2.10'
     $names = $state.Releases['v3.2.10'].assets | ForEach-Object { $_.name }
-    Assert-That (($names -join ',') -ceq 'Qige.exe,Qige-Upgrade.exe,Qige-from-v3.2.9.delta,Qige-from-v3.2.8.delta,Qige-from-v3.2.7.delta,Qige-update.json') 'launcher and update assistant are published with only the three preceding delta assets'
+    Assert-That (($names -join ',') -ceq 'Qige.exe') 'the only release attachment is Qige.exe'
+    $feedNames=Invoke-Git --git-dir $remoteUrl ls-tree --name-only refs/heads/qige-updates
+    Assert-That (($feedNames -join ',') -ceq 'Qige-Upgrade.exe,Qige-from-v3.2.7.delta,Qige-from-v3.2.8.delta,Qige-from-v3.2.9.delta,Qige-update.json') 'assistant and three patches are separate from the launcher'
     $manifest=Get-Content -Raw -LiteralPath (Join-Path $cache 'download-v3.2.10-Qige-update.json') | ConvertFrom-Json
     Assert-That ($manifest.tag_name -ceq 'v3.2.10' -and $manifest.assets.Count -eq 4 -and
         $manifest.assets[0].digest -eq "sha256:$(Get-Sha256 (Join-Path $cache 'download-v3.2.10.exe'))" -and
-        $manifest.assets[1].browser_download_url.EndsWith('/releases/download/v3.2.10/Qige-from-v3.2.9.delta')) 'fallback manifest lists only the matching full package and three deltas'
+        $manifest.assets[1].browser_download_url -ceq "$rawGitHub/qige-updates/Qige-from-v3.2.9.delta") 'fallback manifest lists only the matching full package and three deltas'
     foreach ($previous in 'v3.2.7','v3.2.8','v3.2.9') {
         $patch = Join-Path $cache "download-v3.2.10-Qige-from-$previous.delta"
         Assert-Delta (Join-Path $cache "download-$previous.exe") $patch (Get-Sha256 (Join-Path $cache 'download-v3.2.10.exe'))
@@ -153,8 +170,17 @@ try {
     Assert-PackageVersion $tool 'v3.2.10'
     Assert-That ((Get-Item -LiteralPath $tool).VersionInfo.ProductName -eq '启格升级助手' -and
         $state.Releases['v3.2.10'].body.Contains('立即更新') -and
-        $state.Releases['v3.2.10'].body.Contains('/releases/latest/download/Qige-Upgrade.exe')) 'releases provide the verified latest assistant entry'
-    Assert-That ((Get-Sha256 $tool) -eq (Get-Sha256 $state.Files['v3.2.10-Qige-Upgrade.exe'])) 'downloaded assistant matches the uploaded build'
+        $state.Releases['v3.2.10'].body.Contains('/archive/refs/tags/v3.2.10.zip') -and
+        !$state.Releases['v3.2.10'].body.Contains('Qige-Upgrade.exe')) 'release notes only link the launcher and source'
+    Assert-That ((Get-Sha256 $tool) -eq (Get-Sha256 (Join-Path $cache "$(Invoke-Git rev-parse 'HEAD^{tree}')/bin/Qige-Upgrade.exe"))) 'downloaded assistant matches the build'
+
+    $state.FailFeed=$true
+    try { Publish-Changes; throw 'Expected update branch failure' }
+    catch { if ($_.Exception.Message -ne 'Simulated update branch interruption') { throw } }
+    $feedCommit=Invoke-Git --git-dir $remoteUrl rev-parse refs/heads/qige-updates
+    $state.FailFeed=$false
+    Publish-Changes
+    Assert-That ($state.Mirrored -ceq 'v3.2.11' -and $feedCommit -ceq (Invoke-Git --git-dir $remoteUrl rev-parse refs/heads/qige-updates)) 'feed retry verifies the original commit and version'
 } finally {
     Pop-Location
     $resolved = (Resolve-Path -LiteralPath $fixture).Path

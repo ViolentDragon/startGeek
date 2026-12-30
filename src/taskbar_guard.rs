@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 type Window = isize;
+type Rect = [i32;4];
 const LAYERED: i32 = 0x80000;
 const ALPHA: u32 = 2;
 const STYLE: i32 = -20;
@@ -68,6 +69,103 @@ fn enumerate(bars: &mut Vec<Window>) {
     }
 }
 
+// Keep the test helper entirely disconnected from the shell and the real
+// display settings. All coordinates below are physical virtual-screen pixels.
+#[cfg(not(guard_fixture))]
+mod desktop {
+    use super::{Window,Rect};
+    #[repr(C)]
+    #[derive(Default)]
+    struct Info { size:u32, screen:Rect, work:Rect, flags:u32 }
+    extern "system" {
+        pub fn SetThreadDpiAwarenessContext(context:isize)->isize;
+        fn MonitorFromWindow(window:Window,flags:u32)->Window;
+        fn GetMonitorInfoW(monitor:Window,info:*mut Info)->i32;
+        fn GetWindowRect(window:Window,rect:*mut Rect)->i32;
+        fn SystemParametersInfoW(action:u32,param:u32,area:*const Rect,flags:u32)->i32;
+        fn EnumWindows(callback:extern "system" fn(Window,isize)->i32,param:isize)->i32;
+        fn IsWindowVisible(window:Window)->i32;
+        fn IsIconic(window:Window)->i32;
+        fn IsZoomed(window:Window)->i32;
+        fn SendMessageTimeoutW(window:Window,msg:u32,wp:usize,lp:isize,flags:u32,timeout:u32,result:usize)->isize;
+    }
+    pub fn locate(window:Window)->Option<(Window,Rect)> {
+        let mut rect=[0;4];
+        let monitor=unsafe { MonitorFromWindow(window,0) };
+        (monitor!=0 && unsafe { GetWindowRect(window,&mut rect) }!=0).then_some((monitor,rect))
+    }
+    pub fn display(monitor:Window)->Option<(Rect,Rect)> {
+        let mut info=Info {size:std::mem::size_of::<Info>() as u32,..Info::default()};
+        (unsafe { GetMonitorInfoW(monitor,&mut info) }!=0).then_some((info.screen,info.work))
+    }
+    const SET_WORK_AREA:u32=0x2f;
+    extern "system" fn notify(window:Window,monitor:isize)->i32 {
+        unsafe {
+            if IsWindowVisible(window)!=0 && IsZoomed(window)!=0 && IsIconic(window)==0 &&
+                MonitorFromWindow(window,0)==monitor {
+                // WM_SETTINGCHANGE can carry a pointer. Use a bounded synchronous
+                // notification and skip hung applications (SMTO_ABORTIFHUNG).
+                SendMessageTimeoutW(window,0x1a,SET_WORK_AREA as usize,0,2,20,0);
+            }
+        }
+        1
+    }
+    pub fn set_area(monitor:Window,area:Rect)->bool {
+        // No profile update or global broadcast. Existing maximized windows
+        // need a single notification, new ones read rcWork from the start.
+        unsafe {
+            if SystemParametersInfoW(SET_WORK_AREA,0,&area,0)==0 { return false; }
+            EnumWindows(notify,monitor);
+        }
+        true
+    }
+}
+#[cfg(not(guard_fixture))]
+use desktop::{locate,display,set_area};
+
+fn transparent(window:Window)->bool {
+    let (mut key,mut alpha,mut flags)=(0,255,0);
+    unsafe { GetLayeredWindowAttributes(window,&mut key,&mut alpha,&mut flags)!=0 && flags&ALPHA!=0 && alpha==0 }
+}
+
+fn valid(r:Rect)->bool { r[0]<r[2] && r[1]<r[3] }
+
+// Edge indices follow ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM.
+fn reserved_edge(screen:Rect,work:Rect,bar:Rect)->Option<usize> {
+    if !valid(work) || !valid(bar) || work[0]<screen[0] || work[1]<screen[1] ||
+        work[2]>screen[2] || work[3]>screen[3] { return None; }
+    if bar[0]<=work[0] && bar[2]>=work[2] {
+        if bar[1]==work[3] && bar[3]>=screen[3] { return Some(3); }
+        if bar[3]==work[1] && bar[1]<=screen[1] { return Some(1); }
+    }
+    if bar[1]<=work[1] && bar[3]>=work[3] {
+        if bar[0]==work[2] && bar[2]>=screen[2] { return Some(2); }
+        if bar[2]==work[0] && bar[0]<=screen[0] { return Some(0); }
+    }
+    None
+}
+
+#[derive(Clone,Copy,PartialEq)]
+struct WorkArea {
+    monitor:Window, screen:Rect, work:Rect, edge:usize,
+    window:Window, owner:(u32,u32), bar:Rect,
+}
+
+impl WorkArea {
+    fn current(&self,bars:&[Window])->bool {
+        bars.contains(&self.window) && owner(self.window)==self.owner &&
+            locate(self.window).map(|(m,_)|m)==Some(self.monitor) &&
+            display(self.monitor).map(|(screen,_)|screen)==Some(self.screen)
+    }
+    fn restore(&self)->bool {
+        let Some((screen,mut work))=display(self.monitor) else { return true; };
+        if screen!=self.screen || work[self.edge]!=screen[self.edge] { return true; }
+        // Preserve any top bar, Dock or other independently changed edges.
+        work[self.edge]=self.work[self.edge];
+        !valid(work) || set_area(self.monitor,work)
+    }
+}
+
 #[derive(Clone,Copy)]
 struct Saved {
     handle: Window, pid: u32, tid: u32, layered: bool, key: u32, alpha: u8, flags: u32,
@@ -95,19 +193,27 @@ impl Saved {
 
 #[derive(Default)]
 struct Mask {
-    path: PathBuf, saved: Vec<Saved>, bars: Vec<Window>, undo: bool, initialized: bool,
+    path: PathBuf, saved: Vec<Saved>, bars: Vec<Window>, restore_auto_hide: bool, initialized: bool,
+    areas: Vec<WorkArea>, rejected: Vec<WorkArea>,
 }
 
 impl Mask {
     fn persist(&self) -> io::Result<()> {
-        if self.saved.is_empty() && !self.undo {
+        if self.saved.is_empty() && !self.restore_auto_hide && self.areas.is_empty() {
             return match fs::remove_file(&self.path) {
                 Err(e) if e.kind()==io::ErrorKind::NotFound => Ok(()), other=>other,
             };
         }
         let temp=self.path.with_extension("json.tmp");
         let mut file=File::create(&temp)?;
-        write!(file,r#"{{"UndoAutoHide":{},"Windows":["#,self.undo)?;
+        write!(file,r#"{{"UndoAutoHide":false,"RestoreAutoHide":{},"WorkAreas":["#,self.restore_auto_hide)?;
+        for (index,a) in self.areas.iter().enumerate() {
+            if index!=0 { file.write_all(b",")?; }
+            let [left,top,right,bottom]=a.screen;
+            write!(file,r#"{{"Handle":{},"Left":{},"Top":{},"Right":{},"Bottom":{},"Edge":{},"Before":{}}}"#,
+                a.monitor,left,top,right,bottom,a.edge,a.work[a.edge])?;
+        }
+        file.write_all(b"],\"Windows\":[")?;
         for (index,s) in self.saved.iter().enumerate() {
             if index!=0 { file.write_all(b",")?; }
             write!(file,r#"{{"Key":{},"Value":{{"Flags":{},"Key":{},"Opacity":{},"Process":{},"Thread":{},"WasLayered":{}}}}}"#,
@@ -128,7 +234,11 @@ impl Mask {
 
     fn cover(&mut self) -> io::Result<()> {
         let bars=&self.bars;
+        let count=self.areas.len();
+        self.areas.retain(|a| a.current(bars) || !a.restore());
+        self.rejected.retain(|a| a.current(bars));
         self.saved.retain(|s| if bars.contains(&s.handle) { s.owns() } else { !s.restore() });
+        if count!=self.areas.len() { self.persist()?; }
         for &w in &self.bars {
             let (pid,tid)=owner(w);
             if tid==0 { continue; }
@@ -158,27 +268,50 @@ impl Mask {
     }
 
     fn policy(&mut self, shell: impl Fn(Window,Option<u32>)->u32) -> io::Result<()> {
-        if !self.initialized && !self.bars.is_empty() {
+        if !self.initialized && !self.bars.is_empty() && transparent(self.bars[0]) {
             let w=self.bars[0];
             self.initialized=true;
             let state=shell(w,None);
-            if state&1==0 {
-                self.undo=true;
+            if state&1!=0 {
+                self.restore_auto_hide=true;
                 self.persist()?;
-                shell(w,Some(state|1));
+                shell(w,Some(state&!1));
+            }
+        }
+        for &window in &self.bars {
+            if !transparent(window) { continue; }
+            let Some((monitor,bar))=locate(window) else { continue; };
+            let Some((screen,work))=display(monitor) else { continue; };
+            let Some(edge)=reserved_edge(screen,work,bar) else { continue; };
+            if work[edge]==screen[edge] { continue; }
+            let request=WorkArea {monitor,screen,work,edge,window,owner:owner(window),bar};
+            // Never fight another appbar over the same reservation. A new
+            // Explorer instance or a changed layout is a different request.
+            if self.areas.contains(&request) || self.rejected.contains(&request) { continue; }
+            self.areas.retain(|a| a.monitor!=monitor);
+            self.rejected.retain(|a| a.monitor!=monitor);
+            self.areas.push(request);
+            self.persist()?;
+            let mut target=work;
+            target[edge]=screen[edge];
+            if !set_area(monitor,target) {
+                self.areas.pop();
+                self.rejected.push(request);
+                self.persist()?;
             }
         }
         Ok(())
     }
 
     fn restore(&mut self, shell: impl Fn(Window,Option<u32>)->u32) -> io::Result<()> {
-        self.saved.retain(|s| !s.restore());
-        if self.undo && !self.bars.is_empty() {
+        self.areas.retain(|a| !a.restore());
+        if self.restore_auto_hide && !self.bars.is_empty() {
             let w=self.bars[0];
             let state=shell(w,None);
-            if state&1!=0 { shell(w,Some(state&!1)); }
-            self.undo=shell(w,None)&1!=0;
+            if state&1==0 { shell(w,Some(state|1)); }
+            self.restore_auto_hide=shell(w,None)&1==0;
         }
+        self.saved.retain(|s| !s.restore());
         self.persist()
     }
 
@@ -214,6 +347,7 @@ fn session() -> io::Result<()> {
     let mut folder=[0u16;260];
     let mut session=0;
     unsafe {
+        if desktop::SetThreadDpiAwarenessContext(-4)==0 { desktop::SetThreadDpiAwarenessContext(-3); }
         if SHGetFolderPathW(0,28,0,0,folder.as_mut_ptr())!=0 ||
             ProcessIdToSessionId(std::process::id(),&mut session)==0 { return Err(io::Error::last_os_error()); }
     }

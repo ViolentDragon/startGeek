@@ -20,7 +20,17 @@ namespace Qige
             [DataMember] internal bool WasLayered;
         }
 
+        [DataContract]
+        internal sealed class Reservation
+        {
+            [DataMember] internal long Handle;
+            [DataMember] internal int Left,Top,Right,Bottom,Edge,Before;
+        }
+
         [DataMember] internal Dictionary<long,Appearance> Windows=new Dictionary<long,Appearance>();
+        [DataMember] internal List<Reservation> WorkAreas=new List<Reservation>();
+        [DataMember] internal bool RestoreAutoHide;
+        // Older helpers enabled ABS_AUTOHIDE instead. Honor interrupted older sessions.
         [DataMember] internal bool UndoAutoHide;
         private string file;
 
@@ -33,6 +43,9 @@ namespace Qige
                 if(!ProfileStore.TryRead(input,out saved))
                     saved=(TaskbarState)new DataContractJsonSerializer(typeof(TaskbarState)).ReadObject(input);
                 if(saved==null || saved.Windows==null) throw new InvalidDataException("任务栏恢复记录无效。");
+                if(saved.WorkAreas==null) saved.WorkAreas=new List<Reservation>();
+                saved.WorkAreas.RemoveAll(item=>item==null || item.Edge<0 || item.Edge>3 ||
+                    item.Handle==0 || item.Left>=item.Right || item.Top>=item.Bottom);
                 saved.file=path;
                 return saved;
             }
@@ -41,7 +54,11 @@ namespace Qige
         internal void Save()
         {
             if(file==null) return;
-            if(Windows.Count==0 && !UndoAutoHide) { File.Delete(file); return; }
+            if(Windows.Count==0 && WorkAreas.Count==0 && !UndoAutoHide && !RestoreAutoHide)
+            {
+                File.Delete(file);
+                return;
+            }
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             string pending=file+".tmp";
             using(var output=File.Create(pending))
@@ -53,8 +70,8 @@ namespace Qige
         }
     }
 
-    // Let Explorer allocate the work area. Never alternate between the
-    // maximized window bounds and Explorer's own taskbar reservation.
+    // Custom frames reserve an activation strip whenever Explorer advertises
+    // auto-hide, even if its work area already spans the monitor.
     internal sealed class TaskbarAutoHide
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -69,14 +86,6 @@ namespace Qige
 
         private const uint GetState=4,SetState=10,AutoHide=1;
         [DllImport("shell32.dll")] private static extern IntPtr SHAppBarMessage(uint message,ref AppBarData data);
-
-        internal static IntPtr BottomBar(System.Drawing.Rectangle screen)
-        {
-            const uint getAutoHideBarEx=11,bottom=3;
-            var data=new AppBarData { Size=(uint)Marshal.SizeOf(typeof(AppBarData)),Edge=bottom,
-                Left=screen.Left,Top=screen.Top,Right=screen.Right,Bottom=screen.Bottom };
-            return SHAppBarMessage(getAutoHideBarEx,ref data);
-        }
 
         private static uint ShellState(IntPtr window,uint? flags)
         {
@@ -95,23 +104,25 @@ namespace Qige
             this.shell=shell ?? ShellState;
         }
 
-        internal void EnableOnce(IntPtr primary)
+        internal void DisableOnce(IntPtr primary)
         {
             if(initialized || primary==IntPtr.Zero) return;
             initialized=true;
             uint state=shell(primary,null);
-            if((state & AutoHide)!=0) return;
-            saved.UndoAutoHide=true;
+            if((state & AutoHide)==0) return;
+            saved.RestoreAutoHide=!saved.UndoAutoHide;
             saved.Save();
-            shell(primary,state|AutoHide);
+            shell(primary,state & ~AutoHide);
         }
 
         internal void Restore(IntPtr primary)
         {
-            if(!saved.UndoAutoHide || primary==IntPtr.Zero) return;
+            if((!saved.RestoreAutoHide && !saved.UndoAutoHide) || primary==IntPtr.Zero) return;
             uint state=shell(primary,null);
-            if((state & AutoHide)!=0) shell(primary,state & ~AutoHide);
-            saved.UndoAutoHide=(shell(primary,null) & AutoHide)!=0;
+            uint original=saved.RestoreAutoHide ? state|AutoHide : state & ~AutoHide;
+            if(state!=original) shell(primary,original);
+            if((shell(primary,null) & AutoHide)==(original & AutoHide))
+                saved.RestoreAutoHide=saved.UndoAutoHide=false;
         }
     }
 }

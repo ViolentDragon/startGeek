@@ -15,7 +15,6 @@ namespace Qige
         internal const string Argument="--taskbar-guard";
         private const string GuardName=@"Local\Qige.TaskbarGuard.15B62A";
         private Process guard;
-        private TaskbarEdge edge;
 
         private static string RecoveryFile
         {
@@ -88,15 +87,12 @@ namespace Qige
                 var ready=guard.StandardOutput.ReadLineAsync();
                 if(!ready.Wait(3500) || ready.Result!="ready")
                     throw new InvalidOperationException("无法完全隐藏任务栏，请检查 Windows 资源管理器后重试。");
-                edge=new TaskbarEdge();
-                edge.Start();
             }
             catch { Dispose(); throw; }
         }
 
         public void Dispose()
         {
-            if(edge!=null) { edge.Dispose(); edge=null; }
             if(guard==null) return;
             using(var worker=guard)
             {
@@ -158,6 +154,7 @@ namespace Qige
 
         private readonly TaskbarState saved;
         private readonly TaskbarAutoHide autoHide;
+        private readonly TaskbarWorkAreas workAreas;
 
         internal TaskbarMask() : this(new TaskbarState()) { }
 
@@ -165,6 +162,7 @@ namespace Qige
         {
             saved=state;
             autoHide=new TaskbarAutoHide(saved);
+            workAreas=new TaskbarWorkAreas(saved);
         }
 
         internal static TaskbarMask OpenSession(string file)
@@ -213,7 +211,8 @@ namespace Qige
             var bars=Taskbars(primary);
             Cover(bars);
             if(covered!=null) covered();
-            if(bars.Contains(primary)) autoHide.EnableOnce(primary);
+            if(bars.Contains(primary) && IsTransparent(primary)) autoHide.DisableOnce(primary);
+            workAreas.Refresh(bars);
         }
 
         private static bool Owns(IntPtr bar,TaskbarState.Appearance appearance)
@@ -299,11 +298,12 @@ namespace Qige
         {
             try
             {
-                foreach(long handle in new List<long>(saved.Windows.Keys)) Restore(new IntPtr(handle));
+                workAreas.Dispose();
+                if(saved.RestoreAutoHide || saved.UndoAutoHide) autoHide.Restore(Primary);
             }
             finally
             {
-                if(saved.UndoAutoHide) autoHide.Restore(Primary);
+                foreach(long handle in new List<long>(saved.Windows.Keys)) Restore(new IntPtr(handle));
                 saved.Save();
             }
         }

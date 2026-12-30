@@ -1,4 +1,4 @@
-//! Geometry is in WPF device independent units except the physical taskbar gap.
+//! Geometry in WPF device independent units.
 use core::slice;
 extern "C" { fn floor(x:f64)->f64; fn ceil(x:f64)->f64; fn nearbyint(x:f64)->f64; }
 
@@ -12,21 +12,6 @@ pub extern "system" fn qige_edge(left:f64,top:f64,right:f64,bottom:f64) -> i32 {
 pub extern "system" fn qige_anchor(edge:i32, along:f64, dx:f64, dy:f64, x:&mut f64, y:&mut f64) {
     *x=dx.max(0.)*match edge { 0=>0., 2=>1., _=>along };
     *y=dy.max(0.)*match edge { 1=>0., 3=>1., _=>along };
-}
-
-#[repr(C)]
-#[derive(PartialEq,Clone,Copy)]
-pub struct Rect { x:i32, y:i32, w:i32, h:i32 }
-
-#[no_mangle]
-pub extern "system" fn qige_gap(screen:Rect,work:Rect,bar:Rect,mut client:Rect,flags:i32) -> i32 {
-    let bottom=screen.y+screen.h;
-    if work.y+work.h!=bottom || bar.x>screen.x || bar.x+bar.w<screen.x+screen.w ||
-        bar.y<screen.y+screen.h/2 || bar.y>bottom || bar.y+bar.h<bottom { return 0; }
-    let gap=bottom-client.y-client.h;
-    if !(1..=2).contains(&gap) || client.h<=0 { return 0; }
-    client.h+=gap;
-    if flags&1!=0 && client==work { gap } else { 0 }
 }
 
 #[repr(C)]

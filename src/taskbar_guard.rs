@@ -205,7 +205,10 @@ impl Mask {
             };
         }
         let temp=self.path.with_extension("json.tmp");
+        #[cfg(not(native_desktop))]
         let mut file=File::create(&temp)?;
+        #[cfg(native_desktop)]
+        let mut file=recovery::new_temp(&temp)?;
         write!(file,r#"{{"UndoAutoHide":false,"RestoreAutoHide":{},"WorkAreas":["#,self.restore_auto_hide)?;
         for (index,a) in self.areas.iter().enumerate() {
             if index!=0 { file.write_all(b",")?; }
@@ -352,7 +355,15 @@ fn session() -> io::Result<()> {
             ProcessIdToSessionId(std::process::id(),&mut session)==0 { return Err(io::Error::last_os_error()); }
     }
     let end=folder.iter().position(|&v| v==0).unwrap_or(folder.len());
-    let dir=PathBuf::from(std::ffi::OsString::from_wide(&folder[..end])).join("QigeLauncher");
+    let base=PathBuf::from(std::ffi::OsString::from_wide(&folder[..end]));
+    #[cfg(native_desktop)]
+    return recovery::session(base,session);
+    #[cfg(not(native_desktop))]
+    legacy_session(base.join("QigeLauncher"),session)
+}
+
+#[cfg(not(any(guard_fixture,native_desktop)))]
+fn legacy_session(dir:PathBuf,session:u32) -> io::Result<()> {
     fs::create_dir_all(&dir)?;
     let path=dir.join(format!("taskbar-restore-{session}.json"));
     // Leave recovery from previous builds to the compatible managed reader.
@@ -367,7 +378,11 @@ fn session() -> io::Result<()> {
 #[cfg(guard_fixture)]
 include!("../tests/guard_fixture.rs");
 
-#[no_mangle]
+#[cfg(native_desktop)]
+#[path="native/recovery.rs"]
+pub(crate) mod recovery;
+
+#[cfg_attr(not(native_desktop),no_mangle)]
 pub extern "C" fn main() -> i32 {
     let mut request=String::new();
     if std::env::args_os().nth(1).as_deref()!=Some(std::ffi::OsStr::new("--taskbar-guard")) ||

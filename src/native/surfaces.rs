@@ -239,6 +239,7 @@ impl App {
             items.extend([A::More, A::Settings]);
         }
         c.box_at(rect(0, 0, c.w, c.h), 19, 0xe1eaf7, 0xffffff);
+        self.animation.dock_backdrop(c, pitch);
         for (j, action) in items.into_iter().enumerate() {
             let b = rect(8 + j as i32 * pitch, 5, pitch, c.h - 10);
             let hover = self.hover[DOCK] == action;
@@ -409,9 +410,11 @@ impl App {
         if self.split_bar() {
             left.extend(right);
             left.retain(|a| match a {
-                A::Task(i) => !self.root.pins().iter().any(|p| {
-                    self.worker.target(p.string()).eq_ignore_ascii_case(&self.tasks[*i].path)
-                }),
+                A::Task(i) => !self
+                    .root
+                    .pins()
+                    .iter()
+                    .any(|p| self.worker.target(p.string()).eq_ignore_ascii_case(&self.tasks[*i].path)),
                 _ => true,
             });
             [left, (0..self.root.pins().len()).map(A::Pin).collect()]
@@ -504,9 +507,10 @@ impl App {
                     _ => continue,
                 };
                 let unread = task.is_some_and(|i| self.task_unread(i));
-                let active = foreground != 0 && task.is_some_and(|i| {
-                    self.tasks[i].windows.contains(&foreground) && unsafe { IsIconic(foreground) == 0 }
-                });
+                let active = foreground != 0
+                    && task.is_some_and(|i| {
+                        self.tasks[i].windows.contains(&foreground) && unsafe { IsIconic(foreground) == 0 }
+                    });
                 let background = match (self.hover[BAR] == action, active) {
                     (true, _) => 0x687b94,
                     (_, true) => 0x596f8b,

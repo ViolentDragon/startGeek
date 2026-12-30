@@ -3,6 +3,8 @@
 //! lazily and never expanded into an array of decoded frame buffers.
 use super::*;
 use std::{f32::consts::PI, time::Duration};
+#[path = "wallpaper.rs"]
+mod wallpaper;
 
 pub(super) const NAMES: [&str; 7] =
     ["夜影黑猫", "泡泡海绵", "云朵绵羊", "巡星灰狼", "蜜桃小猫", "自定义 GIF", "罗小黑"];
@@ -628,7 +630,27 @@ pub(super) struct Pet {
     hint_since: Option<Instant>,
     popup: Option<(&'static str, Instant)>,
     wallpaper: Option<std::sync::mpsc::Receiver<&'static str>>,
-    engine: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    changing: Option<WallJob>,
+}
+struct WallJob {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    source: u32,
+}
+impl Drop for WallJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+fn wall_source(cfg: &Value) -> u32 {
+    if cfg.flag("UseWallpaperEngine") {
+        17
+    } else if cfg.flag("RustOnlineWallpaper") {
+        18
+    } else if cfg.text("RustWallpaperFolder").is_empty() {
+        8
+    } else {
+        7
+    }
 }
 struct Drag {
     surface: usize,
@@ -638,12 +660,11 @@ struct Drag {
 }
 impl Pet {
     fn sync(&mut self, config: &Value, active: bool, animate: bool) {
-        if !config.flag("UseWallpaperEngine")
+        if self.changing.as_ref().is_some_and(|job| job.source != wall_source(config))
             || config.flag("DisablePetWallpaper")
             || config.flag("HideIsland") && !config.flag("RustPet")
         {
-            if let Some(cancel) = self.engine.take() {
-                cancel.store(true, std::sync::atomic::Ordering::Release);
+            if self.changing.take().is_some() {
                 self.wallpaper = None;
             }
         }
@@ -694,12 +715,12 @@ impl Pet {
                 Ok(message) => {
                     self.feedback(message);
                     self.wallpaper = None;
-                    self.engine = None;
+                    self.changing = None;
                     dirty = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.wallpaper = None;
-                    self.engine = None;
+                    self.changing = None;
                 }
                 _ => {}
             }
@@ -854,7 +875,7 @@ mod engine {
         }
         false
     }
-    fn active() -> Option<PathBuf> {
+    pub(super) fn active() -> Option<PathBuf> {
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(2, 0);
             if snapshot == -1 {
@@ -890,7 +911,7 @@ mod engine {
             result
         }
     }
-    fn control(exe: &Path, project: Option<&Path>) -> Option<String> {
+    pub(super) fn control(exe: &Path, project: Option<&Path>) -> Option<String> {
         let mut cmd = Command::new(exe);
         cmd.current_dir(exe.parent()?)
             .creation_flags(0x08000000)
@@ -1029,7 +1050,7 @@ mod engine {
     }
 }
 
-fn change_wallpaper(folder: String, choice: usize) -> &'static str {
+fn change_wallpaper(folder: String, choice: usize, cancel: &std::sync::atomic::AtomicBool) -> &'static str {
     use std::fs;
     // This path is called only from an explicit click. Never overwrite or
     // rotate the official launcher's wallpaper cache.
@@ -1066,6 +1087,9 @@ fn change_wallpaper(folder: String, choice: usize) -> &'static str {
     };
     use std::os::windows::ffi::OsStrExt;
     let path: Vec<_> = file.as_os_str().encode_wide().chain(Some(0)).collect();
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return "已取消换壁纸";
+    }
     if unsafe { SystemParametersInfoW(0x14, 0, path.as_ptr(), 3) } == 0 {
         "壁纸切换失败"
     } else {
@@ -1077,6 +1101,7 @@ impl App {
     #[cfg(native_test)]
     pub(super) fn test_pet(&mut self, base: &Path) {
         assert!(self.testing);
+        wallpaper::check(base);
         assert!(engine::valid("video", "content/movie.webm"));
         assert!(engine::valid("scene", "scene.pkg"));
         assert!(!engine::valid("scene", "../outside.json"));
@@ -1102,6 +1127,15 @@ impl App {
         excessive.push(b';');
         assert!(gif_delays(&excessive).is_none());
         let old = self.root.clone();
+        let mut sample = Value::default();
+        sample.set("RustOnlineWallpaper", true);
+        assert_eq!(wall_source(&sample), 18);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut pending = Pet::default();
+        pending.changing = Some(WallJob { source: 18, cancel: cancel.clone() });
+        sample.set("DisablePetWallpaper", true);
+        pending.sync(&sample, false, false);
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
         let was_expanded = self.expanded;
         self.expanded = true;
         self.root.options().set("RustPet", false);
@@ -1265,8 +1299,9 @@ impl App {
                     }
                     .into(),
                 ),
-                (7, "选择本地壁纸文件夹…".into()),
-                (8, "使用内置壁纸".into()),
+                (7, format!("{}选择本地壁纸文件夹…", if wall_source(cfg) == 7 { "✓  " } else { "" })),
+                (8, format!("{}使用内置壁纸", if wall_source(cfg) == 8 { "✓  " } else { "" })),
+                (18, format!("{}使用哲风在线壁纸", if wall_source(cfg) == 18 { "✓  " } else { "" })),
                 (
                     17,
                     format!(
@@ -1276,6 +1311,9 @@ impl App {
                 ),
                 (9, "灵动岛设置".into()),
             ]);
+            if self.pet.wallpaper.is_some() {
+                opts.push((19, "取消换壁纸".into()));
+            }
             match menu(owner, &opts) {
                 0 => return,
                 cmd => cmd,
@@ -1291,24 +1329,30 @@ impl App {
                 if cfg.flag("DisablePetWallpaper") {
                     self.pet.feedback("右键可设置桌宠");
                 } else {
-                    let use_engine = cfg.flag("UseWallpaperEngine");
+                    let source = wall_source(cfg);
+                    let base = self.store.directory().to_owned();
                     let folder = cfg.text("RustWallpaperFolder").to_string();
                     let next = cfg.num("RustWallpaperIndex", 0).max(0);
-                    self.root.options().set("RustWallpaperIndex", next.saturating_add(1));
+                    if source != 18 {
+                        self.root.options().set("RustWallpaperIndex", next.saturating_add(1));
+                    }
                     let (tx, rx) = std::sync::mpsc::channel();
                     self.pet.wallpaper = Some(rx);
-                    self.pet.feedback("正在更换壁纸…");
-                    if use_engine {
-                        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        self.pet.engine = Some(cancel.clone());
-                        std::thread::spawn(move || {
-                            let _ = tx.send(engine::change(next as usize, &cancel));
-                        });
+                    self.pet.feedback(if source == 18 {
+                        "正在获取哲风原图…"
                     } else {
-                        std::thread::spawn(move || {
-                            let _ = tx.send(change_wallpaper(folder, next as usize));
-                        });
-                    }
+                        "正在更换壁纸…"
+                    });
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    self.pet.changing = Some(WallJob { source, cancel: cancel.clone() });
+                    std::thread::spawn(move || {
+                        let message = match source {
+                            17 => engine::change(next as usize, &cancel),
+                            18 => wallpaper::change(&base, &cancel),
+                            _ => change_wallpaper(folder, next as usize, &cancel),
+                        };
+                        let _ = tx.send(message);
+                    });
                 }
             }
             3 | 15 => {
@@ -1338,7 +1382,7 @@ impl App {
                 let enabled = !cfg.flag(key);
                 self.root.options().set(key, enabled);
             }
-            7 | 8 => {
+            7 | 8 | 18 => {
                 let folder = if choice == 7 {
                     if self.testing {
                         return;
@@ -1350,7 +1394,12 @@ impl App {
                 } else {
                     String::new()
                 };
+                if choice == 7 {
+                    self.pet.changing = None;
+                    self.pet.wallpaper = None;
+                }
                 self.root.options().set("RustWallpaperFolder", folder);
+                self.root.options().set("RustOnlineWallpaper", choice == 18);
                 self.root.options().set("UseWallpaperEngine", false);
                 self.root.options().set("DisablePetWallpaper", false);
             }
@@ -1360,12 +1409,18 @@ impl App {
             }
             17 => {
                 self.root.options().set("UseWallpaperEngine", true);
+                self.root.options().set("RustOnlineWallpaper", false);
                 self.root.options().set("DisablePetWallpaper", false);
+            }
+            19 => {
+                self.pet.changing = None;
+                self.pet.wallpaper = None;
+                self.pet.feedback("已取消换壁纸");
             }
             10..=16 => self.root.options().set("IslandMascot", choice as i32 - 10),
             _ => return,
         }
-        if self.backup.is_none() {
+        if self.backup.is_none() && choice != 19 && !(choice == 0 && wall_source(self.root.cfg()) == 18) {
             self.persist();
         }
         self.layout();

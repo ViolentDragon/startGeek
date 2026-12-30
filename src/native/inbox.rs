@@ -5,6 +5,8 @@ use crate::notice;
 use std::{fs, thread, time::Duration};
 #[path = "listener.rs"]
 mod listener;
+#[path = "wechat.rs"]
+mod wechat;
 
 const LIMIT: usize = 256;
 const PAGE: usize = 6;
@@ -215,8 +217,10 @@ struct Entry {
     app_id: String,
     source: String,
     title: String,
+    exact_title: bool,
     message: String,
     window: Option<Window>,
+    chat: Option<Box<wechat::Target>>,
     done: bool,
 }
 impl Entry {
@@ -236,8 +240,10 @@ impl Entry {
             app_id: app_id.to_owned(),
             source: source.to_owned(),
             title: String::new(),
+            exact_title: false,
             message: String::new(),
             window: None,
+            chat: None,
             done: false,
         })
     }
@@ -263,6 +269,9 @@ impl Entry {
                 || alias.is_some_and(|v| v == self.source))
     }
     fn summary(&self) -> (&str, String) {
+        if let Some(preview) = self.chat_summary() {
+            return preview;
+        }
         if !self.title.is_empty() && self.title != self.source {
             if self.message.is_empty() {
                 (&self.source, self.title.clone())
@@ -312,6 +321,7 @@ impl Entry {
 
 #[derive(Default)]
 pub(super) struct Inbox {
+    chats: wechat::Chats,
     entries: Vec<Entry>,
     history: HashSet<(u64, i64)>,
     loaded: bool,
@@ -448,8 +458,12 @@ impl Inbox {
         }
         for item in &mut next {
             item.done = self.history.contains(&item.key());
+            if self.open && !item.done {
+                item.recover_chat(&self.entries);
+            }
             if !self.open && item.schedule.is_none() {
                 item.title = String::new();
+                item.exact_title = false;
                 item.message = String::new();
             }
         }
@@ -511,8 +525,10 @@ impl App {
                 app_id: String::new(),
                 source: "日程提醒".into(),
                 title,
+                exact_title: false,
                 message,
                 window: None,
+                chat: None,
                 done: state.history.contains(&(CALENDAR_KEY | id as u64, stamp.utc)),
             };
             if !item.cleared(self.root.cfg()) {
@@ -574,7 +590,10 @@ impl App {
             return;
         }
         let Some(task) = self.tasks.iter().find(|t| t.windows.contains(&hwnd)) else { return };
-        if self.inbox.read(self.store.directory(), |e| e.matches(&task.path)) {
+        if self.inbox.chat_opening() {
+            return;
+        }
+        if self.inbox.read(self.store.directory(), |e| e.chat.is_none() && e.matches(&task.path)) {
             self.redraw_inbox();
         }
     }
@@ -591,11 +610,13 @@ impl App {
             state.status = "";
             state.force = true;
             if !open {
+                state.collapse_chats();
                 for item in &mut state.entries {
                     if item.schedule.is_some() {
                         continue;
                     }
                     item.title = String::new();
+                    item.exact_title = false;
                     if item.window.is_none() {
                         item.message = String::new();
                     }
@@ -650,6 +671,7 @@ impl App {
                 dirty = true;
             }
         }
+        dirty |= self.chat_tick();
         if dirty {
             self.redraw_inbox();
         }
@@ -712,7 +734,12 @@ impl App {
                 let filter = self.inbox.filter.clone();
                 self.inbox.read(self.store.directory(), |e| filter.as_ref().is_none_or(|k| *k == e.source));
             }
-            REFRESH => self.inbox.force = true,
+            REFRESH => {
+                self.inbox.force = true;
+                if !self.inbox.chat_opening() {
+                    self.inbox.collapse_chats();
+                }
+            }
             PROMPT
                 if !self.testing
                     && self.inbox.request.is_none()
@@ -737,6 +764,10 @@ impl App {
             }
             ROW.. => {
                 let Some(e) = self.inbox.entries.get((kind - ROW) / 2).cloned() else { return };
+                if kind % 2 == 0 && self.begin_chat(&e) {
+                    self.redraw_inbox();
+                    return;
+                }
                 if kind % 2 == 0 && !self.open_notice(&e) {
                     self.inbox.status = "暂时无法打开应用，可点击右侧对勾标为已读。";
                 } else {
@@ -979,6 +1010,7 @@ impl App {
         assert!(self.inbox.request.is_none());
         self.inbox.install(Err(Access::Denied), self.root.cfg());
         assert_eq!(self.inbox.access, Access::Denied);
+        wechat::check(self, &mock, now);
         self.inbox.flash(mock, at(29), self.root.cfg());
         assert!(self.task_unread(0));
         self.inbox.rollover(now.day + 1);

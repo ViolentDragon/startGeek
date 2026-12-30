@@ -186,6 +186,21 @@ unsafe fn suite(base: &Path, total: usize) {
         log(&format!("large library after scroll + hide {}", memory()));
     } else {
         capture(&mut app, base, PREFS, "library");
+        crate::taskbar_guard::recovery::check(base);
+        taskbar::check();
+        app.settings(3);
+        app.paint(PREFS);
+        click(&mut app, PREFS, A::Toggle("RustHideTaskbar"));
+        assert!(app.root.cfg().flag("RustHideTaskbar") && !app.root.cfg().flag("HideDock"));
+        click(&mut app, PREFS, A::Toggle("HideDock"));
+        assert!(!app.root.cfg().flag("RustHideTaskbar") && app.root.cfg().flag("HideDock"));
+        click(&mut app, PREFS, A::Toggle("RustHideTaskbar"));
+        assert!(visible(app.windows[DOCK]));
+        app.finish(false);
+        assert!(!app.root.cfg().flag("RustHideTaskbar"));
+        assert!(!app.root.cfg().flag("HideDock"));
+        app.settings(0);
+        log("PASS simulated dual-monitor taskbar, recovery, malformed journal and cancelled draft");
         Picture::tile_check();
         app.inbox_check();
         app.phone_check();

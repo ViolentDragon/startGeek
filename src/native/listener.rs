@@ -40,6 +40,16 @@ impl Drop for Apartment {
 
 struct Text(H);
 impl Text {
+    // A normalized or truncated title can look identical to another contact.
+    // Only a complete, verbatim first line can participate in chat matching.
+    fn unchanged(&self, text: &str) -> bool {
+        let mut n = 0;
+        let p = unsafe { WindowsGetStringRawBuffer(self.0, &mut n) };
+        if p.is_null() || n == 0 || n > 160 {
+            return false;
+        }
+        unsafe { slice::from_raw_parts(p, n as usize) }.iter().copied().eq(text.encode_utf16())
+    }
     fn new(s: &str) -> Option<Self> {
         let units: Vec<_> = s.encode_utf16().collect();
         let mut raw = 0;
@@ -190,12 +200,18 @@ unsafe fn record(value: &Object, body: bool, id: u32, stamp: Stamp) -> Option<En
         .and_then(|binding| binding.object(11));
     if let Some(lines) = text {
         let count = lines.get::<u32>(7).unwrap_or(0);
-        let mut values = (0..count.min(8))
-            .filter_map(|i| lines.argument(6, i))
-            .map(|text| text.text(6, 280))
-            .filter(|s| !s.is_empty());
-        entry.title = values.next().unwrap_or_default();
-        entry.message = values.take(3).collect::<Vec<_>>().join(" ").chars().take(280).collect();
+        let mut values = (0..count.min(8)).filter_map(|i| {
+            let line = Text(lines.argument(6, i)?.get::<H>(6)?);
+            let text = line.display(280);
+            if text.is_empty() {
+                return None;
+            }
+            let exact = i == 0 && line.unchanged(&text);
+            Some((text, exact))
+        });
+        (entry.title, entry.exact_title) = values.next().unwrap_or_default();
+        entry.message =
+            values.take(3).map(|(line, _)| line).collect::<Vec<_>>().join(" ").chars().take(280).collect();
     }
     Some(entry)
 }
@@ -266,4 +282,8 @@ pub(super) fn check() {
     let value = Text::new("  会议提醒  \n 测试  ").unwrap();
     assert_eq!(value.display(64), "会议提醒 测试");
     assert_eq!(value.display(4), "会议");
+    assert!(!value.unchanged(&value.display(64)));
+    let title = Text::new("合成测试群").unwrap();
+    assert!(title.unchanged("合成测试群"));
+    assert!(!title.unchanged("合成测试"));
 }

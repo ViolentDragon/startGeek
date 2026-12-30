@@ -14,7 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-pub const VERSION: &str = "0.2.3";
+pub const VERSION: &str = "0.3.0";
 const NAME: &str = "Qige-Rust.exe";
 const PART: u64 = 4 * 1024 * 1024;
 const MAX: u64 = 100 * 1024 * 1024;
@@ -130,6 +130,17 @@ impl Source for Http {
     }
 }
 pub(crate) fn get_text(host: &str, path: &str, limit: usize) -> Result<String> {
+    get_cancelable_text(host, path, limit, &AtomicBool::new(false))
+}
+pub(crate) fn get_cancelable_text(
+    host: &str,
+    path: &str,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消");
+    }
     if !path.starts_with('/')
         || path.contains(['\0', '\n', '\r'])
         || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
@@ -138,9 +149,15 @@ pub(crate) fn get_text(host: &str, path: &str, limit: usize) -> Result<String> {
     }
     let mut result = Vec::new();
     session()?.request(host, path, limit.min(4 * 1024 * 1024), &Progress::default(), &mut |b| {
+        if cancel.load(Ordering::Acquire) {
+            return Err("已取消");
+        }
         result.extend_from_slice(b);
         Ok(())
     })?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消");
+    }
     String::from_utf8(result).map_err(|_| NETWORK)
 }
 impl Http {

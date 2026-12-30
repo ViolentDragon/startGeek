@@ -25,6 +25,8 @@ mod settings;
 mod shortcut;
 #[path = "../system_ui.rs"]
 mod system_ui;
+#[path = "../taskbar_guard.rs"]
+mod taskbar_guard;
 #[path = "../tray.rs"]
 mod tray;
 #[path = "../upgrade.rs"]
@@ -33,6 +35,7 @@ mod upgrade;
 mod windows;
 
 mod app;
+mod com;
 mod data;
 mod draw;
 mod update;
@@ -41,12 +44,21 @@ mod work;
 
 #[no_mangle]
 pub extern "C" fn main() -> i32 {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--taskbar-guard")) {
+        if !taskbar_guard::recovery::trusted_parent() {
+            return 1;
+        }
+        #[cfg(native_test)]
+        return taskbar_guard::recovery::pipe_fixture();
+        #[cfg(not(native_test))]
+        return taskbar_guard::main();
+    }
     #[cfg(native_test)]
     {
         app::check::run()
     }
     #[cfg(not(native_test))]
     {
-        update::installer().unwrap_or_else(app::run)
+        app::App::notice_worker().or_else(update::installer).unwrap_or_else(app::run)
     }
 }

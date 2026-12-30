@@ -2,6 +2,8 @@
 //! that can remain is the mascot's own frame deadline while it is visible.
 use super::*;
 use crate::motion::{qige_hover, qige_step, Spring, Target};
+#[path = "window_animation.rs"]
+mod global;
 
 const STYLES: [&str; 10] = [
     "平滑波浪",
@@ -15,6 +17,7 @@ const STYLES: [&str; 10] = [
     "星环环绕",
     "层叠卡片",
 ];
+pub(super) const NOTIFY: u32 = 0x8153;
 const FRAME: usize = 2;
 const WS_EX_LAYERED: i32 = 0x80000;
 #[repr(C)]
@@ -29,7 +32,6 @@ extern "system" {
     fn GetWindowLongW(h: H, index: i32) -> i32;
     fn SetWindowLongW(h: H, index: i32, value: i32) -> i32;
     fn SetLayeredWindowAttributes(h: H, key: u32, alpha: u8, flags: u32) -> i32;
-    fn SystemParametersInfoW(action: u32, param: u32, value: &mut i32, flags: u32) -> i32;
     fn SetGraphicsMode(dc: H, mode: i32) -> i32;
     fn SetWorldTransform(dc: H, matrix: *const f32) -> i32;
     fn GdipRotateWorldTransform(g: H, degrees: f32, order: i32) -> i32;
@@ -78,14 +80,8 @@ pub(super) fn reflection(c: &Canvas, r: Rect, settings: &Value) {
     if !settings.flag("ShowReflection") {
         return;
     }
-    let strength = match settings.num("ReflectionOpacity", 50) {
-        0 => 50,
-        n => n.clamp(10, 80),
-    };
-    let length = match settings.num("ReflectionLength", 24) {
-        0 => 24,
-        n => n.clamp(10, 30),
-    };
+    let strength = PARAMETERS[1].read(settings);
+    let length = PARAMETERS[2].read(settings);
     let r = r.scaled(c.dpi);
     let h = (r.h() * length / 100).min(scale(c.h, c.dpi) - r.bottom - 1);
     let source = (r.h() * 55 / 100).max(1);
@@ -168,9 +164,9 @@ impl Reveal {
         t < 1.
     }
 }
-// DWM supplies live projections. We never copy other application pixels into
-// the process or install a global hook. A click creates one input-transparent
-// overlay and releases its projections at the end of this transition.
+// DWM supplies live projections without copying other applications' pixels
+// into the process. A transition creates one input-transparent overlay and
+// releases all of its projections when the effect ends.
 #[repr(C)]
 struct Projection {
     flags: u32,
@@ -185,10 +181,81 @@ extern "system" {
     fn DwmQueryThumbnailSourceSize(id: H, size: &mut Point) -> i32;
     fn DwmUpdateThumbnailProperties(id: H, data: &Projection) -> i32;
     fn DwmUnregisterThumbnail(id: H) -> i32;
-    fn CreateRectRgn(x: i32, y: i32, right: i32, bottom: i32) -> H;
-    fn CombineRgn(r: H, a: H, b: H, mode: i32) -> i32;
+    fn ExtCreateRegion(transform: H, size: u32, data: &ClipRegion) -> H;
 }
 const BANDS: i32 = 14;
+const MAX_RADIUS: i32 = 16;
+#[repr(C)]
+struct ClipRegion {
+    header: RegionHeader,
+    rows: [Rect; (BANDS + MAX_RADIUS * 2) as usize],
+}
+// RGNDATA accepts sorted strips with non-overlapping interiors. Submit the
+// entire shape at once instead of creating and merging one HRGN per strip.
+#[repr(C)]
+struct RegionHeader {
+    size: u32,
+    kind: u32,
+    count: u32,
+    bytes: u32,
+    bounds: Rect,
+}
+#[repr(C)]
+struct BandRegion {
+    header: RegionHeader,
+    rows: [Rect; BANDS as usize],
+}
+impl BandRegion {
+    /// Round only the outside silhouette. The projection source rectangles
+    /// remain unchanged, including the square first frame of a maximized app.
+    fn clip(&self, phase: f32, zoomed: bool) -> ClipRegion {
+        let bounds = self.header.bounds;
+        let mut result = ClipRegion {
+            header: RegionHeader { size: self.header.size, kind: 1, count: 0, bytes: 0, bounds },
+            rows: [Rect::default(); (BANDS + MAX_RADIUS * 2) as usize],
+        };
+        let growth = if zoomed { ease(phase / 0.12) } else { 1. };
+        let radius = scale(MAX_RADIUS.min(bounds.h() / 2), growth);
+        for row in &self.rows {
+            let mut y = row.y;
+            while y < row.bottom {
+                let distance = (y - bounds.y).min(bounds.bottom - 1 - y);
+                let arc = distance < radius;
+                let y2 = if arc { y + 1 } else { row.bottom.min(bounds.bottom - radius) };
+                let inset = if arc {
+                    let r = radius as f32;
+                    let dy = r - distance as f32 - 0.5;
+                    ((r - (r * r - dy * dy).sqrt()).round() as i32).min((row.w() - 1) / 2)
+                } else {
+                    0
+                };
+                result.rows[result.header.count as usize] =
+                    Rect { x: row.x + inset, y, right: row.right - inset, bottom: y2 };
+                result.header.count += 1;
+                y = y2;
+            }
+        }
+        result.header.bytes = result.header.count * std::mem::size_of::<Rect>() as u32;
+        result
+    }
+    fn new(window: Rect, icon: Rect, phase: f32) -> Self {
+        let rows = std::array::from_fn(|j| band(window, icon, phase, j as i32));
+        let mut bounds = rows[0];
+        for row in &rows[1..] {
+            bounds.x = bounds.x.min(row.x);
+            bounds.right = bounds.right.max(row.right);
+            bounds.bottom = row.bottom;
+        }
+        let header = RegionHeader {
+            size: std::mem::size_of::<RegionHeader>() as u32,
+            kind: 1,
+            count: BANDS as u32,
+            bytes: std::mem::size_of_val(&rows) as u32,
+            bounds,
+        };
+        Self { header, rows }
+    }
+}
 fn band(window: Rect, icon: Rect, phase: f32, j: i32) -> Rect {
     let progress = phase.clamp(0., 1.);
     let smooth = |x: f32| {
@@ -209,11 +276,40 @@ fn band(window: Rect, icon: Rect, phase: f32, j: i32) -> Rect {
     };
     Rect { x: edge(window.x, icon.x), right: edge(window.right, icon.right), y: line(j), bottom: line(j + 1) }
 }
-fn duration(dock: &Value) -> i32 {
-    match dock.num("AnimationDuration", 400) {
-        0 => 400,
-        n => n.clamp(50, 2000),
+struct Parameter {
+    key: &'static str,
+    title: &'static str,
+    unit: &'static str,
+    default: i32,
+    min: i32,
+    max: i32,
+}
+const PARAMETERS: [Parameter; 3] = [
+    Parameter {
+        key: "AnimationDuration",
+        title: "窗口动画时长",
+        unit: "毫秒",
+        default: 400,
+        min: 50,
+        max: 2000,
+    },
+    Parameter { key: "ReflectionOpacity", title: "倒影强度", unit: "%", default: 50, min: 10, max: 80 },
+    Parameter { key: "ReflectionLength", title: "倒影长度", unit: "%", default: 24, min: 10, max: 30 },
+];
+impl Parameter {
+    fn read(&self, dock: &Value) -> i32 {
+        match dock.num(self.key, self.default) {
+            0 => self.default,
+            n => n.clamp(self.min, self.max),
+        }
     }
+    fn parse(&self, text: &str) -> Option<i32> {
+        let n = text.trim().trim_end_matches(self.unit).trim().parse::<i32>().ok()?;
+        (self.min..=self.max).contains(&n).then_some(n)
+    }
+}
+fn duration(dock: &Value) -> i32 {
+    PARAMETERS[0].read(dock)
 }
 struct Transition {
     overlay: H,
@@ -223,6 +319,7 @@ struct Transition {
     window: Rect,
     icon: Rect,
     restore: bool,
+    zoomed: bool,
     start: Instant,
     seconds: f32,
 }
@@ -241,8 +338,7 @@ impl Drop for Transition {
     }
 }
 impl Transition {
-    fn begin(source: H, icon: Rect, restore: bool, ms: i32) -> Option<Self> {
-        let window = bounds(source);
+    fn begin(source: H, window: Rect, icon: Rect, restore: bool, ms: i32, zoomed: bool) -> Option<Self> {
         if window.w() < 90 || window.h() < 90 || window.w() > 16384 || window.h() > 16384 || icon.h() < BANDS
         {
             return None;
@@ -282,6 +378,7 @@ impl Transition {
             window: local(window),
             icon: local(icon),
             restore,
+            zoomed,
             start: Instant::now(),
             seconds: ms as f32 / 1000.,
         };
@@ -315,26 +412,20 @@ impl Transition {
         }
         let phase = if self.restore { 1. - t } else { t };
         unsafe {
-            let area = CreateRectRgn(0, 0, 0, 0);
-            if area == 0 {
-                return false;
-            }
+            let region = BandRegion::new(self.window, self.icon, phase);
             for j in 0..BANDS {
                 let y = j * self.extent.y / BANDS;
                 let src = Rect { x: 0, y, right: self.extent.x, bottom: (j + 1) * self.extent.y / BANDS };
-                let dest = band(self.window, self.icon, phase, j);
+                let dest = region.rows[j as usize];
                 let data = Projection { flags: 0x1f, dest, src, opacity: 255, visible: 1, client_only: 0 };
-                let clip = CreateRectRgn(dest.x, dest.y, dest.right, dest.bottom);
-                if clip == 0 {
-                    DeleteObject(area);
+                if DwmUpdateThumbnailProperties(self.images[j as usize], &data) < 0 {
                     return false;
                 }
-                let ok = CombineRgn(area, area, clip, 2) != 0;
-                DeleteObject(clip);
-                if !ok || DwmUpdateThumbnailProperties(self.images[j as usize], &data) < 0 {
-                    DeleteObject(area);
-                    return false;
-                }
+            }
+            let clip = region.clip(phase, self.zoomed);
+            let area = ExtCreateRegion(0, clip.header.size + clip.header.bytes, &clip);
+            if area == 0 {
+                return false;
             }
             if SetWindowRgn(self.overlay, area, 0) == 0 {
                 DeleteObject(area);
@@ -345,9 +436,209 @@ impl Transition {
     }
 }
 
+// Hover artwork is drawn before the icons, using the same 52-unit
+// coordinate system as the original Dock effects.
+mod artwork {
+    use super::*;
+    const GOLD: [u32; 2] = [0xffffeaaf, 0xffff995e];
+    const LILAC: [u32; 2] = [0xffbdb4ff, 0xdf7363d8];
+    const WHITE: [u32; 2] = [0xffffffff; 2];
+    const RIM: [u32; 2] = [0xe6ffffff, 0x559accf3];
+
+    extern "system" {
+        fn GdipCreatePath(fill: i32, p: &mut H) -> i32;
+        fn GdipDeletePath(p: H) -> i32;
+        fn GdipAddPathLine(p: H, x: f32, y: f32, u: f32, v: f32) -> i32;
+        fn GdipAddPathArc(p: H, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) -> i32;
+        fn GdipAddPathEllipse(p: H, x: f32, y: f32, w: f32, h: f32) -> i32;
+        fn GdipAddPathBezier(p: H, x: f32, y: f32, a: f32, b: f32, c: f32, d: f32, u: f32, v: f32) -> i32;
+        fn GdipClosePathFigure(p: H) -> i32;
+        fn GdipFillPath(g: H, b: H, p: H) -> i32;
+        fn GdipDrawPath(g: H, b: H, p: H) -> i32;
+        fn GdipCreateLineBrushFromRectI(
+            r: *const i32,
+            top: u32,
+            bottom: u32,
+            mode: i32,
+            wrap: i32,
+            brush: &mut H,
+        ) -> i32;
+        fn GdipCreatePen2(brush: H, width: f32, unit: i32, pen: &mut H) -> i32;
+        fn GdipDeleteBrush(b: H) -> i32;
+        fn GdipDeletePen(b: H) -> i32;
+        fn GdipScaleWorldTransform(g: H, x: f32, y: f32, order: i32) -> i32;
+    }
+    struct Path(H);
+    impl Drop for Path {
+        fn drop(&mut self) {
+            unsafe {
+                GdipDeletePath(self.0);
+            }
+        }
+    }
+    impl Path {
+        fn round(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+            let d = 2. * r;
+            unsafe {
+                for (u, v, a) in
+                    [(x, y, 180.), (x + w - d, y, 270.), (x + w - d, y + h - d, 0.), (x, y + h - d, 90.)]
+                {
+                    GdipAddPathArc(self.0, u, v, d, d, a, 90.);
+                }
+                GdipClosePathFigure(self.0);
+            }
+        }
+    }
+    struct Paint {
+        g: H,
+        opacity: f32,
+    }
+    impl Paint {
+        fn path(&self, colors: [u32; 2], width: f32, draw: impl FnOnce(&Path)) {
+            let (mut raw, mut brush) = (0, 0);
+            let [a, b] = colors.map(|x| (x & 0xffffff) | ((((x >> 24) as f32 * self.opacity) as u32) << 24));
+            unsafe {
+                if GdipCreatePath(0, &mut raw) != 0 {
+                    return;
+                }
+                let p = Path(raw);
+                draw(&p);
+                if GdipCreateLineBrushFromRectI([-32, -3, 64, 58].as_ptr(), a, b, 1, 1, &mut brush) != 0 {
+                    return;
+                }
+                if width <= 0. {
+                    GdipFillPath(self.g, brush, raw);
+                } else {
+                    let mut pen = 0;
+                    if GdipCreatePen2(brush, width, 0, &mut pen) == 0 {
+                        GdipDrawPath(self.g, pen, raw);
+                        GdipDeletePen(pen);
+                    }
+                }
+                GdipDeleteBrush(brush);
+            }
+        }
+        fn orb(&self, colors: [u32; 2], x: f32, y: f32, r: f32, width: f32) {
+            self.path(colors, width, |p| unsafe {
+                GdipAddPathEllipse(p.0, x - r, y - r, r * 2., r * 2.);
+            });
+        }
+    }
+
+    pub(super) fn draw(
+        c: &Canvas,
+        style: usize,
+        center: f32,
+        pitch: i32,
+        amount: f32,
+        delta: f32,
+        spin: f32,
+    ) {
+        if amount < 0.002 || c.g == 0 {
+            return;
+        }
+        let t = amount.clamp(0., 1.);
+        let paint = Paint { g: c.g, opacity: t };
+        let s = c.dpi * pitch as f32 / 52.;
+        unsafe {
+            GdipTranslateWorldTransform(c.g, center * c.dpi, c.h as f32 * c.dpi / 2. - 26. * s, 0);
+            GdipScaleWorldTransform(c.g, s, s, 0);
+            match style {
+                2 => {
+                    let radius = 25. + 6. * t;
+                    let lens =
+                        |p: &Path| p.round(-radius, 26. - radius, 2. * radius, 2. * radius, radius * 0.71);
+                    paint.path([0x77f7fcff, 0x256ab8e9], 0., lens);
+                    paint.path(RIM, 1.2, lens);
+                    paint.path(WHITE, 0., |p| p.round(-8., 28. - radius, 16., 1.6, 0.8));
+                }
+                4 => {
+                    let ink = [0xf01b2037, 0xed090e1a];
+                    if delta.abs() < 0.5 {
+                        paint.orb(ink, 0., 26., 29., 0.);
+                    } else {
+                        let d = delta.abs();
+                        let r = 29. - 0.32 * d;
+                        let neck = d * 0.54;
+                        if delta < 0. {
+                            GdipScaleWorldTransform(c.g, -1., 1., 0);
+                        }
+                        paint.path(ink, 0., |p| {
+                            GdipAddPathArc(p.0, -29., -3., 58., 58., -90., -180.);
+                            GdipAddPathBezier(p.0, 0., 55., neck, 55., neck, 23. + r, d, 26. + r);
+                            GdipAddPathArc(p.0, d - r, 26. - r, r * 2., r * 2., 90., -180.);
+                            GdipAddPathBezier(p.0, d, 26. - r, neck, 29. - r, neck, -3., 0., -3.);
+                            GdipClosePathFigure(p.0);
+                        });
+                    }
+                }
+                5 => {
+                    paint.path([0xabfff1bf, 0x00ffc883], 0., |p| {
+                        GdipAddPathLine(p.0, -12., 1., 12., 1.);
+                        GdipAddPathLine(p.0, 33., 57., -33., 57.);
+                        GdipClosePathFigure(p.0);
+                    });
+                    paint.path(GOLD, 0., |p| p.round(-13., -1., 26., 3., 1.5));
+                }
+                6 => {
+                    let y = 44. + 3. * t - delta.abs() * 0.13;
+                    let x = delta * 0.37;
+                    paint.path(WHITE, 1.25, |p| {
+                        GdipAddPathBezier(p.0, -29., 41., -18., 41., x - 9., y, x, y);
+                        GdipAddPathBezier(p.0, x, y, x + 9., y, 18., 41., 29., 41.);
+                    });
+                    paint.orb(GOLD, x, y, 4., 0.);
+                }
+                7 => {
+                    GdipTranslateWorldTransform(c.g, 0., 52. * (1. - t), 0);
+                    let ribbon = |p: &Path| {
+                        GdipAddPathLine(p.0, -26., 55., -26., -8.);
+                        GdipAddPathArc(p.0, -26., -18., 20., 20., 180., 90.);
+                        GdipAddPathArc(p.0, 6., -18., 20., 20., 270., 90.);
+                        GdipAddPathLine(p.0, 26., 55., 0., 46.);
+                        GdipClosePathFigure(p.0);
+                    };
+                    paint.path(LILAC, 0., ribbon);
+                    paint.path(RIM, 1.2, ribbon);
+                    paint.path(WHITE, 0., |p| p.round(-7., -13., 14., 2., 1.));
+                }
+                8 => {
+                    GdipTranslateWorldTransform(c.g, 0., 26., 0);
+                    GdipRotateWorldTransform(c.g, spin + 210. * (t - 1.), 0);
+                    GdipTranslateWorldTransform(c.g, 0., -26., 0);
+                    paint.orb([0xffa6f9ff, 0xe08c93ff], 0., 26., 31., 1.7);
+                    paint.orb(GOLD, 22., 4., 4.5, 0.);
+                    paint.orb(WHITE, -22., 48., 3., 0.);
+                }
+                9 => {
+                    for (side, color) in [(-1., LILAC), (1., [0xffc2fcf1, 0xdb42aeab])] {
+                        let turn = |angle| {
+                            GdipTranslateWorldTransform(c.g, 0., 46., 0);
+                            GdipRotateWorldTransform(c.g, angle, 0);
+                            GdipTranslateWorldTransform(c.g, 0., -46., 0);
+                        };
+                        turn(16. * t * side);
+                        let card = |p: &Path| p.round(-23., 2., 46., 46., 11.);
+                        paint.path(color, 0., card);
+                        paint.path(RIM, 1.2, card);
+                        turn(-16. * t * side);
+                    }
+                }
+                _ => {}
+            }
+            GdipResetWorldTransform(c.g);
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Animation {
+    focus: f32,
+    spin: f32,
+    tail: Spring,
     transition: Option<Transition>,
+    listener: global::Listener,
+    openings: global::Openings,
+    os_windows: bool,
     checked: bool,
     os_reduced: bool,
     pub(super) reduced: bool,
@@ -384,40 +675,27 @@ impl Animation {
         let size = n.min(b.bottom - y + 2);
         (rect(b.x + (b.w() - size) / 2 + dx, y, size, size), a)
     }
-    pub(super) fn decoration(&self, c: &Canvas, b: Rect, hot: bool) {
-        if !hot {
+    pub(super) fn dock_backdrop(&self, c: &Canvas, pitch: i32) {
+        if self.style < 2 || self.style == 3 {
             return;
         }
-        let x = self.pointer.unwrap_or(b.x + b.w() / 2);
-        match self.style {
-            2 => {
-                c.box_at(b.inset(-2), 19, 0xf1f7ff, 0xffffff);
-            }
-            4 => {
-                c.fill(b.inset(-3), 20, 0x91bfff);
-                c.fill(b.inset(1), 16, 0xc0daff);
-            }
-            5 => {
-                for i in (1..=5).rev() {
-                    let r = b.w() * i / 7;
-                    c.tint(rect(x - r, b.y + b.h() / 2 - r, 2 * r, 2 * r), r, 0xffffff, 53);
-                }
-            }
-            6 => {
-                c.fill(rect(b.x + 6, b.bottom - 4, b.w() - 12, 3), 1, 0x4398e9);
-            }
-            7 => {
-                c.fill(rect(b.x + 4, 0, b.w() - 8, b.bottom - 2), 9, 0x9ac2fb);
-            }
-            8 => {
-                c.box_at(b, 26, 0xe5f0ff, 0x6597e8);
-                c.fill(rect(x, b.y, 5, 5), 2, 0x296ad2);
-            }
-            9 => {
-                c.box_at(b, 8, 0xbad6fb, 0x92b1d9);
-                c.box_at(rect(b.x - 2, b.y - 4, b.w(), b.h()), 9, 0xf7faff, 0xffffff);
-            }
-            _ => c.fill(b, 12, 0xf7faff),
+        let amount = match self.style {
+            6 => 0.24,
+            7 => 0.12,
+            9 => 0.10,
+            _ => 0.16,
+        };
+        let total: f64 = self.poses.iter().map(|p| (p.zoom.value - 1.).max(0.)).sum();
+        if total < 0.0003 {
+            return;
+        }
+        let center = self.focus.clamp(32., (c.w as f32 - 32.).max(32.));
+        let delta = ((self.tail.value as f32 - center) * 52. / pitch as f32).clamp(-42., 42.);
+        artwork::draw(c, self.style, center, pitch, (total / amount) as f32, delta, self.spin);
+    }
+    pub(super) fn decoration(&self, c: &Canvas, b: Rect, hot: bool) {
+        if hot && matches!(self.style, 0 | 1 | 3) {
+            c.fill(b, 12, 0xf7faff);
         }
     }
     fn active(&self) -> bool {
@@ -429,40 +707,126 @@ impl Animation {
     }
 }
 impl App {
-    pub(super) fn animate_task(&mut self, index: usize, window: H, restore: bool) {
-        let dock = self.root.cfg().get("Dock");
-        if self.testing
-            || self.alongside
-            || self.animation.reduced
-            || dock.flag("DisableGenie")
-            || restore && dock.flag("DisableOpenAnimation")
-        {
-            return;
+    pub(super) fn stop_animation(&mut self) {
+        self.animation.listener.stop();
+        self.animation.openings = global::Openings::default();
+        self.animation.transition = None;
+        if self.animation.timer != 0 {
+            unsafe {
+                KillTimer(self.windows[PANEL], FRAME);
+            }
+            self.animation.timer = 0;
         }
-        let Some(task) = self.tasks.get(index) else {
-            return;
-        };
+    }
+    pub(super) fn prepare_launch(&mut self, path: &str) {
+        if self.window_motion(false, true) {
+            self.animation.openings.arm(self.worker.target(path));
+        }
+    }
+    fn window_motion(&self, system: bool, restore: bool) -> bool {
+        let d = self.root.cfg().get("Dock");
+        !self.testing
+            && !self.alongside
+            && !self.animation.reduced
+            && self.animation.os_windows
+            && !self.updates.installing()
+            && global::permits(d, system, restore)
+    }
+    fn animation_slot(&self, path: &str, overflow: bool) -> Option<Rect> {
         let i = if self.on_bar() { BAR } else { DOCK };
         let h = self.windows[i];
         if !visible(h) {
-            return;
+            return None;
         }
-        let Some(&(slot, _)) = self.hits[i].iter().find(|(_, action)| match *action {
-            A::Task(idx) => idx == index,
-            A::Pin(pin) => self
-                .root
-                .pins()
-                .get(pin)
-                .is_some_and(|item| self.worker.target(item.string()).eq_ignore_ascii_case(&task.path)),
-            _ => false,
-        }) else {
-            return;
-        };
+        let mut more = None;
+        let slot = self.hits[i]
+            .iter()
+            .find_map(|&(area, action)| match action {
+                A::Task(idx) if self.tasks.get(idx).is_some_and(|t| t.path.eq_ignore_ascii_case(path)) => {
+                    Some(area)
+                }
+                A::Pin(pin)
+                    if self
+                        .root
+                        .pins()
+                        .get(pin)
+                        .is_some_and(|p| self.worker.target(p.string()).eq_ignore_ascii_case(path)) =>
+                {
+                    Some(area)
+                }
+                A::More if overflow => {
+                    more = Some(area);
+                    None
+                }
+                _ => None,
+            })
+            .or(more)?;
         let a = bounds(h);
         let b = slot.inset(if i == DOCK { 6 } else { 4 }).scaled(self.dpi);
-        let icon = rect(a.x + b.x, a.y + b.y, b.w(), b.h());
-        self.animation.transition = Transition::begin(window, icon, restore, duration(dock));
+        Some(rect(a.x + b.x, a.y + b.y, b.w(), b.h()))
+    }
+    fn project(&mut self, event: global::Event, source: global::Source, slot: Option<Rect>) {
+        // The stable launcher can start between the normal coexistence polls.
+        if alongside() {
+            self.animation.listener.stop();
+            self.animation.transition = None;
+            self.schedule();
+            return;
+        }
+        let Some(icon) = source.target(slot) else {
+            return;
+        };
+        let ms = duration(self.root.cfg().get("Dock"));
+        self.animation.transition = None;
+        if let Some(t) = Transition::begin(event.window, source.frame, icon, event.restore, ms, source.zoomed)
+        {
+            self.animation.listener.remember(event);
+            self.animation.transition = Some(t);
+        }
         self.schedule();
+    }
+    fn project_task(&mut self, index: Option<usize>, event: global::Event) {
+        let Some(source) = global::source_bounds(event.window) else {
+            return;
+        };
+        let icon =
+            index.and_then(|i| self.tasks.get(i)).and_then(|task| self.animation_slot(&task.path, true));
+        if !source.has_slot(icon) && !global::has_regular_owner(event.window, source.frame) {
+            return;
+        }
+        self.project(event, source, icon);
+    }
+    pub(super) fn animate_task(&mut self, index: usize, window: H, restore: bool) {
+        if self.window_motion(false, restore) {
+            self.project_task(Some(index), global::Event::local(window, restore));
+        }
+    }
+    fn system_animation(&mut self) {
+        let Some(event) = self.animation.listener.take() else {
+            return;
+        };
+        if !self.window_motion(true, event.restore) {
+            return;
+        }
+        let index = self.tasks.iter().position(|t| t.windows.contains(&event.window));
+        self.project_task(index, event);
+    }
+    fn first_window(&mut self, activated: H) {
+        let Some(window) = self.animation.openings.next(activated) else {
+            return;
+        };
+        if !self.window_motion(false, true) || self.tasks.iter().any(|t| t.windows.contains(&window)) {
+            return;
+        }
+        let Some(source) = global::source_bounds(window) else {
+            return;
+        };
+        let allow_external = self.window_motion(true, true);
+        let Some(path) = self.animation.openings.claim(window, source.frame, allow_external) else {
+            return;
+        };
+        let icon = self.animation_slot(&path, false);
+        self.project(global::Event::local(window, true), source, icon);
     }
     pub(super) fn motion_name(&self) -> &'static str {
         let d = self.root.cfg().get("Dock");
@@ -471,6 +835,26 @@ impl App {
         } else {
             STYLES[d.num("HoverStyle", 0).clamp(0, 9) as usize]
         }
+    }
+    pub(super) fn submit_motion(&mut self, id: usize, text: &str) -> bool {
+        let Some(p) = PARAMETERS.get(id.wrapping_sub(20)) else {
+            return false;
+        };
+        let Some(n) = p.parse(text) else {
+            if !self.testing {
+                tip(
+                    self.windows[PREFS],
+                    &format!("{}请输入 {} 至 {} {} 之间的整数。", p.title, p.min, p.max, p.unit),
+                );
+            }
+            return false;
+        };
+        let d = self.root.options().field("Dock");
+        d.set(p.key, n);
+        if id != 20 {
+            d.set("ShowReflection", true);
+        }
+        true
     }
     pub(super) fn motion_menu(&mut self) {
         if self.testing {
@@ -487,12 +871,14 @@ impl App {
         menu_items.push((0, String::new()));
         for (i, key, caption, invert) in [
             (11, "DisableMagnification", "悬停动效", true),
-            (12, "DisableOpenAnimation", "打开动效", true),
+            (12, "DisableOpenAnimation", "打开与还原动效", true),
             (13, "ShowReflection", "图标倒影", false),
             (14, "ReduceMotion", "减少动画", false),
             (15, "DisableGenie", "窗口神灯动画", true),
+            (19, "DisableGlobalGenie", "系统最小化与还原", true),
         ] {
-            menu_items.push((i, format!("{}{}", if dock.flag(key) != invert { "✓  " } else { "" }, caption)));
+            let checked = dock.flag(key) != invert && (i != 19 || !dock.flag("DisableGenie"));
+            menu_items.push((i, format!("{}{}", if checked { "✓  " } else { "" }, caption)));
         }
         menu_items.push((0, String::new()));
         for (i, ms) in [180, 400, 650].into_iter().enumerate() {
@@ -501,8 +887,23 @@ impl App {
                 format!("{}神灯时长  {ms} 毫秒", if ms == duration(dock) { "✓  " } else { "" }),
             ));
         }
+        menu_items.push((0, String::new()));
+        for (i, p) in PARAMETERS.iter().enumerate() {
+            menu_items.push((
+                20 + i as u32,
+                format!("{}  {} {} （{}–{}）…", p.title, p.read(dock), p.unit, p.min, p.max),
+            ));
+        }
         let owner = self.windows[if self.backup.is_some() { PREFS } else { DOCK }];
         let result = menu(owner, &menu_items);
+        if (20..=22).contains(&result) {
+            let value = PARAMETERS[(result - 20) as usize].read(dock);
+            if self.backup.is_none() || self.page != 3 {
+                self.settings(3);
+            }
+            self.prompt(A::Pet(result as usize), &value.to_string());
+            return;
+        }
         let d = self.root.options().field("Dock");
         match result {
             1..=10 => {
@@ -520,6 +921,13 @@ impl App {
                 d.set(k, !d.flag(k));
             }
             16..=18 => d.set("AnimationDuration", [180, 400, 650][result as usize - 16]),
+            19 => {
+                let enable = d.flag("DisableGlobalGenie") || d.flag("DisableGenie");
+                d.set("DisableGlobalGenie", !enable);
+                if enable {
+                    d.set("DisableGenie", false);
+                }
+            }
             _ => return,
         }
         if self.backup.is_none() {
@@ -563,7 +971,19 @@ impl App {
         let d = self.root.cfg().get("Dock");
         let anim = &mut self.animation;
         let enabled = !d.flag("DisableMagnification");
+        let old_style = anim.style;
         anim.style = if enabled { d.num("HoverStyle", 0).clamp(0, 9) as usize } else { 0 };
+        if let Some(pos) = x {
+            let focus = pos as f32;
+            if anim.reduced || old_style != anim.style || anim.pointer.is_none() {
+                anim.tail = Spring::default();
+                anim.tail.value = focus as f64;
+                anim.spin = 0.;
+            } else if anim.style == 8 {
+                anim.spin = (anim.spin + (focus - anim.focus) * 2.2) % 360.;
+            }
+            anim.focus = focus;
+        }
         anim.pointer = if enabled { x } else { None };
         anim.poses.resize_with(count, SpringPose::new);
         if !enabled {
@@ -638,6 +1058,10 @@ impl App {
         if let Some(prev) = anim.pending {
             let dt = now.saturating_duration_since(prev).as_secs_f64().min(0.05);
             let mut active = false;
+            if matches!(anim.style, 4 | 6) && anim.pointer.is_some() {
+                active |=
+                    crate::motion::qige_spring(&mut anim.tail, anim.focus as f64, dt, 28., 0.8, 0.10) != 0;
+            }
             for item in &mut anim.poses {
                 active |= item.update(dt);
             }
@@ -654,20 +1078,23 @@ impl App {
     }
     pub(super) fn sync_animation(&mut self) {
         if !self.animation.checked {
-            let mut enabled = 1;
             if !self.testing {
-                unsafe {
-                    SystemParametersInfoW(0x1042, 0, &mut enabled, 0);
-                }
+                (self.animation.os_reduced, self.animation.os_windows) = global::preferences();
             }
-            self.animation.os_reduced = enabled == 0;
             self.animation.checked = true;
         }
         let reduced =
             self.testing || self.animation.os_reduced || self.root.cfg().get("Dock").flag("ReduceMotion");
         self.animation.reduced = reduced;
-        if reduced || self.alongside || self.root.cfg().get("Dock").flag("DisableGenie") {
+        let surface = if self.on_bar() { BAR } else { DOCK };
+        let on_screen = visible(self.windows[surface]);
+        let subscribe = on_screen && self.window_motion(true, false);
+        self.animation.listener.enable(self.windows[PANEL], subscribe);
+        if !on_screen || !self.window_motion(false, false) {
             self.animation.transition = None;
+        }
+        if !on_screen || !self.window_motion(false, true) {
+            self.animation.openings = global::Openings::default();
         }
         self.pet_sync(!reduced);
         let h = self.windows[ISLAND];
@@ -723,6 +1150,32 @@ impl App {
         self.schedule();
     }
     pub(super) fn animate_event(&mut self, i: usize, m: &Msg, p: Point) -> bool {
+        if i == PANEL {
+            match m.id {
+                id if id >= 0xc000 && id == SHELL.get() && !self.testing => {
+                    if m.w == 1
+                        && self.window_motion(false, true)
+                        && visible(self.windows[if self.on_bar() { BAR } else { DOCK }])
+                    {
+                        self.animation.openings.created(m.l);
+                    }
+                    if matches!(m.w, 1 | 4 | 0x8004) {
+                        self.first_window(m.l);
+                    }
+                }
+                0x113 if m.w == 1 && !self.testing => self.first_window(0),
+                NOTIFY => {
+                    self.system_animation();
+                    return true;
+                }
+                0x1a | 0x31a | 0x31e => {
+                    self.animation.checked = false;
+                    self.sync_animation();
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if self.animation.transition.is_some() && matches!(m.id, 0x201 | 0x205 | 0x312 | 0x8119) {
             self.animation.transition = None;
             self.schedule();
@@ -786,6 +1239,20 @@ impl App {
     #[cfg(native_test)]
     pub(super) fn test_animation(&mut self, base: &Path) {
         assert!(self.testing);
+        global::check(self.windows[PANEL]);
+        if let Some(canvas) = Canvas::create(self.windows[DOCK], self.dpi, &self.fonts, false) {
+            for style in [2, 4, 5, 6, 7, 8, 9] {
+                artwork::draw(&canvas, style, 70., 52, 0.9, 12., 25.);
+            }
+        }
+        for p in &PARAMETERS {
+            assert_eq!(p.read(&Value::Nil), p.default);
+            assert_eq!(p.parse(&p.min.to_string()), Some(p.min));
+            assert_eq!(p.parse(&format!("{} {}", p.max, p.unit)), Some(p.max));
+            assert_eq!(p.parse(&(p.min - 1).to_string()), None);
+            assert_eq!(p.parse(&(p.max + 1).to_string()), None);
+            assert_eq!(p.parse("1.5"), None);
+        }
         for style in 0..10 {
             let mut p = SpringPose::new();
             qige_hover(style, 0.3, 1, 0., 640., 120., 48., &mut p.target);
@@ -815,7 +1282,25 @@ impl App {
         for icon in [rect(-12, 950, 34, 34), rect(-1083, -170, 32, 25)] {
             for pct in 0..=100 {
                 let phase = pct as f32 / 100.;
-                let rows: Vec<_> = (0..BANDS).map(|j| band(window, icon, phase, j)).collect();
+                let region = BandRegion::new(window, icon, phase);
+                let mask = region.clip(phase, true);
+                let visible = &mask.rows[..mask.header.count as usize];
+                assert!(visible.iter().all(|r| r.h() > 0 && r.w() > 0));
+                assert!(visible.windows(2).all(|p| p[0].bottom == p[1].y));
+                if pct == 0 {
+                    assert_eq!(visible[0], region.rows[0]);
+                }
+                if pct == 12 {
+                    assert!(visible[0].x > region.rows[0].x);
+                }
+                let rows = region.rows;
+                assert_eq!(region.header.count, BANDS as u32);
+                assert_eq!(region.header.size, 32);
+                let extent = region.header.bounds;
+                assert!(rows.iter().all(|b| b.x >= extent.x
+                    && b.right <= extent.right
+                    && b.y >= extent.y
+                    && b.bottom <= extent.bottom));
                 assert!(rows.iter().all(|b| b.w() > 0 && b.h() > 0));
                 assert!(rows.windows(2).all(|p| p[0].bottom == p[1].y));
                 if pct == 0 || pct == 100 {
@@ -836,7 +1321,7 @@ impl App {
         self.paint(ISLAND);
         let area = bounds(source);
         let target = rect(area.right + 10, area.bottom + 85, 38, 38);
-        let result = if let Some(transition) = Transition::begin(source, target, false, 400) {
+        let result = if let Some(transition) = Transition::begin(source, area, target, false, 400, true) {
             for ms in [16, 80, 160, 300, 390] {
                 assert!(transition.render(transition.start + Duration::from_millis(ms)));
             }
@@ -844,11 +1329,23 @@ impl App {
             let h = transition.overlay;
             drop(transition);
             assert_eq!(unsafe { IsWindow(h) }, 0);
-            "PASS DWM projection, curved bands and overlay teardown on private desktop"
+            let restored = Transition::begin(source, area, target, true, 400, false).unwrap();
+            assert!(restored.render(restored.start + Duration::from_millis(200)));
+            assert!(!restored.render(restored.start + Duration::from_millis(410)));
+            let h = restored.overlay;
+            drop(restored);
+            assert_eq!(unsafe { IsWindow(h) }, 0);
+            "PASS DWM projection, minimize/restore curved bands and overlay teardown on private desktop"
         } else {
             "SKIP DWM projection unavailable on private desktop"
         };
-        std::fs::write(base.join("motion.txt"),format!("PASS ten Dock effects, island, bounded GIF, desktop pet drag, 202 transition positions\n{result}\n")).unwrap();
+        let report=format!(
+            "PASS ten Dock effects, island, bounded GIF, desktop pet drag, 202 transition positions\n\
+             PASS synthetic WinEvent filters, controls, deduplication, timestamp rollover, minimized placement\n\
+             PASS new process selection, per-monitor fallback, rounded handoff and parameter ranges\n\
+             {result}\n"
+        );
+        std::fs::write(base.join("motion.txt"), report).unwrap();
         self.expanded = was_open;
         self.layout();
     }

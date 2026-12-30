@@ -1,7 +1,13 @@
 //! Buffered drawing shared by all native windows. The large paint buffer
 //! and decoded wallpaper are transient, including when only the tray remains.
 use crate::win::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::{cell::RefCell, collections::HashMap};
+#[path = "backdrop.rs"]
+mod backdrop;
 #[repr(C)]
 struct Startup {
     version: u32,
@@ -12,7 +18,6 @@ struct Startup {
 extern "system" {
     fn GdiplusStartup(token: &mut H, settings: &Startup, output: H) -> i32;
     fn GdiplusShutdown(token: H);
-    fn GdipCreateFromHDC(dc: H, g: &mut H) -> i32;
     fn GdipDeleteGraphics(g: H) -> i32;
     fn GdipSetSmoothingMode(g: H, mode: i32) -> i32;
     fn GdipSetInterpolationMode(g: H, mode: i32) -> i32;
@@ -54,7 +59,6 @@ extern "system" {
     ) -> i32;
     fn SHCreateMemStream(data: *const u8, size: u32) -> H;
     fn CreateCompatibleDC(dc: H) -> H;
-    fn CreateCompatibleBitmap(dc: H, w: i32, h: i32) -> H;
     fn CreateDIBSection(dc: H, header: *const i32, usage: u32, bits: &mut *mut u8, file: H, offset: u32)
         -> H;
     fn UpdateLayeredWindow(
@@ -136,6 +140,7 @@ impl Picture {
     }
     #[cfg(native_test)]
     pub fn tile_check() {
+        backdrop::check();
         let tile = Self::tile(WALLS[0].2).unwrap();
         assert_eq!(tile.w.max(tile.h), 160);
         assert_eq!(tile.stream, 0);
@@ -196,21 +201,32 @@ pub fn bgr(rgb: u32) -> u32 {
 // A posted window message may arrive before JoinHandle::is_finished becomes
 // true. Send the result first so painting never waits for a polling interval.
 struct RenderJob {
+    cancelled: Arc<AtomicBool>,
     pixels: std::sync::mpsc::Receiver<Option<Vec<u32>>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl RenderJob {
-    fn start(window: H, draw: impl FnOnce() -> Option<Vec<u32>> + Send + 'static) -> Self {
+    fn start(window: H, draw: impl FnOnce(&AtomicBool) -> Option<Vec<u32>> + Send + 'static) -> Self {
         let (tx, pixels) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
         let worker = std::thread::spawn(move || {
-            let result = draw();
+            let result = if unsafe { CoInitializeEx(0, 0) } >= 0 {
+                let result = draw(&stop);
+                unsafe {
+                    CoUninitialize();
+                }
+                result
+            } else {
+                None
+            };
             if tx.send(result).is_ok() {
                 unsafe {
                     PostMessageW(window, crate::work::READY, 0, 0);
                 }
             }
         });
-        Self { pixels, worker: Some(worker) }
+        Self { pixels, worker: Some(worker), cancelled }
     }
     fn take(slot: &mut Option<Self>) -> Option<Option<Vec<u32>>> {
         use std::sync::mpsc::TryRecvError;
@@ -230,6 +246,7 @@ impl RenderJob {
 impl Drop for RenderJob {
     fn drop(&mut self) {
         if let Some(handle) = self.worker.take() {
+            self.cancelled.store(true, Ordering::Release);
             let _ = handle.join();
         }
     }
@@ -250,6 +267,9 @@ impl Backdrop {
         self.frame.is_some()
     }
     pub fn clear(&mut self) {
+        if let Some(job) = &self.job {
+            job.cancelled.store(true, Ordering::Release);
+        }
         self.frame = None;
         self.stale = true;
     }
@@ -303,38 +323,9 @@ impl Backdrop {
         }
         self.stale = false;
         let window = c.window;
-        self.job = Some(RenderJob::start(window, move || {
-            Self::render(custom.as_deref().unwrap_or(WALLS[id].2), w, h, fit, bg, opacity)
+        self.job = Some(RenderJob::start(window, move |stop| {
+            backdrop::render(custom.as_deref().unwrap_or(WALLS[id].2), w, h, fit, bg, opacity, stop)
         }));
-    }
-    fn render(bytes: &[u8], w: i32, h: i32, fit: i32, bg: u32, opacity: i32) -> Option<Vec<u32>> {
-        if w as i64 * h as i64 > 16_000_000 {
-            return None;
-        }
-        let picture = Picture::load(bytes)?;
-        let mut pixels = vec![bg; w as usize * h as usize];
-        unsafe {
-            let mut image = 0;
-            if GdipCreateBitmapFromScan0(w, h, w * 4, 0x22009, pixels.as_mut_ptr().cast(), &mut image) != 0 {
-                return None;
-            }
-            let mut g = 0;
-            if GdipGetImageGraphicsContext(image, &mut g) != 0 {
-                GdipDisposeImage(image);
-                return None;
-            }
-            GdipSetInterpolationMode(g, 3);
-            let b = picture.placement(rect(0, 0, w, h), fit);
-            GdipDrawImageRectI(g, picture.image, b.x, b.y, b.w(), b.h());
-            let mut brush = 0;
-            if GdipCreateSolidFill((((100 - opacity) * 255 / 100) as u32) << 24 | bg, &mut brush) == 0 {
-                GdipFillRectangleI(g, brush, 0, 0, w, h);
-                GdipDeleteBrush(brush);
-            }
-            GdipDeleteGraphics(g);
-            GdipDisposeImage(image);
-        }
-        Some(pixels)
     }
 }
 /// Build small swatches serially and only when the Appearance tab is visited.
@@ -362,7 +353,9 @@ impl Gallery {
             return;
         }
         let i = self.photos.len();
-        self.next = Some(RenderJob::start(window, move || Backdrop::render(WALLS[i].2, 116, 68, 0, 0, 100)));
+        self.next = Some(RenderJob::start(window, move |stop| {
+            backdrop::render(WALLS[i].2, 116, 68, 0, 0, 100, stop)
+        }));
     }
     pub fn draw(&self, c: &Canvas, i: usize, b: Rect) {
         if let Some(Some(pic)) = self.photos.get(i) {
@@ -413,16 +406,19 @@ extern "system" {
 }
 impl Picture {
     fn placement(&self, b: Rect, fit: i32) -> Rect {
-        if fit == 2 {
-            return b;
-        }
-        let sx = b.w() as f32 / self.w as f32;
-        let sy = b.h() as f32 / self.h as f32;
-        let ratio = if fit == 1 { sx.min(sy) } else { sx.max(sy) };
-        let w = scale(self.w as i32, ratio);
-        let h = scale(self.h as i32, ratio);
-        rect(b.x + (b.w() - w) / 2, b.y + (b.h() - h) / 2, w, h)
+        placement(self.w, self.h, b, fit)
     }
+}
+fn placement(width: u32, height: u32, b: Rect, fit: i32) -> Rect {
+    if fit == 2 {
+        return b;
+    }
+    let sx = b.w() as f32 / width as f32;
+    let sy = b.h() as f32 / height as f32;
+    let ratio = if fit == 1 { sx.min(sy) } else { sx.max(sy) };
+    let w = scale(width as i32, ratio);
+    let h = scale(height as i32, ratio);
+    rect(b.x + (b.w() - w) / 2, b.y + (b.h() - h) / 2, w, h)
 }
 #[derive(Default)]
 pub struct Fonts(RefCell<HashMap<(i32, i32), H>>);
@@ -486,14 +482,10 @@ impl<'a> Canvas<'a> {
             }
             let dc = CreateCompatibleDC(screen);
             let mut pixels = std::ptr::null_mut();
-            let bmp = if transparent {
-                // A top-down, premultiplied DIB keeps the edges of the desktop
-                // mascot soft and the space around it transparent to clicks.
-                let header = [40, b.w(), -b.h(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0];
-                CreateDIBSection(screen, header.as_ptr(), 0, &mut pixels, 0, 0)
-            } else {
-                CreateCompatibleBitmap(screen, b.w(), b.h())
-            };
+            // GDI text and antialiased GDI+ shapes share a top-down bitmap.
+            // Avoid a device bitmap readback for every translucent icon tile.
+            let header = [40, b.w(), -b.h(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0];
+            let bmp = CreateDIBSection(screen, header.as_ptr(), 0, &mut pixels, 0, 0);
             if dc == 0 || bmp == 0 {
                 if dc != 0 {
                     DeleteDC(dc);
@@ -507,17 +499,14 @@ impl<'a> Canvas<'a> {
             let old = SelectObject(dc, bmp);
             let mut g = 0;
             let mut alpha_image = 0;
-            if transparent {
-                if !pixels.is_null() {
+            if !pixels.is_null() {
+                if transparent {
                     std::ptr::write_bytes(pixels, 0, b.w() as usize * b.h() as usize * 4);
-                    if GdipCreateBitmapFromScan0(b.w(), b.h(), b.w() * 4, 0xe200b, pixels, &mut alpha_image)
-                        == 0
-                    {
-                        GdipGetImageGraphicsContext(alpha_image, &mut g);
-                    }
                 }
-            } else {
-                GdipCreateFromHDC(dc, &mut g);
+                let format = if transparent { 0xe200b } else { 0x22009 };
+                if GdipCreateBitmapFromScan0(b.w(), b.h(), b.w() * 4, format, pixels, &mut alpha_image) == 0 {
+                    GdipGetImageGraphicsContext(alpha_image, &mut g);
+                }
             }
             if g == 0 {
                 if alpha_image != 0 {
@@ -537,7 +526,7 @@ impl<'a> Canvas<'a> {
                 dc,
                 g,
                 alpha_image,
-                pixels,
+                pixels: if transparent { pixels } else { std::ptr::null_mut() },
                 screen,
                 bmp,
                 old,
@@ -560,6 +549,7 @@ impl<'a> Canvas<'a> {
         let b = r.scaled(self.dpi);
         let d = scale(radius * 2, self.dpi).min(b.w()).min(b.h());
         unsafe {
+            GdiFlush();
             let mut brush = 0;
             if GdipCreateSolidFill((alpha << 24) | (rgb & 0xffffff), &mut brush) != 0 {
                 return;
@@ -625,6 +615,7 @@ impl<'a> Canvas<'a> {
     pub fn picture(&self, r: Rect, p: &Picture, fit: i32) {
         let b = p.placement(r.scaled(self.dpi), fit);
         unsafe {
+            GdiFlush();
             GdipDrawImageRectI(self.g, p.image, b.x, b.y, b.w(), b.h());
         }
     }
@@ -633,8 +624,8 @@ impl Drop for Canvas<'_> {
     fn drop(&mut self) {
         unsafe {
             GdipDeleteGraphics(self.g);
-            if self.alpha_image != 0 {
-                GdipDisposeImage(self.alpha_image);
+            GdipDisposeImage(self.alpha_image);
+            if !self.pixels.is_null() {
                 GdiFlush();
                 // DrawTextW clears alpha on GDI glyphs. A nonzero color
                 // with zero alpha is never a valid premultiplied pixel.

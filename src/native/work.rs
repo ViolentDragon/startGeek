@@ -44,8 +44,11 @@ pub struct WindowKey {
 impl WindowKey {
     pub fn resolve(hwnd: H, path: &str) -> Option<Self> {
         let mut pid = 0;
-        if hwnd == 0 || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
-            || pid == 0 || pid == std::process::id() || path.starts_with("pid:")
+        if hwnd == 0
+            || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
+            || pid == 0
+            || pid == std::process::id()
+            || path.starts_with("pid:")
         {
             return None;
         }
@@ -63,7 +66,9 @@ impl WindowKey {
     }
     pub fn request_close(&self, path: &str) {
         if Self::resolve(self.hwnd, path).as_ref() == Some(self) {
-            unsafe { PostMessageW(self.hwnd, 0x10, 0, 0); } // WM_CLOSE lets the application prompt to save.
+            unsafe {
+                PostMessageW(self.hwnd, 0x10, 0, 0);
+            } // WM_CLOSE lets the application prompt to save.
         }
     }
 }
@@ -159,7 +164,7 @@ impl Worker {
             let item = self.images.remove(i).unwrap();
             self.images.push_back(item);
         } else {
-            if self.images.len() >= 96 {
+            if self.images.len() >= 48 {
                 self.images.pop_front();
             }
             self.images.push_back((path.to_owned(), Picture::tile(bytes)));
@@ -168,6 +173,9 @@ impl Worker {
     }
     pub fn clear_images(&mut self) {
         self.images.clear();
+    }
+    pub fn retain_images(&mut self, keep: impl Fn(&str) -> bool) {
+        self.images.retain(|(path, _)| keep(path));
     }
     pub fn scan(&self, id: u64, paths: Vec<PathBuf>, group: String, start: bool) {
         let (panel, tx) = (self.panel, self.tx.clone());

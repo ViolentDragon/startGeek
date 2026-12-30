@@ -11,6 +11,14 @@ for %%P in ("%QIGE_SCRCPY_CACHE%") do set "QIGE_SCRCPY_CACHE=%%~fP"
 set "QIGE_PHONE_ARCHIVE=%QIGE_SCRCPY_CACHE%\scrcpy-win64-v5.0.1.zip"
 if not exist "%QIGE_PHONE_ARCHIVE%" call :download_phone
 call :check_phone "%QIGE_PHONE_ARCHIVE%" || exit /b 1
+if not defined QIGE_WEBVIEW_CACHE set "QIGE_WEBVIEW_CACHE=%LOCALAPPDATA%\QigeBuildCache\webview"
+for %%P in ("%QIGE_WEBVIEW_CACHE%\1.0.2903.40") do set "web=%%~fP"
+set "QIGE_WEBVIEW_LOADER=%web%\WebView2Loader.x64.dll"
+set "QIGE_WEBVIEW_LICENSE=%web%\WebView2.LICENSE.txt"
+if not exist "%QIGE_WEBVIEW_LOADER%" call :download_loader || exit /b 1
+if not exist "%QIGE_WEBVIEW_LICENSE%" call :download_loader || exit /b 1
+call :verify_loader "%QIGE_WEBVIEW_LOADER%" || exit /b 1
+call :verify_license "%QIGE_WEBVIEW_LICENSE%" || exit /b 1
 set "cc=%QIGE_GENIE_CACHE%\llvm-mingw-20261215-ucrt-x86_64\bin\x86_64-w64-mingw32"
 set "rc=%QIGE_RUST_CACHE%\bin\rustc.exe"
 if not exist "%rc%" set "rc=rustc.exe"
@@ -22,15 +30,17 @@ mkdir "%work%" || exit /b 1
 pushd "%~dp0" || exit /b 1
 set "flags=-mwindows"
 set "exe=Qige-Rust.exe"
-set "checks="
+set "checks=--cfg native_desktop"
 if /i "%~2"=="test" (
   set "flags=-mconsole"
   set "exe=NativeTest.exe"
-  set "checks=--cfg native_test"
+  set "checks=--cfg native_desktop --cfg native_test --cfg guard_fixture"
 )
 "%cc%-windres.exe" --codepage=65001 -i native\app.rc -O coff -o "%work%\app.res" || goto failed
 "%rc%" native\main.rs --crate-name qige_native --edition=2021 --target x86_64-pc-windows-gnu --crate-type=staticlib %checks% -C opt-level=3 -C panic=abort -C lto=fat -C codegen-units=1 -o "%work%\native.a" || goto failed
-"%cc%-clang.exe" %flags% -static -Wl,--no-insert-timestamp,--gc-sections -s "%work%\app.res" "%work%\native.a" -luser32 -lgdi32 -lgdiplus -ldwmapi -lmsimg32 -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -lole32 -loleaut32 -lpowrprof -ladvapi32 -lbcrypt -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -lruntimeobject -liphlpapi -lcfgmgr32 -lwinhttp -lversion -o "%dest%\%exe%" || goto failed
+rem The shell guard and ordinary launches need no network or device stack.
+set "delay=-Wl,--delayload=WINHTTP.dll,--delayload=IPHLPAPI.DLL,--delayload=CFGMGR32.dll,--delayload=VERSION.dll,--delayload=WindowsCodecs.dll"
+"%cc%-clang.exe" %flags% %delay% -static -Wl,--no-insert-timestamp,--gc-sections -s "%work%\app.res" "%work%\native.a" -luser32 -lgdi32 -lgdiplus -ldwmapi -lmsimg32 -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -lole32 -loleaut32 -lpowrprof -ladvapi32 -lbcrypt -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -lruntimeobject -liphlpapi -lcfgmgr32 -lwinhttp -lversion -lwindowscodecs -ldelayimp -o "%dest%\%exe%" || goto failed
 del /q "%work%\native.a" "%work%\app.res"
 rmdir "%work%"
 popd
@@ -38,6 +48,37 @@ echo %dest%\%exe%
 exit /b 0
 :failed
 popd
+exit /b 1
+
+:verify_loader
+"%SystemRoot%\System32\certutil.exe" -hashfile "%~1" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "462B36FD1BE6CA9F7563466A89E57C41EF4A4DEF3E0A84FA885D203AEA4A3AAF" >nul
+if not errorlevel 1 exit /b 0
+echo Missing or invalid x64 WebView2 loader. Check QIGE_WEBVIEW_CACHE. 1>&2
+exit /b 1
+
+:verify_license
+"%SystemRoot%\System32\certutil.exe" -hashfile "%~1" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "0AF8F1B807512AAE39C2AC1AA4D0CAE65CABECB6FD554B8439A5162A0D6ECA55" >nul
+if not errorlevel 1 exit /b 0
+echo Missing or invalid WebView2 license. Check QIGE_WEBVIEW_CACHE. 1>&2
+exit /b 1
+
+:download_loader
+if not exist "%web%\." mkdir "%web%" || exit /b 1
+set "tmp=%web%\loader-%RANDOM%-%RANDOM%"
+"%SystemRoot%\System32\curl.exe" --proto "=https" --proto-redir "=https" -fsSL --retry 3 --max-time 120 -o "%tmp%.zip" "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg" || goto bad_loader
+"%SystemRoot%\System32\certutil.exe" -hashfile "%tmp%.zip" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "EF128016DD1E51C59178C827ED5B8AA3322C57AFA8675D930F8109505542AD74" >nul || goto bad_loader
+"%SystemRoot%\System32\tar.exe" -xOf "%tmp%.zip" runtimes/win-x64/native/WebView2Loader.dll > "%tmp%.dll" || goto bad_loader
+call :verify_loader "%tmp%.dll" || goto bad_loader
+"%SystemRoot%\System32\tar.exe" -xOf "%tmp%.zip" LICENSE.txt > "%tmp%.txt" || goto bad_loader
+call :verify_license "%tmp%.txt" || goto bad_loader
+move /y "%tmp%.txt" "%QIGE_WEBVIEW_LICENSE%" >nul || goto bad_loader
+move /y "%tmp%.dll" "%QIGE_WEBVIEW_LOADER%" >nul || goto bad_loader
+del /q "%tmp%.zip"
+exit /b 0
+:bad_loader
+if exist "%tmp%.txt" del /q "%tmp%.txt"
+if exist "%tmp%.zip" del /q "%tmp%.zip"
+if exist "%tmp%.dll" del /q "%tmp%.dll"
 exit /b 1
 
 :check_phone

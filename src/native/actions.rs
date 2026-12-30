@@ -37,6 +37,7 @@ impl App {
         if !self.root.cfg().flag("StayOpen") {
             self.hide_panel();
         }
+        self.prepare_launch(&path);
         self.worker.launch(path);
     }
     pub(super) fn bar_app(&self, a: Action) -> Option<(&str, Option<usize>)> {
@@ -148,7 +149,7 @@ impl App {
             _ => {}
         }
     }
-    fn prompt(&mut self, action: Action, initial: &str) {
+    pub(super) fn prompt(&mut self, action: Action, initial: &str) {
         self.prompt = action;
         self.inputs();
         set_text(self.controls[3], initial);
@@ -167,6 +168,11 @@ impl App {
             return;
         }
         match self.prompt {
+            A::Pet(id @ 20..=22) => {
+                if !self.submit_motion(id, text) {
+                    return;
+                }
+            }
             A::EditName => {
                 if let Some(i) = self.selected {
                     self.root.entries()[i].set("Name", text);
@@ -287,6 +293,9 @@ impl App {
             A::Save => {
                 if self.prompt != A::None {
                     self.submit();
+                    if self.prompt != A::None {
+                        return;
+                    }
                 }
                 if self.scanning {
                     self.status = "扫描完成后再保存".into();
@@ -301,6 +310,13 @@ impl App {
                     option(self.root.cfg(), key).flag(key)
                 };
                 change(&mut self.root, key).set(key, !value);
+                if key == "RustHideTaskbar" && !value {
+                    self.root.options().set("HideDock", false);
+                }
+                if key == "HideDock" && !value {
+                    self.root.options().set("RustHideTaskbar", false);
+                    self.taskbar.release();
+                }
                 if key == "TopBarSplitApps" && !value {
                     self.root.options().set("TopBarRunningApps", true);
                     self.root.options().set("ShowTopBar", true);

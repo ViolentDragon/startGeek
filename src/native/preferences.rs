@@ -370,27 +370,41 @@ impl App {
                     },
                     &[("小", 80), ("标准", 100), ("大", 120), ("特大", 140)],
                 );
-                c.bold(
-                    rect(217, 425, 416, 36),
-                    &format!("已固定  ·  {} 项", self.root.pins().len()),
-                    16,
-                    f.s.text,
+                f.row(
+                    421,
+                    "RustHideTaskbar",
+                    "接管系统任务栏",
+                    self.taskbar.note(self.alongside),
+                    cfg.flag("RustHideTaskbar"),
                 );
-                c.text(
-                    rect(217, 468, 585, 28),
-                    "在软件管理中选择软件即可固定。拖动 Dock 图标可排序。",
-                    14,
-                    f.s.muted,
-                );
-                f.button(rect(830, 460, 122, 36), A::Page(0), "软件管理", false);
-                c.box_at(rect(217, 516, 735, 70), 14, f.s.card, f.s.stroke);
-                c.bold(
-                    rect(237, 520, 511, 60),
-                    &format!("悬停动画  ·  {}", self.motion_name()),
-                    15,
-                    f.s.text,
-                );
-                f.button(rect(800, 533, 130, 36), A::Pet(2), "动画效果", false);
+                c.box_at(rect(217, 511, 735, 80), 14, f.s.card, f.s.stroke);
+                if self.prompt == A::None {
+                    c.bold(
+                        rect(237, 521, 410, 27),
+                        &format!(
+                            "已固定 {} 项    ·    悬停动画  {}",
+                            self.root.pins().len(),
+                            self.motion_name()
+                        ),
+                        15,
+                        f.s.text,
+                    );
+                    c.text(
+                        rect(237, 550, 410, 26),
+                        "在软件管理中固定软件，拖动 Dock 图标可排序。",
+                        13,
+                        f.s.muted,
+                    );
+                    f.button(rect(671, 533, 122, 36), A::Page(0), "软件管理", false);
+                    f.button(rect(805, 533, 125, 36), A::Pet(2), "动画效果", false);
+                } else {
+                    let label = match self.prompt {
+                        A::Pet(20) => "窗口动画时长（毫秒）",
+                        A::Pet(21) => "倒影强度（%）",
+                        _ => "倒影长度（%）",
+                    };
+                    c.bold(rect(237, 516, 570, 28), label, 15, f.s.text);
+                }
             }
             4 => {
                 self.gallery.prepare(self.windows[PREFS]);

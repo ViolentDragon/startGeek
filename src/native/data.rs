@@ -2,6 +2,7 @@
 //! preview cannot edit. A settings draft shares unmodified arrays and pictures.
 use crate::profile;
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::HashSet,
     fs::{self, File},
@@ -21,7 +22,7 @@ pub enum Value {
     Real(String),
     Text(String),
     Image(Arc<[u8]>),
-    Obj(Vec<(String, Value)>),
+    Obj(Vec<(Cow<'static, str>, Value)>),
     Array(Arc<Vec<Value>>),
 }
 static NONE: Value = Value::Nil;
@@ -63,7 +64,7 @@ impl Value {
         }
         let Self::Obj(fields) = self else { unreachable!() };
         let i = fields.iter().position(|(s, _)| s == k).unwrap_or_else(|| {
-            fields.push((k.to_owned(), Self::Nil));
+            fields.push((Cow::Owned(k.to_owned()), Self::Nil));
             fields.len() - 1
         });
         &mut fields[i].1
@@ -247,25 +248,37 @@ pub fn initial(name: &str) -> i32 {
         27
     }
 }
-thread_local! {static STACK:RefCell<Vec<(String,Value)>>=const {RefCell::new(vec![])};}
+thread_local! {static STACK:RefCell<Vec<(Cow<'static, str>,Value)>>=const {RefCell::new(vec![])};}
 extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, len: i32, num: i64) -> i32 {
-    let name = match n {
-        -8 => "LastOpenedUtcTicks",
-        -7 => "AllOnly",
-        -6 => "IsNew",
-        -5 => "KeepOnPanel",
-        -4 => "IconPng",
-        -3 => "Category",
-        -2 => "Name",
-        -1 => "Target",
-        0 => "",
-        n if n > 0 => unsafe { std::str::from_utf8_unchecked(slice::from_raw_parts(key, n as usize)) },
-        _ => return 0,
+    // The streaming parser supplies negative codes for the common library
+    // keys. Only unknown keys need storage beyond the lifetime of this call.
+    let name = if n > 0 {
+        Cow::Owned(
+            unsafe { std::str::from_utf8_unchecked(slice::from_raw_parts(key, n as usize)) }.to_owned(),
+        )
+    } else {
+        Cow::Borrowed(match n {
+            -8 => "LastOpenedUtcTicks",
+            -7 => "AllOnly",
+            -6 => "IsNew",
+            -5 => "KeepOnPanel",
+            -4 => "IconPng",
+            -3 => "Category",
+            -2 => "Name",
+            -1 => "Target",
+            0 => "",
+            _ => return 0,
+        })
     };
     STACK.with(|s| {
         let mut stack = s.borrow_mut();
         let (name, val) = if kind == 0 {
-            let Some(x) = stack.pop() else { return 0 };
+            let Some(mut x) = stack.pop() else { return 0 };
+            // Parsed entries are read-mostly. Release the unused growth
+            // capacity of each object instead of retaining it for the session.
+            if let Value::Obj(fields) = &mut x.1 {
+                fields.shrink_to_fit();
+            }
             x
         } else {
             let value = match kind {
@@ -283,7 +296,7 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
                 8 => Value::Image(Arc::from(unsafe { slice::from_raw_parts(p, len as usize) })),
                 _ => return 0,
             };
-            (name.to_string(), value)
+            (name, value)
         };
         if kind == 1 || kind == 2 || stack.is_empty() {
             stack.push((name, val));

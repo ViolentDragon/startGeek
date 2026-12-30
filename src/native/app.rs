@@ -37,6 +37,8 @@ mod preferences;
 mod search;
 #[path = "surfaces.rs"]
 mod surfaces;
+#[path = "taskbar.rs"]
+mod taskbar;
 #[path = "widgets.rs"]
 mod widgets;
 
@@ -141,6 +143,10 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
             ValidateRect(hwnd, 0);
         }
         0x10
+        | animation::NOTIFY
+        | 0x1a
+        | 0x31a
+        | 0x31e
         | 0x7e
         | 0x111
         | 0x113
@@ -182,10 +188,13 @@ pub(crate) struct App {
     cursors: cursors::Cursors,
     pet: pet::Pet,
     animation: animation::Animation,
+    taskbar: taskbar::Taskbar,
     updates: crate::update::Service,
     island_tab: usize,
     todo_start: usize,
     controls: [H; 4],
+    input_scale: Cell<f32>,
+    input_visible: Cell<u8>,
     tray: H,
     wake: H,
     testing: bool,
@@ -337,6 +346,8 @@ impl App {
         let mut app = App {
             windows,
             controls,
+            input_scale: Cell::new(0.),
+            input_visible: Cell::new(0),
             wake,
             testing,
             tray: 0,
@@ -361,6 +372,7 @@ impl App {
             cursors: Default::default(),
             pet: Default::default(),
             animation: Default::default(),
+            taskbar: Default::default(),
             updates: Default::default(),
             island_tab: 0,
             todo_start: 0,
@@ -447,6 +459,10 @@ impl App {
         }
     }
     fn hide_panel(&mut self) {
+        self.dismiss_panel();
+        self.worker.clear_images();
+    }
+    fn dismiss_panel(&mut self) {
         hide(self.windows[PANEL]);
         self.wall.clear();
         if !self.query.is_empty() {
@@ -454,7 +470,6 @@ impl App {
             self.query.clear();
             self.filter();
         }
-        self.worker.clear_images();
     }
     fn toggle_panel(&mut self) {
         if visible(self.windows[PANEL]) {
@@ -465,7 +480,7 @@ impl App {
     }
     fn settings(&mut self, page: usize) {
         if self.backup.is_none() {
-            self.hide_panel();
+            self.dismiss_panel();
             self.backup = Some(self.root.clone());
             if self.group != 0 || self.letter != 0 {
                 self.group = 0;
@@ -477,6 +492,12 @@ impl App {
                 self.selected = None;
             }
             self.status.clear();
+            // Keep only the rows that are also visible in the default
+            // settings page. Avoid decoding these icons twice on transition.
+            let apps = self.root.apps();
+            self.worker.retain_images(|path| {
+                self.view.iter().take(5).any(|&i| apps.get(i).is_some_and(|a| a.text("Target") == path))
+            });
         }
         if self.page == 5 && page != 5 {
             self.cursor_close();
@@ -519,6 +540,7 @@ impl App {
         set_text(self.controls[2], "");
         self.rebuild();
         self.layout();
+        self.taskbar_tick();
         self.worker.clear_images();
     }
     fn persist(&self) -> bool {
@@ -570,23 +592,32 @@ impl App {
         self.filter();
     }
     fn inputs(&self) {
-        DARK_EDITOR.set(if self.dark_mode() { self.windows[PREFS] } else { 0 });
+        let editor = if self.dark_mode() { self.windows[PREFS] } else { 0 };
+        if DARK_EDITOR.replace(editor) != editor {
+            for &h in &self.controls[1..] {
+                redraw(h);
+            }
+        }
         let zoom = self.dpi;
+        let resized = self.input_scale.replace(zoom) != zoom;
+        let visible = 3 | if self.page == 0 { 4 } else { 0 } | if self.prompt != A::None { 8 } else { 0 };
+        let changed = self.input_visible.replace(visible) ^ visible;
+        if !resized && changed == 0 {
+            return;
+        }
         let edits =
             [rect(56, 14, 256, 22), rect(29, 65, 135, 22), rect(262, 211, 253, 22), rect(243, 561, 424, 25)];
         for (i, r) in edits.into_iter().enumerate() {
             let h = self.controls[i];
             let b = r.scaled(zoom);
-            let on = match i {
-                0 => true,
-                1 => true,
-                2 => self.page == 0,
-                _ => self.prompt != A::None,
-            };
             unsafe {
-                SendMessageW(h, 0x30, self.fonts.get(scale(14, zoom), 400) as usize, 1);
-                SetWindowPos(h, 0, b.x, b.y, b.w(), b.h(), 0x14);
-                ShowWindow(h, if on { 4 } else { 0 });
+                if resized {
+                    SendMessageW(h, 0x30, self.fonts.get(scale(14, zoom), 400) as usize, 1);
+                    SetWindowPos(h, 0, b.x, b.y, b.w(), b.h(), 0x14);
+                }
+                if changed & (1 << i) != 0 {
+                    ShowWindow(h, if visible & (1 << i) != 0 { 4 } else { 0 });
+                }
             }
         }
     }
@@ -871,6 +902,9 @@ impl App {
                 self.layout();
             }
         }
+        if self.tick % 5 == 0 {
+            self.taskbar_tick();
+        }
         // Coalesce bursts of shell events and defer changes until a drag ends.
         // Fall back to the short poll only when Windows refused the shell hook.
         let period = if SHELL.get() == 0 { 10 } else { 75 };
@@ -963,8 +997,8 @@ impl App {
                         for (page, terms) in [
                             "软件管理分组添加扫描",
                             "面板与启动快捷键顶栏分区固定项",
-                            "灵动岛待办消息中心通知桌宠手机互联usb投屏天气城市日历新闻",
-                            "dock固定运行软件",
+                            "灵动岛待办消息中心通知微信会话定位桌宠手机互联usb投屏天气城市日历新闻",
+                            "dock固定运行软件接管系统任务栏全局窗口动画神灯悬停放大",
                             "外观壁纸颜色透明度",
                             "鼠标美化",
                             "关于版本自动升级更新下载",
@@ -1107,6 +1141,8 @@ impl App {
 }
 impl Drop for App {
     fn drop(&mut self) {
+        self.stop_animation();
+        self.taskbar.release();
         unsafe {
             if SHELL.replace(0) != 0 {
                 DeregisterShellHookWindow(self.windows[PANEL]);

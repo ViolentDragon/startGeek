@@ -4234,6 +4234,43 @@ class Test
             example[2].X==355 && example[4].Y==217 && example[8].Verb==-1,"Dock lift and island shoulders use the original arcs");
     }
 
+    static void CheckTopBarWindowPreview(DockApplication running)
+    {
+        var view=new TopBarView();
+        view.Configure(new Preferences {ShowTopBar=true,TopBarRunningApps=true,TopBarItems=TopBarItem.None});
+        var apps=view.Running;
+        var bar=new Window { WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
+            ShowActivated=false,ShowInTaskbar=false,Left=160,Top=0,Width=480,Height=34,Content=view.Root };
+        try
+        {
+            bar.Show();
+            apps.SetWindows(new List<DockApplication>{running});
+            bar.UpdateLayout();
+            var anchor=apps.Strip.Children.OfType<Button>().Single();
+            IslandNotice selected=null;
+            apps.SelectWindow=(path,target)=>selected=target;
+            Assert(apps.ShowPreview(anchor),"top bar opens the live preview for a minimized window");
+            var surface=apps.Preview.Surface;
+            surface.UpdateLayout();
+            var row=((StackPanel)((Border)surface).Child).Children.OfType<StackPanel>().Single();
+            var card=row.Children.OfType<Button>().Single();
+            var body=(StackPanel)card.Content;
+            var slot=(Border)body.Children[1];
+            var bounds=slot.TransformToAncestor(surface).TransformBounds(new Rect(slot.RenderSize));
+            Assert(bounds.Height>=100 && bounds.Width>=175 && bounds.Top>=28 &&
+                new Rect(surface.RenderSize).Contains(bounds) && card.ActualHeight>=bounds.Height+30,
+                "the complete thumbnail fits below the title inside the top bar popup "+surface.RenderSize+" / "+bounds);
+            var title=((DockPanel)body.Children[0]).Children.OfType<TextBlock>().Single();
+            Assert(title.FontWeight==FontWeights.Normal && title.TextTrimming==TextTrimming.CharacterEllipsis &&
+                card.ToolTip==null && FindVisual<Button>(card,"CloseWindow")!=null,
+                "preview uses its own title and close button without inheriting the top bar tooltip");
+            Click(card);
+            Assert(selected!=null && selected.TargetWindow==running.Handles.Single() && apps.Preview==null,
+                "selecting a top bar thumbnail targets exactly its window and dismisses the preview");
+        }
+        finally { apps.ClosePreview();bar.Close(); }
+    }
+
     static async Task CheckWindowSnapshot()
     {
         using(var fixture=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
@@ -4253,6 +4290,7 @@ class Test
                     "minimized applications retain their taskbar window and process lifetime");
                 var again=DockWindows.Read(list).First(a=>a.Window.TargetProcess==fixture.Id);
                 Assert(Object.ReferenceEquals(tile.Entry,again.Entry),"a live window reuses its verified catalog entry");
+                CheckTopBarWindowPreview(tile);
                 tile.Window.TargetProcessStarted=fixture.StartTime.AddSeconds(-1);
                 var changed=DockWindows.Read(list).First(a=>a.Window.TargetProcess==fixture.Id);
                 Assert(!Object.ReferenceEquals(tile.Entry,changed.Entry),"changed process lifetime rejects stale metadata");

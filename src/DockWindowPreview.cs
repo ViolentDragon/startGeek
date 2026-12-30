@@ -48,7 +48,8 @@ namespace Qige
 
     internal sealed class DockWindowPreview
     {
-        private const int TileWidth=218;
+        private readonly bool topBar;
+        private readonly int tileWidth;
         private readonly Button anchor;
         internal bool IsAnchoredTo(Button button) { return anchor==button; }
         private readonly string path;
@@ -149,13 +150,25 @@ namespace Qige
             var screen=Forms.Screen.FromPoint(new System.Drawing.Point((int)origin.X,(int)origin.Y));
             double available=screen.WorkingArea.Width/VisualTreeHelper.GetDpi(anchor).DpiScaleX;
             if(placement==PlacementMode.Left || placement==PlacementMode.Right) available-=anchor.ActualWidth+4;
-            capacity=Math.Max(1,Math.Min(5,(int)((available-112)/TileWidth)));
+            topBar=placement!=PlacementMode.Custom;
+            tileWidth=topBar ? 200 : 218;
+            capacity=Math.Max(1,Math.Min(5,(int)((available-112)/tileWidth)));
             var strip=new StackPanel { Orientation=Orientation.Horizontal };
             if(targets.Count>capacity) strip.Children.Add(Arrow(-1));
             strip.Children.Add(row);
             if(targets.Count>capacity) strip.Children.Add(Arrow(1));
             var card=new Border { Child=strip,Padding=new Thickness(6),UseLayoutRounding=true };
-            DesktopDock.StylePlate(card,DockMaterial.Solid,false);
+            // Popup resources flow through the anchor. The bar's implicit Button style
+            // fixes every button at 34 DIPs, clipping the entire preview below its title.
+            card.Resources[typeof(Button)]=new Style(typeof(Button));
+            if(topBar)
+            {
+                card.Padding=new Thickness(0);
+                card.Background=new SolidColorBrush(Color.FromRgb(38,40,49));
+                card.BorderBrush=new SolidColorBrush(Color.FromRgb(28,30,38));
+                card.BorderThickness=new Thickness(1);
+            }
+            else DesktopDock.StylePlate(card,DockMaterial.Solid,false);
             // A non-layered top-level popup lets DWM compose live surfaces without copying pixels into WPF.
             popup=new Popup { Child=card,PlacementTarget=anchor,StaysOpen=true,AllowsTransparency=false,
                 Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{Position(placement,size,target)} };
@@ -221,22 +234,27 @@ namespace Qige
             foreach(var target in targets.Skip(start).Take(capacity))
             {
                 var body=new StackPanel();
-                var tile=new Button { Template=Template,Width=TileWidth,Cursor=Cursors.Hand,Content=body,Tag=target };
-                var header=new DockPanel { Margin=new Thickness(1,0,1,5) };
+                var tile=new Button { Template=Template,Width=tileWidth,Cursor=Cursors.Hand,Content=body,Tag=target };
+                var header=new DockPanel { Height=22,Margin=new Thickness(1,0,1,topBar ? 10 : 5) };
                 var close=new Button { Name="CloseWindow",Width=24,Height=22,Template=CloseTemplate,
-                    Visibility=Visibility.Hidden,Margin=new Thickness(5,0,0,0),ToolTip="关闭当前窗口" };
+                    Visibility=Visibility.Collapsed,Margin=new Thickness(5,0,0,0),ToolTip="关闭当前窗口" };
                 AutomationProperties.SetName(close,"关闭当前窗口 · "+target.Title);
                 DockPanel.SetDock(close,Dock.Right);
                 header.Children.Add(close);
-                Action reveal=()=>close.Visibility=tile.IsMouseOver || tile.IsKeyboardFocusWithin ? Visibility.Visible : Visibility.Hidden;
+                Action reveal=()=>close.Visibility=tile.IsMouseOver || tile.IsKeyboardFocusWithin ? Visibility.Visible : Visibility.Collapsed;
                 tile.MouseEnter+=(s,e)=>close.Visibility=Visibility.Visible;
                 tile.MouseLeave+=(s,e)=>reveal();
                 tile.IsKeyboardFocusWithinChanged+=(s,e)=>reveal();
-                close.Click+=(s,e)=>{
-                    e.Handled=true;
+                Action closeTarget=()=>{
                     if(closed || !row.Children.Contains(tile)) return;
                     Close();
                     DockWindows.ClosePreviewWindow(target);
+                };
+                close.Click+=(s,e)=>{ e.Handled=true;closeTarget(); };
+                tile.MouseUp+=(s,e)=>{
+                    if(e.ChangedButton!=MouseButton.Middle) return;
+                    e.Handled=true;
+                    closeTarget();
                 };
                 tile.MouseRightButtonUp+=(s,e)=>{
                     e.Handled=true;
@@ -248,9 +266,10 @@ namespace Qige
                 if(icon!=null) header.Children.Add(new Image { Width=16,Height=16,Source=icon,Margin=new Thickness(0,0,7,0) });
                 header.Children.Add(new TextBlock { Text=target.Title,TextTrimming=TextTrimming.CharacterEllipsis,
                     VerticalAlignment=VerticalAlignment.Center,Foreground=Brushes.White,
-                    FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI"),FontSize=12 });
+                    FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI"),FontWeight=FontWeights.Normal,FontSize=topBar ? 14 : 12 });
                 body.Children.Add(header);
-                var slot=new Border { Width=TileWidth-16,Height=114,Background=new SolidColorBrush(Color.FromRgb(17,29,46)),
+                var slot=new Border { Width=tileWidth-16,Height=topBar ? 110 : 114,
+                    Background=topBar ? Brushes.Transparent : new SolidColorBrush(Color.FromRgb(17,29,46)),
                     Child=new Image { Width=40,Height=40,Source=icon },CornerRadius=new CornerRadius(5) };
                 body.Children.Add(slot);
                 AutomationProperties.SetName(tile,target.Title);

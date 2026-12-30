@@ -33,7 +33,7 @@ function Publish-UpdateFeed([string]$root,[ValidateSet('origin','gitee')][string
     $names=@($files.Keys | Where-Object { $_ -cne 'Qige.exe' })
     if($names -cnotcontains 'Qige-update.json' -or $names -cnotcontains 'Qige-Upgrade.exe'){throw 'Incomplete update files'}
     $entries=foreach($name in $names){
-        if($name -cnotmatch '^Qige(-from-v\d+\.\d+\.\d+\.delta|-Upgrade\.exe|-update\.json)$'){throw "Unexpected update file: $name"}
+        if($name -cnotmatch '^Qige(-from-v\d+\.\d+\.\d+\.delta|-Upgrade\.exe|-update\.json|-Rust(?:\.txt|-[0-9]{2}\.bin))$'){throw "Unexpected update file: $name"}
         $blob=Invoke-FeedGit hash-object -w --no-filters -- $files[$name]
         "100644 blob $blob`t$name"
     }

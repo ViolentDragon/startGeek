@@ -1,0 +1,856 @@
+//! The preview has its own protocol. No URL, executable name, command or
+//! destination comes from a manifest. An official WPF package is never eligible.
+use crate::{upgrade, win::*};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+    path::{Path, PathBuf},
+    ptr,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+pub const VERSION: &str = "0.2.0";
+const NAME: &str = "Qige-Rust.exe";
+const PART: u64 = 4 * 1024 * 1024;
+const MAX: u64 = 100 * 1024 * 1024;
+const SITES: [(&str, &str); 2] = [
+    ("raw.githubusercontent.com", "/ViolentDragon/startGeek/qige-updates/"),
+    ("raw.giteeusercontent.com", "/silencedragon/start-geek/raw/qige-updates/"),
+];
+type Result<T> = std::result::Result<T, &'static str>;
+const IO: &str = "无法写入更新文件，请检查安装目录和可用空间";
+const NETWORK: &str = "更新源暂时不可用，请稍后重试";
+const INVALID: &str = "预览版更新包校验失败，已保留当前版本";
+const STOP: &str = "已取消更新";
+const META: &str = "预览版更新清单无效";
+fn path16(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+extern "system" {
+    fn WinHttpOpen(agent: *const u16, mode: u32, proxy: H, bypass: H, flags: u32) -> H;
+    fn WinHttpConnect(session: H, host: *const u16, port: u16, reserved: u32) -> H;
+    fn WinHttpOpenRequest(
+        site: H,
+        verb: H,
+        path: *const u16,
+        ver: H,
+        referrer: H,
+        accept: H,
+        flags: u32,
+    ) -> H;
+    fn WinHttpSetTimeouts(session: H, resolve: i32, connect: i32, send: i32, receive: i32) -> i32;
+    fn WinHttpSetOption(req: H, opt: u32, value: &u32, n: u32) -> i32;
+    fn WinHttpSendRequest(
+        req: H,
+        headers: *const u16,
+        n: u32,
+        body: H,
+        size: u32,
+        total: u32,
+        context: usize,
+    ) -> i32;
+    fn WinHttpReceiveResponse(req: H, reserved: H) -> i32;
+    fn WinHttpQueryHeaders(req: H, level: u32, name: H, out: &mut u32, len: &mut u32, index: H) -> i32;
+    fn WinHttpReadData(req: H, out: *mut u8, size: u32, used: &mut u32) -> i32;
+    fn WinHttpCloseHandle(h: H) -> i32;
+    fn GetFileVersionInfoSizeW(path: *const u16, handle: &mut u32) -> u32;
+    fn GetFileVersionInfoW(path: *const u16, handle: u32, size: u32, buf: *mut u8) -> i32;
+    fn VerQueryValueW(buf: *const u8, key: *const u16, ptr: &mut *const u16, n: &mut u32) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, id: u32) -> H;
+    fn QueryFullProcessImageNameW(proc: H, flags: u32, path: *mut u16, n: &mut u32) -> i32;
+    fn CreateEventW(attrs: H, manual: i32, initial: i32, name: *const u16) -> H;
+    fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> H;
+    fn SetEvent(h: H) -> i32;
+    fn ReplaceFileW(
+        target: *const u16,
+        package: *const u16,
+        backup: *const u16,
+        flags: u32,
+        exclude: usize,
+        reserved: usize,
+    ) -> i32;
+}
+struct Http(H);
+impl Http {
+    fn open(h: H) -> Result<Self> {
+        if h == 0 {
+            Err(NETWORK)
+        } else {
+            Ok(Self(h))
+        }
+    }
+}
+impl Drop for Http {
+    fn drop(&mut self) {
+        unsafe {
+            WinHttpCloseHandle(self.0);
+        }
+    }
+}
+#[derive(Default)]
+struct Progress {
+    stop: AtomicBool,
+    bytes: AtomicU64,
+}
+impl Progress {
+    fn check(&self) -> Result<()> {
+        if self.stop.load(Ordering::Relaxed) {
+            Err(STOP)
+        } else {
+            Ok(())
+        }
+    }
+}
+trait Source {
+    fn read(
+        &self,
+        site: usize,
+        name: &str,
+        max: usize,
+        progress: &Progress,
+        emit: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()>;
+}
+impl Source for Http {
+    fn read(
+        &self,
+        site: usize,
+        name: &str,
+        max: usize,
+        progress: &Progress,
+        emit: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let (host, path) = SITES[site];
+        self.request(host, &format!("{path}{name}"), max, progress, emit)
+    }
+}
+pub(crate) fn get_text(host: &str, path: &str, limit: usize) -> Result<String> {
+    if !path.starts_with('/')
+        || path.contains(['\0', '\n', '\r'])
+        || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return Err(NETWORK);
+    }
+    let mut result = Vec::new();
+    session()?.request(host, path, limit.min(4 * 1024 * 1024), &Progress::default(), &mut |b| {
+        result.extend_from_slice(b);
+        Ok(())
+    })?;
+    String::from_utf8(result).map_err(|_| NETWORK)
+}
+impl Http {
+    fn request(
+        &self,
+        host: &str,
+        path: &str,
+        max: usize,
+        progress: &Progress,
+        emit: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        unsafe {
+            let server = Http::open(WinHttpConnect(self.0, wide(host).as_ptr(), 443, 0))?;
+            let req = Http::open(WinHttpOpenRequest(
+                server.0,
+                0,
+                wide(path).as_ptr(),
+                0,
+                0,
+                0,
+                0x00800000 | 0x00000100,
+            ))?;
+            // No downgrade or redirection to a different host. Don't forward
+            // cookies or Windows credentials to an update server.
+            if WinHttpSetOption(req.0, 63, &7, 4) == 0
+                || WinHttpSendRequest(
+                    req.0,
+                    wide("Cache-Control: no-cache\r\n").as_ptr(),
+                    u32::MAX,
+                    0,
+                    0,
+                    0,
+                    0,
+                ) == 0
+                || WinHttpReceiveResponse(req.0, 0) == 0
+            {
+                return Err(NETWORK);
+            }
+            let mut status = 0;
+            if WinHttpQueryHeaders(req.0, 0x20000013, 0, &mut status, &mut 4, 0) == 0 || status != 200 {
+                return Err(NETWORK);
+            }
+            let mut buf = [0u8; 32768];
+            let mut total = 0;
+            loop {
+                progress.check()?;
+                let mut n = 0;
+                if WinHttpReadData(req.0, buf.as_mut_ptr(), buf.len() as u32, &mut n) == 0 {
+                    return Err(NETWORK);
+                }
+                if n == 0 {
+                    return Ok(());
+                }
+                total += n as usize;
+                if total > max {
+                    return Err(INVALID);
+                }
+                emit(&buf[..n as usize])?;
+            }
+        }
+    }
+}
+fn session() -> Result<Http> {
+    unsafe {
+        let h = Http::open(WinHttpOpen(wide("Qige-Rust/0.2").as_ptr(), 4, 0, 0, 0))?;
+        if WinHttpSetTimeouts(h.0, 5000, 6000, 8000, 20000) == 0 {
+            return Err(NETWORK);
+        }
+        Ok(h)
+    }
+}
+fn version(tag: &str) -> Result<[i32; 3]> {
+    let units = wide(tag);
+    let mut parts = [0; 3];
+    if unsafe { upgrade::qige_version(units.as_ptr(), (units.len() - 1) as i32, &mut parts) } == 1
+        && parts.iter().all(|n| *n <= 65534)
+    {
+        Ok(parts)
+    } else {
+        Err(META)
+    }
+}
+pub fn digest(path: &Path) -> Result<String> {
+    let f = locked(path)?;
+    let mut digest = [0; 32];
+    if unsafe { upgrade::qige_digest(f.as_raw_handle() as usize, digest.as_mut_ptr(), 32) } != 1 {
+        return Err(INVALID);
+    }
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+fn locked(path: &Path) -> Result<File> {
+    OpenOptions::new().read(true).share_mode(1).open(path).map_err(|_| IO)
+}
+fn hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+#[derive(Clone, Debug)]
+struct Release {
+    tag: String,
+    size: u64,
+    hash: String,
+    parts: Vec<String>,
+    source: usize,
+}
+impl Release {
+    fn parse(bytes: &[u8], source: usize) -> Result<Self> {
+        let mut fields = std::str::from_utf8(bytes).map_err(|_| META)?.lines();
+        if fields.next() != Some("QIGE-RUST-WIN64/1") {
+            return Err(META);
+        }
+        let tag = fields.next().ok_or(META)?;
+        version(tag)?;
+        let size: u64 = fields.next().ok_or(META)?.parse().map_err(|_| META)?;
+        let hash = fields.next().ok_or(META)?;
+        let parts: Vec<_> = fields.map(str::to_owned).collect();
+        if !(4096..=MAX).contains(&size)
+            || !hex(hash)
+            || parts.len() != size.div_ceil(PART) as usize
+            || parts.iter().any(|s| !hex(s))
+        {
+            return Err(META);
+        }
+        Ok(Self { tag: tag.into(), size, hash: hash.into(), parts, source })
+    }
+}
+fn check(src: &impl Source, mode: i32, progress: &Progress) -> Result<Option<Release>> {
+    let mut best = None;
+    let mut error = NETWORK;
+    for site in 0..2 {
+        if mode > 0 && site + 1 != mode as usize {
+            continue;
+        }
+        progress.check()?;
+        let mut bytes = Vec::new();
+        match src
+            .read(site, "Qige-Rust.txt", 4096, progress, &mut |b| {
+                bytes.extend_from_slice(b);
+                Ok(())
+            })
+            .and_then(|_| Release::parse(&bytes, site))
+        {
+            Ok(release) => {
+                if version(&release.tag)? > version(&format!("v{VERSION}"))? {
+                    return Ok(Some(release));
+                }
+                best = Some(());
+            }
+            Err(e) => error = e,
+        }
+    }
+    best.map(|_| None).ok_or(error)
+}
+fn preview_identity(path: &Path) -> Result<String> {
+    let mut file = locked(path)?;
+    let read = |f: &mut File, offset, buf: &mut [u8]| -> Result<()> {
+        f.seek(SeekFrom::Start(offset)).and_then(|_| f.read_exact(buf)).map_err(|_| INVALID)
+    };
+    let mut dos = [0; 64];
+    read(&mut file, 0, &mut dos)?;
+    let mut pe = [0; 264];
+    read(&mut file, u32::from_le_bytes(dos[60..64].try_into().unwrap()) as u64, &mut pe)?;
+    if &dos[..2] != b"MZ"
+        || &pe[..6] != b"PE\0\0\x64\x86"
+        || pe[24..26] != [11, 2]
+        || pe[92..94] != [2, 0]
+        || pe[248..256] != [0; 8]
+    {
+        return Err(INVALID);
+    }
+    let name = path16(path);
+    unsafe {
+        let len = GetFileVersionInfoSizeW(name.as_ptr(), &mut 0);
+        if !(1..=1048576).contains(&len) {
+            return Err(INVALID);
+        }
+        let mut data = vec![0; len as usize];
+        if GetFileVersionInfoW(name.as_ptr(), 0, len, data.as_mut_ptr()) == 0 {
+            return Err(INVALID);
+        }
+        let attr = |key: &str| -> Result<String> {
+            let key = wide(&format!(r"\StringFileInfo\080404b0\{key}"));
+            let mut n = 0;
+            let mut p = ptr::null();
+            if VerQueryValueW(data.as_ptr(), key.as_ptr(), &mut p, &mut n) == 0 || p.is_null() || n > 256 {
+                return Err(INVALID);
+            }
+            Ok(string(std::slice::from_raw_parts(p, n as usize)))
+        };
+        if attr("OriginalFilename")? != NAME || attr("ProductName")? != "启格 Rust" {
+            return Err(INVALID);
+        }
+        let tag = format!("v{}", attr("ProductVersion")?);
+        version(&tag)?;
+        Ok(tag)
+    }
+}
+fn checked(path: &Path, r: &Release) -> Result<File> {
+    let lock = locked(path)?;
+    if lock.metadata().map_err(|_| IO)?.len() != r.size
+        || digest(path)? != r.hash
+        || preview_identity(path)? != r.tag
+    {
+        return Err(INVALID);
+    }
+    Ok(lock)
+}
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+fn fresh(path: PathBuf) -> Result<(Scratch, File)> {
+    let file = OpenOptions::new().create_new(true).write(true).open(&path).map_err(|_| IO)?;
+    Ok((Scratch(path), file))
+}
+// Resume at a verified part boundary. Reusing an existing segment requires the
+// digest in this specific manifest, including after changing mirrors.
+fn fetch(src: &impl Source, r: &Release, dir: &Path, auto: bool, progress: &Progress) -> Result<PathBuf> {
+    fs::create_dir_all(dir).map_err(|_| IO)?;
+    let final_file = dir.join(format!("{}.exe", r.hash));
+    if final_file.exists() {
+        if checked(&final_file, r).is_ok() {
+            return Ok(final_file);
+        }
+        fs::remove_file(&final_file).map_err(|_| IO)?;
+    }
+    let (staging, mut out) = fresh(dir.join(format!("{}-{}.partial", r.hash, std::process::id())))?;
+    for (i, hash) in r.parts.iter().enumerate() {
+        progress.check()?;
+        let file = dir.join(format!("{hash}.bin"));
+        let offset = i as u64 * PART;
+        let len = (r.size - offset).min(PART);
+        let valid = || {
+            fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() == len)
+                && digest(&file).as_ref() == Ok(hash)
+        };
+        if !valid() {
+            if file.exists() {
+                fs::remove_file(&file).map_err(|_| IO)?;
+            }
+            let mut last = Err(NETWORK);
+            for k in 0..if auto { 2 } else { 1 } {
+                progress.check()?;
+                let (temp, mut part) = fresh(dir.join(format!("{}-{i}.tmp", std::process::id())))?;
+                let mut done = 0;
+                let res = src.read(
+                    (r.source + k) % 2,
+                    &format!("Qige-Rust-{i:02}.bin"),
+                    len as usize,
+                    progress,
+                    &mut |buf| {
+                        part.write_all(buf).map_err(|_| IO)?;
+                        done += buf.len() as u64;
+                        progress.bytes.store(offset + done, Ordering::Relaxed);
+                        Ok(())
+                    },
+                );
+                drop(part);
+                last = res.and_then(|_| {
+                    if done == len && digest(&temp.0)? == *hash {
+                        Ok(())
+                    } else {
+                        Err(INVALID)
+                    }
+                });
+                if last.is_ok() {
+                    fs::rename(&temp.0, &file).map_err(|_| IO)?;
+                    break;
+                }
+            }
+            last?;
+        }
+        progress.check()?;
+        let mut part = locked(&file)?;
+        if std::io::copy(&mut part, &mut out).map_err(|_| IO)? != len {
+            return Err(INVALID);
+        }
+        progress.bytes.store(offset + len, Ordering::Relaxed);
+    }
+    out.sync_all().map_err(|_| IO)?;
+    drop(out);
+    progress.check()?;
+    drop(checked(&staging.0, r)?);
+    fs::rename(&staging.0, &final_file).map_err(|_| IO)?;
+    for hash in &r.parts {
+        let _ = fs::remove_file(dir.join(format!("{hash}.bin")));
+    }
+    Ok(final_file)
+}
+
+#[cfg(not(native_test))]
+mod install {
+    use super::*;
+    use std::process::Command;
+    struct Handle(H);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    fn event(pid: u32) -> Vec<u16> {
+        wide(&format!("Local\\Qige.Rust.Update.{pid}"))
+    }
+    fn cache() -> Result<PathBuf> {
+        Ok(PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(IO)?)
+            .join("QigeLauncher-Rust")
+            .join("updates"))
+    }
+    pub(super) fn launch(stage: &Path, r: &Release) -> Result<()> {
+        let current = std::env::current_exe().map_err(|_| IO)?;
+        if current.file_name().and_then(|n| n.to_str()) != Some(NAME) {
+            return Err("请将预览版文件名恢复为 Qige-Rust.exe 后再安装");
+        }
+        let _guard = checked(stage, r)?;
+        if stage != cache()?.join(format!("{}.exe", r.hash))
+            || version(&preview_identity(&current)?)? >= version(&r.tag)?
+        {
+            return Err(INVALID);
+        }
+        let pid = std::process::id();
+        let ready = Handle(unsafe { CreateEventW(0, 0, 0, event(pid).as_ptr()) });
+        if ready.0 == 0 {
+            return Err(IO);
+        }
+        let mut child =
+            Command::new(stage).args(["--install-preview", &pid.to_string()]).spawn().map_err(|_| IO)?;
+        if unsafe { WaitForSingleObject(ready.0, 12000) } != 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("无法启动更新，请检查程序目录是否可写");
+        }
+        Ok(())
+    }
+    fn apply(pid: u32) -> Result<()> {
+        let me = std::env::current_exe().map_err(|_| IO)?;
+        let hash = digest(&me)?;
+        if me != cache()?.join(format!("{hash}.exe")) {
+            return Err(INVALID);
+        }
+        let parent = Handle(unsafe { OpenProcess(0x101000, 0, pid) });
+        let ready = Handle(unsafe { OpenEventW(2, 0, event(pid).as_ptr()) });
+        let mut path = vec![0; 32768];
+        let mut n = path.len() as u32;
+        if parent.0 == 0
+            || ready.0 == 0
+            || unsafe { QueryFullProcessImageNameW(parent.0, 0, path.as_mut_ptr(), &mut n) } == 0
+        {
+            return Err(INVALID);
+        }
+        // No target argument is accepted. Only update the parent preview.
+        let target = PathBuf::from(String::from_utf16(&path[..n as usize]).map_err(|_| IO)?);
+        let old = preview_identity(&target)?;
+        if target.file_name().and_then(|n| n.to_str()) != Some(NAME)
+            || version(&old)? >= version(&preview_identity(&me)?)?
+            || fs::symlink_metadata(&target).map_err(|_| IO)?.file_type().is_symlink()
+        {
+            return Err(INVALID);
+        }
+        let old_digest = digest(&target)?;
+        let (package, mut file) = fresh(target.with_file_name(format!(".Qige-Rust-{pid}.new")))?;
+        let mut src = locked(&me)?;
+        std::io::copy(&mut src, &mut file).map_err(|_| IO)?;
+        file.sync_all().map_err(|_| IO)?;
+        drop(file);
+        if digest(&package.0)? != hash {
+            return Err(INVALID);
+        }
+        if unsafe { SetEvent(ready.0) } == 0 || unsafe { WaitForSingleObject(parent.0, 30000) } != 0 {
+            return Err(IO);
+        }
+        if digest(&target)? != old_digest || digest(&package.0)? != hash {
+            return Err(INVALID);
+        }
+        if commit(&package.0, &target).is_err() {
+            let _ = Command::new(&target).spawn();
+            return Err(IO);
+        }
+        Command::new(&target).args(["--updated-preview", &hash]).spawn().map_err(|_| IO)?;
+        Ok(())
+    }
+    pub(super) fn command() -> Option<i32> {
+        let mut a = std::env::args_os().skip(1);
+        let mode = a.next()?;
+        if mode == "--install-preview" {
+            let pid = a.next().and_then(|n| n.to_str()?.parse().ok());
+            let result = pid.ok_or(INVALID).and_then(apply);
+            if let Err(msg) = result {
+                tip(0, msg);
+                return Some(1);
+            }
+            return Some(0);
+        }
+        if mode == "--updated-preview" {
+            let hash = a.next()?.into_string().ok()?;
+            if hex(&hash) {
+                thread::spawn(move || {
+                    let (Ok(dir), Ok(exe)) = (cache(), std::env::current_exe()) else { return };
+                    let stage = dir.join(format!("{hash}.exe"));
+                    if digest(&exe).as_ref() == Ok(&hash) && digest(&stage).as_ref() == Ok(&hash) {
+                        for _ in 0..40 {
+                            if fs::remove_file(&stage).is_ok() {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(250));
+                        }
+                    }
+                });
+            }
+        }
+        None
+    }
+}
+#[cfg(not(native_test))]
+pub fn installer() -> Option<i32> {
+    install::command()
+}
+
+fn commit(package: &Path, target: &Path) -> Result<()> {
+    if !target.is_file() || package.parent() != target.parent() {
+        return Err(IO);
+    }
+    let result =
+        unsafe { ReplaceFileW(path16(target).as_ptr(), path16(package).as_ptr(), ptr::null(), 0, 0, 0) };
+    if result == 0 {
+        Err(IO)
+    } else {
+        Ok(())
+    }
+}
+
+enum Done {
+    Checked(Option<Release>),
+    Ready(Release, PathBuf),
+    Exit,
+}
+#[derive(Clone)]
+enum State {
+    Idle,
+    Checking,
+    Current,
+    Available(Release),
+    Downloading(Release),
+    Ready(Release, PathBuf),
+    Installing,
+}
+pub struct Service {
+    state: State,
+    rx: Option<mpsc::Receiver<Result<Done>>>,
+    progress: Arc<Progress>,
+    error: Option<&'static str>,
+    next: Instant,
+    auto: bool,
+}
+impl Default for Service {
+    fn default() -> Self {
+        Self {
+            state: State::Idle,
+            rx: None,
+            progress: Arc::default(),
+            error: None,
+            next: Instant::now() + Duration::from_secs(45),
+            auto: false,
+        }
+    }
+}
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+impl Service {
+    pub fn label(&self) -> &'static str {
+        match self.state {
+            State::Idle | State::Current => "检查更新",
+            State::Checking => "检查中…",
+            State::Available(_) => "下载更新",
+            State::Downloading(_) => "正在下载",
+            State::Ready(..) => "保存并重启安装",
+            State::Installing => "正在安装",
+        }
+    }
+    pub fn note(&self) -> String {
+        if let Some(msg) = self.error {
+            return msg.into();
+        }
+        match &self.state {
+            State::Idle => "仅接收独立 Rust 预览版，不影响正式版。".into(),
+            State::Checking => "正在检查预览版更新…".into(),
+            State::Current => "当前已是最新预览版".into(),
+            State::Available(r) => format!("发现 {}  ·  {:.1} MiB", r.tag, r.size as f64 / 1048576.),
+            State::Downloading(r) => format!("正在下载 {}  ·  {}%", r.tag, self.percent().unwrap_or(0)),
+            State::Ready(r, _) => format!("{} 已校验，点击安装后仅重启预览版。", r.tag),
+            State::Installing => "正在校验并准备重启，请稍候…".into(),
+        }
+    }
+    pub fn ready(&self) -> bool {
+        matches!(self.state, State::Ready(..))
+    }
+    pub fn available(&self) -> bool {
+        matches!(self.state, State::Available(_) | State::Ready(..))
+    }
+    pub fn installing(&self) -> bool {
+        matches!(self.state, State::Installing)
+    }
+    pub fn busy(&self) -> bool {
+        self.rx.is_some()
+    }
+    pub fn reset(&mut self) {
+        if !self.busy() {
+            self.state = State::Idle;
+            self.error = None;
+            self.next = Instant::now() + Duration::from_secs(45);
+        }
+    }
+    pub fn percent(&self) -> Option<u64> {
+        match &self.state {
+            State::Downloading(r) => {
+                Some((self.progress.bytes.load(Ordering::Relaxed) * 100 / r.size).min(100))
+            }
+            _ => None,
+        }
+    }
+    pub fn cancel(&self) {
+        if !self.installing() {
+            self.progress.stop.store(true, Ordering::Relaxed);
+        }
+    }
+    pub fn begin(&mut self, folder: &Path, mode: i32, auto: bool) {
+        if self.busy() {
+            return;
+        }
+        self.auto = auto;
+        self.error = None;
+        let mode = mode.clamp(0, 2);
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.progress = Arc::default();
+        let progress = self.progress.clone();
+        let old = self.state.clone();
+        self.state = match &old {
+            State::Available(r) => State::Downloading(r.clone()),
+            State::Ready(..) => State::Installing,
+            _ => State::Checking,
+        };
+        let directory = folder.join("updates");
+        thread::spawn(move || {
+            let result = (|| match old {
+                State::Available(r) => {
+                    let path = fetch(&session()?, &r, &directory, mode == 0, &progress)?;
+                    Ok(Done::Ready(r, path))
+                }
+                State::Ready(r, path) => {
+                    #[cfg(not(native_test))]
+                    {
+                        install::launch(&path, &r)?;
+                    }
+                    #[cfg(native_test)]
+                    {
+                        let _ = (path, r);
+                        panic!("test cannot launch installer");
+                    }
+                    #[cfg(not(native_test))]
+                    Ok(Done::Exit)
+                }
+                _ => check(&session()?, mode, &progress).map(Done::Checked),
+            })();
+            let _ = tx.send(result);
+        });
+    }
+    // The UI consumes the result on its own thread. Installation is always explicit.
+    pub fn poll(&mut self, folder: &Path, mode: i32, enabled: bool, download: bool) -> (bool, bool) {
+        let Some(rx) = &self.rx else {
+            if enabled && Instant::now() >= self.next && !self.ready() {
+                self.reset();
+                self.begin(folder, mode, true);
+                return (true, false);
+            }
+            return (false, false);
+        };
+        let result = match rx.try_recv() {
+            Ok(v) => v,
+            Err(mpsc::TryRecvError::Empty) => return (false, false),
+            Err(_) => Err(NETWORK),
+        };
+        self.rx = None;
+        self.next = Instant::now() + Duration::from_secs(6 * 3600);
+        match result {
+            Ok(Done::Checked(None)) => self.state = State::Current,
+            Ok(Done::Checked(Some(r))) => {
+                self.state = State::Available(r);
+                if self.auto && download && enabled {
+                    self.begin(folder, mode, true);
+                }
+            }
+            Ok(Done::Ready(r, path)) => self.state = State::Ready(r, path),
+            Ok(Done::Exit) => return (true, true),
+            Err(msg) => {
+                self.error = Some(msg);
+                self.next = Instant::now() + Duration::from_secs(1800);
+                self.state = match &self.state {
+                    State::Downloading(r) if msg != INVALID => State::Available(r.clone()),
+                    _ => State::Idle,
+                };
+            }
+        }
+        (true, false)
+    }
+}
+
+#[cfg(native_test)]
+pub fn verify_published(base: &Path, preview: &Path) -> Result<()> {
+    let src = session()?;
+    let expected = digest(preview)?;
+    let tag = preview_identity(preview)?;
+    for site in 0..SITES.len() {
+        let mut bytes = Vec::new();
+        let p = Progress::default();
+        let dir = base.join(format!("verify-source-{}-{}", std::process::id(), site));
+        println!("Fetching from {}", SITES[site].0);
+        src.read(site, "Qige-Rust.txt", 4096, &p, &mut |b| {
+            bytes.extend_from_slice(b);
+            Ok(())
+        })?;
+        let r = Release::parse(&bytes, site)?;
+        if r.hash != expected || r.tag != tag {
+            return Err(INVALID);
+        }
+        fs::create_dir(&dir).map_err(|_| IO)?;
+        let package = fetch(&src, &r, &dir, false, &p)?;
+        drop(checked(&package, &r)?);
+        println!("PASS {} {} bytes {} parts sha256={}", r.tag, r.size, r.parts.len(), r.hash);
+        fs::remove_file(package).map_err(|_| IO)?;
+        fs::remove_dir(dir).map_err(|_| IO)?;
+    }
+    Ok(())
+}
+
+#[cfg(native_test)]
+pub fn test(base: &Path, preview: &Path) {
+    use std::cell::Cell;
+    struct Fixture<'a> {
+        payload: &'a [u8],
+        meta: Vec<u8>,
+        reads: Cell<usize>,
+        bad: bool,
+    }
+    impl Source for Fixture<'_> {
+        fn read(
+            &self,
+            site: usize,
+            name: &str,
+            max: usize,
+            progress: &Progress,
+            emit: &mut dyn FnMut(&[u8]) -> Result<()>,
+        ) -> Result<()> {
+            progress.check()?;
+            if site == 0 {
+                return Err(NETWORK);
+            }
+            if name == "Qige-Rust.txt" {
+                return emit(&self.meta);
+            }
+            let i: usize = name.trim_start_matches("Qige-Rust-").trim_end_matches(".bin").parse().unwrap();
+            self.reads.set(self.reads.get() + 1);
+            if i == 1 && self.bad {
+                return emit(&[1, 2, 3]);
+            }
+            emit(&self.payload[i * PART as usize..i * PART as usize + max])
+        }
+    }
+    assert!(Release::parse(b"QIGE-RUST-WIN64/1\nv0.3.0\n23\nno", 0).is_err());
+    assert!(version("v0.3.0/../").is_err() && version("v0.03.0").is_err());
+    let current = preview_identity(preview).unwrap();
+    assert_eq!(current, format!("v{VERSION}"));
+    assert!(preview_identity(&std::env::current_exe().unwrap()).is_err());
+    let buf = fs::read(preview).unwrap();
+    let mut meta = format!("QIGE-RUST-WIN64/1\nv65534.0.0\n{}\n{}\n", buf.len(), digest(preview).unwrap());
+    let temp = base.join("piece");
+    for part in buf.chunks(PART as usize) {
+        fs::write(&temp, part).unwrap();
+        meta += &format!("{}\n", digest(&temp).unwrap());
+    }
+    let mut src = Fixture { payload: &buf, meta: meta.into_bytes(), reads: Cell::new(0), bad: true };
+    let dir = base.join("updates");
+    let p = Progress::default();
+    let mut r = check(&src, 0, &p).unwrap().unwrap();
+    assert_eq!(r.source, 1);
+    assert_eq!(fetch(&src, &r, &dir, false, &p), Err(INVALID));
+    src.bad = false;
+    src.reads.set(0);
+    // Reject a manifest which claims an incorrect product version.
+    assert_eq!(fetch(&src, &r, &dir, false, &p), Err(INVALID));
+    assert_eq!(src.reads.get(), r.parts.len() - 1);
+    r.tag = current;
+    let candidate = fetch(&src, &r, &dir, false, &p).unwrap();
+    assert_eq!(digest(&candidate).unwrap(), r.hash);
+    assert_eq!(src.reads.get(), r.parts.len() - 1);
+    let dest = dir.join("test-destination");
+    fs::write(&dest, b"old").unwrap();
+    assert!(commit(&temp, &dest).is_err());
+    assert_eq!(fs::read(&dest).unwrap(), b"old");
+    commit(&candidate, &dest).unwrap();
+    assert_eq!(digest(&dest).unwrap(), r.hash);
+    fs::remove_file(&dest).unwrap();
+    fs::remove_file(temp).unwrap();
+    src.meta = String::from_utf8(src.meta).unwrap().replace("v65534.0.0", "v0.1.0").into_bytes();
+    assert!(check(&src, 0, &p).unwrap().is_none());
+    p.stop.store(true, Ordering::Relaxed);
+    assert_eq!(check(&src, 0, &p).unwrap_err(), STOP);
+}

@@ -6,6 +6,7 @@ $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $root=Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'publish-feed.ps1')
+. (Join-Path $PSScriptRoot 'publish-native.ps1')
 . (Join-Path $PSScriptRoot 'publish-cleanup.ps1')
 $cache=Join-Path $root '.publish'
 $url='https://gitee.com/silencedragon/start-geek'
@@ -22,7 +23,7 @@ if(Test-Path (Join-Path $cache "verify-$Tag.pending")){throw 'GitHub verificatio
 $commit=Invoke-MirrorGit rev-parse "$Tag^{commit}"
 $tree=Invoke-MirrorGit rev-parse "$Tag^{tree}"
 $manifest=Join-Path $cache "download-$Tag-Qige-update.json"
-$metadata=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+$metadata=Get-Content -LiteralPath $manifest -Encoding UTF8 -Raw | ConvertFrom-Json
 if($metadata.tag_name -cne $Tag -or $metadata.draft -or $metadata.prerelease){throw 'Unexpected manifest'}
 $files=[ordered]@{}
 foreach($asset in $metadata.assets){
@@ -36,6 +37,9 @@ foreach($asset in $metadata.assets){
 }
 $files['Qige-Upgrade.exe']=Join-Path $cache "download-$Tag-Qige-Upgrade.exe"
 $files['Qige-update.json']=$manifest
+if(!$ArchiveOnly -and (Test-PreviewFeed $root $tree)){
+    Add-PreviewFeed $files (Join-Path $cache "$tree/bin") (Join-Path $cache "download-$Tag-")
+}
 foreach($name in 'Qige.exe','Qige-Upgrade.exe'){
     if((Get-FileHash -LiteralPath $files[$name]).Hash -ne (Get-FileHash -LiteralPath (Join-Path $cache "$tree/bin/$name")).Hash){
         throw "Unexpected build for $name"

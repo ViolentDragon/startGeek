@@ -55,6 +55,20 @@ extern "system" {
     fn SHCreateMemStream(data: *const u8, size: u32) -> H;
     fn CreateCompatibleDC(dc: H) -> H;
     fn CreateCompatibleBitmap(dc: H, w: i32, h: i32) -> H;
+    fn CreateDIBSection(dc: H, header: *const i32, usage: u32, bits: &mut *mut u8, file: H, offset: u32)
+        -> H;
+    fn UpdateLayeredWindow(
+        h: H,
+        dst: H,
+        at: H,
+        size: &Point,
+        src: H,
+        origin: &Point,
+        key: u32,
+        blend: &u32,
+        flags: u32,
+    ) -> i32;
+    fn GdiFlush() -> i32;
     fn DeleteDC(dc: H) -> i32;
     fn BitBlt(dc: H, x: i32, y: i32, w: i32, h: i32, src: H, sx: i32, sy: i32, op: u32) -> i32;
     fn DrawTextW(dc: H, s: *const u16, len: i32, rect: &mut Rect, flags: u32) -> i32;
@@ -82,11 +96,51 @@ impl Drop for Engine {
 }
 pub struct Picture {
     stream: H,
-    image: H,
+    pub(crate) image: H,
     w: u32,
     h: u32,
 }
 impl Picture {
+    // A user can assign a full resolution photo as an icon. Keep only a
+    // transparent, aspect-preserving tile, never its stream or decoded source.
+    pub fn tile(bytes: &[u8]) -> Option<Self> {
+        let source = Self::load(bytes)?;
+        let longest = source.w.max(source.h);
+        if longest <= 160 && bytes.len() <= 32768 {
+            return Some(source);
+        }
+        let side = |x: u32| ((x as u64 * longest.min(160) as u64 / longest as u64) as u32).max(1);
+        let (w, h) = (side(source.w), side(source.h));
+        let mut tile = Self { stream: 0, image: 0, w, h };
+        unsafe {
+            if GdipCreateBitmapFromScan0(
+                w as i32,
+                h as i32,
+                0,
+                0x26200a,
+                std::ptr::null_mut(),
+                &mut tile.image,
+            ) != 0
+            {
+                return None;
+            }
+            let mut graphics = 0;
+            if GdipGetImageGraphicsContext(tile.image, &mut graphics) != 0 {
+                return None;
+            }
+            GdipSetInterpolationMode(graphics, 7);
+            let ok = GdipDrawImageRectI(graphics, source.image, 0, 0, w as i32, h as i32);
+            GdipDeleteGraphics(graphics);
+            (ok == 0).then_some(tile)
+        }
+    }
+    #[cfg(native_test)]
+    pub fn tile_check() {
+        let tile = Self::tile(WALLS[0].2).unwrap();
+        assert_eq!(tile.w.max(tile.h), 160);
+        assert_eq!(tile.stream, 0);
+        assert!(Self::tile(&[]).is_none());
+    }
     pub fn load(bytes: &[u8]) -> Option<Self> {
         if bytes.is_empty() || bytes.len() > 64 * 1024 * 1024 {
             return None;
@@ -115,6 +169,9 @@ impl Drop for Picture {
             if self.image != 0 {
                 GdipDisposeImage(self.image);
             }
+            if self.stream == 0 {
+                return;
+            }
             let release: unsafe extern "system" fn(H) -> u32 =
                 std::mem::transmute(*(*(self.stream as *const *const H)).add(2));
             release(self.stream);
@@ -136,12 +193,54 @@ pub fn bgr(rgb: u32) -> u32 {
     (rgb & 255) << 16 | (rgb & 0xff00) | ((rgb >> 16) & 255)
 }
 
+// A posted window message may arrive before JoinHandle::is_finished becomes
+// true. Send the result first so painting never waits for a polling interval.
+struct RenderJob {
+    pixels: std::sync::mpsc::Receiver<Option<Vec<u32>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+impl RenderJob {
+    fn start(window: H, draw: impl FnOnce() -> Option<Vec<u32>> + Send + 'static) -> Self {
+        let (tx, pixels) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = draw();
+            if tx.send(result).is_ok() {
+                unsafe {
+                    PostMessageW(window, crate::work::READY, 0, 0);
+                }
+            }
+        });
+        Self { pixels, worker: Some(worker) }
+    }
+    fn take(slot: &mut Option<Self>) -> Option<Option<Vec<u32>>> {
+        use std::sync::mpsc::TryRecvError;
+        let job = slot.as_mut()?;
+        let frame = match job.pixels.try_recv() {
+            Ok(v) => v,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        // All image processing is complete. The thread has at most a
+        // nonblocking PostMessage left to do, with no GDI objects in use.
+        job.worker.take();
+        *slot = None;
+        Some(frame)
+    }
+}
+impl Drop for RenderJob {
+    fn drop(&mut self) {
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Decode and resample once outside the message pump. No GDI+ handle crosses
 /// threads. Retain only viewport pixels while the panel is visible.
 #[derive(Default)]
 pub struct Backdrop {
     frame: Option<Vec<u32>>,
-    job: Option<std::thread::JoinHandle<Option<Vec<u32>>>>,
+    job: Option<RenderJob>,
     size: (i32, i32),
     stale: bool,
 }
@@ -155,10 +254,9 @@ impl Backdrop {
         self.stale = true;
     }
     pub fn finished(&mut self) -> bool {
-        if !self.job.as_ref().is_some_and(|job| job.is_finished()) {
+        let Some(result) = RenderJob::take(&mut self.job) else {
             return false;
-        }
-        let result = self.job.take().unwrap().join().ok().flatten();
+        };
         if !self.stale {
             self.frame = result;
         }
@@ -205,12 +303,8 @@ impl Backdrop {
         }
         self.stale = false;
         let window = c.window;
-        self.job = Some(std::thread::spawn(move || {
-            let pixels = Self::render(custom.as_deref().unwrap_or(WALLS[id].2), w, h, fit, bg, opacity);
-            unsafe {
-                PostMessageW(window, crate::work::READY, 0, 0);
-            }
-            pixels
+        self.job = Some(RenderJob::start(window, move || {
+            Self::render(custom.as_deref().unwrap_or(WALLS[id].2), w, h, fit, bg, opacity)
         }));
     }
     fn render(bytes: &[u8], w: i32, h: i32, fit: i32, bg: u32, opacity: i32) -> Option<Vec<u32>> {
@@ -243,18 +337,11 @@ impl Backdrop {
         Some(pixels)
     }
 }
-impl Drop for Backdrop {
-    fn drop(&mut self) {
-        if let Some(job) = self.job.take() {
-            let _ = job.join();
-        }
-    }
-}
 /// Build small swatches serially and only when the Appearance tab is visited.
 /// Like the main wallpaper, a thumbnail never keeps its source bitmap alive.
 #[derive(Default)]
 pub struct Gallery {
-    next: Option<std::thread::JoinHandle<Option<Vec<u32>>>>,
+    next: Option<RenderJob>,
     photos: Vec<Option<Vec<u32>>>,
 }
 impl Gallery {
@@ -263,10 +350,10 @@ impl Gallery {
         self.photos.iter().filter(|p| p.is_some()).count()
     }
     pub fn collect(&mut self) -> bool {
-        if !self.next.as_ref().is_some_and(|j| j.is_finished()) {
+        let Some(photo) = RenderJob::take(&mut self.next) else {
             return false;
-        }
-        self.photos.push(self.next.take().unwrap().join().ok().flatten());
+        };
+        self.photos.push(photo);
         true
     }
     pub fn prepare(&mut self, window: H) {
@@ -275,13 +362,7 @@ impl Gallery {
             return;
         }
         let i = self.photos.len();
-        self.next = Some(std::thread::spawn(move || {
-            let result = Backdrop::render(WALLS[i].2, 116, 68, 0, 0, 100);
-            unsafe {
-                PostMessageW(window, crate::work::READY, 0, 0);
-            }
-            result
-        }));
+        self.next = Some(RenderJob::start(window, move || Backdrop::render(WALLS[i].2, 116, 68, 0, 0, 100)));
     }
     pub fn draw(&self, c: &Canvas, i: usize, b: Rect) {
         if let Some(Some(pic)) = self.photos.get(i) {
@@ -308,13 +389,6 @@ impl Gallery {
                 );
                 SetStretchBltMode(c.dc, prev);
             }
-        }
-    }
-}
-impl Drop for Gallery {
-    fn drop(&mut self) {
-        if let Some(job) = self.next.take() {
-            let _ = job.join();
         }
     }
 }
@@ -386,7 +460,9 @@ impl Drop for Fonts {
 pub struct Canvas<'a> {
     window: H,
     pub dc: H,
-    g: H,
+    pub(crate) g: H,
+    alpha_image: H,
+    pixels: *mut u8,
     screen: H,
     bmp: H,
     old: H,
@@ -398,7 +474,7 @@ pub struct Canvas<'a> {
     fonts: &'a Fonts,
 }
 impl<'a> Canvas<'a> {
-    pub fn new(window: H, dpi: f32, fonts: &'a Fonts) -> Option<Self> {
+    pub fn create(window: H, dpi: f32, fonts: &'a Fonts, transparent: bool) -> Option<Self> {
         let b = client(window);
         if b.w() <= 0 || b.h() <= 0 {
             return None;
@@ -409,7 +485,15 @@ impl<'a> Canvas<'a> {
                 return None;
             }
             let dc = CreateCompatibleDC(screen);
-            let bmp = CreateCompatibleBitmap(screen, b.w(), b.h());
+            let mut pixels = std::ptr::null_mut();
+            let bmp = if transparent {
+                // A top-down, premultiplied DIB keeps the edges of the desktop
+                // mascot soft and the space around it transparent to clicks.
+                let header = [40, b.w(), -b.h(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0];
+                CreateDIBSection(screen, header.as_ptr(), 0, &mut pixels, 0, 0)
+            } else {
+                CreateCompatibleBitmap(screen, b.w(), b.h())
+            };
             if dc == 0 || bmp == 0 {
                 if dc != 0 {
                     DeleteDC(dc);
@@ -422,7 +506,29 @@ impl<'a> Canvas<'a> {
             }
             let old = SelectObject(dc, bmp);
             let mut g = 0;
-            GdipCreateFromHDC(dc, &mut g);
+            let mut alpha_image = 0;
+            if transparent {
+                if !pixels.is_null() {
+                    std::ptr::write_bytes(pixels, 0, b.w() as usize * b.h() as usize * 4);
+                    if GdipCreateBitmapFromScan0(b.w(), b.h(), b.w() * 4, 0xe200b, pixels, &mut alpha_image)
+                        == 0
+                    {
+                        GdipGetImageGraphicsContext(alpha_image, &mut g);
+                    }
+                }
+            } else {
+                GdipCreateFromHDC(dc, &mut g);
+            }
+            if g == 0 {
+                if alpha_image != 0 {
+                    GdipDisposeImage(alpha_image);
+                }
+                SelectObject(dc, old);
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                ReleaseDC(window, screen);
+                return None;
+            }
             GdipSetSmoothingMode(g, 4);
             GdipSetInterpolationMode(g, 6);
             SetBkMode(dc, 1);
@@ -430,6 +536,8 @@ impl<'a> Canvas<'a> {
                 window,
                 dc,
                 g,
+                alpha_image,
+                pixels,
                 screen,
                 bmp,
                 old,
@@ -525,7 +633,38 @@ impl Drop for Canvas<'_> {
     fn drop(&mut self) {
         unsafe {
             GdipDeleteGraphics(self.g);
-            BitBlt(self.screen, 0, 0, self.width, self.height, self.dc, 0, 0, 0xcc0020);
+            if self.alpha_image != 0 {
+                GdipDisposeImage(self.alpha_image);
+                GdiFlush();
+                // DrawTextW clears alpha on GDI glyphs. A nonzero color
+                // with zero alpha is never a valid premultiplied pixel.
+                let pixels = std::slice::from_raw_parts_mut(
+                    self.pixels.cast::<u32>(),
+                    self.width as usize * self.height as usize,
+                );
+                for p in pixels {
+                    if *p != 0 && *p >> 24 == 0 {
+                        *p |= 0xff000000;
+                    }
+                }
+                let size = Point { x: self.width, y: self.height };
+                let ok = UpdateLayeredWindow(
+                    self.window,
+                    0,
+                    0,
+                    &size,
+                    self.dc,
+                    &Point::default(),
+                    0,
+                    &0x01ff0000,
+                    2,
+                );
+                #[cfg(native_test)]
+                assert_ne!(ok, 0);
+                let _ = ok;
+            } else {
+                BitBlt(self.screen, 0, 0, self.width, self.height, self.dc, 0, 0, 0xcc0020);
+            }
             SelectObject(self.dc, self.old);
             #[cfg(native_test)]
             crate::app::check::snapshot(self.bmp);

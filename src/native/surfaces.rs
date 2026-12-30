@@ -1,5 +1,29 @@
 use super::*;
 
+// Keep the outlined news icon legible on builds of Segoe MDL2 Assets
+// that leave its private-use character blank.
+fn widget_icon(c: &Canvas, r: Rect, glyph: u32, size: i32, color: u32) {
+    if glyph != 0xe900 {
+        c.glyph(r, glyph, size, color);
+        return;
+    }
+    let x = r.x + (r.w() - 16) / 2;
+    let y = r.y + (r.h() - 14) / 2;
+    for (dx, dy, w, h) in [
+        (0, 0, 12, 1),
+        (0, 0, 1, 13),
+        (0, 13, 15, 1),
+        (11, 0, 1, 13),
+        (11, 4, 5, 1),
+        (15, 4, 1, 9),
+        (3, 4, 6, 1),
+        (3, 7, 6, 1),
+        (3, 10, 4, 1),
+    ] {
+        c.fill(rect(x + dx, y + dy, w, h), 0, color);
+    }
+}
+
 pub(super) fn icon(c: &Canvas, w: &mut Worker, b: Rect, path: &str, app: Option<&Value>) {
     if let Some(Value::Image(bytes)) = app.map(|v| v.get("IconPng")) {
         if let Some(pic) = w.image(path, bytes) {
@@ -69,12 +93,8 @@ impl App {
         let cw = (c.w - start - 44) / cols as i32;
         let y0 = if top { 80 } else { 44 };
         let ch = (c.h - y0 - if top { 16 } else { 54 }) / rows as i32;
-        let mut enabled = [false; 28];
         if self.view.len() > capacity || self.letter != 0 {
-            for a in self.root.apps() {
-                enabled[crate::data::initial(a.text("Name")) as usize] = true;
-            }
-            for (n, &available) in enabled.iter().enumerate() {
+            for (n, &available) in self.alphabet.iter().enumerate() {
                 let b = rect(c.w - 33, 52 + n as i32 * 20, 23, 20);
                 let text = match n {
                     0 => "全".into(),
@@ -222,15 +242,13 @@ impl App {
         for (j, action) in items.into_iter().enumerate() {
             let b = rect(8 + j as i32 * pitch, 5, pitch, c.h - 10);
             let hover = self.hover[DOCK] == action;
-            if hover {
-                c.fill(b, 12, 0xf7faff);
-            }
-            let zoom = hover && !self.root.cfg().get("Dock").flag("DisableMagnification");
-            let r = rect(b.x, b.y + if zoom { 1 } else { 5 }, pitch, pitch).inset(if zoom { 2 } else { 6 });
+            let settings = self.root.cfg().get("Dock");
+            let (r, angle) = self.animation.dock_pose(j, b, settings.flag("ShowReflection"));
+            self.animation.decoration(c, b, hover);
             match action {
-                A::Panel => c.icon(r, self.logo),
-                A::Settings => c.glyph(r, 0xe713, pitch * 3 / 5, 0x405674),
-                A::More => c.glyph(r, 0xe712, 21, 0x405674),
+                A::Panel => animation::rotate(c, r, angle, || c.icon(r, self.logo)),
+                A::Settings => animation::rotate(c, r, angle, || c.glyph(r, 0xe713, r.w() * 4 / 5, 0x405674)),
+                A::More => animation::rotate(c, r, angle, || c.glyph(r, 0xe712, r.w() / 2, 0x405674)),
                 A::Pin(_) | A::Task(_) => {
                     let target = match action {
                         A::Pin(i) => self.root.pins()[i].string(),
@@ -238,13 +256,15 @@ impl App {
                         _ => "",
                     };
                     let app = self.root.apps().iter().find(|a| a.text("Target") == target);
-                    icon(c, &mut self.worker, r, target, app);
+                    animation::rotate(c, r, angle, || icon(c, &mut self.worker, r, target, app));
+                    animation::reflection(c, r, settings);
                     let target = self.worker.target(target);
                     if !self.on_bar()
-                        && self.tasks.iter().any(|t| {
-                            t.path.eq_ignore_ascii_case(target)
-                                && t.windows.iter().any(|h| self.attention.contains(h))
-                        })
+                        && self
+                            .tasks
+                            .iter()
+                            .enumerate()
+                            .any(|(idx, t)| t.path.eq_ignore_ascii_case(target) && self.task_unread(idx))
                     {
                         c.fill(rect(r.right - 8, r.y, 10, 10), 5, 0xf24962);
                     }
@@ -254,25 +274,87 @@ impl App {
                 }
                 _ => {}
             }
+            if !matches!(action, A::Pin(_) | A::Task(_)) {
+                animation::reflection(c, r, settings);
+            }
             hits.push((b, action));
         }
     }
     pub(super) fn island(&self, c: &Canvas, hits: &mut Hits) {
         c.fill(rect(0, 0, c.w, c.h), 0, 0x07090e);
-        let t = time();
-        let todos = self.root.cfg().get("IslandTodos").array();
-        let left = todos.iter().filter(|v| !v.flag("Done")).count();
-        c.fill(rect(15, 14, 8, 8), 4, 0x69d8c2);
-        c.bold(rect(32, 0, 72, 36), &format!("{:02}:{:02}", t.hour, t.minute), 16, 0xf0f4ff);
-        c.text(rect(103, 0, 86, 36), &format!("{}月{}日", t.month, t.day), 13, 0xbccbe6);
-        if !self.expanded {
+        let unread = self.unread();
+        if c.h < 27 || c.w < 185 {
+            c.fill(rect(c.w / 2 - 18, c.h / 2 - 1, 36, 2), 1, 0x63738a);
+            if unread > 0 {
+                c.fill(rect(c.w - 17, c.h / 2 - 3, 6, 6), 3, 0xf24962);
+            }
             hits.push((rect(0, 0, c.w, c.h), A::Panel));
             return;
         }
+        let cfg = self.root.cfg();
+        let detached = cfg.flag("RustPet");
+        let pinned = cfg.flag("IslandAlwaysVisible");
+        let start = if pinned && !detached { 70 } else { 14 };
+        let end = if !pinned && !detached { c.w - 70 } else { c.w - 9 };
+        let expanded = self.expanded && c.w >= 360;
+        if !expanded {
+            hits.push((rect(0, 0, c.w, c.h), A::Panel));
+        }
+        let busy = self.pet.header(c, hits, pinned, expanded, detached);
+        if !busy {
+            let t = time();
+            c.bold(rect(start, 0, 56, 36), &format!("{:02}:{:02}", t.hour, t.minute), 16, 0xf0f4ff);
+            if expanded || unread == 0 {
+                c.text(rect(start + 56, 0, 74, 36), &format!("{}月{}日", t.month, t.day), 13, 0xbccbe6);
+            } else {
+                let b = rect(end - 46, 7, 42, 21);
+                c.fill(b, 10, 0xe04e68);
+                c.center(b, &if unread > 99 { "99+".to_string() } else { unread.to_string() }, 12, 0xffffff);
+                hits.push((b, A::Inbox(0)));
+            }
+            if expanded {
+                for (idx, (action, glyph)) in [
+                    (A::Inbox(0), 0xe715),
+                    (A::Phone(0), 0xe8ea),
+                    (A::Panel, 0xe71d),
+                    (A::NewTodo, 0xe710),
+                    (A::Page(2), 0xe713),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let b = rect(end - 165 + idx as i32 * 33, 2, 32, 32);
+                    if self.hover[ISLAND] == action {
+                        c.fill(b, 10, 0x1e2a3d);
+                    }
+                    c.glyph(b, glyph, 16, 0xe1ebff);
+                    if idx == 0 && unread > 0 {
+                        c.fill(rect(b.right - 10, 4, 8, 8), 4, 0xf24962);
+                    }
+                    hits.push((b, action));
+                }
+            }
+        }
+        if !expanded {
+            return;
+        }
+        let todos = cfg.get("IslandTodos").array();
+        let left = todos.iter().filter(|v| !v.flag("Done")).count();
         c.bold(rect(18, 42, 195, 32), &format!("待办事项  ·  {left}"), 15, 0xf3f7ff);
-        for (idx, action) in [A::Panel, A::NewTodo, A::Page(2)].into_iter().enumerate() {
-            let b = rect(c.w - 128 + idx as i32 * 38, 10, 32, 32);
-            c.glyph(b, [0xe71d, 0xe710, 0xe713][idx], 16, 0xe1ebff);
+        for (idx, (glyph, label)) in
+            [(0xe753, self.weather_label()), (0xe900, "新闻".into()), (0xe787, "日历".into())]
+                .into_iter()
+                .enumerate()
+        {
+            let w = if idx == 0 { 106 } else { 60 };
+            let x = c.w - 14 - [226, 120, 60][idx];
+            let b = rect(x, 43, w, 30);
+            let action = A::Widget(idx);
+            if self.hover[ISLAND] == action {
+                c.fill(b, 8, 0x192235);
+            }
+            widget_icon(c, rect(x, 43, 24, 30), glyph, 14, 0xbccbe6);
+            c.text(rect(x + 24, 43, w - 27, 30), &label, 12, 0xbccbe6);
             hits.push((b, action));
         }
         if todos.is_empty() {
@@ -311,6 +393,26 @@ impl App {
         }
         sides
     }
+    pub(super) fn split_bar(&self) -> bool {
+        self.on_bar() && self.root.cfg().flag("TopBarSplitApps")
+    }
+    pub(super) fn bar_items(&self) -> [Vec<Action>; 2] {
+        if !self.on_bar() {
+            return Default::default();
+        }
+        let [mut left, right] = self.ordering().map(|paths| {
+            paths
+                .iter()
+                .filter_map(|p| self.tasks.iter().position(|v| v.path.eq_ignore_ascii_case(p)).map(A::Task))
+                .collect::<Vec<_>>()
+        });
+        if self.split_bar() {
+            left.extend(right);
+            [left, (0..self.root.pins().len()).map(A::Pin).collect()]
+        } else {
+            [left, right]
+        }
+    }
     pub(super) fn bar(&mut self, c: &Canvas, hits: &mut Hits) {
         c.fill(rect(0, 0, c.w, c.h), 0, 0x455872);
         let launcher = rect(5, 1, 82, 32);
@@ -318,16 +420,36 @@ impl App {
         c.text(rect(39, 0, 48, 34), "应用", 14, 0xffffff);
         hits.push((launcher, A::Panel));
         let t = time();
-        let date = format!("{}年{}月{}日     {:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute);
-        let width = 216;
-        let (mut begin, mut end) = (90, c.w - 14);
-        let sides = self.ordering().map(|paths| {
-            paths
-                .iter()
-                .filter_map(|p| self.tasks.iter().position(|v| v.path.eq_ignore_ascii_case(p)))
-                .collect::<Vec<_>>()
-        });
-        let pitch = 34;
+        let sides = self.bar_items();
+        let count = (sides[0].len() + sides[1].len()) as i32;
+        let crowded = 90 + 200 + 326 + count * 34 > c.w - 14;
+        let compact = 90 + 68 + 212 + count * 32 > c.w - 14;
+        let mut begin = 90;
+        let mut end = c.w - 14;
+        for (action, glyph, text, width) in
+            [(A::Widget(0), 0xe753, self.weather_label(), 120), (A::Widget(1), 0xe900, "新闻".into(), 80)]
+        {
+            let b = rect(begin, 0, if crowded { 34 } else { width }, 34);
+            if self.hover[BAR] == action {
+                c.fill(b.inset(1), 8, 0x687b94);
+            }
+            widget_icon(c, rect(begin, 0, 34, 34), glyph, 16, 0xffffff);
+            if !crowded {
+                c.text(rect(begin + 32, 0, width - 35, 34), &text, 14, 0xffffff);
+            }
+            hits.push((b, action));
+            begin += b.w();
+        }
+        let clock = format!("{:02}:{:02}", t.hour, t.minute);
+        let (date, width) = if compact {
+            (clock, 64)
+        } else {
+            let lunar = if crowded { String::new() } else { self.lunar_label() };
+            let (suffix, width) =
+                if lunar.is_empty() { (String::new(), 212) } else { (format!(" （{lunar}）"), 326) };
+            (format!("{}年{}月{}日{suffix}     {clock}", t.year, t.month, t.day), width)
+        };
+        let pitch = if compact && count > 0 { ((end - begin - width) / count).clamp(26, 34) } else { 34 };
         let joined = self.on_bar()
             && (sides[0].len() as i32 * pitch > c.w / 2 - width / 2 - begin
                 || sides[1].len() as i32 * pitch > end - c.w / 2 - width / 2);
@@ -337,33 +459,53 @@ impl App {
         } else {
             (c.w - width) / 2
         };
-        c.center(rect(x, 0, width, 34), &date, 14, 0xffffff);
+        let date_box = rect(x, 0, width, 34);
+        if self.hover[BAR] == A::Widget(2) {
+            c.fill(date_box.inset(1), 8, 0x687b94);
+        }
+        c.center(date_box, &date, 14, 0xffffff);
+        hits.push((date_box, A::Widget(2)));
         if !self.on_bar() {
             return;
         }
         let max = ((end - begin) / pitch).max(0) as usize;
-        let more = max < self.tasks.len();
-        let total = max.saturating_sub(more as usize);
+        let more = max < count as usize;
+        let mut remaining = max.saturating_sub(more as usize);
+        let reserved = if more && self.split_bar() { sides[1].len().min(remaining / 2) } else { 0 };
         for (j, side) in sides.iter().enumerate() {
             if !joined && j == 1 {
                 begin = end - side.len() as i32 * pitch;
             }
-            for &i in side {
-                if hits.len() > total {
+            for &action in side {
+                if remaining == 0 || j == 0 && remaining <= reserved {
                     break;
                 }
                 let b = rect(begin, 0, pitch, 34);
-                if self.hover[BAR] == A::Task(i) {
+                if self.hover[BAR] == action {
                     c.fill(b.inset(1), 8, 0x687b94);
                 }
-                icon(c, &mut self.worker, b.inset(5), &self.tasks[i].path, None);
-                if self.tasks[i].windows.iter().any(|h| self.attention.contains(h)) {
+                let (path, task) = match action {
+                    A::Task(i) => (self.tasks[i].path.as_str(), Some(i)),
+                    A::Pin(i) => {
+                        let path = self.root.pins()[i].string();
+                        (
+                            path,
+                            self.tasks
+                                .iter()
+                                .position(|a| a.path.eq_ignore_ascii_case(self.worker.target(path))),
+                        )
+                    }
+                    _ => continue,
+                };
+                icon(c, &mut self.worker, rect(begin + (pitch - 24) / 2, 5, 24, 24), path, None);
+                if task.is_some_and(|i| self.task_unread(i)) && matches!(action, A::Task(_)) {
                     c.fill(rect(b.right - 10, b.y + 2, 9, 9), 5, 0xf24962);
                 }
-                if self.tasks[i].windows.len() > 1 {
-                    c.fill(rect(b.x + 12, 30, 10, 2), 1, 0xffffff);
+                if task.is_some_and(|i| matches!(action, A::Pin(_)) || self.tasks[i].windows.len() > 1) {
+                    c.fill(rect(b.x + (pitch - 10) / 2, 30, 10, 2), 1, 0xffffff);
                 }
-                hits.push((b, A::Task(i)));
+                hits.push((b, action));
+                remaining -= 1;
                 begin += pitch;
             }
         }

@@ -277,7 +277,7 @@ pub fn desktop() -> Rect {
     rect(x, y, r - x, b - y)
 }
 pub fn visible(h: H) -> bool {
-    unsafe { IsWindowVisible(h) != 0 }
+    h != 0 && unsafe { IsWindowVisible(h) != 0 }
 }
 pub fn set_text(h: H, s: &str) {
     unsafe {
@@ -285,6 +285,9 @@ pub fn set_text(h: H, s: &str) {
     }
 }
 pub fn redraw(h: H) {
+    if h == 0 {
+        return;
+    }
     unsafe {
         InvalidateRect(h, 0, 0);
     }
@@ -305,7 +308,7 @@ pub fn hide(h: H) {
     }
 }
 pub fn position(h: H, b: Rect, radius: i32, top: bool) {
-    if bounds(h) == b {
+    if h == 0 || bounds(h) == b {
         return;
     }
     unsafe {
@@ -342,15 +345,21 @@ pub fn menu(h: H, items: &[(u32, String)]) -> u32 {
     }
 }
 pub fn select_files(owner: H) -> Vec<String> {
+    pick(owner, "软件和快捷方式\0*.exe;*.lnk;*.url;*.cmd;*.bat;*.msc;*.appref-ms\0所有文件\0*.*\0", true)
+}
+pub fn select_gif(owner: H) -> Option<String> {
+    pick(owner, "GIF 动画\0*.gif\0", false).into_iter().next()
+}
+fn pick(owner: H, filters: &str, multi: bool) -> Vec<String> {
     let mut names = vec![0u16; 65536];
-    let filter = wide("软件和快捷方式\0*.exe;*.lnk;*.url;*.cmd;*.bat;*.msc;*.appref-ms\0所有文件\0*.*\0");
+    let filter = wide(filters);
     let mut ofn: OpenFile = unsafe { mem::zeroed() };
     ofn.size = mem::size_of::<OpenFile>() as u32;
     ofn.owner = owner;
     ofn.filter = filter.as_ptr();
     ofn.path = names.as_mut_ptr();
     ofn.max = names.len() as u32;
-    ofn.flags = 0x80000 | 0x200 | 0x1000 | 8 | 4;
+    ofn.flags = 0x80000 | 0x1000 | 8 | 4 | if multi { 0x200 } else { 0 };
     if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
         return vec![];
     }

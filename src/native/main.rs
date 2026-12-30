@@ -11,6 +11,10 @@ mod everything;
 mod icons;
 #[path = "../launcher.rs"]
 mod launcher;
+#[path = "../motion.rs"]
+mod motion;
+#[path = "../notice.rs"]
+mod notice;
 #[path = "../panel.rs"]
 mod panel;
 #[path = "../profile.rs"]
@@ -23,12 +27,15 @@ mod shortcut;
 mod system_ui;
 #[path = "../tray.rs"]
 mod tray;
+#[path = "../upgrade.rs"]
+mod upgrade;
 #[path = "../windows.rs"]
 mod windows;
 
 mod app;
 mod data;
 mod draw;
+mod update;
 mod win;
 mod work;
 
@@ -40,6 +47,6 @@ pub extern "C" fn main() -> i32 {
     }
     #[cfg(not(native_test))]
     {
-        app::run()
+        update::installer().unwrap_or_else(app::run)
     }
 }

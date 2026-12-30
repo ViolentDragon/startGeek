@@ -16,21 +16,51 @@ use std::{
 };
 #[path = "actions.rs"]
 mod actions;
+#[path = "animation.rs"]
+mod animation;
 #[cfg(native_test)]
 #[path = "../../tests/native_test.rs"]
 pub mod check;
+#[path = "cursors.rs"]
+mod cursors;
+#[path = "deflate.rs"]
+mod deflate;
+#[path = "inbox.rs"]
+mod inbox;
+#[path = "pet.rs"]
+mod pet;
+#[path = "phone.rs"]
+mod phone;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "search.rs"]
 mod search;
 #[path = "surfaces.rs"]
 mod surfaces;
+#[path = "widgets.rs"]
+mod widgets;
 
 const PANEL: usize = 0;
 const PREFS: usize = 1;
 const DOCK: usize = 2;
 const ISLAND: usize = 3;
 const BAR: usize = 4;
+const INBOX: usize = 5;
+const PHONE: usize = 6;
+const PET: usize = 7;
+const WIDGETS: usize = 8;
+const WINDOW_COUNT: usize = 9;
+const TITLES: [&str; WINDOW_COUNT] = [
+    "启格 · Rust 预览版",
+    "启格设置 · Rust 预览版",
+    "启格 Dock",
+    "启格灵动岛",
+    "启格顶栏",
+    "启格消息中心",
+    "启格 · 手机互联",
+    "启格桌宠",
+    "启格 · 天气、新闻与日历",
+];
 const PAGES: [(&str, u32); 7] = [
     ("软件管理", 0xe71d),
     ("面板与启动", 0xe8a9),
@@ -74,6 +104,14 @@ pub(crate) enum Action {
     Cancel,
     Todo(usize),
     NewTodo,
+    Inbox(usize),
+    Phone(usize),
+    Pet(usize),
+    Widget(usize),
+    Cursor(usize),
+    Update,
+    CancelUpdate,
+    IslandTab(usize),
     Clear,
 }
 use Action as A;
@@ -84,11 +122,14 @@ thread_local! {
     static DARK_EDITOR:Cell<H>=const{Cell::new(0)};
 }
 unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
+    if id == 0x219 {
+        phone::device_event(w, l);
+    }
     match id {
         0x14 => return 1,
         0x4a => return search::copy(hwnd, l),
         code if search::message(code) => {}
-        0x133 if DARK_EDITOR.get() == hwnd => {
+        0x133 if DARK_EDITOR.get() == hwnd || phone::dark_editor(hwnd) => {
             let dc = w as H;
             let bg = bgr(0x1c293a);
             SetTextColor(dc, bgr(0xf2f6ff));
@@ -107,6 +148,9 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
         | 0x201
         | 0x202
         | 0x205
+        | 0x215
+        | 0x219
+        | 0x2a3
         | 0x20a
         | 0x233
         | 0x312
@@ -127,7 +171,16 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
 }
 
 pub(crate) struct App {
-    pub(crate) windows: [H; 5],
+    pub(crate) windows: [H; WINDOW_COUNT],
+    inbox: inbox::Inbox,
+    phone: phone::Phone,
+    widgets: widgets::Widgets,
+    cursors: cursors::Cursors,
+    pet: pet::Pet,
+    animation: animation::Animation,
+    updates: crate::update::Service,
+    island_tab: usize,
+    todo_start: usize,
     controls: [H; 4],
     tray: H,
     wake: H,
@@ -136,6 +189,7 @@ pub(crate) struct App {
     hot: i32,
     fonts: Rc<Fonts>,
     dpi: f32,
+    screen: Rect,
     logo: H,
     wall: Backdrop,
     gallery: Gallery,
@@ -144,11 +198,13 @@ pub(crate) struct App {
     store: Store,
     backup: Option<Value>,
     worker: Worker,
-    pub(crate) hits: [Hits; 5],
-    hover: [Action; 5],
+    pub(crate) hits: [Hits; WINDOW_COUNT],
+    hover: [Action; WINDOW_COUNT],
     drag: Option<(usize, Action, Point)>,
     group: usize,
     groups: Vec<String>,
+    initials: Vec<u8>,
+    alphabet: [bool; 28],
     letter: i32,
     query: String,
     view: Vec<usize>,
@@ -162,6 +218,7 @@ pub(crate) struct App {
     scanning: bool,
     tasks: Vec<Task>,
     waiting: bool,
+    tasks_dirty: bool,
     expanded: bool,
     last_inside: Instant,
     minute: u16,
@@ -201,7 +258,7 @@ fn change<'a>(root: &'a mut Value, key: &str) -> &'a mut Value {
 impl App {
     pub(crate) fn open(base: &Path, wake: H, testing: bool) -> Result<Self, String> {
         let (store, root) = Store::open(base).map_err(|e| e.to_string())?;
-        let (mut windows, mut controls) = ([0; 5], [0; 4]);
+        let (mut windows, mut controls) = ([0; WINDOW_COUNT], [0; 4]);
         let logo;
         unsafe {
             let module = GetModuleHandleW(std::ptr::null());
@@ -222,13 +279,12 @@ impl App {
             if RegisterClassW(&def) == 0 {
                 return Err("无法注册窗口类".into());
             }
-            for (i, title) in
-                ["启格 · Rust 预览版", "启格设置 · Rust 预览版", "启格 Dock", "启格灵动岛", "启格顶栏"]
-                    .iter()
-                    .enumerate()
-            {
+            for (i, title) in TITLES.iter().enumerate() {
+                if matches!(i, PHONE | INBOX | WIDGETS) {
+                    continue;
+                }
                 windows[i] = CreateWindowExW(
-                    if i >= DOCK { 0x08000088 } else { 0x40000 },
+                    if matches!(i, DOCK | ISLAND | BAR | PET) { 0x08000088 } else { 0x40000 },
                     class.as_ptr(),
                     wide(title).as_ptr(),
                     0x82000000,
@@ -281,6 +337,7 @@ impl App {
             hot: 0,
             fonts: Rc::default(),
             dpi: 1.,
+            screen: Rect::default(),
             logo,
             wall: Backdrop::default(),
             gallery: Gallery::default(),
@@ -290,10 +347,21 @@ impl App {
             backup: None,
             worker: Worker::new(windows[PANEL]),
             hits: Default::default(),
-            hover: [A::None; 5],
+            hover: [A::None; WINDOW_COUNT],
+            inbox: Default::default(),
+            phone: Default::default(),
+            widgets: Default::default(),
+            cursors: Default::default(),
+            pet: Default::default(),
+            animation: Default::default(),
+            updates: Default::default(),
+            island_tab: 0,
+            todo_start: 0,
             drag: None,
             group: 0,
             groups: vec![],
+            initials: Vec::new(),
+            alphabet: [false; 28],
             letter: 0,
             query: String::new(),
             view: vec![],
@@ -307,6 +375,7 @@ impl App {
             scanning: false,
             tasks: vec![],
             waiting: false,
+            tasks_dirty: true,
             expanded: false,
             last_inside: Instant::now(),
             minute: 61,
@@ -356,8 +425,11 @@ impl App {
             show(self.windows[PREFS], !self.testing);
             return;
         }
-        self.layout();
+        if workarea() != self.screen {
+            self.layout();
+        }
         show(self.windows[PANEL], !self.testing);
+        self.animate_panel();
         if !self.testing {
             unsafe {
                 SetFocus(self.controls[0]);
@@ -396,6 +468,9 @@ impl App {
             }
             self.status.clear();
         }
+        if self.page == 5 && page != 5 {
+            self.cursor_close();
+        }
         self.page = page;
         self.prompt = A::None;
         self.inputs();
@@ -426,6 +501,7 @@ impl App {
         self.scanning = false;
         self.hotkey();
         hide(self.windows[PREFS]);
+        self.cursor_close();
         self.query.clear();
         self.selected = None;
         self.prompt = A::None;
@@ -460,13 +536,23 @@ impl App {
                 && !self.query.trim().is_empty(),
         );
         let group = if self.group == 0 { None } else { self.groups.get(self.group - 1).map(String::as_str) };
-        self.view = self.root.matches(&self.query, group, self.letter);
+        self.view = self.root.matches(&self.query, group, self.letter, &self.initials);
         self.offset = 0;
         self.focus = 0;
         self.selected = None;
         redraw(self.windows[self.backup.is_some() as usize]);
     }
     fn rebuild(&mut self) {
+        // A redraw must not walk the entire library or call WideCharToMultiByte
+        // for every title. Keep one initial per entry and a constant-size mask.
+        self.alphabet.fill(false);
+        self.initials.clear();
+        self.initials.reserve(self.root.apps().len());
+        for app in self.root.apps() {
+            let letter = crate::data::initial(app.text("Name")) as u8;
+            self.initials.push(letter);
+            self.alphabet[letter as usize] = true;
+        }
         self.groups = self.root.groups();
         if self.group > self.groups.len() {
             self.group = 0;
@@ -494,8 +580,38 @@ impl App {
             }
         }
     }
+    fn open_auxiliary(&mut self, i: usize) -> bool {
+        if self.windows[i] == 0 {
+            self.windows[i] = unsafe {
+                CreateWindowExW(
+                    0x40000,
+                    wide("Qige.Rust.Preview").as_ptr(),
+                    wide(TITLES[i]).as_ptr(),
+                    0x82000000,
+                    0,
+                    0,
+                    1,
+                    1,
+                    0,
+                    0,
+                    GetModuleHandleW(std::ptr::null()),
+                    0,
+                )
+            };
+            if self.windows[i] == 0 {
+                if !self.testing {
+                    tip(self.windows[PANEL], &format!("无法创建窗口 {}", TITLES[i]));
+                }
+                return false;
+            }
+            self.layout();
+        }
+        show(self.windows[i], !self.testing);
+        true
+    }
     fn layout(&mut self) {
         let area = workarea();
+        self.screen = area;
         self.dpi = (unsafe { GetDpiForSystem() } as f32 / 96.)
             .min((area.w() - 16) as f32 / 980.)
             .min((area.h() - 16) as f32 / 690.)
@@ -507,6 +623,9 @@ impl App {
             |w, h| rect(area.x + (area.w() - px(w)) / 2, area.y + (area.h() - px(h)) / 2, px(w), px(h));
         position(self.windows[PANEL], center(1180.min(width - 16), 686), px(22), false);
         position(self.windows[PREFS], center(974, 674), px(16), false);
+        position(self.windows[PHONE], center(620, 586), px(16), false);
+        position(self.windows[INBOX], center(490, 608), px(20), false);
+        position(self.windows[WIDGETS], center(540, 590), px(20), false);
         let cfg = self.root.cfg();
         let dock_width = self.dock_width(width);
         let dock_height = self.pitch() + 22;
@@ -519,9 +638,27 @@ impl App {
         let top = cfg.flag("ShowTopBar");
         let top_y = area.y + px(if self.alongside { 48 } else { 0 });
         let bar = rect(area.x, top_y, area.w(), px(34));
-        let (iw, ih) = if self.expanded { (380, 222) } else { (196, 36) };
-        let island =
-            rect(area.x + (area.w() - px(iw)) / 2, top_y + px(if top { 38 } else { 3 }), px(iw), px(ih));
+        let pinned = cfg.flag("IslandAlwaysVisible");
+        let (iw, ih) = if self.expanded {
+            (380, 222)
+        } else if pinned {
+            (208, 36)
+        } else {
+            (152, 12)
+        };
+        let island = rect(
+            area.x + (area.w() - px(iw)) / 2,
+            top_y
+                + px(if top {
+                    34
+                } else if pinned {
+                    8
+                } else {
+                    0
+                }),
+            px(iw),
+            px(ih),
+        );
         for (index, b, r, on) in [
             (DOCK, dock, 19, !cfg.flag("HideDock")),
             (ISLAND, island, 18, !cfg.flag("HideIsland")),
@@ -540,7 +677,14 @@ impl App {
             }
         }
         self.inputs();
-        for &h in &self.windows[..2] {
+        self.sync_animation();
+        for h in [
+            self.windows[PANEL],
+            self.windows[PREFS],
+            self.windows[PHONE],
+            self.windows[INBOX],
+            self.windows[WIDGETS],
+        ] {
             if visible(h) {
                 redraw(h);
             }
@@ -552,14 +696,19 @@ impl App {
             return;
         }
         let fonts = self.fonts.clone();
-        let Some(c) = Canvas::new(h, self.dpi, &fonts) else { return };
-        let mut hits = Vec::with_capacity(64);
+        let Some(c) = Canvas::create(h, self.dpi, &fonts, i == PET) else { return };
+        let mut hits = std::mem::take(&mut self.hits[i]);
+        hits.clear();
         match i {
             PANEL => self.panel(&c, &mut hits),
             PREFS => self.preferences(&c, &mut hits),
             DOCK => self.dock(&c, &mut hits),
             ISLAND => self.island(&c, &mut hits),
             BAR => self.bar(&c, &mut hits),
+            INBOX => self.inbox_view(&c, &mut hits),
+            PHONE => self.phone_view(&c, &mut hits),
+            WIDGETS => self.widget_view(&c, &mut hits),
+            PET => self.pet_view(&c, &mut hits),
             _ => {}
         }
         self.hits[i] = hits;
@@ -572,15 +721,14 @@ impl App {
             redraw(self.windows[PANEL]);
         }
         let mut icons = false;
+        let mut pins_changed = false;
         while let Ok(item) = self.worker.rx.try_recv() {
             match item {
                 ResultItem::Loaded(path, icon, link) => {
                     let pinned = link.is_some() && self.pin(&path);
                     self.worker.accept(path, icon, link);
                     icons = true;
-                    if pinned {
-                        self.layout();
-                    }
+                    pins_changed |= pinned;
                 }
                 ResultItem::Scanned(id, items) if id == self.generation => {
                     self.scanning = false;
@@ -593,7 +741,11 @@ impl App {
                 }
                 ResultItem::Running(list) => {
                     self.waiting = false;
-                    if self.tasks != list && self.drag.is_none() {
+                    if self.drag.is_some() {
+                        self.tasks_dirty = true;
+                        continue;
+                    }
+                    if self.tasks != list {
                         self.attention.retain(|h| list.iter().any(|t| t.windows.contains(h)));
                         self.tasks = list;
                         self.hits[DOCK].clear();
@@ -603,6 +755,9 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if pins_changed {
+            self.layout();
         }
         if icons {
             for &h in &self.windows {
@@ -622,7 +777,53 @@ impl App {
             self.layout();
         }
     }
+    fn update_tick(&mut self) {
+        if self.testing {
+            return;
+        }
+        let prefs = self.backup.as_ref().unwrap_or(&self.root).cfg();
+        let (changed, exit) = self.updates.poll(
+            self.store.directory(),
+            prefs.num("RustUpdateSource", 0),
+            !prefs.flag("DisableRustUpdate"),
+            prefs.flag("RustDownloadUpdates"),
+        );
+        if exit {
+            self.running = false;
+            return;
+        }
+        if changed {
+            redraw(self.windows[INBOX]);
+            redraw(self.windows[ISLAND]);
+            redraw(self.windows[PREFS]);
+        } else if self.updates.percent().is_some() && visible(self.windows[PREFS]) && self.page == 6 {
+            redraw(self.windows[PREFS]);
+        }
+    }
+    fn start_update(&mut self) {
+        if self.testing || self.updates.busy() {
+            return;
+        }
+        if self.updates.ready() {
+            if self.phone_active() || self.scanning {
+                self.status = "请先结束投屏或扫描，再安装更新。".into();
+                redraw(self.windows[PREFS]);
+                return;
+            }
+            if !self.persist() {
+                return;
+            }
+            self.backup = Some(self.root.clone());
+        }
+        self.status.clear();
+        self.updates.begin(self.store.directory(), self.root.cfg().num("RustUpdateSource", 0), false);
+        redraw(self.windows[PREFS]);
+    }
     fn timer(&mut self) {
+        self.phone_tick();
+        self.inbox_tick();
+        self.widget_tick();
+        self.update_tick();
         if self.gallery.collect() {
             redraw(self.windows[PREFS]);
         }
@@ -655,12 +856,17 @@ impl App {
                 self.layout();
             }
         }
-        if self.tick % 10 == 0
+        // Coalesce bursts of shell events and defer changes until a drag ends.
+        // Fall back to the short poll only when Windows refused the shell hook.
+        let period = if SHELL.get() == 0 { 10 } else { 75 };
+        if (self.tasks_dirty || self.tick % period == 0)
             && !self.waiting
+            && self.drag.is_none()
             && !self.testing
-            && (visible(self.windows[DOCK]) || self.on_bar())
+            && (visible(self.windows[DOCK]) || self.on_bar() || visible(self.windows[INBOX]))
         {
             self.waiting = true;
+            self.tasks_dirty = false;
             self.worker.refresh();
         }
         self.tick = self.tick.wrapping_add(1);
@@ -674,10 +880,24 @@ impl App {
             x: scale(m.l as i16 as i32, 1. / self.dpi),
             y: scale((m.l >> 16) as i16 as i32, 1. / self.dpi),
         };
+        if self.animate_event(i, &m, p) {
+            return;
+        }
+        if self.updates.installing() && !matches!(m.id, 0x0f | 0x113 | work::READY) {
+            return;
+        }
         match m.id {
             0x0f => self.paint(i),
             code if search::message(code) => self.index_reply(code, m.w as u32),
             id if id >= 0xc000 && id == SHELL.get() => {
+                if matches!(m.w, 1 | 2 | 4 | 0x8004 | 0x8006 | 13 | 14) {
+                    self.tasks_dirty = true;
+                }
+                match m.w {
+                    0x8006 => self.inbox_flash(m.l),
+                    4 | 0x8004 => self.inbox_activate(m.l),
+                    _ => {}
+                }
                 let changed = match m.w {
                     0x8006 if self.tasks.iter().any(|t| t.windows.contains(&m.l)) => {
                         self.attention.insert(m.l)
@@ -692,7 +912,8 @@ impl App {
             }
             0x10 => self.action(i, A::Close),
             0x7e => self.layout(),
-            0x113 => self.timer(),
+            0x113 if i == PANEL && m.w == 1 => self.timer(),
+            0x219 if i == PANEL => self.phone_device_change(m.w),
             0x312 => self.toggle_panel(),
             0x8119 if self.tray != 0 && self.tray == m.l => match m.w {
                 1 => self.show_panel(),
@@ -708,17 +929,26 @@ impl App {
                     if !q.is_empty() {
                         for (page, terms) in [
                             "软件管理分组添加扫描",
-                            "面板与启动快捷键顶栏",
-                            "灵动岛待办",
+                            "面板与启动快捷键顶栏分区固定项",
+                            "灵动岛待办消息中心通知桌宠手机互联usb投屏天气城市日历新闻",
                             "dock固定运行软件",
                             "外观壁纸颜色透明度",
                             "鼠标美化",
-                            "关于版本",
+                            "关于版本自动升级更新下载",
                         ]
                         .iter()
                         .enumerate()
                         {
                             if terms.contains(&q) {
+                                if page == 2 {
+                                    self.island_tab = if "待办".contains(&q) {
+                                        1
+                                    } else if "桌宠".contains(&q) {
+                                        2
+                                    } else {
+                                        0
+                                    };
+                                }
                                 self.settings(page);
                                 break;
                             }
@@ -741,7 +971,13 @@ impl App {
                     self.hover[i] = a;
                     redraw(m.hwnd);
                 }
-                if !self.testing && a != A::None && !self.root.cfg().flag("DisableHand") {
+                let cursor =
+                    if i == PREFS && self.page == 5 && !self.testing { self.cursor_preview() } else { 0 };
+                if cursor != 0 {
+                    unsafe {
+                        SetCursor(cursor);
+                    }
+                } else if !self.testing && a != A::None && !self.root.cfg().flag("DisableHand") {
                     unsafe {
                         SetCursor(LoadCursorW(0, 32649));
                     }
@@ -779,6 +1015,17 @@ impl App {
                 }
             }
             0x205 => self.context(i, self.hit(i, p)),
+            0x20a if i == INBOX => self.inbox_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
+            0x20a if i == WIDGETS => self.widget_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
+            0x20a if i == PREFS && self.page == 5 => {
+                self.cursor_action(if (m.w >> 16) as i16 > 0 { 1 } else { 2 })
+            }
+            0x20a if i == PREFS && self.page == 2 && self.island_tab == 1 => {
+                let count = self.root.cfg().get("IslandTodos").array().len();
+                let step = if (m.w >> 16) as i16 > 0 { -1 } else { 1 };
+                self.todo_start = self.todo_start.saturating_add_signed(step).min(count.saturating_sub(6));
+                redraw(m.hwnd);
+            }
             0x20a if i <= PREFS => {
                 let direction = if (m.w >> 16) as i16 > 0 { -1 } else { 1 };
                 self.scroll(i, direction);
@@ -795,7 +1042,7 @@ impl App {
         self.show_panel();
         let mut m = Msg::default();
         while self.running && unsafe { GetMessageW(&mut m, 0, 0, 0) } > 0 {
-            if m.id == 0x100 && self.key(m.w as i32) {
+            if m.id == 0x100 && (self.updates.installing() || self.key(m.w as i32)) {
                 self.drain();
                 continue;
             }
@@ -821,7 +1068,9 @@ impl Drop for App {
             }
             KillTimer(self.windows[0], 1);
             for &h in self.windows.iter().rev() {
-                DestroyWindow(h);
+                if h != 0 {
+                    DestroyWindow(h);
+                }
             }
         }
     }

@@ -61,7 +61,7 @@ pub(crate) unsafe fn snapshot(bmp: H) {
     assert_eq!(GdipSaveImageToFile(image, wide(path.to_str().unwrap()).as_ptr(), png.as_ptr(), 0), 0);
     GdipDisposeImage(image);
 }
-fn capture(app: &mut App, base: &Path, i: usize, file: &str) {
+pub(super) fn capture(app: &mut App, base: &Path, i: usize, file: &str) {
     let path = base.join(format!("{file}.png"));
     SHOT.with(|slot| *slot.borrow_mut() = Some(path.clone()));
     app.paint(i);
@@ -145,13 +145,19 @@ unsafe fn suite(base: &Path, total: usize) {
     }
     json.push_str("]}");
     fs::write(&old, &json).unwrap();
+    let original_calendar = base.join("QigeLauncher/calendar.json");
+    fs::write(&original_calendar, b"[]").unwrap();
     let then = Instant::now();
     SetProcessDpiAwarenessContext(-4);
     assert!(CoInitializeEx(0, 2) >= 0);
     let engine = Engine::new().unwrap();
     let mut app = App::open(base, 0, true).unwrap();
+    assert_eq!(fs::read(app.store.directory().join("calendar.json")).unwrap(), b"[]");
     let open = then.elapsed();
     assert_eq!(app.root.apps().len(), total);
+    assert!([INBOX, PHONE, WIDGETS].iter().all(|&i| app.windows[i] == 0));
+    assert_eq!(app.initials.len(), total);
+    assert!(app.alphabet[crate::data::initial("测试") as usize]);
     app.show_panel();
     app.paint(PANEL);
     let panel = then.elapsed();
@@ -160,8 +166,11 @@ unsafe fn suite(base: &Path, total: usize) {
     assert_eq!(app.root.groups(), vec!["工具"]);
     let settings_start = Instant::now();
     app.action(DOCK, A::Settings);
+    let settings_visible = settings_start.elapsed();
     app.paint(PREFS);
     log(&format!("dock_settings={:?} {}", settings_start.elapsed(), memory()));
+    log(&format!("dock_show={settings_visible:?}"));
+    assert_eq!(fs::read_to_string(app.store.directory().join("library.json")).unwrap(), json);
     assert!(!visible(app.windows[PANEL]) && visible(app.windows[PREFS]));
     app.dispatch(Msg { hwnd: app.windows[ISLAND], id: 0x200, ..Msg::default() });
     assert!(app.expanded && visible(app.windows[PREFS]));
@@ -177,6 +186,29 @@ unsafe fn suite(base: &Path, total: usize) {
         log(&format!("large library after scroll + hide {}", memory()));
     } else {
         capture(&mut app, base, PREFS, "library");
+        Picture::tile_check();
+        app.inbox_check();
+        app.phone_check();
+        capture(&mut app, base, PHONE, "phone");
+        app.action(PHONE, A::Close);
+        app.test_animation(base);
+        app.cursor_check();
+        app.widget_check();
+        for i in [INBOX, PHONE, WIDGETS] {
+            assert_ne!(app.windows[i], 0);
+        }
+        app.settings(2);
+        app.action(PREFS, A::IslandTab(2));
+        capture(&mut app, base, PREFS, "pet-settings");
+        app.action(PREFS, A::IslandTab(0));
+        capture(&mut app, base, PREFS, "island-settings");
+        log("PASS inbox, Android fixtures, animations, pet, cursor themes, weather, news and calendar");
+        if let Some(path) = env::var_os("QIGE_VERIFY_PREVIEW") {
+            crate::update::test(base, Path::new(&path));
+            log("PASS native update validation, resume and atomic replacement");
+        }
+        app.settings(0);
+        app.action(PREFS, A::Clear);
         click(&mut app, PREFS, A::Entry(0));
         click(&mut app, PREFS, A::EditName);
         set_text(app.controls[3], "新名称");
@@ -228,6 +260,17 @@ unsafe fn suite(base: &Path, total: usize) {
         app.reorder(BAR, A::Task(0), A::None, Point { x: 4000, y: 12 });
         assert_eq!(app.ordering()[1], vec!["pid:0"]);
         capture(&mut app, base, BAR, "bar");
+        click(&mut app, PREFS, A::Toggle("TopBarSplitApps"));
+        let [running, pins] = app.bar_items();
+        assert_eq!(running.len(), 6);
+        assert_eq!(pins, vec![A::Pin(0), A::Pin(1)]);
+        assert!(running.iter().all(|a| matches!(a, A::Task(_))));
+        app.reorder(BAR, A::Task(1), A::None, Point { x: 4000, y: 12 });
+        capture(&mut app, base, BAR, "split-bar");
+        assert!(app.hits[BAR].iter().any(|(_, a)| *a == A::Pin(1)));
+        click(&mut app, PREFS, A::Toggle("TopBarSplitApps"));
+        assert_eq!(app.ordering()[1], vec!["pid:0"]);
+        assert!(app.bar_items()[1] == vec![A::Task(0)]);
         app.tasks = (0..38).map(|i| Task { path: format!("pid:{i}"), windows: vec![0] }).collect();
         app.paint(BAR);
         let boxes: Vec<_> = app.hits[BAR].iter().filter(|(_, a)| matches!(a, A::Task(_))).collect();
@@ -237,6 +280,7 @@ unsafe fn suite(base: &Path, total: usize) {
         assert!(app.root.pins()[0].string().ends_with("notepad.exe"));
         capture(&mut app, base, DOCK, "dock");
         click(&mut app, PREFS, A::Page(2));
+        click(&mut app, PREFS, A::IslandTab(1));
         click(&mut app, PREFS, A::NewTodo);
         set_text(app.controls[3], "整理收纳库");
         click(&mut app, PREFS, A::Submit);
@@ -301,6 +345,7 @@ unsafe fn suite(base: &Path, total: usize) {
         assert_eq!(GetModuleHandleW(wide(dll).as_ptr()), 0, "{dll}");
     }
     drop(app);
+    assert_eq!(fs::read(original_calendar).unwrap(), b"[]");
     drop(engine);
     CoUninitialize();
     if let Some(path) = env::var_os("QIGE_VERIFY_IMPORT") {
@@ -320,6 +365,15 @@ pub fn run() -> i32 {
         SetErrorMode(0x8003);
         let exe = env::current_exe().unwrap();
         let args: Vec<_> = env::args().collect();
+        if args.len() == 3 && args[1] == "--verify-published" {
+            return match crate::update::verify_published(exe.parent().unwrap(), Path::new(&args[2])) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            };
+        }
         if args.len() == 3 {
             let (mut name, mut n) = ([0u16; 256], 0);
             let desktop = GetThreadDesktop(GetCurrentThreadId());

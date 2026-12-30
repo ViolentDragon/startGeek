@@ -124,7 +124,7 @@ impl Worker {
             if self.images.len() >= 96 {
                 self.images.pop_front();
             }
-            self.images.push_back((path.to_owned(), Picture::load(bytes)));
+            self.images.push_back((path.to_owned(), Picture::tile(bytes)));
         }
         self.images.back()?.1.as_ref()
     }

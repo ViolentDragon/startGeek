@@ -217,6 +217,10 @@ pub unsafe extern "system" fn qige_json_read(file:Handle,len:i64,visit:Visit)->i
     let mut read=0;
     if ReadFile(file,input.0,len as u32,&mut read,0)==0 || read!=len as u32 {return 0;}
     let bytes=slice::from_raw_parts_mut(input.0,len as usize);
+    parse_in_place(bytes,visit)
+}
+
+pub(crate) fn parse_in_place(bytes:&mut [u8],visit:Visit)->i32 {
     let at=if bytes.starts_with(&[239,187,191]) {3} else {0};
     let mut p=Parser{bytes,at,visit,text:[0;512]};
     if p.value(&[],0).is_none(){return 0;}

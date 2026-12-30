@@ -12,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
 . (Join-Path $root 'src\publish-feed.ps1')
+. (Join-Path $root 'src\publish-native.ps1')
 $rawGitHub = 'https://raw.githubusercontent.com/ViolentDragon/startGeek'
 $repo = 'ViolentDragon/startGeek'
 $remoteUrl = 'https://github.com/ViolentDragon/startGeek.git'
@@ -95,11 +96,17 @@ function Build-Snapshot([string]$tree) {
     $assistant = Join-Path $working 'bin\Qige-Upgrade.exe'
     $buildAssistant = Join-Path $working 'source\src\build-upgrade-assistant.ps1'
     $receipt = Join-Path $working 'sha256.txt'
+    $preview = Join-Path $working 'bin\Qige-Rust.exe'
+    $native = Test-PreviewFeed $root $tree
     if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $receipt)) {
         $hashes=[IO.File]::ReadAllLines($receipt)
         if ((Get-Sha256 $exe) -eq $hashes[0] -and
+            (!$native -or ((Test-Path -LiteralPath $preview) -and (Get-Sha256 $preview) -eq $hashes[2])) -and
             (!(Test-Path -LiteralPath $buildAssistant) -or
-             ((Test-Path -LiteralPath $assistant) -and (Get-Sha256 $assistant) -eq $hashes[1]))) { return $exe }
+             ((Test-Path -LiteralPath $assistant) -and (Get-Sha256 $assistant) -eq $hashes[1]))) {
+            if ($native) { New-PreviewFeed (Split-Path $exe -Parent) }
+            return $exe
+        }
     }
     [void][IO.Directory]::CreateDirectory($working)
     $zip = Join-Path $working 'snapshot.zip'
@@ -112,6 +119,12 @@ function Build-Snapshot([string]$tree) {
     if (Test-Path -LiteralPath $buildAssistant) {
         & $buildAssistant -OutDir (Split-Path $exe -Parent) | Out-Host
         $hashes+=Get-Sha256 $assistant
+    }
+    if ($native) {
+        & (Join-Path $snapshot 'src\build-native.cmd') (Split-Path $exe -Parent) | Out-Host
+        if($LASTEXITCODE -ne 0){throw 'Standalone preview build failed'}
+        New-PreviewFeed (Split-Path $exe -Parent)
+        $hashes+=Get-Sha256 $preview
     }
     [IO.File]::WriteAllLines($receipt,[string[]]$hashes)
     return $exe
@@ -446,6 +459,7 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $updates=@($asset)
     $files=[ordered]@{}
     $files[$assistantName]=$assistant
+    if (Test-PreviewFeed $root $tree) { Add-PreviewFeed $files (Split-Path $exe -Parent) '' }
     # Once the update branch may have been pushed, retry the exact same set.
     if ($retry) { $prior=[IO.File]::ReadAllText($manifest) | ConvertFrom-Json }
     foreach ($base in $bases) {

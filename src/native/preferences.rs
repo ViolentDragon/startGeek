@@ -149,7 +149,11 @@ impl App {
         } else if self.hot == 0 && !self.testing {
             "快捷键已被占用，可在「面板与启动」中更换。"
         } else {
-            "Rust 预览版  ·  独立收纳库"
+            if self.updates.available() {
+                "有预览版更新，请在「关于」中查看"
+            } else {
+                "Rust 预览版  ·  独立收纳库"
+            }
         };
         c.text(rect(217, 623, 528, 40), status, 13, s.highlight);
         let mut f = Form { c, s, hot: self.hover[PREFS], hits };
@@ -179,12 +183,30 @@ impl App {
                     "在屏幕顶部显示应用入口和日期时间。",
                     cfg.flag("ShowTopBar"),
                 );
-                f.row(
-                    331,
-                    "TopBarRunningApps",
-                    "在顶栏显示运行软件",
-                    "开启顶栏后，拖动图标可调整左右位置和顺序。",
-                    cfg.flag("TopBarRunningApps"),
+                c.box_at(rect(217, 331, 735, 78), 14, f.s.card, f.s.stroke);
+                c.bold(rect(237, 341, 260, 28), "在顶栏显示运行软件", 15, f.s.text);
+                c.text(
+                    rect(237, 371, 270, 23),
+                    if cfg.flag("TopBarSplitApps") {
+                        "左侧显示运行软件。"
+                    } else {
+                        "拖动图标可调整左右位置和顺序。"
+                    },
+                    13,
+                    f.s.muted,
+                );
+                f.toggle(524, 358, "TopBarRunningApps", cfg.flag("TopBarRunningApps"));
+                c.bold(rect(608, 341, 235, 28), "分区显示 Dock 固定项", 15, f.s.text);
+                f.toggle(886, 358, "TopBarSplitApps", cfg.flag("TopBarSplitApps"));
+                c.text(
+                    rect(608, 371, 255, 23),
+                    if cfg.flag("TopBarSplitApps") {
+                        "右侧按 Dock 顺序显示固定项。"
+                    } else {
+                        "开启分区后自动启用顶栏。"
+                    },
+                    13,
+                    f.s.muted,
                 );
                 f.row(
                     421,
@@ -202,31 +224,123 @@ impl App {
                 );
             }
             2 => {
-                f.row(
-                    69,
-                    "HideIsland",
-                    "显示灵动岛",
-                    "鼠标移到灵动岛上可查看时间和待办事项。",
-                    !cfg.flag("HideIsland"),
-                );
-                f.button(rect(830, 163, 122, 35), A::NewTodo, "＋ 添加待办", true);
-                c.bold(rect(218, 160, 282, 40), "待办事项", 17, f.s.text);
-                let list = cfg.get("IslandTodos").array();
-                for (i, item) in list.iter().take(6).enumerate() {
-                    let b = rect(217, 211 + i as i32 * 53, 735, 47);
-                    c.box_at(b, 10, f.s.card, f.s.stroke);
-                    let done = item.flag("Done");
-                    c.glyph(rect(230, b.y, 32, 47), if done { 0xe73d } else { 0xecca }, 16, f.s.highlight);
-                    c.text(
-                        rect(270, b.y, 642, 47),
-                        item.text("Text"),
-                        14,
-                        if done { f.s.muted } else { f.s.text },
+                for (id, label) in ["消息与互联", "待办事项", "桌宠"].iter().enumerate() {
+                    f.button(
+                        rect(217 + id as i32 * 147, 68, 139, 38),
+                        A::IslandTab(id),
+                        label,
+                        self.island_tab == id,
                     );
-                    f.hits.push((b, A::Todo(i)));
                 }
-                if list.is_empty() {
-                    c.center(rect(220, 276, 730, 50), "暂无待办事项", 15, f.s.muted);
+                if self.island_tab == 0 {
+                    f.row(
+                        120,
+                        "HideIsland",
+                        "显示灵动岛",
+                        "贴近屏幕上沿时展开，打开设置时仍可使用。",
+                        !cfg.flag("HideIsland"),
+                    );
+                    f.row(
+                        208,
+                        "IslandAlwaysVisible",
+                        "始终显示灵动岛",
+                        "关闭后收起为贴边短条。",
+                        cfg.flag("IslandAlwaysVisible"),
+                    );
+                    f.row(
+                        296,
+                        "DisableMessageReminders",
+                        "消息提醒",
+                        "消息中心可管理通知权限和已读状态。",
+                        !cfg.flag("DisableMessageReminders"),
+                    );
+                    f.row(
+                        384,
+                        "RustAutoUsb",
+                        "连接 USB 手机时自动投屏",
+                        "仅用于已授权的 Android 设备，避免与正式版同时开启。",
+                        cfg.flag("RustAutoUsb"),
+                    );
+                    f.button(
+                        rect(217, 478, 181, 38),
+                        A::Inbox(0),
+                        &format!("消息中心  ·  {}", self.unread()),
+                        true,
+                    );
+                    f.button(rect(410, 478, 158, 38), A::Phone(0), "手机互联", false);
+                    f.button(rect(580, 478, 122, 38), A::Widget(0), "天气城市", false);
+                    f.button(rect(714, 478, 106, 38), A::Widget(1), "新闻", false);
+                    f.button(rect(832, 478, 120, 38), A::Widget(2), "日历日程", false);
+                } else if self.island_tab == 2 {
+                    f.row(
+                        120,
+                        "RustPet",
+                        "独立显示桌宠",
+                        "可拖动桌宠改变位置，右键可选择形象。",
+                        cfg.flag("RustPet"),
+                    );
+                    f.row(
+                        210,
+                        "DisablePetWallpaper",
+                        "点击桌宠切换壁纸",
+                        "切换 Windows 桌面壁纸。",
+                        !cfg.flag("DisablePetWallpaper"),
+                    );
+                    c.box_at(rect(217, 300, 735, 125), 14, f.s.card, f.s.stroke);
+                    c.bold(
+                        rect(237, 314, 360, 31),
+                        &format!("当前形象  ·  {}", self.pet_name()),
+                        16,
+                        f.s.text,
+                    );
+                    self.pet_preview(c, rect(600, 301, 90, 48));
+                    c.text(
+                        rect(237, 356, 396, 38),
+                        "自定义 GIF 最大 2 MiB、512 × 512、120 帧",
+                        13,
+                        f.s.muted,
+                    );
+                    f.button(rect(650, 352, 126, 37), A::Pet(1), "选择形象", false);
+                    f.button(rect(788, 352, 142, 37), A::Pet(3), "导入 GIF", true);
+                } else {
+                    f.button(rect(830, 163, 122, 35), A::NewTodo, "＋ 添加待办", true);
+                    c.bold(rect(218, 160, 282, 40), "待办事项", 17, f.s.text);
+                    let list = cfg.get("IslandTodos").array();
+                    let start = self.todo_start.min(list.len().saturating_sub(6));
+                    for (i, item) in list.iter().enumerate().skip(start).take(6) {
+                        let b = rect(217, 211 + (i - start) as i32 * 53, 735, 47);
+                        c.box_at(b, 10, f.s.card, f.s.stroke);
+                        let done = item.flag("Done");
+                        c.glyph(
+                            rect(230, b.y, 32, 47),
+                            if done { 0xe73d } else { 0xecca },
+                            16,
+                            f.s.highlight,
+                        );
+                        c.text(
+                            rect(270, b.y, 642, 47),
+                            item.text("Text"),
+                            14,
+                            if done { f.s.muted } else { f.s.text },
+                        );
+                        f.hits.push((b, A::Todo(i)));
+                    }
+                    if list.is_empty() {
+                        c.center(rect(220, 276, 730, 50), "暂无待办事项", 15, f.s.muted);
+                    }
+                    if list.len() > 6 {
+                        c.text(
+                            rect(218, 538, 630, 36),
+                            &format!(
+                                "第 {}–{} 项，共 {} 项   ·   滚轮翻阅，右键删除",
+                                start + 1,
+                                start + 6,
+                                list.len()
+                            ),
+                            13,
+                            f.s.muted,
+                        );
+                    }
                 }
             }
             3 => {
@@ -269,6 +383,14 @@ impl App {
                     f.s.muted,
                 );
                 f.button(rect(830, 460, 122, 36), A::Page(0), "软件管理", false);
+                c.box_at(rect(217, 516, 735, 70), 14, f.s.card, f.s.stroke);
+                c.bold(
+                    rect(237, 520, 511, 60),
+                    &format!("悬停动画  ·  {}", self.motion_name()),
+                    15,
+                    f.s.text,
+                );
+                f.button(rect(800, 533, 130, 36), A::Pet(2), "动画效果", false);
             }
             4 => {
                 self.gallery.prepare(self.windows[PREFS]);
@@ -326,22 +448,54 @@ impl App {
                 );
             }
             5 => {
-                f.row(
-                    69,
-                    "DisableHand",
-                    "悬停时显示手型指针",
-                    "仅影响启格的可点击控件，保留 Windows 指针方案。",
-                    !cfg.flag("DisableHand"),
-                );
+                self.cursor_page(c, f.hits);
             }
             _ => {
-                c.box_at(rect(217, 69, 735, 305), 15, f.s.card, f.s.stroke);
-                c.icon(rect(535, 97, 88, 88), self.logo);
-                c.center(rect(237, 196, 695, 40), "启格 · Rust 预览版", 22, f.s.text);
-                c.center(rect(237, 244, 695, 26), "0.1.0    /    Windows x64", 14, f.s.muted);
-                c.center(
-                    rect(237, 294, 695, 28),
-                    "预览版使用独立收纳库。正式版仍负责自动更新和系统级功能。",
+                c.box_at(rect(217, 69, 735, 174), 15, f.s.card, f.s.stroke);
+                c.icon(rect(238, 90, 65, 65), self.logo);
+                c.bold(rect(323, 90, 382, 36), "启格 · Rust 预览版", 21, f.s.text);
+                c.text(
+                    rect(323, 128, 338, 24),
+                    &format!("{}    /    Windows x64", crate::update::VERSION),
+                    14,
+                    f.s.muted,
+                );
+                if self.updates.busy() {
+                    if !self.updates.installing() {
+                        f.button(rect(793, 104, 135, 38), A::CancelUpdate, "取消", false);
+                    }
+                } else {
+                    f.button(rect(776, 104, 152, 38), A::Update, self.updates.label(), true);
+                }
+                c.text(rect(239, 168, 680, 36), &self.updates.note(), 14, f.s.highlight);
+                if let Some(n) = self.updates.percent() {
+                    c.fill(rect(239, 212, 683, 5), 2, f.s.soft);
+                    c.fill(rect(239, 212, 683 * n as i32 / 100, 5), 2, f.s.accent);
+                }
+                f.choice_row(
+                    255,
+                    "RustUpdateSource",
+                    "预览版更新源",
+                    cfg.num("RustUpdateSource", 0),
+                    &[("自动选择", 0), ("GitHub", 1), ("Gitee", 2)],
+                );
+                f.row(
+                    337,
+                    "DisableRustUpdate",
+                    "自动检查更新",
+                    "启动后在后台检查，之后每 6 小时检查一次。",
+                    !cfg.flag("DisableRustUpdate"),
+                );
+                f.row(
+                    427,
+                    "RustDownloadUpdates",
+                    "自动下载更新",
+                    "发现新版后自动下载并校验，安装需要手动确认。",
+                    cfg.flag("RustDownloadUpdates"),
+                );
+                c.text(
+                    rect(219, 526, 725, 31),
+                    "预览版单独更新，不会更改正式版主程序或正式版收纳库。",
                     14,
                     f.s.muted,
                 );

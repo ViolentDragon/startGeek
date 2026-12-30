@@ -4,11 +4,18 @@
 
 正式版仍以发行页的 `Qige.exe` 提供。预览版使用 Rust 和 Windows 原生窗口，可与正式版并行运行，构建和运行均无需 C#、WPF 或 .NET。默认按 **Ctrl + Alt + Q** 唤起，右键托盘图标可打开设置或退出。
 
-首次启动时，预览版读取 `%LOCALAPPDATA%\QigeLauncher\library.json`，将副本写入 `%LOCALAPPDATA%\QigeLauncher-Rust\library.json`。此后两边独立保存，修改不会相互同步。建议保留正式版继续使用完整功能。
+首次启动时，预览版从 `%LOCALAPPDATA%\QigeLauncher` 导入已有的收纳库和日历，之后在 `%LOCALAPPDATA%\QigeLauncher-Rust` 独立保存。两边的修改不会相互同步。系统指针、壁纸等 Windows 设置由两个版本共用。请只在其中一个版本开启 USB 自动投屏。
 
-预览版可用于搜索和启动软件、拖入快捷方式、扫描目录、管理分组、固定 Dock 图标、排列顶栏运行软件、编辑灵动岛待办及切换内置壁纸。消息提示目前只显示 Windows 窗口闪烁标记。完整消息中心、天气新闻、系统任务栏接管、系统指针主题、手机互联、桌宠、自动更新和部分动画仍在迁移。
+0.2.0 保留软件搜索、目录扫描、快捷方式拖放、分组和 Dock 固定项，并增加以下入口。
 
-在 Windows x64 上准备 Rust 1.85.1 的 `x86_64-pc-windows-gnu` 目标和 LLVM-MinGW 的 `x86_64-w64-mingw32-clang.exe`、`x86_64-w64-mingw32-windres.exe`。脚本优先使用项目已有的编译器缓存，也可从 PATH 查找。在仓库根目录执行 `src\build-native.cmd`，即可生成独立文件 `Qige-Rust.exe`。运行时只需此文件。
+- 在「设置 → 灵动岛 → 消息与互联」打开消息中心、手机互联、天气、新闻和日历。读取 Windows 通知需要系统授权。清除消息只影响启格内的状态。Android 设备需要开启调试并授权，可使用 USB、局域网或蓝牙网络。投屏组件在使用时按需释放到预览版目录。
+- 在「灵动岛 → 桌宠」选用内置形象、导入 GIF 或开启可拖动桌宠。在「Dock → 动画效果」调整悬停和窗口过渡。在「鼠标美化」中预览、应用及恢复指针方案。
+- 在「面板与启动」开启顶栏运行软件。默认可拖动排序，空间不足时合并两侧空位。开启分区后，左侧显示运行中的软件，右侧沿用 Dock 固定顺序，关闭分区可恢复之前的排列。
+- 在「关于」选择预览版更新源。可自动检查、自动下载并分段校验，点击「保存并重启安装」才会替换 `Qige-Rust.exe`。独立更新使用两端 `qige-updates` 分支的 `Qige-Rust.txt` 和对应分段，与正式版清单分开。
+
+尚未完全对齐的功能包括系统任务栏接管、系统全局窗口动画、微信指定会话定位及部分在线壁纸来源。需要这些功能时请继续使用正式版。
+
+在 Windows x64 上准备 Rust 1.85.1 的 `x86_64-pc-windows-gnu` 目标和 LLVM-MinGW 的 `x86_64-w64-mingw32-clang.exe`、`x86_64-w64-mingw32-windres.exe`。脚本优先使用本地编译器缓存，也可从 PATH 查找。在仓库根目录执行 `src\build-native.cmd`，即可生成独立文件 `Qige-Rust.exe`。首次构建会从 [scrcpy 的官方发行页](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) 下载并校验 Windows x64 投屏包。离线构建可提前把 `scrcpy-win64-v5.0.1.zip` 放入 `%LOCALAPPDATA%\QigeBuildCache\scrcpy`。
 
 可用 `src\build-native.cmd tests\verify\native test` 编译测试程序，再运行 `tests\verify\native\NativeTest.exe`。测试在独立桌面使用临时收纳库，不注册全局快捷键。
 

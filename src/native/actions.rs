@@ -41,10 +41,12 @@ impl App {
                     return;
                 }
                 if GetForegroundWindow() == window && IsIconic(window) == 0 {
+                    self.animate_task(i, window, false);
                     ShowWindow(window, 6);
                 } else {
                     if IsIconic(window) != 0 {
                         ShowWindow(window, 9);
+                        self.animate_task(i, window, true);
                     }
                     SetForegroundWindow(window);
                 }
@@ -127,6 +129,9 @@ impl App {
         }
     }
     pub(crate) fn action(&mut self, i: usize, a: Action) {
+        if self.updates.installing() {
+            return;
+        }
         if i == PREFS
             && self.prompt != A::None
             && !matches!(a, A::Submit | A::Cancel | A::Close | A::Save | A::Quit | A::Page(_))
@@ -135,6 +140,39 @@ impl App {
         }
         match a {
             A::None => {}
+            A::Close if i == PHONE => {
+                self.phone_close();
+                hide(self.windows[PHONE]);
+            }
+            A::Close if i == INBOX => hide(self.windows[INBOX]),
+            A::Close if i == WIDGETS => hide(self.windows[WIDGETS]),
+            A::Widget(id) => {
+                if id <= 2 && !self.open_auxiliary(WIDGETS) {
+                    return;
+                }
+                self.widget_action(id);
+            }
+            A::Cursor(id) => self.cursor_action(id),
+            A::Inbox(id) => {
+                if id == 0 {
+                    self.open_auxiliary(INBOX);
+                } else {
+                    self.inbox_action(id);
+                }
+            }
+            A::Phone(id) => {
+                if id == 0 && !self.open_auxiliary(PHONE) {
+                    return;
+                }
+                self.phone_action(id);
+            }
+            A::Pet(id) => self.pet_action(id),
+            A::Update => self.start_update(),
+            A::CancelUpdate => self.updates.cancel(),
+            A::IslandTab(tab) => {
+                self.island_tab = tab;
+                redraw(self.windows[PREFS]);
+            }
             A::Close | A::Hide => {
                 if i == PREFS {
                     self.finish(false);
@@ -145,7 +183,12 @@ impl App {
             A::Quit => self.running = false,
             A::Panel => self.toggle_panel(),
             A::Settings => self.settings(0),
-            A::Page(page) => self.settings(page),
+            A::Page(page) => {
+                if i == INBOX {
+                    hide(self.windows[INBOX]);
+                }
+                self.settings(page)
+            }
             A::Save => {
                 if self.prompt != A::None {
                     self.submit();
@@ -163,9 +206,22 @@ impl App {
                     option(self.root.cfg(), key).flag(key)
                 };
                 change(&mut self.root, key).set(key, !value);
+                if key == "TopBarSplitApps" && !value {
+                    self.root.options().set("TopBarRunningApps", true);
+                    self.root.options().set("ShowTopBar", true);
+                }
+                if matches!(key, "ShowTopBar" | "TopBarRunningApps" | "HideDock" | "HideOpenApps") {
+                    self.tasks_dirty = true;
+                }
                 self.layout();
             }
             A::Select(key, value) => {
+                if key == "RustUpdateSource" {
+                    if self.updates.busy() {
+                        return;
+                    }
+                    self.updates.reset();
+                }
                 change(&mut self.root, key).set(key, value);
                 self.layout();
             }
@@ -253,7 +309,7 @@ impl App {
                 let items = if i == DOCK {
                     self.dock_actions()
                 } else {
-                    (0..self.tasks.len()).map(A::Task).collect()
+                    self.bar_items().into_iter().flatten().collect()
                 };
                 let opts: Vec<_> = items
                     .iter()
@@ -283,6 +339,8 @@ impl App {
                 }
             }
             A::NewTodo => {
+                self.island_tab = 1;
+                self.todo_start = 0;
                 self.settings(2);
                 self.prompt(A::NewTodo, "");
             }
@@ -301,6 +359,7 @@ impl App {
         }
         let h = self.windows[i];
         match a {
+            A::Pet(_) => self.pet_action(1),
             A::Task(j) => self.task(j, true),
             A::Pin(j) if j < self.root.pins().len() => {
                 let path = self.root.pins()[j].string().to_owned();
@@ -379,7 +438,7 @@ impl App {
         match (i, from, to) {
             (PANEL, A::Entry(a), A::Entry(b)) if a < self.root.apps().len() && b < self.root.apps().len() => {
                 if !self.root.cfg().flag("CustomTileOrder") {
-                    let all = self.root.matches("", None, 0);
+                    let all = self.root.matches("", None, 0, &self.initials);
                     let mut list = std::mem::take(self.root.entries());
                     *self.root.entries() = all.iter().map(|&j| std::mem::take(&mut list[j])).collect();
                     self.root.options().set("CustomTileOrder", true);
@@ -402,21 +461,24 @@ impl App {
                 let v = pins.remove(a);
                 pins.insert(b, v);
             }
-            (BAR, A::Task(a), _) if a < self.tasks.len() => {
+            (BAR, A::Task(a), _) if a < self.tasks.len() && !self.split_bar() => {
                 let mut order = self.ordering();
                 let key = &self.tasks[a].path;
                 for side in &mut order {
-                    side.retain(|v| v != key);
+                    side.retain(|v| !v.eq_ignore_ascii_case(key));
                 }
                 let before = match to {
                     A::Task(j) => self.tasks.get(j).map(|v| &v.path),
                     _ => None,
                 };
                 let right = before
-                    .map(|path| order[1].contains(path))
+                    .map(|path| order[1].iter().any(|p| p.eq_ignore_ascii_case(path)))
                     .unwrap_or(p.x > scale(client(self.windows[BAR]).w(), 1. / self.dpi) / 2);
                 let side = &mut order[right as usize];
-                let index = side.iter().position(|v| Some(v) == before).unwrap_or(side.len());
+                let index = side
+                    .iter()
+                    .position(|v| before.is_some_and(|p| v.eq_ignore_ascii_case(p)))
+                    .unwrap_or(side.len());
                 side.insert(index, key.clone());
                 for (k, items) in ["Left", "Right"].into_iter().zip(order) {
                     self.root
@@ -440,6 +502,23 @@ impl App {
         redraw(self.windows[i]);
     }
     pub(crate) fn key(&mut self, key: i32) -> bool {
+        if visible(self.windows[WIDGETS]) && unsafe { GetForegroundWindow() } == self.windows[WIDGETS] {
+            if key == 27 {
+                hide(self.windows[WIDGETS]);
+                return true;
+            }
+            return false;
+        }
+        if visible(self.windows[PHONE]) && unsafe { GetForegroundWindow() } == self.windows[PHONE] {
+            return self.phone_key(key);
+        }
+        if visible(self.windows[INBOX]) && unsafe { GetForegroundWindow() } == self.windows[INBOX] {
+            if key == 27 {
+                hide(self.windows[INBOX]);
+                return true;
+            }
+            return false;
+        }
         let i = self.backup.is_some() as usize;
         let h = self.windows[i];
         if !visible(h) {

@@ -5,8 +5,8 @@ use std::{
     cell::RefCell,
     collections::HashSet,
     fs::{self, File},
-    io,
-    os::windows::{ffi::OsStrExt, io::AsRawHandle},
+    io::{self, Seek},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
     slice,
     sync::Arc,
@@ -156,20 +156,20 @@ impl Value {
             v.push(target.into());
         }
     }
-    pub fn matches(&self, q: &str, group: Option<&str>, letter: i32) -> Vec<usize> {
+    pub fn matches(&self, q: &str, group: Option<&str>, letter: i32, initials: &[u8]) -> Vec<usize> {
         let query = q.trim().to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
         let mut list: Vec<_> = self
             .apps()
             .iter()
             .enumerate()
-            .filter(|(_, a)| {
+            .filter(|(i, a)| {
                 if let Some(g) = group {
                     if a.flag("AllOnly") || a.text("Category") != g {
                         return false;
                     }
                 }
-                if letter > 0 && initial(a.text("Name")) != letter {
+                if letter > 0 && initials.get(*i).copied() != Some(letter as u8) {
                     return false;
                 }
                 if terms.is_empty() {
@@ -185,7 +185,7 @@ impl Value {
         if !self.cfg().flag("CustomTileOrder") || !terms.is_empty() {
             list.sort_by_cached_key(|&i| {
                 let n = self.apps()[i].text("Name").to_lowercase();
-                (!n.starts_with(&query), initial(&n), n)
+                (!n.starts_with(&query), initials.get(i).copied().unwrap_or(27), n)
             });
         }
         list
@@ -297,8 +297,25 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
         1
     })
 }
+pub fn parse(bytes: &[u8]) -> io::Result<Value> {
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err(io::Error::other("JSON 数据过大"));
+    }
+    STACK.with(|s| s.borrow_mut().clear());
+    let ok = profile::parse_in_place(&mut bytes.to_vec(), read_token);
+    let parsed = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()).pop());
+    match (ok, parsed) {
+        (1, Some((_, value))) => Ok(value),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "无法解析 JSON")),
+    }
+}
+pub fn write(path: &Path, v: &Value) -> io::Result<()> {
+    Store { path: path.to_owned() }.save(v)
+}
 pub fn read(path: &Path) -> io::Result<Value> {
-    let file = File::open(path)?;
+    read_library(&File::open(path)?)
+}
+fn read_library(file: &File) -> io::Result<Value> {
     let size = file.metadata()?.len();
     STACK.with(|s| s.borrow_mut().clear());
     let ok = unsafe { profile::qige_json_read(file.as_raw_handle() as usize, size as i64, read_token) };
@@ -319,24 +336,61 @@ pub struct Store {
     path: PathBuf,
 }
 impl Store {
+    fn import_calendar(&self, base: &Path) {
+        let dest = self.directory().join("calendar.json");
+        let source = base.join("QigeLauncher").join("calendar.json");
+        if !matches!(dest.try_exists(), Ok(false))
+            || !fs::metadata(&source).is_ok_and(|m| m.len() <= 8 * 1024 * 1024)
+        {
+            return;
+        }
+        if let Ok(entries @ Value::Array(_)) = fs::read(&source).and_then(|bytes| parse(&bytes)) {
+            let _ = write(&dest, &entries);
+        }
+    }
+    pub fn directory(&self) -> &Path {
+        self.path.parent().unwrap()
+    }
     pub fn open(base: &Path) -> io::Result<(Store, Value)> {
         let store = Store { path: base.join("QigeLauncher-Rust").join("library.json") };
         if store.path.try_exists()? {
             let data = read(&store.path)?;
+            store.import_calendar(base);
             return Ok((store, data));
         }
         let old = base.join("QigeLauncher").join("library.json");
         let data = if old.try_exists()? {
-            read(&old)?
+            // Import the exact bytes just validated. Holding this read handle
+            // allows an atomic replacement by the official launcher while
+            // keeping the original snapshot stable. Avoid serializing every icon.
+            let mut source = File::options().read(true).share_mode(1 | 4).open(&old)?;
+            let value = read_library(&source)?;
+            source.rewind()?;
+            store.commit(|mut out| {
+                if io::copy(&mut source, &mut out)? != source.metadata()?.len() {
+                    return Err(io::Error::other("收纳库导入不完整。"));
+                }
+                Ok(())
+            })?;
+            value
         } else {
             let mut root = Value::Nil;
             root.set("Entries", Value::list(vec![]));
+            store.save(&root)?;
             root
         };
-        store.save(&data)?;
+        store.import_calendar(base);
         Ok((store, data))
     }
     pub fn save(&self, v: &Value) -> io::Result<()> {
+        self.commit(|file| {
+            if !profile::write_file(file.as_raw_handle() as usize, |w| v.write("", w)) {
+                return Err(io::Error::other("收纳库写入失败。"));
+            }
+            Ok(())
+        })
+    }
+    fn commit(&self, write: impl FnOnce(&File) -> io::Result<()>) -> io::Result<()> {
         let folder = self.path.parent().unwrap();
         fs::create_dir_all(folder)?;
         let tmp = folder.join(format!(
@@ -346,9 +400,7 @@ impl Store {
         ));
         let file = File::create_new(&tmp)?;
         let result = (|| {
-            if !profile::write_file(file.as_raw_handle() as usize, |w| v.write("", w)) {
-                return Err(io::Error::other("收纳库写入失败。"));
-            }
+            write(&file)?;
             if file.metadata()?.len() > 64 * 1024 * 1024 {
                 return Err(io::Error::other("收纳库超出容量限制。"));
             }

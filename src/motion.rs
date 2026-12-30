@@ -7,7 +7,8 @@ extern "C" {
 }
 
 #[repr(C)]
-pub struct Spring { value: f64, velocity: f64 }
+#[derive(Default)]
+pub struct Spring { pub value: f64, velocity: f64 }
 
 impl Spring {
     fn advance(&mut self, target: f64, dt: f64, freq: f64, damping: f64, tolerance: f64) -> bool {
@@ -35,7 +36,8 @@ pub extern "system" fn qige_spring(state: &mut Spring, target: f64, dt: f64,
 }
 
 #[repr(C)]
-pub struct Target { zoom: f64, x: f64, y: f64, angle: f64 }
+#[derive(Default)]
+pub struct Target { pub zoom: f64, pub x: f64, pub y: f64, pub angle: f64 }
 
 #[no_mangle]
 pub extern "system" fn qige_step(zoom: &mut Spring, x: &mut Spring, y: &mut Spring, angle: &mut Spring,

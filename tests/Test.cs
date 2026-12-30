@@ -655,6 +655,7 @@ class Test
             CheckNativeBackdrop();
             CheckSettingsFirst();
             CheckDockFirst();
+            await CheckTrayWake();
             await CheckWindowSnapshot();
             CheckNativeCore();
             CheckNativeCatalog();
@@ -4600,6 +4601,68 @@ class Test
             menu.IsOpen=false;
         }
         finally { apps.ClosePreview();bar.Close(); }
+    }
+
+    static async Task CheckTrayWake()
+    {
+        // Only a private copy of the fixture is used, never an installed client or its event.
+        string folder=Path.Combine(root,"托盘测试 "+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string exe=Path.Combine(folder,"v2rayN.exe");
+        File.Copy(typeof(Test).Assembly.Location,exe);
+        try
+        {
+            using(var fixture=Process.Start(new ProcessStartInfo(exe,"--dock-window "+Process.GetCurrentProcess().Id)
+                { UseShellExecute=false,CreateNoWindow=true }))
+            {
+                IntPtr handle=IntPtr.Zero;
+                try
+                {
+                    for(int i=0;i<100 && fixture.MainWindowHandle==IntPtr.Zero;i++) { await Task.Delay(40);fixture.Refresh(); }
+                    handle=fixture.MainWindowHandle;
+                    uint pid=(uint)fixture.Id;
+                    DateTime start=fixture.StartTime;
+                    Assert(handle!=IntPtr.Zero && ShowWindowAsync(handle,0),"hide the isolated tray fixture");
+                    for(int i=0;i<80 && DockWindows.IsWindowVisible(handle);i++) await Task.Delay(25);
+                    Assert(!DockWindows.IsWindowVisible(handle) && !DockWindows.ActivateTrayOwner(pid,start,"v2rayN") &&
+                        !DockWindows.IsWindowVisible(handle),"a missing wake event must not force-show a hidden window");
+                    string name;
+                    using(var hash=MD5.Create())
+                        name=String.Concat(hash.ComputeHash(Encoding.UTF8.GetBytes(exe)).Select(b=>b.ToString("x2")));
+                    using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,name))
+                    {
+                        Assert(!DockWindows.ActivateTrayOwner(pid,start.AddSeconds(-1),"v2rayN") && !wake.WaitOne(0),
+                            "a stale tray process must not wake a replacement");
+                        var tray=new SystemTray();
+                        var live=new SystemTray();
+                        var icon=new SystemTray.Item {Name="v2rayN",ProcessName="v2rayN",Owner=pid,
+                            Activate=()=>DockWindows.ActivateTrayOwner(pid,start,"v2rayN")};
+                        tray.Pinned.Add(icon);
+                        int toggles=0;
+                        live.Pinned.Add(new SystemTray.Item {Name=icon.Name,Activate=()=>{toggles++;return true;}});
+                        tray.Merge(live);
+                        Assert(icon.Activate() && wake.WaitOne(0) && toggles==0,"use the app wake event instead of toggling its tray icon");
+                        var app=new SystemTray.Item {Owner=pid};
+                        app.Windows.Add(new TrayWindow {Handle=handle,Process=pid,Run=c=>{toggles++;return true;}});
+                        tray.MergeWindows(new[]{app});
+                        Assert(icon.Activate() && wake.WaitOne(0) && toggles==0 && !DockWindows.IsWindowVisible(handle),
+                            "merged tray tiles still let the application restore its own window");
+                        var other=new SystemTray();
+                        var cached=new SystemTray.Item {Owner=pid,ProcessName="Other",Activate=()=>{toggles++;return true;}};
+                        other.Pinned.Add(cached);
+                        app.Windows[0].Run=c=>false;
+                        other.MergeWindows(new[]{app});
+                        Assert(cached.Activate() && toggles==1,"a disappeared window retries its own live tray action");
+                    }
+                }
+                finally
+                {
+                    if(!fixture.HasExited && handle!=IntPtr.Zero) PostMessage(handle,0x0010,IntPtr.Zero,IntPtr.Zero);
+                    if(!fixture.WaitForExit(2000)) { fixture.Kill();fixture.WaitForExit(3000); }
+                }
+            }
+        }
+        finally { File.Delete(exe);Directory.Delete(folder); }
     }
 
     static async Task CheckWindowSnapshot()

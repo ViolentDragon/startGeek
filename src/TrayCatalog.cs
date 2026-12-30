@@ -5,6 +5,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
@@ -162,9 +166,50 @@ namespace Qige
         private static readonly uint CurrentPid=GetCurrentPid();
         private static uint GetCurrentPid() { using(var p=Process.GetCurrentProcess()) return (uint)p.Id; }
 
+        internal static bool IsV2rayN(string name)
+        {
+            return String.Equals(name,"v2rayN",StringComparison.OrdinalIgnoreCase);
+        }
+
+        [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint processId);
+
+        // v2rayN 7.25.6 App.OnStartup signals this auto-reset event on a second launch.
+        // Its dispatcher calls ShowHideWindow(true) and restores WPF rendering and input.
+        private static bool WakeV2rayN(uint pid,DateTime started)
+        {
+            using(var process=OpenProcess(0x1000,false,pid))
+            {
+                long created,exit,kernel,user;
+                uint session,ownSession;
+                if(process.IsInvalid || !GetProcessTimes(process,out created,out exit,out kernel,out user) ||
+                    created!=started.ToFileTimeUtc() || !ProcessIdToSessionId(pid,out session) ||
+                    !ProcessIdToSessionId(CurrentPid,out ownSession) || session!=ownSession) return false;
+                var path=ProcessImage(pid);
+                if(path==null || !IsV2rayN(Path.GetFileNameWithoutExtension(path))) return false;
+                try
+                {
+                    // The event name is the lowercase MD5 of the exact UTF-8 executable path.
+                    string key;
+                    using(var md5=MD5.Create())
+                        key=BitConverter.ToString(md5.ComputeHash(Encoding.UTF8.GetBytes(path))).Replace("-","").ToLowerInvariant();
+                    using(var wake=EventWaitHandle.OpenExisting(key,EventWaitHandleRights.Modify))
+                    {
+                        AllowSetForegroundWindow(pid);
+                        return wake.Set();
+                    }
+                }
+                catch(WaitHandleCannotBeOpenedException) { return false; }
+                catch(UnauthorizedAccessException) { return false; }
+                catch(CryptographicException) { return false; }
+                catch(InvalidOperationException) { return false; }
+            }
+        }
+
         internal static bool ActivateTrayOwner(uint pid,DateTime started,string name)
         {
-            if(pid==CurrentPid) return false;
+            if(pid==0 || pid==CurrentPid || started==default(DateTime)) return false;
+            // Never force-show a hidden v2rayN HWND, even when its event is unavailable.
+            if(IsV2rayN(name)) return WakeV2rayN(pid,started);
             var notice=new IslandNotice { TargetProcess=pid,TargetProcessStarted=started,TargetProcessName=name };
             if(IslandNoticeActions.RequestWeChatWake(notice)) return true;
             long best=0;

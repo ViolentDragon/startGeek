@@ -43,6 +43,8 @@ namespace Qige
 
             internal static TrayOrigin Find(string path)
             {
+                // SW_HIDE would leave v2rayN's managed visibility out of sync with its HWND.
+                if(IsV2rayN(Path.GetFileNameWithoutExtension(path))) return null;
                 var processes=Process.GetProcessesByName(Path.GetFileNameWithoutExtension(path));
                 try
                 {

@@ -21,6 +21,7 @@ namespace Qige
             internal BitmapSource Icon;
             internal bool IsLauncher;
             internal Func<bool> Activate;
+            internal bool PreferOwnerWake { get { return Owner!=0 && DockWindows.IsV2rayN(ProcessName); } }
         }
 
         internal readonly List<Item> Pinned=new List<Item>();
@@ -131,7 +132,15 @@ namespace Qige
                     match.Icon=match.Icon ?? app.Icon;
                     match.Path=match.Path ?? app.Path;
                 }
-                match.Activate=()=>match.Windows[0].Run(TrayCommand.Activate);
+                var fromTray=match==app ? null : match.Activate;
+                var first=match.Windows[0];
+                match.Activate=()=>{
+                    // A cached tile can outlive its window when the app hides to the tray.
+                    bool sameOwner=fromTray!=null && first.Process==match.Owner && match.Owner!=0;
+                    if(sameOwner && match.PreferOwnerWake && fromTray()) return true;
+                    if(first.Run(TrayCommand.Activate)) return true;
+                    return sameOwner && !match.PreferOwnerWake && !DockWindows.IsWindowVisible(first.Handle) && fromTray();
+                };
             }
         }
 
@@ -157,10 +166,12 @@ namespace Qige
                 match.ShowMenu=item.ShowMenu;
                 var fallback=match.Activate;
                 match.Activate=()=>{
+                    // A shell click can toggle the window or only select the icon.
+                    if(match.PreferOwnerWake && fallback!=null && fallback()) return true;
                     try { if(item.Activate()) return true; }
                     catch(ElementNotAvailableException) { }
                     catch(InvalidOperationException) { }
-                    return fallback!=null && fallback();
+                    return !match.PreferOwnerWake && fallback!=null && fallback();
                 };
             }
         }

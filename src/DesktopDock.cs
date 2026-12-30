@@ -802,6 +802,15 @@ namespace Qige
             previews=null;
         }
 
+        internal void SelectPreview(string path,IslandNotice target)
+        {
+            if(disposed) return;
+            windowToggle.Clear();
+            if(DockWindows.IsIconic(target.TargetWindow)) windowAnimations.Activate(path,target.TargetWindow);
+            // Selecting a preview must never toggle, minimize, or launch a replacement process.
+            IslandNoticeActions.Open(target);
+        }
+
         private bool CanPreviewApps()
         {
             return !disposed && !dragging && dragSource<0 && (TrayPanel==null || !TrayPanel.IsOpen) &&
@@ -834,11 +843,7 @@ namespace Qige
                 else windowAnimations.Icons.TryGetValue(path,out icon);
                 previews=DockWindowPreview.Show(button,app.Entry.Target,app.Handles,icon==null ? null : icon.Source,target=>{
                     if(grid!=null) grid.Close();
-                    if(disposed) return;
-                    windowToggle.Clear();
-                    if(DockWindows.IsIconic(target.TargetWindow)) windowAnimations.Activate(path,target.TargetWindow);
-                    // Selecting a preview must never toggle, minimize, or launch a replacement process.
-                    IslandNoticeActions.Open(target);
+                    SelectPreview(path,target);
                 },()=>{
                     previews=null;
                     if(grid!=null) grid.SetPreview(null);

@@ -152,7 +152,8 @@ namespace Qige
             return name.ToString() == "WorkerW" ? foreground : shell;
         }
 
-        private static AppEntry ReadEntry(uint id,List<DockApplication> previous,out DateTime started,out string shellTarget)
+        private static AppEntry ReadEntry(uint id,List<DockApplication> previous,out DateTime started,out string shellTarget,
+            ISet<string> onlyPackages=null)
         {
             shellTarget=null;
             started=default(DateTime);
@@ -173,6 +174,13 @@ namespace Qige
                             return app.Entry;
                         }
 
+                // For an unrelated executable, only a saved AppsFolder ID can match.
+                // Avoid reading the image path and constructing an entry for every process.
+                var appId=new StringBuilder(256);
+                int length=appId.Capacity;
+                if (GetApplicationUserModelId(process,ref length,appId)==0 && appId.Length>0)
+                    shellTarget=AppEntry.ShellPrefix+appId;
+                if(onlyPackages!=null && (shellTarget==null || !onlyPackages.Contains(shellTarget))) return null;
                 int size=512;
                 var path=new StringBuilder(size);
                 if (!QueryFullProcessImageName(process,0,path,ref size))
@@ -186,11 +194,6 @@ namespace Qige
                 string name=System.IO.Path.GetFileNameWithoutExtension(file);
                 if (String.Equals(name,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase) ||
                     String.Equals(name,"ShellExperienceHost",StringComparison.OrdinalIgnoreCase)) return null;
-                // AppsFolder pins keep the same application ID across package version changes.
-                var appId=new StringBuilder(256);
-                int length=appId.Capacity;
-                if (GetApplicationUserModelId(process,ref length,appId)==0 && appId.Length>0)
-                    shellTarget=AppEntry.ShellPrefix+appId;
                 // Only identity is needed. Icon names always come from the saved pins.
                 return AppEntry.FromFile(file,"",false);
             }

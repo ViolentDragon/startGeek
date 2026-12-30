@@ -798,7 +798,7 @@
                   <CheckBox x:Name="TopBarRunningApps" Style="{StaticResource SettingsSwitch}" Content="在顶栏显示运行中的软件"
                             AutomationProperties.HelpText="{Binding Text,ElementName=RunningAppsHint}"/>
                   <TextBlock x:Name="RunningAppsHint" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,2,0,5"
-                             Text="包含已固定到 Dock 的软件。拖动图标可在两端排序，一侧放不下时自动连排。新消息显示在对应图标上。"/>
+                             Text="悬停图标预览窗口，点击缩略图切换窗口，拖动图标可排序。已收纳或固定到 Dock 的软件退到托盘后仍会显示，退出后移除。"/>
                   <Border Margin="0,6,0,8" CornerRadius="10" Background="{DynamicResource ScenicBackdrop}">
                     <Border.Style>
                       <Style TargetType="Border">

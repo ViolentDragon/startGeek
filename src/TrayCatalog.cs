@@ -162,7 +162,7 @@ namespace Qige
         private static readonly uint CurrentPid=GetCurrentPid();
         private static uint GetCurrentPid() { using(var p=Process.GetCurrentProcess()) return (uint)p.Id; }
 
-        private static bool ActivateTrayOwner(uint pid,DateTime started,string name)
+        internal static bool ActivateTrayOwner(uint pid,DateTime started,string name)
         {
             if(pid==CurrentPid) return false;
             var notice=new IslandNotice { TargetProcess=pid,TargetProcessStarted=started,TargetProcessName=name };

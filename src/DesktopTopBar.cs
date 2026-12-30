@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
@@ -18,6 +19,11 @@ namespace Qige
         private readonly Func<DesktopDock> dock;
         private readonly DockWindows.WindowToggle toggle=new DockWindows.WindowToggle();
         private List<DockApplication> snapshot;
+        private AppEntry[] watched=new AppEntry[0];
+        private DockWindows.TopBarProcesses processes;
+        private List<DockApplication> background=new List<DockApplication>();
+        private bool checkingProcesses;
+        private int lastProcessCheck;
         private bool readingWindows;
         private Window island;
         private FrameworkElement islandSurface;
@@ -78,6 +84,15 @@ namespace Qige
             window.IsVisibleChanged+=(s,e)=>{ if(window.IsVisible) QueuePosition(); else this.space.Release(); };
             window.Closing+=(s,e)=>e.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
             flyouts=new TopBarFlyouts(bar,open) { Schedules=schedules };
+            bar.Running.SelectWindow=(path,target)=>{
+                if(disposed) return;
+                flyouts.Close();
+                toggle.Clear();
+                var desktop=this.dock();
+                if(desktop!=null) desktop.SelectPreview(path,target);
+                else IslandNoticeActions.Open(target);
+            };
+            window.PreviewMouseDown+=(s,e)=>bar.Running.ClosePreview();
             bar.Apps.Click+=(s,e)=>{
                 if(!bar.Apps.IsVisible || !bar.Apps.IsHitTestVisible) return;
                 flyouts.Close();
@@ -138,7 +153,13 @@ namespace Qige
             }
             bar.Configure(settings);
             if(preview!=null) preview.Configure(settings,true);
-            if(!bar.Running.Enabled) snapshot=null;
+            if(!bar.Running.Enabled)
+            {
+                snapshot=null;
+                watched=new AppEntry[0];
+                processes=null;
+                background=new List<DockApplication>();
+            }
             else if(snapshot!=null) ShowRunning(snapshot);
             feeds.Configure(settings);
             minute=-1;
@@ -242,10 +263,47 @@ namespace Qige
             }
         }
 
+        internal void SetLibrary(List<AppEntry> entries,Preferences prefs)
+        {
+            if(disposed || !bar.Running.Enabled) return;
+            var pins=new HashSet<string>(prefs.DockPins ?? new List<string>(),TopBarAppOrder.Keys);
+            var next=entries.Where(e=>!String.IsNullOrEmpty(e.Target) && (e.KeepOnPanel || pins.Contains(e.Target))).ToArray();
+            if(watched.SequenceEqual(next)) return;
+            watched=next;
+            processes=null;
+            RefreshProcesses(true);
+        }
+
+        private async void RefreshProcesses(bool force=false)
+        {
+            if(checkingProcesses || disposed || !bar.Running.Enabled) return;
+            var entries=watched;
+            var prior=background;
+            if(entries.Length==0 && prior.Count==0) return;
+            if(!force && processes!=null && unchecked((uint)(Environment.TickCount-lastProcessCheck))<1800) return;
+            lastProcessCheck=Environment.TickCount;
+            checkingProcesses=true;
+            try
+            {
+                var index=processes;
+                var apps=await Task.Run(()=>{
+                    if(index==null) index=new DockWindows.TopBarProcesses(entries);
+                    return index.ReadBackground(prior);
+                });
+                if(disposed || !bar.Running.Enabled || entries!=watched) return;
+                processes=index;
+                background=apps;
+                ShowRunning(snapshot ?? new List<DockApplication>());
+            }
+            catch(Exception ex) { System.Diagnostics.Trace.TraceWarning(ex.Message); }
+            finally { checkingProcesses=false; }
+        }
+
         internal void ShowRunning(List<DockApplication> apps)
         {
             if(disposed || !bar.Running.Enabled) return;
             snapshot=apps;
+            apps=DockWindows.TopBarProcesses.Merge(apps,background);
             bar.Running.SetWindows(apps);
             if(preview!=null) preview.Running.SetWindows(apps);
         }
@@ -253,6 +311,7 @@ namespace Qige
         private async void RefreshWindows()
         {
             if(disposed || !bar.Running.Enabled) return;
+            RefreshProcesses();
             var desktop=dock();
             if(desktop!=null) { ShowRunning(desktop.RunningSnapshot);return; }
             if(readingWindows) return;
@@ -269,9 +328,18 @@ namespace Qige
             finally { readingWindows=false; }
         }
 
-        private void ActivateApp(DockApplication app)
+        private async void ActivateApp(DockApplication app)
         {
             flyouts.Close();
+            if(app.Handles.Count==0)
+            {
+                var owner=app.Window;
+                try { await Task.Run(()=>DockWindows.ActivateTrayOwner(owner.TargetProcess,owner.TargetProcessStarted,owner.TargetProcessName)); }
+                catch(Exception error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+                RefreshProcesses(true);
+                RefreshWindows();
+                return;
+            }
             var desktop=dock();
             if(desktop!=null) { desktop.OpenRunningApp(app.Entry);return; }
             var target=app.Window;
@@ -374,13 +442,14 @@ namespace Qige
 
         internal bool CanTrimWorkingSet(Window candidate)
         {
-            return candidate==window && !window.IsMouseOver && !flyouts.IsOpen;
+            return candidate==window && !window.IsMouseOver && !flyouts.IsOpen && bar.Running.Preview==null;
         }
 
         public void Dispose()
         {
             if(disposed) return;
             disposed=true;
+            bar.Running.ClosePreview();
             drag.Cancel();
             flyouts.Close();
             space.Release();

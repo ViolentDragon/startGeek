@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
 namespace Qige
@@ -16,6 +17,7 @@ namespace Qige
     internal sealed class TopBarRunningApps
     {
         private const double Slot=32;
+        private const double IconSize=20;
         private static readonly StringComparer Keys=TopBarAppOrder.Keys;
         private readonly Canvas root;
         private readonly Action layout;
@@ -24,6 +26,8 @@ namespace Qige
         internal bool Packed { get; private set; }
         internal Action<TopBarAppOrder> Reorder;
         internal Action<DockApplication> Activate;
+        internal Action<string,IslandNotice> SelectWindow;
+        internal DockWindowPreview Preview { get; private set; }
         internal bool Enabled { get; private set; }
         private bool vertical;
         private AppBarEdge edge;
@@ -44,7 +48,7 @@ namespace Qige
 
         private sealed class Tile
         {
-            internal string Key,Name,Target;
+            internal string Key,Name,Target,ShellTarget;
             internal DockApplication App;
             internal MessageHint Hint;
             internal Button Button;
@@ -64,6 +68,7 @@ namespace Qige
         {
             bool enabled=prefs.ShowTopBar && prefs.TopBarRunningApps;
             if(enabled==Enabled && edge==placement && prefs.TopBarOrder==saved) return;
+            ClosePreview();
             Cancel();
             edge=placement;
             vertical=TopBarPlacement.IsSide(edge);
@@ -98,6 +103,7 @@ namespace Qige
         internal void SetWindows(List<DockApplication> apps)
         {
             if(!Enabled || windows==apps) return;
+            if(Preview!=null && !Preview.Matches(apps)) ClosePreview();
             bool same=windows.Count==apps.Count;
             if(same)
                 for(int i=0;i<apps.Count;i++)
@@ -161,32 +167,97 @@ namespace Qige
             unread.TryGetValue(key,out hint);
             string name=key.StartsWith("chat:",StringComparison.Ordinal) ? key.Substring(5) : app.Entry.Name;
             string target=app!=null ? app.Entry.Target : hint.Notice.IconTarget;
+            string shell=app==null ? null : app.ShellTarget;
             Tile tile;
-            if(!tiles.TryGetValue(key,out tile) || !Keys.Equals(tile.Target,target) || tile.Name!=name)
+            if(!tiles.TryGetValue(key,out tile) || !Keys.Equals(tile.Target,target) ||
+                !Keys.Equals(tile.ShellTarget,shell) || tile.Name!=name)
             {
-                var art=new Grid { Width=20,Height=20 };
+                var art=new Grid { Width=IconSize,Height=IconSize };
                 var text=new TextBlock { Text=String.IsNullOrEmpty(name) ? "?" : name.Substring(0,1),
                     HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
-                var icon=new Image { Stretch=Stretch.Uniform };
+                var icon=new Image { Width=IconSize,Height=IconSize,Stretch=Stretch.Uniform,SnapsToDevicePixels=true };
                 RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
                 var dot=Badge();
                 art.Children.Add(text);
                 art.Children.Add(icon);
                 art.Children.Add(dot);
                 var button=new Button { Content=art,Padding=new Thickness(0),ContextMenu=new ContextMenu() };
-                tile=new Tile { Key=key,Name=name,Target=target,Button=button,Icon=icon,Badge=dot };
+                tile=new Tile { Key=key,Name=name,Target=target,ShellTarget=shell,Button=button,Icon=icon,Badge=dot };
                 tiles[key]=tile;
                 button.Tag=tile;
+                button.MouseEnter+=(s,e)=>{ if(Preview!=null && !Preview.IsAnchoredTo(button)) ClosePreview(); };
+                button.ToolTipOpening+=(s,e)=>{ if(ShowPreview(button)) e.Handled=true; };
                 button.Click+=(s,e)=>{e.Handled=true;Open(tile);};
                 button.ContextMenuOpening+=(s,e)=>PopulateOptions(tile);
-                if(!String.IsNullOrEmpty(target))
-                    DesktopDock.LoadIcon(app!=null ? app.Entry : new AppEntry { Name=name,Target=target },icon,text);
+                LoadOriginal(tile,text);
             }
             tile.App=app;
             tile.Hint=hint;
             tile.Badge.Visibility=hint!=null ? Visibility.Visible : Visibility.Collapsed;
             SizeButton(tile.Button);
             AutomationProperties.SetName(tile.Button,Label(tile));
+        }
+
+        internal void ClosePreview()
+        {
+            if(Preview!=null) Preview.Close();
+        }
+
+        internal bool ShowPreview(Button button)
+        {
+            if(Preview!=null && Preview.IsAnchoredTo(button)) return true;
+            ClosePreview();
+            var tile=button.Tag as Tile;
+            if(!Enabled || pressed!=null || tile==null || tile.App==null || tile.App.Handles.Count==0 ||
+                button.Parent!=Strip || button.ContextMenu.IsOpen || !Strip.IsHitTestVisible) return false;
+            string path=tile.App.Entry.Target;
+            Preview=DockWindowPreview.Show(button,path,tile.App.Handles,tile.Icon.Source,
+                target=>{ if(SelectWindow!=null) SelectWindow(path,target); },()=>Preview=null,Placement);
+            return Preview!=null;
+        }
+
+        // Prefer the packaged app's own artwork over a shared host or a panel override.
+        private static async void LoadOriginal(Tile tile,TextBlock placeholder)
+        {
+            foreach(string path in new[]{tile.ShellTarget,tile.Target})
+            {
+                if(String.IsNullOrWhiteSpace(path)) continue;
+                try
+                {
+                    var source=await Discovery.LoadIcon(new AppEntry { Target=path });
+                    if(source==null) continue;
+                    tile.Icon.Source=TrimPadding(source);
+                    placeholder.Visibility=Visibility.Collapsed;
+                    return;
+                }
+                catch(System.IO.IOException) { }
+                catch(UnauthorizedAccessException) { }
+                catch(System.ComponentModel.Win32Exception) { }
+                catch(System.Runtime.InteropServices.COMException) { }
+                catch(ArgumentException) { }
+                catch(NotSupportedException) { }
+            }
+        }
+
+        internal static BitmapSource TrimPadding(BitmapSource source)
+        {
+            int w=source.PixelWidth,h=source.PixelHeight;
+            var pixels=new byte[w*h*4];
+            BitmapSource rgba=source.Format==PixelFormats.Bgra32 ? source :
+                new FormatConvertedBitmap(source,PixelFormats.Bgra32,null,0);
+            rgba.CopyPixels(pixels,w*4,0);
+            int left=w,right=-1,top=h,bottom=-1;
+            for(int y=0;y<h;y++)
+                for(int x=0;x<w;x++)
+                    if(pixels[(y*w+x)*4+3]>=16)
+                    {
+                        left=Math.Min(left,x);right=Math.Max(right,x);
+                        top=Math.Min(top,y);bottom=y;
+                    }
+            if(right<left || (left==0 && top==0 && right==w-1 && bottom==h-1)) return source;
+            var trimmed=new CroppedBitmap(source,new Int32Rect(left,top,right-left+1,bottom-top+1));
+            trimmed.Freeze();
+            return trimmed;
         }
 
         private static Ellipse Badge()
@@ -353,7 +424,9 @@ namespace Qige
                 PopupUi.ApplyMenu(menu);
                 foreach(var tile in hidden)
                 {
-                    var row=new MenuItem { Header=Label(tile),Icon=new Image { Source=tile.Icon.Source,Width=16,Height=16 } };
+                    var image=new Image { Width=16,Height=16,Stretch=Stretch.Uniform };
+                    image.SetBinding(Image.SourceProperty,new System.Windows.Data.Binding("Source"){Source=tile.Icon});
+                    var row=new MenuItem { Header=Label(tile),Icon=image };
                     row.Items.Add(Command("切换到软件",()=>Open(tile)));
                     row.Items.Add(Command(vertical ? "移到上端" : "移到左端",()=>Move(tile,false,FirstOther(left,tile))));
                     row.Items.Add(Command(vertical ? "移到下端" : "移到右端",()=>Move(tile,true,null)));
@@ -367,6 +440,7 @@ namespace Qige
         internal bool Press(DependencyObject source)
         {
             if(!Enabled) return false;
+            ClosePreview();
             while(source is Visual && source!=root)
             {
                 var button=source as Button;

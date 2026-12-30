@@ -3651,6 +3651,38 @@ class Test
 
     static async Task CheckTopBarRunningApps()
     {
+        var collected=RunningSample(61);
+        collected.Entry.KeepOnPanel=true;
+        var pinned=RunningSample(62);
+        var stopped=RunningSample(63);
+        var packaged=RunningSample(64);
+        packaged.ShellTarget=AppEntry.ShellPrefix+"Sample.Package!App";
+        var known=new DockWindows.TopBarProcesses(new[]{collected.Entry,pinned.Entry,stopped.Entry,
+            new AppEntry { Target=packaged.ShellTarget }});
+        var otherCopy=RunningSample(61);
+        otherCopy.Entry=otherCopy.Entry.WithTarget(Path.Combine(dir,"other","Sample61.exe"));
+        Assert(known.Matches(collected) && known.Matches(pinned) && known.Matches(packaged) && !known.Matches(otherCopy),
+            "background matches use exact install paths or package IDs, never just the file name");
+        var foreground=RunningSample(61);
+        var merged=DockWindows.TopBarProcesses.Merge(new List<DockApplication>{foreground},
+            new List<DockApplication>{collected,pinned,packaged,pinned});
+        Assert(merged.SequenceEqual(new[]{foreground,pinned,packaged}) && !merged.Contains(stopped),
+            "include only running apps once and keep their real window handles");
+        var previewSize=new Size(460,170);
+        var anchorSize=new Size(32,34);
+        foreach(var side in new[]{PlacementMode.Left,PlacementMode.Right,PlacementMode.Top,PlacementMode.Bottom,PlacementMode.Custom})
+        {
+            var pos=DockWindowPreview.Position(side,previewSize,anchorSize).Point;
+            Assert(side==PlacementMode.Bottom ? pos.Y==38 : side==PlacementMode.Top ? pos.Y==-174 :
+                side==PlacementMode.Left ? pos.X==-464 : side==PlacementMode.Right ? pos.X==36 : pos.Y==-190,
+                "window previews open on the interior side, with the original Dock offset preserved: "+side);
+        }
+        var pixels=new byte[64*64*4];
+        for(int y=21;y<37;y++) for(int x=8;x<40;x++) pixels[4*(64*y+x)+3]=255;
+        var padded=BitmapSource.Create(64,64,96,96,PixelFormats.Bgra32,null,pixels,256);
+        var trimmed=TopBarRunningApps.TrimPadding(padded);
+        Assert(trimmed.PixelWidth==32 && trimmed.PixelHeight==16 && trimmed.IsFrozen &&
+            TopBarRunningApps.TrimPadding(trimmed)==trimmed,"trim only the transparent icon border and preserve proportions");
         var view=new TopBarView();
         var apps=view.Running;
         var prefs=new Preferences {ShowTopBar=true,TopBarItems=TopBarItem.None};
@@ -3680,6 +3712,23 @@ class Test
         layout();
         Assert(buttons().Length==6 && !apps.Packed && label(at(1))=="Sample1",
             "one button per app including pinned and multi-window apps");
+        apps.SetWindows(new List<DockApplication>{new DockApplication{Entry=all[1].Entry}});
+        layout();
+        Assert(!apps.ShowPreview(at(0)) && apps.Preview==null && at(0).ToolTip!=null,
+            "a background-only app keeps its normal tooltip without an empty preview popup");
+        var originalApp=RunningSample(1);
+        originalApp.Entry.Target=typeof(Test).Assembly.Location;
+        originalApp.Entry.IconPng=BuiltInIcon.All[3].Png;
+        apps.SetWindows(new List<DockApplication>{originalApp});
+        layout();
+        var art=((Grid)at(0).Content).Children.OfType<Image>().Single();
+        for(int retry=0;retry<100 && art.Source==null;retry++) await Task.Delay(30);
+        var originalIcon=TopBarRunningApps.TrimPadding(await Discovery.LoadIcon(originalApp.Entry));
+        Assert(art.Width==20 && art.Height==20 && art.Stretch==Stretch.Uniform && art.Source!=null &&
+            CustomIcons.Encode((BitmapSource)art.Source)==CustomIcons.Encode(originalIcon),
+            "top bar renders the executable's original icon at a consistent size despite a panel override");
+        apps.SetWindows(all);
+        layout();
         int actions=0;
         apps.Activate=app=>{if(app==all[1])actions++;};
         Click(at(1));

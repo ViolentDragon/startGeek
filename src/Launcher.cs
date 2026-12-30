@@ -1389,6 +1389,7 @@ namespace Qige
             if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true),move:MoveTopBar,schedules:schedules,
                 dock:()=>dock,reorder:ReorderTopBar);
             topBar.Apply(settings,preview);
+            topBar.SetLibrary(data.Entries,settings);
             topBar.ObserveIsland(island==null ? null : island.HostWindow);
             if(messageReminders!=null) messageReminders.Refresh();
         }
@@ -1425,6 +1426,7 @@ namespace Qige
         {
             if (!dockStarted) return;
             var settings=CurrentVisualSettings;
+            if(topBar!=null) topBar.SetLibrary(data.Entries,settings);
             if (settings.HideDock)
             {
                 if (dock != null) { dock.Dispose(); dock=null; }

@@ -50,6 +50,7 @@ namespace Qige
     {
         private const int TileWidth=218;
         private readonly Button anchor;
+        internal bool IsAnchoredTo(Button button) { return anchor==button; }
         private readonly string path;
         private readonly List<IslandNotice> targets;
         private readonly ImageSource icon;
@@ -119,15 +120,24 @@ namespace Qige
         }
 
         internal static DockWindowPreview Show(Button button,string path,IEnumerable<IntPtr> windows,ImageSource icon,
-            Action<IslandNotice> select,Action dismissed)
+            Action<IslandNotice> select,Action dismissed,PlacementMode placement=PlacementMode.Custom)
         {
             if(!button.IsVisible || String.IsNullOrEmpty(path)) return null;
             var targets=Resolve(path,windows);
-            return targets.Count==0 ? null : new DockWindowPreview(button,path,targets,icon,select,dismissed);
+            return targets.Count==0 ? null : new DockWindowPreview(button,path,targets,icon,select,dismissed,placement);
+        }
+
+        internal static CustomPopupPlacement Position(PlacementMode placement,Size size,Size target)
+        {
+            if(placement==PlacementMode.Left || placement==PlacementMode.Right)
+                return new CustomPopupPlacement(new Point(placement==PlacementMode.Left ? -size.Width-4 : target.Width+4,
+                    (target.Height-size.Height)/2),PopupPrimaryAxis.Vertical);
+            double y=placement==PlacementMode.Bottom ? target.Height+4 : -size.Height-(placement==PlacementMode.Top ? 4 : 20);
+            return new CustomPopupPlacement(new Point((target.Width-size.Width)/2,y),PopupPrimaryAxis.Horizontal);
         }
 
         private DockWindowPreview(Button button,string path,List<IslandNotice> targets,ImageSource icon,
-            Action<IslandNotice> select,Action dismissed)
+            Action<IslandNotice> select,Action dismissed,PlacementMode placement)
         {
             anchor=button;
             this.path=path;
@@ -138,6 +148,7 @@ namespace Qige
             var origin=anchor.PointToScreen(new Point(anchor.ActualWidth/2,0));
             var screen=Forms.Screen.FromPoint(new System.Drawing.Point((int)origin.X,(int)origin.Y));
             double available=screen.WorkingArea.Width/VisualTreeHelper.GetDpi(anchor).DpiScaleX;
+            if(placement==PlacementMode.Left || placement==PlacementMode.Right) available-=anchor.ActualWidth+4;
             capacity=Math.Max(1,Math.Min(5,(int)((available-112)/TileWidth)));
             var strip=new StackPanel { Orientation=Orientation.Horizontal };
             if(targets.Count>capacity) strip.Children.Add(Arrow(-1));
@@ -147,9 +158,7 @@ namespace Qige
             DesktopDock.StylePlate(card,DockMaterial.Solid,false);
             // A non-layered top-level popup lets DWM compose live surfaces without copying pixels into WPF.
             popup=new Popup { Child=card,PlacementTarget=anchor,StaysOpen=true,AllowsTransparency=false,
-                Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{
-                    new CustomPopupPlacement(new Point((target.Width-size.Width)/2,-size.Height-20),PopupPrimaryAxis.Horizontal)
-                } };
+                Placement=PlacementMode.Custom,CustomPopupPlacementCallback=(size,target,offset)=>new[]{Position(placement,size,target)} };
             leave.Tick+=(s,e)=>Close();
             card.MouseEnter+=Enter;
             card.MouseLeave+=Leave;

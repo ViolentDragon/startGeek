@@ -64,21 +64,21 @@ exit /b 1
 
 :download_loader
 if not exist "%web%\." mkdir "%web%" || exit /b 1
-set "tmp=%web%\loader-%RANDOM%-%RANDOM%"
-"%SystemRoot%\System32\curl.exe" --proto "=https" --proto-redir "=https" -fsSL --retry 3 --max-time 120 -o "%tmp%.zip" "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg" || goto bad_loader
-"%SystemRoot%\System32\certutil.exe" -hashfile "%tmp%.zip" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "EF128016DD1E51C59178C827ED5B8AA3322C57AFA8675D930F8109505542AD74" >nul || goto bad_loader
-"%SystemRoot%\System32\tar.exe" -xOf "%tmp%.zip" runtimes/win-x64/native/WebView2Loader.dll > "%tmp%.dll" || goto bad_loader
-call :verify_loader "%tmp%.dll" || goto bad_loader
-"%SystemRoot%\System32\tar.exe" -xOf "%tmp%.zip" LICENSE.txt > "%tmp%.txt" || goto bad_loader
-call :verify_license "%tmp%.txt" || goto bad_loader
-move /y "%tmp%.txt" "%QIGE_WEBVIEW_LICENSE%" >nul || goto bad_loader
-move /y "%tmp%.dll" "%QIGE_WEBVIEW_LOADER%" >nul || goto bad_loader
-del /q "%tmp%.zip"
+set "loader_temp=%web%\loader-%RANDOM%-%RANDOM%"
+"%SystemRoot%\System32\curl.exe" --proto "=https" --proto-redir "=https" -fsSL --retry 3 --max-time 120 -o "%loader_temp%.zip" "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg" || goto bad_loader
+"%SystemRoot%\System32\certutil.exe" -hashfile "%loader_temp%.zip" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "EF128016DD1E51C59178C827ED5B8AA3322C57AFA8675D930F8109505542AD74" >nul || goto bad_loader
+"%SystemRoot%\System32\tar.exe" -xOf "%loader_temp%.zip" runtimes/win-x64/native/WebView2Loader.dll > "%loader_temp%.dll" || goto bad_loader
+call :verify_loader "%loader_temp%.dll" || goto bad_loader
+"%SystemRoot%\System32\tar.exe" -xOf "%loader_temp%.zip" LICENSE.txt > "%loader_temp%.txt" || goto bad_loader
+call :verify_license "%loader_temp%.txt" || goto bad_loader
+move /y "%loader_temp%.txt" "%QIGE_WEBVIEW_LICENSE%" >nul || goto bad_loader
+move /y "%loader_temp%.dll" "%QIGE_WEBVIEW_LOADER%" >nul || goto bad_loader
+del /q "%loader_temp%.zip"
 exit /b 0
 :bad_loader
-if exist "%tmp%.txt" del /q "%tmp%.txt"
-if exist "%tmp%.zip" del /q "%tmp%.zip"
-if exist "%tmp%.dll" del /q "%tmp%.dll"
+if exist "%loader_temp%.txt" del /q "%loader_temp%.txt"
+if exist "%loader_temp%.zip" del /q "%loader_temp%.zip"
+if exist "%loader_temp%.dll" del /q "%loader_temp%.dll"
 exit /b 1
 
 :check_phone

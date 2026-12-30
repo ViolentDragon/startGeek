@@ -1,5 +1,19 @@
 # 启格 · startGeek
 
+## 独立 Rust 预览版
+
+正式版仍以发行页的 `Qige.exe` 提供。预览版使用 Rust 和 Windows 原生窗口，可与正式版并行运行，构建和运行均无需 C#、WPF 或 .NET。默认按 **Ctrl + Alt + Q** 唤起，右键托盘图标可打开设置或退出。
+
+首次启动时，预览版读取 `%LOCALAPPDATA%\QigeLauncher\library.json`，将副本写入 `%LOCALAPPDATA%\QigeLauncher-Rust\library.json`。此后两边独立保存，修改不会相互同步。建议保留正式版继续使用完整功能。
+
+预览版可用于搜索和启动软件、拖入快捷方式、扫描目录、管理分组、固定 Dock 图标、排列顶栏运行软件、编辑灵动岛待办及切换内置壁纸。消息提示目前只显示 Windows 窗口闪烁标记。完整消息中心、天气新闻、系统任务栏接管、系统指针主题、手机互联、桌宠、自动更新和部分动画仍在迁移。
+
+在 Windows x64 上准备 Rust 1.85.1 的 `x86_64-pc-windows-gnu` 目标和 LLVM-MinGW 的 `x86_64-w64-mingw32-clang.exe`、`x86_64-w64-mingw32-windres.exe`。脚本优先使用项目已有的编译器缓存，也可从 PATH 查找。在仓库根目录执行 `src\build-native.cmd`，即可生成独立文件 `Qige-Rust.exe`。运行时只需此文件。
+
+可用 `src\build-native.cmd tests\verify\native test` 编译测试程序，再运行 `tests\verify\native\NativeTest.exe`。测试在独立桌面使用临时收纳库，不注册全局快捷键。
+
+## 正式版
+
 Windows 软件收纳与快捷启动器。默认按 **Ctrl + Alt + 空格** 呼出，单击图标启动软件，直接打字即可搜索。支持文件夹扫描、分组标签和 Everything 全盘检索。启动面板采用浅色磨砂、大图标与底部分组栏，右键图标可加入分组，也支持批量移动分组。在「设置 → 外观」点选壁纸缩略图，即可预览纸灯、听雨、月门、疏梅等 9 张内置壁纸。软件图标可以从 12 款内置样式中选择，也可以使用自己的图片。
 
 [**GitHub 下载最新版（推荐）**](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige.exe) · [Gitee 发行版](https://gitee.com/silencedragon/start-geek/releases) · [所有版本](https://github.com/ViolentDragon/startGeek/releases) · [使用说明](src/README.md)

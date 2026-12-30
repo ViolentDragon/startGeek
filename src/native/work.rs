@@ -1,0 +1,239 @@
+//! Expensive Shell lookups and scans stay off the window thread.
+use crate::{automation, data::Value, draw::Picture, icons, win::*, windows};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    env, fs,
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+};
+
+pub const READY: u32 = 0x8142;
+pub struct Icon(pub H);
+impl Drop for Icon {
+    fn drop(&mut self) {
+        unsafe {
+            icons::qige_icon_release(self.0 as usize, 0);
+        }
+    }
+}
+pub enum ResultItem {
+    Loaded(String, Icon, Option<String>),
+    Scanned(u64, Vec<Value>),
+    Failed(String),
+    Running(Vec<Task>),
+}
+#[derive(Default, PartialEq, Debug)]
+pub struct Task {
+    pub path: String,
+    pub windows: Vec<H>,
+}
+pub struct Worker {
+    pub rx: Receiver<ResultItem>,
+    tx: Sender<ResultItem>,
+    request: Sender<String>,
+    panel: H,
+    pending: HashSet<String>,
+    cache: VecDeque<(String, Icon)>,
+    images: VecDeque<(String, Option<Picture>)>,
+    links: HashMap<String, String>,
+}
+fn deliver(panel: H, tx: &Sender<ResultItem>, result: ResultItem) {
+    if tx.send(result).is_ok() {
+        unsafe {
+            PostMessageW(panel, READY, 0, 0);
+        }
+    }
+}
+impl Worker {
+    pub fn new(panel: H) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (request, requests) = mpsc::channel::<String>();
+        let sender = tx.clone();
+        thread::spawn(move || unsafe {
+            let init = CoInitializeEx(0, 2) >= 0;
+            for path in requests {
+                let name = wide(&path);
+                let mut link = None;
+                if path.to_ascii_lowercase().ends_with(".lnk") {
+                    let mut buf = vec![0u16; 69632];
+                    if crate::shortcut::qige_shortcut_read(name.as_ptr(), buf.as_mut_ptr(), 69632) == 1
+                        && buf[0] != 0
+                    {
+                        link = Some(string(&buf));
+                    }
+                }
+                let mut icon = if let Some(target) = &link {
+                    icons::qige_icon_read(wide(target).as_ptr(), 0, 0)
+                } else {
+                    icons::qige_icon_read(name.as_ptr(), 0, 0)
+                };
+                if icon == 0 {
+                    icon = icons::qige_icon_read(name.as_ptr(), 0, 2);
+                }
+                deliver(panel, &sender, ResultItem::Loaded(path, Icon(icon as H), link));
+            }
+            if init {
+                CoUninitialize();
+            }
+        });
+        Self {
+            tx,
+            rx,
+            request,
+            panel,
+            pending: HashSet::new(),
+            cache: VecDeque::new(),
+            images: VecDeque::new(),
+            links: HashMap::new(),
+        }
+    }
+    pub fn accept(&mut self, path: String, icon: Icon, link: Option<String>) {
+        self.pending.remove(&path);
+        if self.cache.len() >= 128 {
+            if let Some((old, _)) = self.cache.pop_front() {
+                self.links.remove(&old);
+            }
+        }
+        if let Some(link) = link {
+            self.links.insert(path.clone(), link);
+        }
+        self.cache.push_back((path, icon));
+    }
+    pub fn target<'a>(&'a self, path: &'a str) -> &'a str {
+        self.links.get(path).map(String::as_str).unwrap_or(path)
+    }
+    pub fn icon(&mut self, path: &str) -> H {
+        if let Some(i) = self.cache.iter().position(|(p, _)| p == path) {
+            let item = self.cache.remove(i).unwrap();
+            let h = item.1 .0;
+            self.cache.push_back(item);
+            return h;
+        }
+        if self.pending.len() < 96 && self.pending.insert(path.into()) {
+            let _ = self.request.send(path.into());
+        }
+        0
+    }
+    pub fn image(&mut self, path: &str, bytes: &[u8]) -> Option<&Picture> {
+        if let Some(i) = self.images.iter().position(|(p, _)| p == path) {
+            let item = self.images.remove(i).unwrap();
+            self.images.push_back(item);
+        } else {
+            if self.images.len() >= 96 {
+                self.images.pop_front();
+            }
+            self.images.push_back((path.to_owned(), Picture::load(bytes)));
+        }
+        self.images.back()?.1.as_ref()
+    }
+    pub fn clear_images(&mut self) {
+        self.images.clear();
+    }
+    pub fn scan(&self, id: u64, paths: Vec<PathBuf>, group: String, start: bool) {
+        let (panel, tx) = (self.panel, self.tx.clone());
+        thread::spawn(move || {
+            let mut items = scan(paths, &group);
+            if start {
+                unsafe {
+                    automation::qige_registered_apps(registered);
+                }
+                REGISTERED.with(|v| items.append(&mut *v.borrow_mut()));
+            }
+            deliver(panel, &tx, ResultItem::Scanned(id, items));
+        });
+    }
+    pub fn refresh(&self) {
+        let (panel, tx) = (self.panel, self.tx.clone());
+        thread::spawn(move || deliver(panel, &tx, ResultItem::Running(snapshot())));
+    }
+    pub fn launch(&self, path: String) {
+        let (panel, tx) = (self.panel, self.tx.clone());
+        thread::spawn(move || {
+            let (cmd, target) = match path.strip_prefix("shell:AppsFolder\\") {
+                Some(id) => (3, id),
+                None => (0, path.as_str()),
+            };
+            let dir = Path::new(target).parent().and_then(Path::to_str).unwrap_or_default();
+            if unsafe {
+                automation::qige_explorer(
+                    cmd,
+                    wide(target).as_ptr(),
+                    wide("").as_ptr(),
+                    wide(dir).as_ptr(),
+                    1,
+                )
+            } != 1
+            {
+                deliver(panel, &tx, ResultItem::Failed(path));
+            }
+        });
+    }
+}
+
+thread_local! {static REGISTERED:std::cell::RefCell<Vec<Value>>=const{std::cell::RefCell::new(vec![])};}
+extern "system" fn registered(n: *const u16, nl: i32, id: *const u16, il: i32) -> i32 {
+    let name = unsafe { string(std::slice::from_raw_parts(n, nl as usize)) };
+    let id = unsafe { string(std::slice::from_raw_parts(id, il as usize)) };
+    REGISTERED.with(|v| v.borrow_mut().push(Value::app(&name, &format!("shell:AppsFolder\\{id}"), "")));
+    1
+}
+pub fn start_paths() -> Vec<PathBuf> {
+    ["APPDATA", "ProgramData"]
+        .iter()
+        .filter_map(env::var_os)
+        .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs"))
+        .collect()
+}
+pub fn scan(paths: Vec<PathBuf>, category: &str) -> Vec<Value> {
+    let mut result = Vec::new();
+    let mut todo: Vec<_> = paths.into_iter().map(|p| (p, 0)).collect();
+    while let Some((path, depth)) = todo.pop() {
+        if result.len() >= 20000 {
+            break;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if meta.file_attributes() & 0x400 != 0 {
+            continue;
+        }
+        if meta.is_dir() {
+            if depth < 12 {
+                if let Ok(entries) = fs::read_dir(path) {
+                    todo.extend(entries.flatten().map(|f| (f.path(), depth + 1)));
+                }
+            }
+        } else if let (Some(name), Some(target)) = (path.file_stem().and_then(|s| s.to_str()), path.to_str())
+        {
+            let ext = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+            if depth == 0 || matches!(ext.as_str(), "exe" | "lnk" | "url" | "appref-ms" | "msc") {
+                result.push(Value::app(name, target, category));
+            }
+        }
+    }
+    result
+}
+pub fn snapshot() -> Vec<Task> {
+    let mut rows = vec![windows::Item { handle: 0, owner: 0, content: 0, visible: 0, check_owner: 0 }; 512];
+    let n = unsafe { windows::qige_windows(std::process::id(), 0, 0, rows.as_mut_ptr(), rows.len() as i32) };
+    let mut tasks = Vec::<Task>::new();
+    let mut buf = [0u16; 4096];
+    for row in rows.iter().take(n.max(0) as usize) {
+        let mut pkg = 0;
+        let len =
+            unsafe { windows::qige_identity(row.content, 0, 0, &mut 0, buf.as_mut_ptr(), 4096, &mut pkg) };
+        let path = if pkg > 0 {
+            format!("shell:AppsFolder\\{}", string(&buf[..pkg as usize]))
+        } else if len > 0 {
+            string(&buf[256..256 + len as usize])
+        } else {
+            format!("pid:{}", row.content)
+        };
+        if let Some(t) = tasks.iter_mut().find(|t| t.path.eq_ignore_ascii_case(&path)) {
+            t.windows.push(row.handle);
+        } else {
+            tasks.push(Task { path, windows: vec![row.handle] });
+        }
+    }
+    tasks
+}

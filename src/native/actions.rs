@@ -1,0 +1,501 @@
+use super::*;
+
+impl App {
+    pub(super) fn scan(&mut self, paths: Vec<PathBuf>, start: bool) {
+        if self.scanning || paths.is_empty() && !start {
+            return;
+        }
+        self.scanning = true;
+        self.generation += 1;
+        let group = if self.group == 0 { String::new() } else { self.groups[self.group - 1].clone() };
+        self.worker.scan(self.generation, paths, group, start);
+        redraw(self.windows[PREFS]);
+    }
+    fn open_file(&mut self, path: String) {
+        if path.is_empty() || self.testing {
+            return;
+        }
+        if !self.root.cfg().flag("StayOpen") {
+            self.hide_panel();
+        }
+        self.worker.launch(path);
+    }
+    fn task(&mut self, i: usize, menu_only: bool) {
+        let Some(task) = self.tasks.get(i) else {
+            return;
+        };
+        if self.testing {
+            return;
+        }
+        let handles = &task.windows;
+        let target = if handles.len() == 1 && !menu_only {
+            handles.first()
+        } else {
+            let list: Vec<_> = handles.iter().enumerate().map(|(i, &h)| ((i + 1) as u32, title(h))).collect();
+            let index = menu(self.windows[if self.on_bar() { BAR } else { DOCK }], &list);
+            handles.get(index.wrapping_sub(1) as usize)
+        };
+        if let Some(&window) = target {
+            unsafe {
+                if IsWindow(window) == 0 {
+                    return;
+                }
+                if GetForegroundWindow() == window && IsIconic(window) == 0 {
+                    ShowWindow(window, 6);
+                } else {
+                    if IsIconic(window) != 0 {
+                        ShowWindow(window, 9);
+                    }
+                    SetForegroundWindow(window);
+                }
+            }
+        }
+    }
+    fn prompt(&mut self, action: Action, initial: &str) {
+        self.prompt = action;
+        self.inputs();
+        set_text(self.controls[3], initial);
+        if !self.testing {
+            unsafe {
+                SetFocus(self.controls[3]);
+                SendMessageW(self.controls[3], 0xb1, 0, -1);
+            }
+        }
+        redraw(self.windows[PREFS]);
+    }
+    fn submit(&mut self) {
+        let s = title(self.controls[3]);
+        let text = s.trim();
+        if text.is_empty() {
+            return;
+        }
+        match self.prompt {
+            A::EditName => {
+                if let Some(i) = self.selected {
+                    self.root.entries()[i].set("Name", text);
+                }
+            }
+            A::EditGroup => {
+                if !self.groups.iter().any(|g| g == text) {
+                    self.root.field("CategoryOrder").edit().push(text.into());
+                }
+            }
+            A::NewTodo => {
+                let mut item = Value::Nil;
+                item.set("Text", text);
+                item.set("Done", false);
+                self.root.options().field("IslandTodos").edit().insert(0, item);
+            }
+            _ => return,
+        }
+        self.prompt = A::None;
+        self.changed();
+    }
+    fn groups_menu(&mut self, i: usize, entry: Option<usize>) {
+        let mut opts: Vec<_> =
+            self.groups.iter().enumerate().map(|(j, g)| ((j + 2) as u32, name(g).into())).collect();
+        opts.insert(0, (1, if entry.is_some() { "仅在全部显示" } else { "全部收纳" }.into()));
+        if self.testing {
+            return;
+        }
+        let choice = menu(self.windows[i], &opts);
+        if choice == 0 {
+            return;
+        }
+        if let Some(id) = entry {
+            let group = if choice == 1 { String::new() } else { self.groups[choice as usize - 2].clone() };
+            let a = &mut self.root.entries()[id];
+            a.set("Category", group);
+            a.set("AllOnly", choice == 1);
+            self.changed();
+        } else {
+            self.action(i, A::Group(choice as usize - 1));
+        }
+    }
+    fn delete(&mut self, i: usize, id: usize) {
+        let msg = format!("从收纳库移出「{}」？磁盘上的文件会保留。", self.root.apps()[id].text("Name"));
+        if !self.testing
+            && unsafe {
+                MessageBoxW(self.windows[i], wide(&msg).as_ptr(), wide("启格 · Rust 预览版").as_ptr(), 0x124)
+            } == 6
+        {
+            let item = self.root.entries().remove(id);
+            if self.pin(item.text("Target")) {
+                self.root.toggle_pin(item.text("Target"));
+            }
+            self.changed();
+        }
+    }
+    pub(crate) fn action(&mut self, i: usize, a: Action) {
+        if i == PREFS
+            && self.prompt != A::None
+            && !matches!(a, A::Submit | A::Cancel | A::Close | A::Save | A::Quit | A::Page(_))
+        {
+            return;
+        }
+        match a {
+            A::None => {}
+            A::Close | A::Hide => {
+                if i == PREFS {
+                    self.finish(false);
+                } else {
+                    self.hide_panel();
+                }
+            }
+            A::Quit => self.running = false,
+            A::Panel => self.toggle_panel(),
+            A::Settings => self.settings(0),
+            A::Page(page) => self.settings(page),
+            A::Save => {
+                if self.prompt != A::None {
+                    self.submit();
+                }
+                if self.scanning {
+                    self.status = "扫描完成后再保存".into();
+                    return;
+                }
+                self.finish(true);
+            }
+            A::Toggle(key) => {
+                let value = if key == "DarkSettings" {
+                    self.dark_mode()
+                } else {
+                    option(self.root.cfg(), key).flag(key)
+                };
+                change(&mut self.root, key).set(key, !value);
+                self.layout();
+            }
+            A::Select(key, value) => {
+                change(&mut self.root, key).set(key, value);
+                self.layout();
+            }
+            A::Wallpaper(index) => {
+                self.root.options().field("Appearance").set("WallpaperId", WALLS[index].1);
+                self.wall.clear();
+                redraw(self.windows[PREFS]);
+            }
+            A::Entry(id) if id < self.root.apps().len() => {
+                if i == PREFS {
+                    self.selected = Some(id);
+                    redraw(self.windows[i]);
+                } else {
+                    self.open_file(self.root.apps()[id].text("Target").to_owned());
+                }
+            }
+            A::Entry(id) if i == PANEL => {
+                if let Some(item) = self.index.items.get(id - self.root.apps().len()) {
+                    self.open_file(item.text("Target").to_owned());
+                }
+            }
+            A::Add | A::Import | A::Scan if !self.testing => {
+                let paths = match a {
+                    A::Add => select_files(self.windows[i]).into_iter().map(PathBuf::from).collect(),
+                    A::Import => work::start_paths(),
+                    _ => folder(self.windows[i]).into_iter().map(PathBuf::from).collect(),
+                };
+                self.scan(paths, a == A::Import);
+            }
+            A::Group(g) if g <= self.groups.len() => {
+                self.group = g;
+                self.letter = 0;
+                self.filter();
+            }
+            A::Letter(n) => {
+                self.letter = if self.letter == n { 0 } else { n };
+                self.filter();
+            }
+            A::Clear => {
+                self.group = 0;
+                self.letter = 0;
+                self.query.clear();
+                set_text(self.controls[if i == PANEL { 0 } else { 2 }], "");
+                self.filter();
+            }
+            A::Menu => self.groups_menu(i, None),
+            A::EditName => {
+                if let Some(id) = self.selected {
+                    self.prompt(a, &self.root.apps()[id].text("Name").to_owned());
+                }
+            }
+            A::EditGroup => self.prompt(A::EditGroup, ""),
+            A::EditGroupMove => {
+                if let Some(id) = self.selected {
+                    self.groups_menu(i, Some(id));
+                }
+            }
+            A::Remove => {
+                if let Some(id) = self.selected {
+                    self.delete(i, id);
+                }
+            }
+            A::TogglePin => {
+                if let Some(id) = self.selected {
+                    let path = self.root.apps()[id].text("Target").to_owned();
+                    self.root.toggle_pin(&path);
+                    self.layout();
+                    if self.backup.is_none() {
+                        self.persist();
+                    }
+                }
+            }
+            A::Pin(index) if index < self.root.pins().len() => {
+                let path = self.root.pins()[index].string().to_owned();
+                if let Some(j) =
+                    self.tasks.iter().position(|t| t.path.eq_ignore_ascii_case(self.worker.target(&path)))
+                {
+                    self.task(j, false);
+                } else {
+                    self.open_file(path);
+                }
+            }
+            A::Task(j) => self.task(j, false),
+            A::More if !self.testing => {
+                let items = if i == DOCK {
+                    self.dock_actions()
+                } else {
+                    (0..self.tasks.len()).map(A::Task).collect()
+                };
+                let opts: Vec<_> = items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, a)| {
+                        let path = match a {
+                            A::Pin(k) => self.root.pins()[*k].string(),
+                            A::Task(k) => &self.tasks[*k].path,
+                            _ => return None,
+                        };
+                        Some(((j + 1) as u32, path.rsplit('\\').next().unwrap_or(path).to_owned()))
+                    })
+                    .collect();
+                let id = menu(self.windows[i], &opts);
+                if let Some(&a) = items.get(id.wrapping_sub(1) as usize) {
+                    self.action(i, a);
+                }
+            }
+            A::Todo(n) => {
+                if let Some(item) = self.root.options().field("IslandTodos").edit().get_mut(n) {
+                    item.set("Done", !item.flag("Done"));
+                    if self.backup.is_none() {
+                        self.persist();
+                    }
+                    redraw(self.windows[PREFS]);
+                    redraw(self.windows[ISLAND]);
+                }
+            }
+            A::NewTodo => {
+                self.settings(2);
+                self.prompt(A::NewTodo, "");
+            }
+            A::Submit => self.submit(),
+            A::Cancel => {
+                self.prompt = A::None;
+                self.inputs();
+                redraw(self.windows[i]);
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn context(&mut self, i: usize, a: Action) {
+        if self.testing {
+            return;
+        }
+        let h = self.windows[i];
+        match a {
+            A::Task(j) => self.task(j, true),
+            A::Pin(j) if j < self.root.pins().len() => {
+                let path = self.root.pins()[j].string().to_owned();
+                match menu(h, &[(1, "打开新窗口".into()), (2, "从 Dock 取消固定".into())]) {
+                    1 => self.open_file(path),
+                    2 => {
+                        self.root.toggle_pin(&path);
+                        self.changed();
+                    }
+                    _ => {}
+                }
+            }
+            A::Entry(id) if id < self.root.apps().len() => {
+                let path = self.root.apps()[id].text("Target").to_owned();
+                let pin = if self.pin(&path) { "从 Dock 取消固定" } else { "固定到 Dock" };
+                match menu(
+                    h,
+                    &[
+                        (1, "打开".into()),
+                        (2, pin.into()),
+                        (3, "移动到分组".into()),
+                        (4, "编辑名称".into()),
+                        (0, String::new()),
+                        (5, "移出收纳库".into()),
+                    ],
+                ) {
+                    1 => self.open_file(path),
+                    2 => {
+                        self.root.toggle_pin(&path);
+                        self.changed();
+                    }
+                    3 => self.groups_menu(i, Some(id)),
+                    4 => {
+                        self.settings(0);
+                        self.selected = Some(id);
+                        self.action(PREFS, A::EditName);
+                    }
+                    5 => self.delete(i, id),
+                    _ => {}
+                }
+            }
+            A::Entry(id) if i == PANEL => {
+                if let Some(item) = self.index.items.get(id - self.root.apps().len()).cloned() {
+                    match menu(h, &[(1, "加入收纳库".into()), (2, "打开".into())]) {
+                        1 => {
+                            self.root.add(vec![item]);
+                            self.changed();
+                        }
+                        2 => self.open_file(item.text("Target").to_owned()),
+                        _ => {}
+                    }
+                }
+            }
+            A::Todo(j) => {
+                if menu(h, &[(1, "删除待办".into())]) == 1 {
+                    let list = self.root.options().field("IslandTodos").edit();
+                    if j < list.len() {
+                        list.remove(j);
+                        self.changed();
+                    }
+                }
+            }
+            _ => match menu(h, &[(1, "显示面板".into()), (2, "启格设置".into()), (3, "退出预览版".into())])
+            {
+                1 => self.show_panel(),
+                2 => self.settings(0),
+                3 => self.running = false,
+                _ => {}
+            },
+        }
+    }
+    pub(crate) fn reorder(&mut self, i: usize, from: Action, to: Action, p: Point) {
+        if from == to {
+            return;
+        }
+        match (i, from, to) {
+            (PANEL, A::Entry(a), A::Entry(b)) if a < self.root.apps().len() && b < self.root.apps().len() => {
+                if !self.root.cfg().flag("CustomTileOrder") {
+                    let all = self.root.matches("", None, 0);
+                    let mut list = std::mem::take(self.root.entries());
+                    *self.root.entries() = all.iter().map(|&j| std::mem::take(&mut list[j])).collect();
+                    self.root.options().set("CustomTileOrder", true);
+                    let ia = all.iter().position(|j| *j == a).unwrap();
+                    let ib = all.iter().position(|j| *j == b).unwrap();
+                    let item = self.root.entries().remove(ia);
+                    self.root.entries().insert(ib, item);
+                } else {
+                    let item = self.root.entries().remove(a);
+                    self.root.entries().insert(b, item);
+                }
+            }
+            (PANEL, A::Entry(a), A::Group(g)) if a < self.root.apps().len() && g <= self.groups.len() => {
+                let group = if g == 0 { String::new() } else { self.groups[g - 1].clone() };
+                self.root.entries()[a].set("Category", group);
+                self.root.entries()[a].set("AllOnly", g == 0);
+            }
+            (DOCK, A::Pin(a), A::Pin(b)) if a < self.root.pins().len() && b < self.root.pins().len() => {
+                let pins = self.root.options().field("DockPins").edit();
+                let v = pins.remove(a);
+                pins.insert(b, v);
+            }
+            (BAR, A::Task(a), _) if a < self.tasks.len() => {
+                let mut order = self.ordering();
+                let key = &self.tasks[a].path;
+                for side in &mut order {
+                    side.retain(|v| v != key);
+                }
+                let before = match to {
+                    A::Task(j) => self.tasks.get(j).map(|v| &v.path),
+                    _ => None,
+                };
+                let right = before
+                    .map(|path| order[1].contains(path))
+                    .unwrap_or(p.x > scale(client(self.windows[BAR]).w(), 1. / self.dpi) / 2);
+                let side = &mut order[right as usize];
+                let index = side.iter().position(|v| Some(v) == before).unwrap_or(side.len());
+                side.insert(index, key.clone());
+                for (k, items) in ["Left", "Right"].into_iter().zip(order) {
+                    self.root
+                        .options()
+                        .field("TopBarOrder")
+                        .set(k, Value::list(items.into_iter().map(Value::from).collect()));
+                }
+            }
+            _ => return,
+        }
+        self.changed();
+    }
+    pub(super) fn scroll(&mut self, i: usize, direction: i32) {
+        if i == PREFS && self.page != 0 {
+            return;
+        }
+        let (cols, rows) = if i == PANEL { self.grid() } else { (1, 5) };
+        let max = self.view.len().div_ceil(cols).saturating_sub(rows) * cols;
+        self.offset = self.offset.saturating_add_signed(direction as isize * cols as isize).min(max);
+        self.focus = self.offset;
+        redraw(self.windows[i]);
+    }
+    pub(crate) fn key(&mut self, key: i32) -> bool {
+        let i = self.backup.is_some() as usize;
+        let h = self.windows[i];
+        if !visible(h) {
+            return false;
+        }
+        if key == 27 {
+            let a = if self.prompt != A::None {
+                A::Cancel
+            } else if !self.query.is_empty() {
+                A::Clear
+            } else {
+                A::Close
+            };
+            self.action(i, a);
+            return true;
+        }
+        if i == PREFS {
+            if key == 13 && self.prompt != A::None {
+                self.submit();
+                return true;
+            }
+            if key == 70 && self.page == 0 && unsafe { GetKeyState(17) } < 0 {
+                unsafe {
+                    SetFocus(self.controls[2]);
+                }
+                return true;
+            }
+            return false;
+        }
+        if key == 13 {
+            if let Some(&id) = self.view.get(self.focus) {
+                self.action(i, A::Entry(id));
+            }
+            return true;
+        }
+        if !self.query.is_empty() && matches!(key, 37 | 39) {
+            return false;
+        }
+        let (cols, rows) = self.grid();
+        let step = match key {
+            37 => -1,
+            39 => 1,
+            38 => -(cols as i32),
+            40 => cols as i32,
+            33 => -((cols * rows) as i32),
+            34 => (cols * rows) as i32,
+            _ => return false,
+        };
+        self.focus = self.focus.saturating_add_signed(step as isize).min(self.view.len().saturating_sub(1));
+        if self.focus < self.offset {
+            self.offset = self.focus / cols * cols;
+        }
+        if self.focus >= self.offset + cols * rows {
+            self.offset = (self.focus / cols + 1 - rows) * cols;
+        }
+        redraw(h);
+        true
+    }
+}

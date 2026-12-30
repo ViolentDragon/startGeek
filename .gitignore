@@ -11,6 +11,11 @@
 /src/*
 !/src/*.cs
 !/src/*.rs
+!/src/build-native.cmd
+!/src/native/
+/src/native/*
+!/src/native/*.rs
+!/src/native/app.rc
 !/src/*.xaml
 !/src/*.ps1
 !/src/*.ico
@@ -24,5 +29,6 @@
 /tests/*
 !/tests/*.cs
 !/tests/guard_fixture.rs
+!/tests/native_test.rs
 !/tests/*.ps1
 

@@ -24,7 +24,7 @@ extern "system" {
 
 #[repr(C)]
 #[derive(Clone,Copy)]
-pub struct Item { handle:Hwnd, owner:u32, content:u32, visible:i32, check_owner:i32 }
+pub struct Item { pub handle:Hwnd, pub owner:u32, pub content:u32, pub visible:i32, pub check_owner:i32 }
 
 #[repr(C)]
 struct Snapshot {

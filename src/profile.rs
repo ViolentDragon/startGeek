@@ -340,8 +340,12 @@ pub unsafe extern "system" fn qige_json_value(w:&mut Writer,name:*const u16,n:i3
 
 #[no_mangle]
 pub extern "system" fn qige_json_write(file:Handle,produce:extern "system" fn(*mut Writer)->i32)->i32 {
+    write_file(file,|w|produce(w)!=0) as i32
+}
+
+pub(crate) fn write_file(file:Handle,produce:impl FnOnce(&mut Writer)->bool)->bool {
     let mut w=Writer{file,buffer:[0;16384],used:0,depth:0,frames:[0;LIMIT],first:[true;LIMIT],root:false,failed:false};
-    (produce(&mut w)!=0 && !w.failed && w.root && w.depth==0 && w.flush().is_some()) as i32
+    produce(&mut w) && !w.failed && w.root && w.depth==0 && w.flush().is_some()
 }
 
 #[no_mangle]

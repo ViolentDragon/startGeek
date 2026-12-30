@@ -1,0 +1,384 @@
+//! Self-contained tests. The parent has no UI. Only a verified private desktop
+//! may construct test windows. Never register shortcuts or a notification icon.
+use super::*;
+use std::{env, fs, io::Write, mem, ptr, thread, time::Duration};
+
+#[repr(C)]
+struct Startup {
+    size: u32,
+    reserved: H,
+    desktop: *const u16,
+    title: H,
+    dimensions: [u32; 8],
+    show: u16,
+    extra: u16,
+    bytes: H,
+    input: H,
+    output: H,
+    error: H,
+}
+#[repr(C)]
+#[derive(Default)]
+struct ProcessInfo {
+    process: H,
+    thread: H,
+    pid: u32,
+    tid: u32,
+}
+extern "system" {
+    fn CreateDesktopW(name: *const u16, device: H, mode: H, flags: u32, access: u32, attrs: H) -> H;
+    fn CloseDesktop(h: H) -> i32;
+    fn CreateProcessW(
+        app: *const u16,
+        args: *mut u16,
+        pa: H,
+        ta: H,
+        inherit: i32,
+        flags: u32,
+        env: H,
+        dir: H,
+        info: &Startup,
+        process: &mut ProcessInfo,
+    ) -> i32;
+    fn GetThreadDesktop(id: u32) -> H;
+    fn GetCurrentThreadId() -> u32;
+    fn GetUserObjectInformationW(h: H, kind: i32, out: *mut u16, len: u32, need: &mut u32) -> i32;
+    fn GetExitCodeProcess(proc: H, code: &mut u32) -> i32;
+    fn SetErrorMode(mode: u32) -> u32;
+    fn GetGuiResources(process: H, kind: u32) -> u32;
+    fn K32GetProcessMemoryInfo(proc: H, counters: *mut usize, n: u32) -> i32;
+    fn PeekMessageW(m: &mut Msg, h: H, min: u32, max: u32, flags: u32) -> i32;
+    fn GdipCreateBitmapFromHBITMAP(bitmap: H, palette: H, image: &mut H) -> i32;
+    fn GdipSaveImageToFile(image: H, name: *const u16, encoder: *const u8, params: H) -> i32;
+    fn GdipDisposeImage(image: H) -> i32;
+}
+thread_local! {static SHOT:RefCell<Option<PathBuf>>=const{RefCell::new(None)};}
+pub(crate) unsafe fn snapshot(bmp: H) {
+    let Some(path) = SHOT.with(|slot| slot.borrow_mut().take()) else { return };
+    let png = 0x2ef31ef80000739a11d31a04557cf406u128.to_le_bytes();
+    let mut image = 0;
+    assert_eq!(GdipCreateBitmapFromHBITMAP(bmp, 0, &mut image), 0);
+    assert_eq!(GdipSaveImageToFile(image, wide(path.to_str().unwrap()).as_ptr(), png.as_ptr(), 0), 0);
+    GdipDisposeImage(image);
+}
+fn capture(app: &mut App, base: &Path, i: usize, file: &str) {
+    let path = base.join(format!("{file}.png"));
+    SHOT.with(|slot| *slot.borrow_mut() = Some(path.clone()));
+    app.paint(i);
+    assert!(path.is_file());
+}
+fn wait_wall(app: &mut App) {
+    for _ in 0..250 {
+        flush(app);
+        if app.wall.ready() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("wallpaper did not finish");
+}
+fn flush(app: &mut App) {
+    let mut msg = Msg::default();
+    for _ in 0..512 {
+        if unsafe { PeekMessageW(&mut msg, 0, 0, 0, 1) } == 0 {
+            break;
+        }
+        unsafe {
+            DispatchMessageW(&msg);
+        }
+        app.drain();
+    }
+    app.results();
+    app.drain();
+}
+fn click(app: &mut App, i: usize, a: Action) {
+    app.paint(i);
+    let b = app.hits[i].iter().find(|(_, item)| *item == a).unwrap_or_else(|| panic!("missing {a:?}")).0;
+    let (x, y) = (scale(b.x + b.w() / 2, app.dpi), scale(b.y + b.h() / 2, app.dpi));
+    let p = Point { x: scale(x, 1. / app.dpi), y: scale(y, 1. / app.dpi) };
+    assert_eq!(app.hit(i, p), a);
+    for id in [0x201, 0x202] {
+        app.dispatch(Msg { hwnd: app.windows[i], id, l: ((y << 16) | x) as H, ..Msg::default() });
+    }
+}
+fn memory() -> String {
+    let mut v = [0usize; 10];
+    v[0] = 80;
+    assert_ne!(unsafe { K32GetProcessMemoryInfo(-1, v.as_mut_ptr(), 80) }, 0);
+    format!("working_set={} KiB private_commit={} KiB GDI={}", v[2] / 1024, v[9] / 1024, unsafe {
+        GetGuiResources(-1, 0)
+    })
+}
+unsafe fn suite(base: &Path, total: usize) {
+    for dll in [
+        "clr.dll",
+        "coreclr.dll",
+        "mscoree.dll",
+        "hostfxr.dll",
+        "PresentationFramework.dll",
+        "wpfgfx_cor3.dll",
+    ] {
+        assert_eq!(GetModuleHandleW(wide(dll).as_ptr()), 0, "{dll}");
+    }
+    let log = |s: &str| {
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(base.join("results.txt")).unwrap();
+        writeln!(&mut f, "{s}").unwrap();
+    };
+    log("desktop verified");
+    search::test_decode();
+    let old = base.join("QigeLauncher/library.json");
+    fs::create_dir(old.parent().unwrap()).unwrap();
+    let windows = env::var("SystemRoot").unwrap().replace('\\', "\\\\");
+    let mut json = format!(
+        r#"{{"Settings":{{"Appearance":{{"DarkSettings":true}},"DockPins":["{windows}\\explorer.exe","{windows}\\System32\\notepad.exe"],"Unknown":[null,1.25,true]}},"Entries":["#
+    );
+    for i in 0..total {
+        if i > 0 {
+            json.push(',');
+        }
+        let path = match i {
+            0 => format!("{windows}\\\\explorer.exe"),
+            1 => format!("{windows}\\\\System32\\\\notepad.exe"),
+            _ => format!("X:\\\\Qige-Test\\\\App{i}.exe"),
+        };
+        json.push_str(&format!(r#"{{"Name":"测试软件 {i}","Target":"{path}","Category":"工具"}}"#));
+    }
+    json.push_str("]}");
+    fs::write(&old, &json).unwrap();
+    let then = Instant::now();
+    SetProcessDpiAwarenessContext(-4);
+    assert!(CoInitializeEx(0, 2) >= 0);
+    let engine = Engine::new().unwrap();
+    let mut app = App::open(base, 0, true).unwrap();
+    let open = then.elapsed();
+    assert_eq!(app.root.apps().len(), total);
+    app.show_panel();
+    app.paint(PANEL);
+    let panel = then.elapsed();
+    log(&format!("count={total} init={open:?} panel={panel:?} {}", memory()));
+    assert!(app.hits[PANEL].iter().any(|(_, a)| *a == A::Entry(0)));
+    assert_eq!(app.root.groups(), vec!["工具"]);
+    let settings_start = Instant::now();
+    app.action(DOCK, A::Settings);
+    app.paint(PREFS);
+    log(&format!("dock_settings={:?} {}", settings_start.elapsed(), memory()));
+    assert!(!visible(app.windows[PANEL]) && visible(app.windows[PREFS]));
+    app.dispatch(Msg { hwnd: app.windows[ISLAND], id: 0x200, ..Msg::default() });
+    assert!(app.expanded && visible(app.windows[PREFS]));
+    flush(&mut app);
+    if total > 100 {
+        app.finish(false);
+        app.show_panel();
+        for _ in 0..40 {
+            app.scroll(PANEL, 1);
+            app.paint(PANEL);
+        }
+        app.hide_panel();
+        log(&format!("large library after scroll + hide {}", memory()));
+    } else {
+        capture(&mut app, base, PREFS, "library");
+        click(&mut app, PREFS, A::Entry(0));
+        click(&mut app, PREFS, A::EditName);
+        set_text(app.controls[3], "新名称");
+        click(&mut app, PREFS, A::Submit);
+        assert_eq!(app.root.apps()[0].text("Name"), "新名称");
+        click(&mut app, PREFS, A::Close);
+        assert_eq!(app.root.apps()[0].text("Name"), "测试软件 0");
+        app.show_panel();
+        app.paint(PANEL);
+        wait_wall(&mut app);
+        capture(&mut app, base, PANEL, "panel");
+        set_text(app.controls[0], "软件 19");
+        app.drain();
+        assert_eq!(app.view, vec![19]);
+        assert!(app.key(27));
+        assert_eq!(app.view.len(), 20);
+        app.root.options().set("SearchEntireIndex", true);
+        app.query = "demo".into();
+        app.filter();
+        app.index_reply(0x8152, u32::MAX);
+        assert!(app.index.note.contains("正在查询"));
+        app.action(PANEL, A::Clear);
+        assert!(app.index.note.is_empty());
+        app.key(39);
+        assert_eq!(app.focus, 1);
+        click(&mut app, PANEL, A::Settings);
+        for page in 1..7 {
+            click(&mut app, PREFS, A::Page(page));
+            if page == 4 {
+                app.paint(PREFS);
+                for _ in 0..9 {
+                    for _ in 0..300 {
+                        thread::sleep(Duration::from_millis(5));
+                        if app.gallery.collect() {
+                            break;
+                        }
+                    }
+                    app.paint(PREFS);
+                }
+                assert_eq!(app.gallery.loaded(), 9);
+            }
+            capture(&mut app, base, PREFS, &format!("page-{page}"));
+        }
+        click(&mut app, PREFS, A::Page(1));
+        click(&mut app, PREFS, A::Toggle("ShowTopBar"));
+        click(&mut app, PREFS, A::Toggle("TopBarRunningApps"));
+        assert!(app.on_bar());
+        app.tasks = (0..6).map(|i| Task { path: format!("pid:{i}"), windows: vec![0] }).collect();
+        app.reorder(BAR, A::Task(0), A::None, Point { x: 4000, y: 12 });
+        assert_eq!(app.ordering()[1], vec!["pid:0"]);
+        capture(&mut app, base, BAR, "bar");
+        app.tasks = (0..38).map(|i| Task { path: format!("pid:{i}"), windows: vec![0] }).collect();
+        app.paint(BAR);
+        let boxes: Vec<_> = app.hits[BAR].iter().filter(|(_, a)| matches!(a, A::Task(_))).collect();
+        assert!(boxes.len() >= 16);
+        assert!(boxes.windows(2).all(|pair| pair[0].0.right <= pair[1].0.x));
+        app.reorder(DOCK, A::Pin(0), A::Pin(1), Point::default());
+        assert!(app.root.pins()[0].string().ends_with("notepad.exe"));
+        capture(&mut app, base, DOCK, "dock");
+        click(&mut app, PREFS, A::Page(2));
+        click(&mut app, PREFS, A::NewTodo);
+        set_text(app.controls[3], "整理收纳库");
+        click(&mut app, PREFS, A::Submit);
+        app.expand(true);
+        click(&mut app, ISLAND, A::Todo(0));
+        assert!(app.root.cfg().get("IslandTodos").array()[0].flag("Done"));
+        capture(&mut app, base, ISLAND, "island");
+        click(&mut app, PREFS, A::Page(4));
+        click(&mut app, PREFS, A::Wallpaper(1));
+        click(&mut app, PREFS, A::Toggle("DarkSettings"));
+        click(&mut app, PREFS, A::Save);
+        let (_, stored) = Store::open(base).unwrap();
+        assert_eq!(stored, app.root);
+        assert!(!app.dark_mode());
+        assert_eq!(fs::read_to_string(&old).unwrap(), json);
+        let files = base.join("scan");
+        fs::create_dir(&files).unwrap();
+        fs::write(files.join("Sample.exe"), []).unwrap();
+        fs::write(files.join("Skip.txt"), []).unwrap();
+        app.scan(vec![files.clone()], false);
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(10));
+            flush(&mut app);
+            if !app.scanning {
+                break;
+            }
+        }
+        assert_eq!(app.root.apps().len(), 21);
+        assert_eq!(app.root.add(work::scan(vec![files], "")), 0);
+        app.show_panel();
+        app.paint(PANEL);
+        wait_wall(&mut app);
+        capture(&mut app, base, PANEL, "wallpaper");
+        let before = GetGuiResources(-1, 0);
+        let start = Instant::now();
+        for _ in 0..30 {
+            app.paint(PANEL);
+        }
+        log(&format!("30 repaints {:?} {}", start.elapsed(), memory()));
+        assert!(GetGuiResources(-1, 0) <= before + 20);
+        app.hide_panel();
+        assert!(!app.wall.ready());
+        app.alongside = true;
+        let prior = bounds(app.windows[DOCK]);
+        app.layout();
+        assert!(bounds(app.windows[DOCK]).bottom < prior.bottom);
+        assert!(bounds(app.windows[ISLAND]).y >= bounds(app.windows[BAR]).bottom);
+        // Dispatch a normal close through the real message pump and then exit.
+        assert_ne!(PostMessageW(app.windows[PANEL], 0x10, 0, 0), 0);
+        assert_ne!(PostMessageW(0, 0x12, 0, 0), 0);
+        app.pump();
+        assert!(!visible(app.windows[PANEL]));
+    }
+    for dll in [
+        "clr.dll",
+        "coreclr.dll",
+        "mscoree.dll",
+        "hostfxr.dll",
+        "PresentationFramework.dll",
+        "wpfgfx_cor3.dll",
+    ] {
+        assert_eq!(GetModuleHandleW(wide(dll).as_ptr()), 0, "{dll}");
+    }
+    drop(app);
+    drop(engine);
+    CoUninitialize();
+    if let Some(path) = env::var_os("QIGE_VERIFY_IMPORT") {
+        let imported = crate::data::read(Path::new(&path)).unwrap();
+        log(&format!("read-only import: {} items, {} pins", imported.apps().len(), imported.pins().len()));
+    }
+    let bad = base.join("QigeLauncher-Rust/library.json");
+    fs::write(&bad, "{").unwrap();
+    assert!(Store::open(base).is_err());
+    assert_eq!(fs::read_to_string(&bad).unwrap(), "{");
+    assert_eq!(fs::read_to_string(&old).unwrap(), json);
+    log("PASS isolated Rust UI and data");
+}
+
+pub fn run() -> i32 {
+    unsafe {
+        SetErrorMode(0x8003);
+        let exe = env::current_exe().unwrap();
+        let args: Vec<_> = env::args().collect();
+        if args.len() == 3 {
+            let (mut name, mut n) = ([0u16; 256], 0);
+            let desktop = GetThreadDesktop(GetCurrentThreadId());
+            if GetUserObjectInformationW(desktop, 2, name.as_mut_ptr(), 512, &mut n) == 0
+                || string(&name) != args[1]
+                || !args[1].starts_with("QigePrivateTest-")
+            {
+                return 3;
+            }
+            let total = match args[2].as_str() {
+                "20" => 20,
+                "10000" => 10000,
+                _ => return 4,
+            };
+            let base = exe.parent().unwrap().join(format!("case-{}-{total}", std::process::id()));
+            fs::create_dir(&base).unwrap();
+            let report = base.join("results.txt");
+            std::panic::set_hook(Box::new(move |info| {
+                if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&report) {
+                    let _ = writeln!(file, "{info}");
+                }
+            }));
+            suite(&base, total);
+            return 0;
+        }
+        let name = format!("QigePrivateTest-{}", std::process::id());
+        let desktop_name = wide(&name);
+        let desk = CreateDesktopW(desktop_name.as_ptr(), 0, 0, 0, 0x000f01ff, 0);
+        if desk == 0 {
+            eprintln!("CreateDesktop {:?}", std::io::Error::last_os_error());
+            return 5;
+        }
+        let mut startup: Startup = mem::zeroed();
+        startup.size = mem::size_of::<Startup>() as u32;
+        startup.desktop = desktop_name.as_ptr();
+        let mut exit = 0;
+        for count in [20, 10000] {
+            let mut pi = ProcessInfo::default();
+            let mut command = wide(&format!("\"{}\" {name} {count}", exe.display()));
+            if CreateProcessW(ptr::null(), command.as_mut_ptr(), 0, 0, 0, 0x08000000, 0, 0, &startup, &mut pi)
+                == 0
+            {
+                eprintln!("CreateProcess {:?}", std::io::Error::last_os_error());
+                exit = 6;
+                break;
+            }
+            CloseHandle(pi.thread);
+            let wait = WaitForSingleObject(pi.process, 60000);
+            let mut code = 1;
+            GetExitCodeProcess(pi.process, &mut code);
+            CloseHandle(pi.process);
+            let report = exe.parent().unwrap().join(format!("case-{}-{count}/results.txt", pi.pid));
+            println!("{report:?} exit={code:#x}\n{}", fs::read_to_string(&report).unwrap_or_default());
+            if wait != 0 || code != 0 {
+                exit = 7;
+                break;
+            }
+        }
+        CloseDesktop(desk);
+        exit
+    }
+}

@@ -165,8 +165,9 @@ function Publish-Changes([switch]$OnlyIfChanged) {
     $staged = @(Invoke-Git diff --cached --no-renames --name-only)
     foreach ($file in $staged) {
         if (($paths -cnotcontains $file) -and $file -cne 'src/CursorThemes.zip' -and
+            $file -cne 'src/build-native.cmd' -and $file -cnotmatch '^src/native/[a-z][a-z0-9_]*\.(rs|rc)$' -and
             $file -cnotmatch '^(src|tests)/[^/]+\.(cs|ps1|xaml|manifest|ico|png|jpe?g|md)$' -and
-            $file -cne 'tests/guard_fixture.rs' -and $file -cnotmatch '^src/[a-z][a-z0-9_]*\.rs$') {
+            $file -cne 'tests/guard_fixture.rs' -and $file -cne 'tests/native_test.rs' -and $file -cnotmatch '^src/[a-z][a-z0-9_]*\.rs$') {
             throw "Unexpected staged path: $file"
         }
     }

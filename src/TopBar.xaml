@@ -130,8 +130,5 @@
         <TextBlock x:Name="BatteryPercent" Margin="5,0,0,0" FontFamily="Segoe UI" VerticalAlignment="Center"/>
       </StackPanel>
     </Button>
-    <Button x:Name="QuickButton" MinWidth="34" Padding="7,0" AutomationProperties.Name="快捷设置">
-      <TextBlock Text="&#xE9E9;" Style="{StaticResource Symbol}"/>
-    </Button>
   </StackPanel>
 </Canvas>

@@ -79,7 +79,7 @@ namespace Qige
         private readonly List<DockIconMotion> iconMotion = new List<DockIconMotion>();
         private double pointerX=Double.NaN, hoverX=Double.NaN;
         private double hoverPadding, expansionRatio;
-        private readonly DockSpring plateShift=new DockSpring(0);
+        private DockSpring plateShift=new DockSpring(0);
         private bool animating;
         private TimeSpan? lastFrame;
         private Dictionary<string,Point> releasedPositions;

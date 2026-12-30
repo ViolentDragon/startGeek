@@ -96,12 +96,19 @@ namespace Qige
             map.CopyPixels(pixels, width * 4, 0);
         }
 
+        internal delegate int PickInk([In] int[] source,int count,int width,int x0,int y0,int x1,int y1,[In] double[] linear);
+        internal static readonly PickInk Native=NativeCore.Bind<PickInk>("qige_ink");
         private Brush At(TextBlock label)
         {
             var p = label.TranslatePoint(new Point(), backdrop);
             int x0 = Math.Max(0,(int)(p.X / 6)), x1 = Math.Min(width,(int)Math.Ceiling((p.X + label.ActualWidth) / 6));
             int y0 = Math.Max(0,(int)(p.Y / 6)), y1 = Math.Min(height,(int)Math.Ceiling((p.Y + label.ActualHeight) / 6));
             if (x0 >= x1 || y0 >= y1) return Brushes.Black;
+            if(Native!=null)
+            {
+                int ink=Native(pixels,pixels.Length,width,x0,y0,x1,y1,Linear);
+                if(ink>=0) return ink==1 ? Brushes.White : Brushes.Black;
+            }
             double light = 0;
             for (int y = y0; y < y1; y++)
                 for (int x = x0; x < x1; x++)

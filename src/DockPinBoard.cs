@@ -20,6 +20,7 @@ namespace Qige
         private readonly TextBlock count, empty, hint;
         private List<Row[]> lines=new List<Row[]>();
         private List<Row> apps=new List<Row>();
+        private CatalogSearch index;
         private List<Row> displayed;
         private int displayedColumns;
         private Dictionary<string,Row> lookup;
@@ -152,6 +153,7 @@ namespace Qige
 
         internal void SetLibrary(IEnumerable<AppEntry> entries)
         {
+            index=null;
             apps=entries.Select(entry=>new Row {Entry=entry}).ToList();
             lookup=apps.ToDictionary(row=>row.Entry.Target,StringComparer.OrdinalIgnoreCase);
             Filter();
@@ -162,8 +164,8 @@ namespace Qige
         {
             var query=search.Text.Trim();
             var terms=query.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
-            var matches=apps;
-            if(terms.Length!=0)
+            var matches=terms.Length==0 ? apps : CatalogSearch.Filter(ref index,apps,CatalogSearch.Mode.Dock,query,terms);
+            if(matches==null)
             {
                 matches=new List<Row>();
                 var other=new List<Row>();

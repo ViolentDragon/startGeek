@@ -69,8 +69,11 @@ namespace Qige
             timer.Start();
         }
 
+        internal delegate int MeasureGap(Rectangle screen,Rectangle work,Rectangle bar,Rectangle client,int flags);
+        internal static readonly MeasureGap Native=NativeCore.Bind<MeasureGap>("qige_gap");
         internal static int Gap(Rectangle screen,Rectangle work,Rectangle bar,Rectangle client,bool maximized,bool borderless)
         {
+            if(Native!=null) return Native(screen,work,bar,client,(maximized?1:0)|(borderless?2:0));
             // A transparent taskbar can slide up under the pointer without becoming visible.
             if(work.Bottom!=screen.Bottom || bar.Left>screen.Left || bar.Right<screen.Right ||
                 bar.Top<screen.Top+screen.Height/2 || bar.Top>screen.Bottom || bar.Bottom<screen.Bottom) return 0;

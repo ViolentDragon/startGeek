@@ -611,6 +611,11 @@ class Test
         try{
             await CheckAppUpdate();
             CheckInactiveSettings();
+            CheckLauncherEngine();
+            await CheckWindowSnapshot();
+            CheckNativeCore();
+            CheckNativeCatalog();
+            CheckNativeGuard();
             await CheckTopBarRunningApps();
             CheckWindowAnimationSettings();
             await CheckPanelLifetime();
@@ -1610,8 +1615,8 @@ class Test
             view.SetStatus(new TopBarStatus{Connected=true,Volume=40,Battery=76});
             view.SetFeeds("杭州  20°","测试标题");
             var buttons=new[]{view.Date,view.Time,view.Input,view.Network,view.Volume,view.Battery,
-                view.Quick,view.Cpu,view.Memory,view.Weather,view.News};
-            var names=new[]{"日期","时间","输入法","网络","音量","电池电量","快捷设置","CPU 占用","内存占用","天气","新闻"};
+                view.Cpu,view.Memory,view.Weather,view.News};
+            var names=new[]{"日期","时间","输入法","网络","音量","电池电量","CPU 占用","内存占用","天气","新闻"};
             Assert(AutomationProperties.GetName(view.Apps)=="应用 · 打开或收起启格启动台" &&
                 (string)view.Apps.ToolTip==AutomationProperties.GetName(view.Apps),"Apps identifies the Qige launcher");
             for(int n=0;n<buttons.Length;n++)
@@ -1682,18 +1687,23 @@ class Test
                 TopBarFlyouts.Position(new Rect(-1440,0,40,42),size,screen,9)==new Point(-1431,51) &&
                 TopBarFlyouts.Position(new Rect(-40,820,40,42),size,screen,9)==new Point(-404,581),
                 "flyouts center below, clamp at both edges and flip above on a scaled monitor");
-            Assert(launcherToggles==1 && destinations.Count==11 && destinations[0]=="ms-settings:dateandtime" &&
+            Assert(launcherToggles==1 && destinations.Count==10 && destinations[0]=="ms-settings:dateandtime" &&
                 new[]{"ms-clock:","ms-settings:dateandtime"}.Contains(destinations[1]) && destinations[2]=="ms-settings:typing" &&
                 destinations[3]=="ms-settings:network-status" &&
                 destinations[4]=="ms-settings:sound" && destinations[5]=="ms-settings:powersleep" &&
-                new[]{"ms-controlcenter:","ms-actioncenter:"}.Contains(destinations[6]) &&
-                Path.GetFileName(destinations[7])=="Taskmgr.exe" && destinations[7]==destinations[8] &&
-                new[]{"bingweather:","ms-widgetboard:","ms-widgets:",null}.Contains(destinations[9]) &&
-                new[]{"bingnews:","ms-widgetboard:","ms-widgets:",null}.Contains(destinations[10]),
+                Path.GetFileName(destinations[6])=="Taskmgr.exe" && destinations[6]==destinations[7] &&
+                new[]{"bingweather:","ms-widgetboard:","ms-widgets:",null}.Contains(destinations[8]) &&
+                new[]{"bingnews:","ms-widgetboard:","ms-widgets:",null}.Contains(destinations[9]),
                 "each top bar panel launches its own Windows component");
-            view.Configure(new Preferences{TopBarItems=TopBarItem.Volume});
-            Assert(view.Volume.IsEnabled && view.Volume.Visibility==Visibility.Visible && view.Quick.Visibility==Visibility.Collapsed,
-                "hiding quick settings keeps the volume button active");
+            var legacy=new Preferences { TopBarItems=(TopBarItem)128 };
+            view.Configure(legacy);
+            Assert(legacy.BarItems==TopBarItem.None && view.Root.FindName("QuickButton")==null &&
+                view.Status.Visibility==Visibility.Collapsed,"the retired shortcut leaves no blank status slot in old configurations");
+            legacy.TopBarItems|=TopBarItem.Volume|TopBarItem.Cpu;
+            view.Configure(legacy);
+            Assert(legacy.BarItems==(TopBarItem.Volume|TopBarItem.Cpu) && view.Volume.IsEnabled &&
+                view.Volume.Visibility==Visibility.Visible && view.Cpu.Visibility==Visibility.Visible,
+                "old volume and CPU settings survive removal of the top bar shortcut");
             destinations.Clear();
             ApplicationCommands.Properties.Execute(null,view.Input);
             Assert(destinations.Count==1 && destinations[0].StartsWith("ms-settings:"),
@@ -2608,7 +2618,7 @@ class Test
             using (var process=Process.GetCurrentProcess())
             {
                 var lookup=typeof(DockWindows).GetMethod("ReadEntry",BindingFlags.NonPublic|BindingFlags.Static);
-                object[] lookupArgs={(uint)process.Id,null,null,null};
+                object[] lookupArgs={(uint)process.Id,null,null,null,null};
                 var entry=(AppEntry)lookup.Invoke(null,lookupArgs);
                 var previous=new DockApplication { Entry=entry, Window=new IslandNotice {
                     TargetProcess=(uint)process.Id, TargetProcessStarted=(DateTime)lookupArgs[2] } };
@@ -3304,7 +3314,7 @@ class Test
             bar.Apps.ContextMenu.Items.OfType<MenuItem>().Single(m=>m.HasItems).Items.Count>=4,
             "Win+X desktop actions and power submenu are independent of primary clicks");
         Assert(bar.Date.ContextMenu==bar.Time.ContextMenu && bar.Memory.ContextMenu==bar.Cpu.ContextMenu &&
-            bar.Quick.ContextMenu!=null && bar.News.ContextMenu!=null && bar.Weather.ContextMenu!=null &&
+            bar.News.ContextMenu!=null && bar.Weather.ContextMenu!=null &&
             new TopBarView().Apps.ContextMenu==null,"menus are limited to live controls and stay out of the preview");
         select(bar.Network.ContextMenu,"诊断网络问题");
         select(bar.Volume.ContextMenu,"解决声音问题");
@@ -3312,12 +3322,12 @@ class Test
             pages.Skip(8).SequenceEqual(new[]{"ms-contact-support://smc-to-emerald/NetworkAndInternetTroubleshooter",
             "ms-contact-support://smc-to-emerald/AudioTroubleshooter"}),"diagnostic entries use Get Help or the Windows troubleshooter page");
         int clicks=0;
-        foreach(var button in new[]{bar.News,bar.Weather,bar.Quick})
+        foreach(var button in new[]{bar.News,bar.Weather})
         {
             button.Click+=(s,e)=>clicks++;
             ((MenuItem)button.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         }
-        Assert(clicks==3,"news, weather and quick settings context commands reuse the corresponding primary action");
+        Assert(clicks==2,"news and weather context commands reuse the corresponding primary action");
     }
 
     static void CheckTopBarEdges()
@@ -3634,7 +3644,8 @@ class Test
     static void CheckTopBarPairs(Window window)
     {
         var grid=Find<UniformGrid>(window,"TopBarItems");
-        Assert(grid.Children.Count==12 && grid.Columns>=2 && grid.Columns<=4,"the top bar grid keeps all twelve switches");
+        Assert(grid.Children.Count==11 && grid.Columns>=2 && grid.Columns<=4 && window.FindName("TopBarQuick")==null &&
+            window.FindName("ShowQuickSettings") is CheckBox,"quick settings remain available only in the Dock options");
         foreach(CheckBox check in grid.Children)
         {
             var track=(Border)check.Template.FindName("Track",check);
@@ -3654,6 +3665,254 @@ class Test
         var app=new DockApplication { Entry=entry,Window=new IslandNotice {TargetProcessName=name} };
         app.Handles.Add(new IntPtr(100+i));
         return app;
+    }
+
+    [DllImport("psapi.dll")] static extern bool QueryWorkingSet(IntPtr process,IntPtr pages,int length);
+
+    static long PrivateWorkingSet(Process process)
+    {
+        var pages=Marshal.AllocHGlobal(1024*1024);
+        try
+        {
+            if(!QueryWorkingSet(process.Handle,pages,1024*1024)) return -1;
+            long total=Marshal.ReadIntPtr(pages).ToInt64(),bytes=0;
+            for(int i=1;i<=total;i++)
+                if((Marshal.ReadIntPtr(pages,i*IntPtr.Size).ToInt64()&256)==0) bytes+=Environment.SystemPageSize;
+            return bytes;
+        }
+        finally { Marshal.FreeHGlobal(pages); }
+    }
+
+    static void CheckNativeGuard()
+    {
+        string helper=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"GuardFixture.exe");
+        string saved=Path.ChangeExtension(helper,"test.json");
+        foreach(bool disconnect in new[]{false,true})
+        {
+            using(var guard=Process.Start(new ProcessStartInfo(helper,WindowsTaskbar.Argument) {
+                RedirectStandardInput=true,RedirectStandardOutput=true,CreateNoWindow=true,UseShellExecute=false }))
+            {
+                try
+                {
+                    guard.StandardInput.WriteLine("hide");
+                    guard.StandardInput.Flush();
+                    var ready=guard.StandardOutput.ReadLineAsync();
+                    Assert(ready.Wait(5000) && ready.Result=="ready","Rust helper ready on redirected pipes");
+                    var armed=guard.StandardOutput.ReadLineAsync();
+                    Assert(armed.Wait(5000) && armed.Result=="armed","native guard finished persisting auto-hide");
+                    var state=TaskbarState.Load(saved);
+                    Assert(state.UndoAutoHide && state.Windows.Count==2 &&
+                        state.Windows.Values.Any(v=>v.Opacity==190 && v.WasLayered) &&
+                        state.Windows.Values.Any(v=>!v.WasLayered) &&
+                        state.Windows.Keys.All(w=>IsTransparent(new IntPtr(w))),
+                        "managed recovery can read both native hidden mock windows and the original opacity");
+                    guard.Refresh();
+                    Console.WriteLine("GUARD privateWS {0} commit {1}",PrivateWorkingSet(guard),guard.PrivateMemorySize64);
+                    if(!disconnect) guard.StandardInput.WriteLine("restore");
+                    guard.StandardInput.Close();
+                    Assert(guard.WaitForExit(5000) && guard.ExitCode==0 && !File.Exists(saved),
+                        "native recovery restores both test windows and shell flags on "+(disconnect?"pipe loss":"normal exit"));
+                }
+                finally
+                {
+                    guard.StandardInput.Close();
+                    if(!guard.WaitForExit(2000)) guard.Kill();
+                }
+            }
+        }
+    }
+
+    static void CheckLauncherEngine()
+    {
+        if(IntPtr.Size!=8) return;
+        Assert(LauncherEngine.Start!=null && LauncherEngine.Shortcut!=null && LauncherEngine.Move!=null &&
+            LauncherEngine.HitTest!=null && LauncherEngine.Scroll!=null,"native launcher exports are present");
+        string name=@"Local\Qige.Tests."+Guid.NewGuid().ToString("N");
+        using(var first=LauncherEngine.Acquire(name,false))
+        {
+            Assert(first!=null && LauncherEngine.Acquire(name,true)==null && !first.WaitOne(0),
+                "a duplicate login stays hidden");
+            Assert(LauncherEngine.Acquire(name,false)==null && first.WaitOne(100) && !first.WaitOne(0),
+                "a second shortcut signals exactly one toggle");
+        }
+        using(var next=LauncherEngine.Acquire(name,true))
+            Assert(next!=null,"a clean exit releases the launcher instance");
+        bool hotkeys=true;
+        for(uint mods=0;mods<=16;mods++)
+        for(uint key=0;key<257;key++)
+        {
+            bool valid=mods<=15 && key>0 && key<255 && key!=0x7B &&
+                (mods!=0 || (key>=0x70 && key<=0x87 && key!=0x74));
+            hotkeys&=Preferences.IsValidShortcut(mods,key)==valid;
+        }
+        Assert(hotkeys,"native shortcut policy retains all modifiers and reserved keys");
+        var tiles=new LauncherEngine.Tile[6];
+        for(int i=0;i<tiles.Length;i++)
+            tiles[i]=new LauncherEngine.Tile {X=134*(i%3),Y=110*(i/3),Width=132,Height=108};
+        int side;
+        Assert(LauncherEngine.HitTest(tiles,6,140,22,out side)==1 && side==0 &&
+            LauncherEngine.HitTest(tiles,6,228,22,out side)==1 && side==1 &&
+            LauncherEngine.HitTest(tiles,6,340,221,out side)==5 && side==1,
+            "tile drop boundaries preserve both halves and the spare area below the last row");
+        Assert(LauncherEngine.Scroll(100,4,400,221)==-1 && LauncherEngine.Scroll(100,210,400,221)==1 &&
+            LauncherEngine.Scroll(100,120,400,221)==0 && LauncherEngine.Scroll(-1,218,400,221)==0,
+            "dragging scrolls only at the upper and lower inner edges");
+        var grid=new LauncherEngine.GridState {Count=103,Columns=8,Rows=5,Selection=39};
+        LauncherEngine.Move(ref grid,1,1);
+        Assert(grid.Top==1 && grid.Selection==40,"arrow navigation scrolls by one row at the page boundary");
+        LauncherEngine.Move(ref grid,2,1);
+        LauncherEngine.Move(ref grid,2,1);
+        Assert(grid.Top==8 && grid.Selection==64,"last page stays full without a blank row");
+        LauncherEngine.Move(ref grid,2,-1);
+        Assert(grid.Top==5 && grid.Selection==40,"paging back from a partial page returns to the preceding boundary");
+        grid.Columns=6;
+        LauncherEngine.Move(ref grid,0,0);
+        Assert(grid.Top==6 && grid.Selection==40,"resizing retains the selected app");
+    }
+
+    static async Task CheckWindowSnapshot()
+    {
+        using(var fixture=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
+            "--dock-window "+Process.GetCurrentProcess().Id){ UseShellExecute=false,CreateNoWindow=true }))
+        {
+            try
+            {
+                DockApplication tile=null;
+                List<DockApplication> list=null;
+                for(int i=0;i<80 && tile==null;i++)
+                {
+                    await Task.Delay(50);
+                    list=DockWindows.Read();
+                    tile=list.FirstOrDefault(a=>a.Window.TargetProcess==fixture.Id);
+                }
+                Assert(tile!=null && tile.Handles.Count==1 && tile.Window.TargetProcessStarted==fixture.StartTime,
+                    "minimized applications retain their taskbar window and process lifetime");
+                var again=DockWindows.Read(list).First(a=>a.Window.TargetProcess==fixture.Id);
+                Assert(Object.ReferenceEquals(tile.Entry,again.Entry),"a live window reuses its verified catalog entry");
+                tile.Window.TargetProcessStarted=fixture.StartTime.AddSeconds(-1);
+                var changed=DockWindows.Read(list).First(a=>a.Window.TargetProcess==fixture.Id);
+                Assert(!Object.ReferenceEquals(tile.Entry,changed.Entry),"changed process lifetime rejects stale metadata");
+            }
+            finally
+            {
+                if(!fixture.HasExited && (!fixture.CloseMainWindow() || !fixture.WaitForExit(1500))) fixture.Kill();
+            }
+        }
+    }
+
+    static void CheckNativeCore()
+    {
+        if(IntPtr.Size!=8) return;
+        Assert(CatalogSearch.Native!=null && DockHover.Native!=null && DockSpring.Native!=null &&
+            DockIconMotion.Native!=null && DockGlassEdge.Native!=null && TopBarRunningApps.Native!=null &&
+            TopBarPerformance.Native!=null && IslandAnchor.Native!=null && TopBarPlacement.Native!=null &&
+            LabelContrast.Native!=null && IconContrast.Native!=null && TaskbarEdge.Native!=null &&
+            DockWindows.NativeIdentity!=null && DockWindows.NativeWindows!=null,
+            "all native modules are loaded from the embedded library");
+        using(var me=Process.GetCurrentProcess())
+        {
+            long created;
+            int pkg;
+            var buffer=new char[32768+256];
+            int len=DockWindows.NativeIdentity((uint)me.Id,0,0,out created,buffer,buffer.Length,out pkg);
+            Assert(len>0 && new string(buffer,256,len).Equals(me.MainModule.FileName,StringComparison.OrdinalIgnoreCase) &&
+                DateTime.FromFileTime(created)==me.StartTime,"native identity preserves path and creation time");
+            Assert(DockWindows.NativeIdentity((uint)me.Id,created,0,out created,buffer,buffer.Length,out pkg)==0,
+                "a matching process lifetime skips image and package name queries");
+            var snapshot=new DockWindows.WindowItem[64];
+            Assert(DockWindows.NativeWindows((uint)me.Id,IntPtr.Zero,1,snapshot,snapshot.Length)>=0,
+                "window snapshot succeeds on an isolated desktop");
+        }
+        foreach(DockHoverStyle style in Enum.GetValues(typeof(DockHoverStyle)))
+        {
+            bool equal=true;
+            for(int i=-40;i<=40;i++)
+            foreach(bool fixedWidth in new[]{true,false})
+            {
+                double distance=i/13.0;
+                var expected=DockHover.Managed(style,distance,fixedWidth,12,220,35,40);
+                DockIconMotion.Pose pose;
+                DockHover.Native((int)style,distance,fixedWidth?1:0,12,220,35,40,out pose);
+                equal&=Math.Abs(expected.Zoom-pose.Zoom)+Math.Abs(expected.X-pose.X)+
+                    Math.Abs(expected.Y-pose.Y)+Math.Abs(expected.Angle-pose.Angle)<1e-9;
+            }
+            Assert(equal,"Rust hover matches managed frames for "+style);
+        }
+        foreach(int hz in new[]{30,60,90,120,144,240})
+        {
+            var a=new DockSpring(1);
+            var b=new DockSpring(1);
+            bool equal=true;
+            for(int i=0;i<hz;i++)
+            {
+                double target=i<hz/3?1.52:1;
+                bool actual=a.Advance(target,1.0/hz,38,.97,.0005);
+                bool expected=b.Managed(target,1.0/hz,38,.97,.0005);
+                equal&=actual==expected && Math.Abs(a.Value-b.Value)<1e-9;
+            }
+            Assert(equal,"Rust spring matches managed values and settle frame at "+hz+"Hz");
+        }
+        var rgba=new byte[73*59*4];
+        var random=new Random(13);
+        for(int i=0;i<6;i++)
+        {
+            if(i>0) random.NextBytes(rgba);
+            if(i==2) for(int n=0;n<rgba.Length;n+=4) rgba[n]=rgba[n+1]=rgba[n+2]=255;
+            Int32Rect a,b;
+            Assert(IconContrast.Native(rgba,rgba.Length,73,59,out a)==IconContrast.Managed(rgba,73,59,out b) && a==b,
+                "opacity, crop and contrast agree for bitmap "+i);
+        }
+        var frame=new byte[4];
+        var screen=new byte[]{45,51,92,255};
+        var samples=new[]{new DockGlassEdge.EdgeSample{Light=12,Reflection=85,Alpha=97}};
+        Assert(DockGlassEdge.Native(samples,1,screen,4,frame,4,1)==1 && frame.SequenceEqual(new byte[]{27,28,41,97}) &&
+            DockGlassEdge.Native(samples,1,screen,4,frame,4,1)==0,"premultiplied glass skips identical frames");
+        var perf=new TopBarPerformance();
+        perf.Sample(TopBarItem.Memory|TopBarItem.Cpu);
+        Assert(perf.Memory>=0 && perf.Memory<=100 && perf.Cpu==-1,"native performance counters start with no CPU delta");
+        perf.Sample(0);
+        Assert(perf.Cpu==-1 && perf.Memory==-1,"disabled counters reset");
+        foreach(Dock edge in Enum.GetValues(typeof(Dock)))
+        {
+            var area=new Rect(-2000,-240,1800,900);
+            var point=new Point(edge==Dock.Left?-2000:edge==Dock.Right?-200:-1400,edge==Dock.Top?-240:edge==Dock.Bottom?660:100);
+            var anchor=IslandAnchor.Drop("monitor",area,point,new Rect(-1800,-140,300,90));
+            var loc=anchor.Locate(area,new Size(400,290));
+            Assert(anchor.Side==edge && area.Contains(new Rect(loc,new Size(400,290))),
+                "snapping and expanding on negative coordinates at "+edge);
+        }
+    }
+
+    static void CheckNativeCatalog()
+    {
+        if(IntPtr.Size!=8) return;
+        var rows=new List<Row>();
+        int n=0;
+        foreach(string name in new[]{"Win","we","WeChat","微信","企业微信","WeWork","i","İstanbul","应用1","e\u0301","\u00e9","Größe","Résumé","café","a-b","A B","你好💡","中文软件"})
+        {
+            var entry=new AppEntry{Name=name,Target=@"C:\Tools\"+name+" "+(++n)+".exe",Category="常用分组"};
+            rows.Add(new Row { Entry=entry,SearchFileNames=new[]{name+".lnk","微信"+n+".exe"} });
+        }
+        foreach(CatalogSearch.Mode mode in Enum.GetValues(typeof(CatalogSearch.Mode)))
+        {
+            CatalogSearch index=null;
+            foreach(string query in new[]{"Win","we","WE","组","A B","应用1","微信","微信12","e\u0301","💡","微信 企","é","lnk","exe","i","ss","a-b","C:\\Tools","We 常用"," 1 ","Größe","中文"})
+            {
+                string[] terms=query.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+                var actual=CatalogSearch.Filter(ref index,rows,mode,query,terms);
+                IEnumerable<Row> expected;
+                if(mode==CatalogSearch.Mode.Panel)
+                    expected=rows.Select(r=>new { Row=r, Rank=AppEntry.SearchRank(r.Name,r.SearchFileNames,query,terms) })
+                        .Where(m=>m.Rank>=0).OrderBy(m=>m.Rank).Select(m=>m.Row);
+                else
+                {
+                    expected=rows.Where(r=>AppEntry.MatchesTerms(r.SearchText,terms));
+                    if(mode==CatalogSearch.Mode.Dock)
+                        expected=expected.OrderBy(r=>r.Name.StartsWith(query,StringComparison.CurrentCultureIgnoreCase)?0:1);
+                }
+                Assert(actual!=null && actual.SequenceEqual(expected),"stable native "+mode+" ranking for "+query);
+            }
+        }
     }
 
     static void CheckProcessScan()
@@ -3967,7 +4226,7 @@ class Test
                 Assert(!((TextBlock)strip.FindName("Day")).IsVisible && !((TextBlock)strip.FindName("LunarDate")).IsVisible &&
                     ((TextBlock)strip.FindName("Time")).IsVisible,
                     "the time can stay visible without a date");
-                foreach(var item in new[]{"Time","Network","Battery","Volume","Quick"})
+                foreach(var item in new[]{"Time","Network","Battery","Volume"})
                     Find<CheckBox>(w,"TopBar"+item).IsChecked=false;
                 Assert((SystemParameters.HighContrast || ((SolidColorBrush)strip.Background).Color.A==0) &&
                     !((StackPanel)strip.FindName("Clock")).IsVisible && !((StackPanel)strip.FindName("Status")).IsVisible &&

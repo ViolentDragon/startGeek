@@ -57,7 +57,25 @@ namespace Qige
             if(!hide) { Dispose(); return; }
             if(guard!=null && !guard.HasExited) return;
             Dispose();
-            var info=new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,Argument) {
+            // The managed helper can reopen recovery files from every previous version.
+            // Never let a new helper overwrite a pending recovery transaction.
+            if(!File.Exists(RecoveryFile))
+            using(var file=NativeCore.Open("Qige.Guard.exe"))
+            {
+                if(file!=null)
+                {
+                    try { StartGuard(file.Name); return; }
+                    catch(System.ComponentModel.Win32Exception) { }
+                    catch(InvalidOperationException) { }
+                    catch(IOException) { }
+                }
+            }
+            StartGuard(Assembly.GetExecutingAssembly().Location);
+        }
+
+        private void StartGuard(string path)
+        {
+            var info=new ProcessStartInfo(path,Argument) {
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true
             };
             guard=Process.Start(info);

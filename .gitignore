@@ -23,5 +23,6 @@
 !/tests/
 /tests/*
 !/tests/*.cs
+!/tests/guard_fixture.rs
 !/tests/*.ps1
 

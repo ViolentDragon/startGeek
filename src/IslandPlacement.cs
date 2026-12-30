@@ -25,6 +25,7 @@ namespace Qige
 
         internal static Dock Nearest(Rect area,Point pointer)
         {
+            if(TopBarPlacement.Native!=null) return (Dock)TopBarPlacement.Nearest(area,pointer);
             double x=Math.Min(pointer.X-area.Left,area.Right-pointer.X);
             double y=Math.Min(pointer.Y-area.Top,area.Bottom-pointer.Y);
             if(x<y) return pointer.X-area.Left < area.Width/2 ? Dock.Left : Dock.Right;
@@ -43,8 +44,16 @@ namespace Qige
 
         // Use the same fraction of remaining space when the capsule changes size.
         // The expanded panel always covers the old hover target, even at a corner.
+        internal delegate void Anchor(int edge,double along,double width,double height,out double x,out double y);
+        internal static readonly Anchor Native=NativeCore.Bind<Anchor>("qige_anchor");
         internal Point Locate(Rect area,Size size)
         {
+            if(Native!=null)
+            {
+                double x,y;
+                Native((int)Side,Along,area.Width-size.Width,area.Height-size.Height,out x,out y);
+                return new Point(area.Left+x,area.Top+y);
+            }
             double dx=Math.Max(0,area.Width-size.Width), dy=Math.Max(0,area.Height-size.Height);
             return new Point(area.Left+dx*(Side==Dock.Left ? 0 : Side==Dock.Right ? 1 : Along),
                              area.Top+dy*(Side==Dock.Top ? 0 : Side==Dock.Bottom ? 1 : Along));

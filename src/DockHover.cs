@@ -109,7 +109,10 @@ namespace Qige
     {
         private readonly TranslateTransform position=new TranslateTransform();
         private readonly RotateTransform orbitSpin=new RotateTransform(0,0,26);
-        private readonly DockSpring tail=new DockSpring(0);
+        private DockSpring tail=new DockSpring(0);
+        internal delegate void Hover(int kind,double distance,int fixedWidth,double scroll,double width,
+            double center,double art,out DockIconMotion.Pose target);
+        internal static readonly Hover Native=NativeCore.Bind<Hover>("qige_hover");
         private DockHoverStyle style;
         private double stretch;
 
@@ -144,8 +147,19 @@ namespace Qige
         internal static void Target(DockIconMotion icon,DockHoverStyle kind,double distance,
             bool fixedWidth,double scrollX,double viewport)
         {
+            if(Math.Abs(distance)>=2.35) { icon.Target(1);return; }
+            DockIconMotion.Pose pose;
+            double center=fixedWidth && viewport>0 ? icon.SlotCenter : 0;
+            if(Native!=null) Native((int)kind,distance,fixedWidth?1:0,scrollX,viewport,center,icon.Artwork.Width,out pose);
+            else pose=Managed(kind,distance,fixedWidth,scrollX,viewport,center,icon.Artwork.Width);
+            icon.Target(pose.Zoom,pose.X,pose.Y,pose.Angle);
+        }
+
+        internal static DockIconMotion.Pose Managed(DockHoverStyle kind,double distance,
+            bool fixedWidth,double scrollX,double viewport,double center,double art)
+        {
             double weight=Influence(kind,distance);
-            if(weight==0) { icon.Target(1);return; }
+            if(weight==0) return new DockIconMotion.Pose { Zoom=1 };
             double scale=1+Zoom(kind)*weight;
             double x=fixedWidth ? 10*distance*weight : 0;
             double y=0,angle=0;
@@ -167,12 +181,12 @@ namespace Qige
             if(fixedWidth && viewport>0)
             {
                 double radians=Math.Abs(angle)*Math.PI/180;
-                double half=icon.Artwork.Width*scale*(Math.Cos(radians)+Math.Sin(radians))/2;
-                double left=scrollX+half-icon.SlotCenter;
-                double right=scrollX+viewport-half-icon.SlotCenter;
+                double half=art*scale*(Math.Cos(radians)+Math.Sin(radians))/2;
+                double left=scrollX+half-center;
+                double right=scrollX+viewport-half-center;
                 if(left<=right) x=Math.Max(left,Math.Min(right,x));
             }
-            icon.Target(scale,x,y,angle);
+            return new DockIconMotion.Pose { Zoom=scale,X=x,Y=y,Angle=angle };
         }
 
         internal static bool NeedsArt(DockHoverStyle kind)

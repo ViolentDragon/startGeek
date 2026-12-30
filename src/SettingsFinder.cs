@@ -193,7 +193,6 @@ namespace Qige
             add("TopBarNetwork","顶栏网络与 Wi-Fi","可用网络 网络面板 网络连接 断开 忘记 无线 宽带 IP地址 WLAN wifi");
             add("TopBarVolume","顶栏音量","声音");
             add("TopBarBattery","顶栏电池电量","电源");
-            add("TopBarQuick","顶栏快捷设置","控制中心");
             add("TopBarCpu","顶栏 CPU 占用","处理器 性能");
             add("TopBarMemory","顶栏内存占用","性能 RAM");
             add("TopBarWeather","顶栏天气","气温");

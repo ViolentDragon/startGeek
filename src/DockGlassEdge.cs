@@ -14,7 +14,7 @@ namespace Qige
 {
     internal sealed class DockGlassEdge : Image, IDisposable
     {
-        private struct EdgeSample
+        internal struct EdgeSample
         {
             internal int Output, Backdrop, TangentBefore, TangentAfter, Near, Far;
             internal byte Light, Reflection, Alpha;
@@ -22,7 +22,10 @@ namespace Qige
 
         private Int32Rect plate;
         private int radius, padding, lastFrame;
-        private List<EdgeSample> samples;
+        internal delegate int PaintPixels([In] EdgeSample[] samples,int count,[In] byte[] screen,int srcSize,
+            [In,Out] byte[] pixels,int dstSize,int refract);
+        internal static readonly PaintPixels Native=NativeCore.Bind<PaintPixels>("qige_paint");
+        private EdgeSample[] samples;
         private Capture capture, pending;
         private byte[] pixels;
         private WriteableBitmap material;
@@ -95,7 +98,7 @@ namespace Qige
             capture=new Capture(plate.Width+padding*2,plate.Height+padding*2);
             pixels=new byte[plate.Width*plate.Height*4];
             material=new WriteableBitmap(plate.Width,plate.Height,96*scale,96*scale,PixelFormats.Pbgra32,null);
-            samples=BuildSamples(scale);
+            samples=BuildSamples(scale).ToArray();
             Paint(false);
             Source=material;
         }
@@ -236,6 +239,13 @@ namespace Qige
 
         private void Paint(bool refract)
         {
+            if(Native!=null && samples.Length>0)
+            {
+                var screen=capture.Screen;
+                int status=Native(samples,samples.Length,screen,screen.Length,pixels,pixels.Length,refract?1:0);
+                if(status>0) material.WritePixels(new Int32Rect(0,0,plate.Width,plate.Height),pixels,plate.Width*4,0);
+                if(status>=0) return;
+            }
             bool changed=false;
             foreach (var sample in samples)
             {

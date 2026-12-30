@@ -12,6 +12,8 @@ namespace Qige
     internal static class TopBarPlacement
     {
         internal const double StripHeight=34, RailWidth=84;
+        internal delegate int Edge(double left,double top,double right,double bottom);
+        internal static readonly Edge Native=NativeCore.Bind<Edge>("qige_edge");
 
         internal static bool IsSide(AppBarEdge edge)
         {
@@ -31,6 +33,7 @@ namespace Qige
 
         internal static AppBarEdge Nearest(Rect screen,Point p)
         {
+            if(Native!=null) return (AppBarEdge)Native(p.X-screen.Left,p.Y-screen.Top,screen.Right-p.X,screen.Bottom-p.Y);
             double x=Math.Min(p.X-screen.Left,screen.Right-p.X);
             double y=Math.Min(p.Y-screen.Top,screen.Bottom-p.Y);
             if(x<y) return p.X-screen.Left<screen.Right-p.X ? AppBarEdge.Left : AppBarEdge.Right;

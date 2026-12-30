@@ -66,7 +66,6 @@ namespace Qige
             Bind(bar.Volume,"音量","\uE767","声音设置",()=>open("ms-settings:sound"));
             Bind(bar.Battery,"电池电量","\uE850","电源和电池设置",()=>open("ms-settings:powersleep"));
             Bind(bar.Input,"输入法","\uE765","输入设置",()=>open("ms-settings:typing"));
-            Bind(bar.Quick,"快捷设置","\uE9E9","Windows 快捷设置",()=>open(DesktopTopBar.SystemPage("ms-actioncenter:","ms-controlcenter")));
             Bind(bar.Cpu,"CPU 占用","\uE9D9","任务管理器",tasks);
             Bind(bar.Memory,"内存占用","\uE9D9","任务管理器",tasks);
             Bind(bar.Weather,"天气","\uE753","打开天气",()=>open(DesktopTopBar.SystemPage(null,"bingweather","ms-widgetboard","ms-widgets")));
@@ -236,12 +235,6 @@ namespace Qige
             }
             else if(button==bar.Volume)
                 Link("音量合成器","\uE9E9",()=>open("ms-settings:apps-volume"));
-            else if(button==bar.Quick)
-            {
-                Link("显示设置","\uE7F4",()=>open("ms-settings:display"));
-                Link("蓝牙和设备","\uE702",()=>open("ms-settings:bluetooth"));
-                Settings("Windows 设置","ms-settings:");
-            }
             else if(button==bar.Input)
             {
                 if(inputs==null)

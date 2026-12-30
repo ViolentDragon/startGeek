@@ -5,16 +5,29 @@ using System.Windows.Media;
 
 namespace Qige
 {
-    internal sealed class DockSpring
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    internal struct DockSpring
     {
-        internal double Value { get; private set; }
+        private double value;
+        internal double Value { get { return value; } private set { this.value=value; } }
         private double velocity;
 
-        internal DockSpring(double value) { Value=value; }
+        internal DockSpring(double value) { this.value=value; velocity=0; }
+
+        internal delegate int Integrate(ref DockSpring spring,double target,double dt,double frequency,double damping,double tolerance);
+        internal static readonly Integrate Native=NativeCore.Bind<Integrate>("qige_spring");
 
         internal void Reset(double value) { Value=value; velocity=0; }
+        internal bool Settled(double target) { return value==target && velocity==0; }
 
         internal bool Advance(double target,double seconds,double frequency,double damping,double tolerance)
+        {
+            if (Value==target && velocity==0) return false;
+            if (Native!=null) return Native(ref this,target,seconds,frequency,damping,tolerance)!=0;
+            return Managed(target,seconds,frequency,damping,tolerance);
+        }
+
+        internal bool Managed(double target,double seconds,double frequency,double damping,double tolerance)
         {
             if (Value==target && velocity==0) return false;
             if (seconds <= 0) return Math.Abs(Value-target)>tolerance || Math.Abs(velocity)>tolerance*frequency;
@@ -96,13 +109,16 @@ namespace Qige
         internal readonly ScaleTransform Scale=new ScaleTransform(1,1);
         private readonly TranslateTransform offset=new TranslateTransform();
         private readonly RotateTransform tilt=new RotateTransform();
-        private readonly DockSpring angle=new DockSpring(0);
+        private DockSpring angle=new DockSpring(0);
         private readonly TranslateTransform position=new TranslateTransform();
         private readonly ScaleTransform hitScale=new ScaleTransform();
-        private readonly DockSpring zoom=new DockSpring(1), horizontal=new DockSpring(0), lift=new DockSpring(0);
+        private DockSpring zoom=new DockSpring(1), horizontal=new DockSpring(0), lift=new DockSpring(0);
         private readonly Grid content;
         private DockReflection reflection;
-        private double targetZoom=1, targetX, targetY, targetAngle;
+        internal struct Pose { internal double Zoom,X,Y,Angle; }
+        private Pose target=new Pose { Zoom=1 };
+        internal delegate int Integrate(ref DockSpring zoom,ref DockSpring x,ref DockSpring y,ref DockSpring angle,ref Pose target,double dt);
+        internal static readonly Integrate Native=NativeCore.Bind<Integrate>("qige_step");
 
         internal DockIconMotion(Button button,Grid content,FrameworkElement artwork,AppEntry entry)
         {
@@ -128,10 +144,7 @@ namespace Qige
 
         internal void Target(double scale,double x=0,double y=0,double degrees=0)
         {
-            targetZoom=scale;
-            targetX=x;
-            targetY=y;
-            targetAngle=degrees;
+            target=new Pose { Zoom=scale,X=x,Y=y,Angle=degrees };
         }
 
         internal bool Step(double seconds,bool reducedMotion,double rise=0)
@@ -139,17 +152,25 @@ namespace Qige
             bool moving=false;
             if (reducedMotion)
             {
-                zoom.Reset(targetZoom);
-                horizontal.Reset(targetX);
-                lift.Reset(targetY);
-                angle.Reset(targetAngle);
+                zoom.Reset(target.Zoom);
+                horizontal.Reset(target.X);
+                lift.Reset(target.Y);
+                angle.Reset(target.Angle);
             }
+            else if(zoom.Settled(target.Zoom) && horizontal.Settled(target.X) &&
+                lift.Settled(target.Y) && angle.Settled(target.Angle))
+            {
+                // An expanding running-app grid can still move an otherwise stationary anchor.
+                if(offset.Y!=lift.Value-rise) offset.Y=lift.Value-rise;
+                if(tilt.Angle==angle.Value && Scale.ScaleX==zoom.Value) return false;
+            }
+            else if(Native!=null) moving=Native(ref zoom,ref horizontal,ref lift,ref angle,ref target,seconds)!=0;
             else
             {
-                moving=zoom.Advance(targetZoom,seconds,38,0.97,0.0005);
-                moving|=horizontal.Advance(targetX,seconds,26,0.78,0.05);
-                moving|=lift.Advance(targetY,seconds,35,0.72,0.05);
-                moving|=angle.Advance(targetAngle,seconds,35,0.86,0.02);
+                moving=zoom.Advance(target.Zoom,seconds,38,0.97,0.0005);
+                moving|=horizontal.Advance(target.X,seconds,26,0.78,0.05);
+                moving|=lift.Advance(target.Y,seconds,35,0.72,0.05);
+                moving|=angle.Advance(target.Angle,seconds,35,0.86,0.02);
             }
             if(tilt.Angle!=angle.Value) tilt.Angle=angle.Value;
             if (Scale.ScaleX!=zoom.Value) Scale.ScaleX=Scale.ScaleY=zoom.Value;

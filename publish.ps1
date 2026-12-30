@@ -165,7 +165,7 @@ function Publish-Changes([switch]$OnlyIfChanged) {
     foreach ($file in $staged) {
         if (($paths -cnotcontains $file) -and $file -cne 'src/CursorThemes.zip' -and
             $file -cnotmatch '^(src|tests)/[^/]+\.(cs|ps1|xaml|manifest|ico|png|jpe?g|md)$' -and
-            $file -cne 'src/process_scan.rs') {
+            $file -cne 'tests/guard_fixture.rs' -and $file -cnotmatch '^src/[a-z][a-z0-9_]*\.rs$') {
             throw "Unexpected staged path: $file"
         }
     }

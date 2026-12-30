@@ -155,6 +155,7 @@ namespace Qige
         private static AppEntry ReadEntry(uint id,List<DockApplication> previous,out DateTime started,out string shellTarget,
             ISet<string> onlyPackages=null)
         {
+            if(NativeIdentity!=null) return NativeEntry(id,previous,out started,out shellTarget,onlyPackages);
             shellTarget=null;
             started=default(DateTime);
             const uint QueryLimitedInformation=0x1000;
@@ -190,13 +191,17 @@ namespace Qige
                     path=new StringBuilder(size);
                     if (!QueryFullProcessImageName(process,0,path,ref size)) return null;
                 }
-                string file=path.ToString();
-                string name=System.IO.Path.GetFileNameWithoutExtension(file);
-                if (String.Equals(name,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase) ||
-                    String.Equals(name,"ShellExperienceHost",StringComparison.OrdinalIgnoreCase)) return null;
-                // Only identity is needed. Icon names always come from the saved pins.
-                return AppEntry.FromFile(file,"",false);
+                return EntryForPath(path.ToString());
             }
+        }
+
+        private static AppEntry EntryForPath(string file)
+        {
+            string name=System.IO.Path.GetFileNameWithoutExtension(file);
+            if (String.Equals(name,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(name,"ShellExperienceHost",StringComparison.OrdinalIgnoreCase)) return null;
+            // Only identity is needed. Icon names always come from the saved pins.
+            return AppEntry.FromFile(file,"",false);
         }
 
         // Several packaged apps can share one ApplicationFrameHost. Group by the
@@ -214,91 +219,71 @@ namespace Qige
             ISet<string> background=null)
         {
             var apps = new Dictionary<string,DockApplication>(StringComparer.OrdinalIgnoreCase);
-            using (var me = Process.GetCurrentProcess())
+            uint session;
+            if (!ProcessIdToSessionId(CurrentPid,out session)) return new List<DockApplication>();
+            var visited = new Dictionary<uint,DockApplication>();
+            var hidden = background==null ? null : new HashSet<uint>();
+            foreach(var item in WindowSnapshot(recent,background!=null))
             {
-                uint session;
-                if (!ProcessIdToSessionId((uint)me.Id,out session)) return new List<DockApplication>();
-                var visited = new Dictionary<uint,DockApplication>();
-                var hidden = new HashSet<uint>();
-                EnumWindows((window,state) =>
+                uint pid=item.Process,owner=item.Owner;
+                var window=item.Handle;
+                bool visible=item.Visible!=0;
+                if(!visible && (visited.ContainsKey(pid) || !hidden.Add(pid))) continue;
+                DockApplication app;
+                if (visited.TryGetValue(pid,out app))
                 {
-                    // Skip our own HWNDs before a title query can synchronously call the UI thread.
-                    uint pid;
-                    GetWindowThreadProcessId(window,out pid);
-                    if (pid == 0 || pid == me.Id) return true;
-                    // A client sent to the tray can still own its hidden main window.
-                    // Its dot stays on, but never offer a hidden window as a click target.
-                    bool visible=IsWindowVisible(window);
-                    uint owner=pid;
-                    if (visible)
+                    if (app != null) app.Handles.Add(window);
+                    continue;
+                }
+                if (visible) visited.Add(pid,null);
+                try
+                {
+                    uint ownerSession;
+                    if (!ProcessIdToSessionId(pid,out ownerSession) || session!=ownerSession) continue;
+                    DateTime started;
+                    string shellTarget;
+                    var entry=ReadEntry(pid,previous,out started,out shellTarget);
+                    if (entry==null) continue;
+                    if (!visible)
                     {
-                        if (!IsIsolatedAppWindow(window,recent)) return true;
-                        pid=ContentProcess(window,owner);
-                        if(pid==me.Id) return true;
+                        background.Add(entry.Target);
+                        if (shellTarget!=null) background.Add(shellTarget);
+                        continue;
                     }
-                    else
+                    if (!apps.TryGetValue(entry.Target,out app))
                     {
-                        if (background==null || visited.ContainsKey(pid) || hidden.Contains(pid) ||
-                            GetWindowTextLength(window)==0) return true;
-                        hidden.Add(pid);
-                    }
-                    DockApplication app;
-                    if (visited.TryGetValue(pid,out app))
-                    {
-                        if (app != null) app.Handles.Add(window);
-                        return true;
-                    }
-                    if (visible) visited.Add(pid,null);
-                    try
-                    {
-                        uint ownerSession;
-                        if (!ProcessIdToSessionId(pid,out ownerSession) || session!=ownerSession) return true;
-                        DateTime started;
-                        string shellTarget;
-                        var entry=ReadEntry(pid,previous,out started,out shellTarget);
-                        if (entry==null) return true;
-                        if (!visible)
+                        var windowStarted=started;
+                        var windowProcess=System.IO.Path.GetFileNameWithoutExtension(entry.Target);
+                        if(owner!=pid)
                         {
-                            background.Add(entry.Target);
-                            if (shellTarget!=null) background.Add(shellTarget);
-                            return true;
-                        }
-                        if (!apps.TryGetValue(entry.Target,out app))
-                        {
-                            var windowStarted=started;
-                            var windowProcess=System.IO.Path.GetFileNameWithoutExtension(entry.Target);
-                            if(owner!=pid)
+                            using(var frame=Process.GetProcessById((int)owner))
                             {
-                                using(var frame=Process.GetProcessById((int)owner))
-                                {
-                                    windowProcess=frame.ProcessName;
-                                    if(!String.Equals(windowProcess,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase)) return true;
-                                    windowStarted=frame.StartTime;
-                                }
+                                windowProcess=frame.ProcessName;
+                                if(!String.Equals(windowProcess,"ApplicationFrameHost",StringComparison.OrdinalIgnoreCase)) continue;
+                                windowStarted=frame.StartTime;
                             }
-                            app=new DockApplication
-                            {
-                                Entry = entry,
-                                ShellTarget = shellTarget,
-                                ContentProcess = owner==pid ? 0 : pid, ContentStarted = started,
-                                Window = new IslandNotice
-                                {
-                                    TargetWindow = window, TargetProcess = owner, TargetProcessStarted = windowStarted,
-                                    TargetProcessName = windowProcess
-                                }
-                            };
-                            apps.Add(entry.Target,app);
                         }
-                        visited[pid]=app;
-                        app.Handles.Add(window);
+                        app=new DockApplication
+                        {
+                            Entry = entry,
+                            ShellTarget = shellTarget,
+                            ContentProcess = owner==pid ? 0 : pid, ContentStarted = started,
+                            Window = new IslandNotice
+                            {
+                                TargetWindow = window, TargetProcess = owner, TargetProcessStarted = windowStarted,
+                                TargetProcessName = windowProcess
+                            }
+                        };
+                        apps.Add(entry.Target,app);
                     }
-                    catch (Win32Exception) { }
-                    catch (InvalidOperationException) { }
-                    catch (ArgumentException) { }
-                    catch (NotSupportedException) { }
-                    catch (UnauthorizedAccessException) { }
-                    return true;
-                },IntPtr.Zero);
+                    visited[pid]=app;
+                    app.Handles.Add(window);
+                }
+                catch (Win32Exception) { }
+                catch (InvalidOperationException) { }
+                catch (ArgumentException) { }
+                catch (NotSupportedException) { }
+                catch (UnauthorizedAccessException) { }
             }
             return apps.Values.OrderBy(app => app.Entry.Name,StringComparer.CurrentCultureIgnoreCase)
                 .ThenBy(app => app.Entry.Target,StringComparer.OrdinalIgnoreCase).ToList();

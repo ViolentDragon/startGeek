@@ -47,8 +47,6 @@ namespace Qige
                 Item("解决声音问题","\uE90F",()=>Troubleshoot("AudioTroubleshooter")));
             bar.Battery.ContextMenu=Menu(Item("电源和电池设置","\uE850","ms-settings:powersleep"),
                 Item("电源选项","\uE945",SystemFile("powercfg.cpl")));
-            bar.Quick.ContextMenu=Menu(Item("快捷设置","\uE9E9",()=>this.launch(bar.Quick)),
-                Item("任务栏设置","\uE713","ms-settings:taskbar"));
             bar.Weather.ContextMenu=FeedMenu(bar.Weather,"打开天气","\uE753");
             bar.News.ContextMenu=FeedMenu(bar.News,"打开新闻","\uE8A5");
         }

@@ -63,7 +63,7 @@ namespace Qige
     {
         internal readonly Canvas Root;
         internal readonly TopBarRunningApps Running;
-        internal readonly Button Apps,Date,Time,Input,Weather,News,Cpu,Memory,Network,Volume,Battery,Quick;
+        internal readonly Button Apps,Date,Time,Input,Weather,News,Cpu,Memory,Network,Volume,Battery;
         internal readonly StackPanel Clock,Status,Performance;
         internal readonly StackPanel Reminders=new StackPanel { Orientation=Orientation.Horizontal,Visibility=Visibility.Collapsed };
         private readonly StackPanel calendarDate;
@@ -97,7 +97,6 @@ namespace Qige
             Network=(Button)Root.FindName("NetworkButton");
             Volume=(Button)Root.FindName("VolumeButton");
             Battery=(Button)Root.FindName("BatteryButton");
-            Quick=(Button)Root.FindName("QuickButton");
             Performance=(StackPanel)Root.FindName("Performance");
             Cpu=(Button)Root.FindName("CpuButton");
             Memory=(Button)Root.FindName("MemoryButton");
@@ -129,7 +128,7 @@ namespace Qige
             Running.Configure(prefs,edge);
             Root.Background=SystemParameters.HighContrast ? SystemColors.WindowBrush :
                 prefs.ClearTopBar ? Brushes.Transparent : frost;
-            foreach(var button in new[]{Apps,Weather,News,Date,Time,Cpu,Memory,Input,Network,Volume,Battery,Quick})
+            foreach(var button in new[]{Apps,Weather,News,Date,Time,Cpu,Memory,Input,Network,Volume,Battery})
                 button.Foreground=SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.White;
             items=prefs.BarItems;
             clockPosition=prefs.TopBarClock;
@@ -209,12 +208,11 @@ namespace Qige
         internal void SetStatus(TopBarStatus value)
         {
             devices=value;
-            var visibleDevices=items & (TopBarItem.Devices|TopBarItem.Quick);
+            var visibleDevices=items & TopBarItem.Devices;
             if(value.Battery<0) visibleDevices &= ~TopBarItem.Battery;
             Status.Visibility=visibleDevices==0 ? Visibility.Collapsed : Visibility.Visible;
             Network.Visibility=Show(TopBarItem.Network);
             Volume.Visibility=Show(TopBarItem.Volume);
-            Quick.Visibility=Show(TopBarItem.Quick);
             network.Opacity=value.Connected ? 1 : 0.55;
             offline.Visibility=value.Connected ? Visibility.Collapsed : Visibility.Visible;
             string level=value.Volume<0 ? "无音频设备" : value.Muted ? "已静音" : value.Volume+"%";

@@ -204,9 +204,11 @@ namespace Qige
         private List<Row> unfilteredMatches;
         private string unfilteredSummary;
         private List<Row> libraryRows = new List<Row>();
+        private CatalogSearch panelSearch,librarySearch;
         private List<Row> panelRows = new List<Row>();
         private List<Row> newRows = new List<Row>();
         private readonly ObservableCollection<Row> visibleTiles = new ObservableCollection<Row>();
+        private readonly HashSet<Row> wantedTiles = new HashSet<Row>();
         private int columns = 6, visibleRows = 4, topRow;
         private bool updatingScroll;
         private Point? pointerAtLastKey;
@@ -448,6 +450,7 @@ namespace Qige
             defaultBackdrop = null;
             emptyAction = null;
             libraryRows=new List<Row>(); panelRows=new List<Row>();
+            panelSearch=librarySearch=null;
             newRows=new List<Row>(); matches=new List<Row>();
             unfilteredMatches = null; unfilteredSummary = null;
         }
@@ -610,7 +613,7 @@ namespace Qige
                 if (group != null) filtered = filtered.Where(row => String.Equals(row.Entry.GroupKey, group, StringComparison.CurrentCultureIgnoreCase));
                 else if (query.Length == 0 && newRows.Count > 0)
                     filtered = newRows.Concat(filtered.Where(row => !row.Entry.IsNew));
-                var rows = filtered.ToList();
+                var rows = filtered as List<Row> ?? filtered.ToList();
                 ShowRows(rows,rows.Count+" 项");
                 if (searching && rows.Count == 0)
                     Empty("没有找到匹配的软件","试试更短的名称，或清除搜索查看原来的列表。","清除搜索",()=>{search.Clear();search.Focus();});
@@ -681,6 +684,7 @@ namespace Qige
                 return existing.TryGetValue(entry, out row) ? row : MakeRow(entry, true);
             }).ToList();
             libraryRows = SortRows(rows);
+            panelSearch=librarySearch=null;
             panelRows = data.Settings.CustomTileOrder ? rows : libraryRows;
             // Collection appends entries. Show the latest first without changing their normal slots.
             newRows = rows.Where(row => row.Entry.IsNew).Reverse().ToList();
@@ -720,6 +724,10 @@ namespace Qige
         {
             var terms = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
             if (terms.Length == 0) return includeEntryDetails ? libraryRows : panelRows;
+            var ranked=includeEntryDetails ?
+                CatalogSearch.Filter(ref librarySearch,libraryRows,CatalogSearch.Mode.Library,query,terms) :
+                CatalogSearch.Filter(ref panelSearch,libraryRows,CatalogSearch.Mode.Panel,query,terms);
+            if(ranked!=null) return ranked;
             if (includeEntryDetails) return libraryRows.Where(row => AppEntry.MatchesTerms(row.SearchText, terms));
             return libraryRows.Select(row => new { Row = row, Rank = AppEntry.SearchRank(row.Name, row.SearchFileNames, query, terms) })
                 .Where(match => match.Rank >= 0).OrderBy(match => match.Rank).Select(match => match.Row);
@@ -754,24 +762,28 @@ namespace Qige
             visibleRows = nextRows;
             results.Tag = columns;
             area.Tag = visibleRows;
-            topRow = Math.Min(anchor / columns, LastTopRow);
+            if(!Navigate(0,anchor,0)) topRow = Math.Min(anchor / columns, LastTopRow);
             DisplayTiles(anchor);
         }
         private void DisplayTiles(int index)
         {
             int start = topRow * columns;
-            var page = matches.GetRange(start, Math.Min(visibleRows * columns, matches.Count - start));
-            if (!visibleTiles.SequenceEqual(page))
+            int count=Math.Min(visibleRows*columns,matches.Count-start);
+            bool same=visibleTiles.Count==count;
+            for(int i=0;same && i<count;i++) same=visibleTiles[i]==matches[start+i];
+            if (!same)
             {
-                var wanted = new HashSet<Row>(page);
+                for(int i=0;i<count;i++) wantedTiles.Add(matches[start+i]);
                 for (int i = visibleTiles.Count - 1; i >= 0; i--)
-                    if (!wanted.Contains(visibleTiles[i])) visibleTiles.RemoveAt(i);
-                for (int i = 0; i < page.Count; i++)
+                    if (!wantedTiles.Contains(visibleTiles[i])) visibleTiles.RemoveAt(i);
+                wantedTiles.Clear();
+                for (int i = 0; i < count; i++)
                 {
-                    if (i < visibleTiles.Count && visibleTiles[i] == page[i]) continue;
-                    int previous = visibleTiles.IndexOf(page[i]);
+                    var item=matches[start+i];
+                    if (i < visibleTiles.Count && visibleTiles[i] == item) continue;
+                    int previous = visibleTiles.IndexOf(item);
                     if (previous >= 0) visibleTiles.Move(previous, i);
-                    else visibleTiles.Insert(i, page[i]);
+                    else visibleTiles.Insert(i, item);
                 }
             }
             SelectTile(index);
@@ -811,9 +823,19 @@ namespace Qige
             topRow = next;
             DisplayTiles(index);
         }
+        private bool Navigate(int action,int selection,int step)
+        {
+            if(LauncherEngine.Move==null) return false;
+            var grid=new LauncherEngine.GridState { Count=matches.Count,Columns=columns,Rows=visibleRows,Top=topRow,Selection=selection };
+            LauncherEngine.Move(ref grid,action,step);
+            if(action==0) topRow=grid.Top;
+            else ScrollTiles(grid.Top,grid.Selection);
+            return true;
+        }
         private void TurnPage(int direction)
         {
             if ((direction < 0 && topRow == 0) || (direction > 0 && topRow == LastTopRow)) return;
+            if(Navigate(2,0,direction)) return;
             int row = direction > 0 ? (topRow / visibleRows + 1) * visibleRows : (topRow - 1) / visibleRows * visibleRows;
             ScrollTiles(row, Math.Min(row, LastTopRow) * columns);
         }
@@ -1232,9 +1254,12 @@ namespace Qige
             e.Handled = true;
             int current = topRow * columns + Math.Max(0, results.SelectedIndex);
             int step = horizontal ? (e.Key == Key.Right ? 1 : -1) : (e.Key == Key.Down ? columns : -columns);
-            int next = Math.Max(0, Math.Min(matches.Count - 1, current + step));
-            int row = Math.Max(next / columns - visibleRows + 1, Math.Min(topRow, next / columns));
-            ScrollTiles(row, next);
+            if(!Navigate(1,current,step))
+            {
+                int next = Math.Max(0, Math.Min(matches.Count - 1, current + step));
+                int row = Math.Max(next / columns - visibleRows + 1, Math.Min(topRow, next / columns));
+                ScrollTiles(row, next);
+            }
             if (searching && search.Text.Length > 0) tileArea.Focus();
             else search.Focus();
         }
@@ -1858,6 +1883,7 @@ namespace Qige
                 finishVisualPreview=null;
                 visualSettings=null;
                 activeDockEditor=null;
+                librarySearch=null;
                 activeBarEditor=null;
                 activeAboutEditor=null;
                 if(finish!=null) finish();
@@ -2131,7 +2157,8 @@ namespace Qige
             Action<bool> fillList=keepSelection=>{
                 var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (keepSelection) previous.UnionWith(entries.SelectedItems.Cast<Row>().Select(row => row.Entry.Target));
-                var rows = FilterLibrary(filter.Text, includeEntryDetails: true).ToList();
+                var filtered=FilterLibrary(filter.Text, includeEntryDetails: true);
+                var rows=filtered as List<Row> ?? filtered.ToList();
                 entries.ItemsSource=rows;
                 foreach (var row in rows.Where(row => previous.Contains(row.Entry.Target))) entries.SelectedItems.Add(row);
                 alphabet.SetAvailable(rows.Select(row => row.SortInitial));

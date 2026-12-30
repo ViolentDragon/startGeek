@@ -229,9 +229,10 @@ namespace Qige
     public enum TopBarItem
     {
         None=0, Apps=1, Date=2, Time=4, Input=8, Network=16, Volume=32, Battery=64,
-        Quick=128, Cpu=256, Memory=512, Weather=1024, News=2048,
+        // Bit 128 was the retired top bar shortcut. Keep the saved flag values stable.
+        Cpu=256, Memory=512, Weather=1024, News=2048,
         Devices=Network|Volume|Battery,
-        Default=Apps|Date|Time|Input|Devices|Quick
+        Default=Apps|Date|Time|Input|Devices
     }
 
     [DataContract]
@@ -264,7 +265,7 @@ namespace Qige
         }
         [DataMember(EmitDefaultValue=false)] public TopBarItem? TopBarItems { get; set; }
         [DataMember(EmitDefaultValue=false)] public string TopBarCity { get; set; }
-        internal TopBarItem BarItems { get { return TopBarItems ?? TopBarItem.Default; } }
+        internal TopBarItem BarItems { get { return (TopBarItems ?? TopBarItem.Default) & ~(TopBarItem)128; } }
         [DataMember(EmitDefaultValue=false)] public bool HideIsland { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool DisableMessageReminders { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool IslandAlwaysVisible { get; set; }
@@ -341,6 +342,7 @@ namespace Qige
 
         internal static bool IsValidShortcut(uint modifiers, uint key)
         {
+            if(LauncherEngine.Shortcut!=null) return LauncherEngine.Shortcut(modifiers,key)!=0;
             bool functionKey = key >= 0x70 && key <= 0x87;
             return modifiers <= 15 && key > 0 && key < 255 && key != 0x7B &&
                 (modifiers != 0 || (functionKey && key != 0x74)); // Plain F5 opens settings inside the panel.

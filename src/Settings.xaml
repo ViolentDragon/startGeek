@@ -847,7 +847,6 @@
                       <CheckBox x:Name="TopBarNetwork" Content="网络" Tag="Network"/>
                       <CheckBox x:Name="TopBarVolume" Content="音量" Tag="Volume"/>
                       <CheckBox x:Name="TopBarBattery" Content="电池电量" Tag="Battery" ToolTip="电池电量 · 仅在设备有电池时显示"/>
-                      <CheckBox x:Name="TopBarQuick" Content="快捷设置" Tag="Quick"/>
                       <CheckBox x:Name="TopBarCpu" Content="CPU 占用" Tag="Cpu"/>
                       <CheckBox x:Name="TopBarMemory" Content="内存占用" Tag="Memory"/>
                       <CheckBox x:Name="TopBarWeather" Content="天气" Tag="Weather"/>

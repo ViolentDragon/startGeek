@@ -1,5 +1,4 @@
 //! Background app discovery. No heap, runtime threads or cached process handles.
-#![no_std]
 use core::ffi::c_void;
 use core::{mem, slice};
 
@@ -52,9 +51,6 @@ fn matches(records: &[u16], offsets: &[u32; 261], exe: &[u16]) -> bool {
     }
     false
 }
-
-#[no_mangle]
-pub extern "system" fn DllMainCRTStartup(_: Handle, _: u32, _: Handle) -> i32 { 1 }
 
 /// The caller pins the UTF-16 catalog and an output array of (pid, name_match)
 /// pairs for this synchronous call. Never expose a partial snapshot as complete.

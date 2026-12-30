@@ -17,7 +17,7 @@ namespace Qige
             bool side=TopBarPlacement.IsSide(next);
             var tip=next==AppBarEdge.Left ? PlacementMode.Right : next==AppBarEdge.Right ? PlacementMode.Left :
                 next==AppBarEdge.Bottom ? PlacementMode.Top : PlacementMode.Bottom;
-            foreach(var button in new[]{Apps,Weather,News,Date,Time,Cpu,Memory,Input,Network,Volume,Battery,Quick})
+            foreach(var button in new[]{Apps,Weather,News,Date,Time,Cpu,Memory,Input,Network,Volume,Battery})
             {
                 ToolTipService.SetPlacement(button,tip);
                 ToolTipService.SetVerticalOffset(button,side ? 0 : next==AppBarEdge.Bottom ? -5 : 5);
@@ -35,7 +35,7 @@ namespace Qige
                 Canvas.SetTop(item,0);
             }
             Weather.MaxWidth=News.MaxWidth=Date.MaxWidth=double.PositiveInfinity;
-            foreach(var button in new[]{Apps,Weather,News,Date,Time,Cpu,Memory,Input,Network,Volume,Battery,Quick})
+            foreach(var button in new[]{Apps,Weather,News,Date,Time,Cpu,Memory,Input,Network,Volume,Battery})
             {
                 button.Width=Root.Width;
                 if(!side) button.ClearValue(FrameworkElement.HeightProperty);
@@ -71,10 +71,10 @@ namespace Qige
         {
             double height=Root.ActualHeight;
             if(height<=16) return;
-            // Leave room for the three-line date, margins and eleven other controls.
+            // Leave room for the three-line date, margins and ten other controls.
             double alerts=Reminders.Visibility==Visibility.Visible ? Reminders.ActualHeight : 0;
-            double slot=Math.Max(20,Math.Min(36,Math.Floor((height-72-alerts-Running.Minimum)/11)));
-            foreach(var button in new[]{Apps,Weather,News,Time,Cpu,Memory,Input,Network,Volume,Battery,Quick})
+            double slot=Math.Max(20,Math.Min(36,Math.Floor((height-72-alerts-Running.Minimum)/10)));
+            foreach(var button in new[]{Apps,Weather,News,Time,Cpu,Memory,Input,Network,Volume,Battery})
                 button.Height=slot;
             Date.Height=52;
             double top=8, bottom=height-8;

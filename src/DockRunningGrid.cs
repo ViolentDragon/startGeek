@@ -31,7 +31,7 @@ namespace Qige
         private readonly Action<Button,AppEntry> attachPreview;
         private readonly DockGlassEdge edge=new DockGlassEdge { Margin=new Thickness(-1) };
         private readonly ScaleTransform reveal=new ScaleTransform(.56,.56);
-        private readonly DockSpring lift=new DockSpring(0);
+        private DockSpring lift=new DockSpring(0);
         private readonly UniformGrid icons=new UniformGrid { Name="RunningIcons" };
         private readonly ScrollViewer list=new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false,Margin=new Thickness(7,1,7,1) };

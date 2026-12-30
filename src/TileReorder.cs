@@ -18,6 +18,8 @@ namespace Qige
         private Row source;
         private ListBoxItem marker;
         private bool after;
+        private LauncherEngine.Tile[] tileBounds;
+        private bool layoutChanged=true;
         public bool Dragging { get; private set; }
 
         public TileReorder(ListBox list, Grid area, Func<bool> enabled, Action<Row, Row, bool> move, Func<int, bool> scroll)
@@ -27,6 +29,7 @@ namespace Qige
             this.enabled = enabled;
             this.move = move;
             this.scroll = scroll;
+            list.LayoutUpdated+=(s,e)=>layoutChanged=true;
             list.PreviewMouseLeftButtonDown += (s, e) =>
             {
                 var tile = ItemsControl.ContainerFromElement(list, e.OriginalSource as DependencyObject) as ListBoxItem;
@@ -53,6 +56,7 @@ namespace Qige
                 int direction = EdgeDirection();
                 if (direction == 0 || !scroll(direction)) { edgeScroll.Stop(); return; }
                 list.UpdateLayout();
+                layoutChanged=true;
                 MarkTarget();
             };
         }
@@ -62,6 +66,7 @@ namespace Qige
             Cancel();
             if (row == null || !enabled()) return;
             source = row;
+            layoutChanged=true;
             start = position;
         }
 
@@ -85,6 +90,8 @@ namespace Qige
 
         private int EdgeDirection()
         {
+            if(LauncherEngine.Scroll!=null)
+                return LauncherEngine.Scroll(pointer.X,pointer.Y,list.RenderSize.Width,list.RenderSize.Height);
             if (!new Rect(list.RenderSize).Contains(pointer)) return 0;
             if (pointer.Y < 20) return -1;
             return pointer.Y > list.ActualHeight - 20 ? 1 : 0;
@@ -96,8 +103,28 @@ namespace Qige
             bool insertAfter = false;
             if (new Rect(list.RenderSize).Contains(pointer))
             {
-                // Resolve gaps between tiles and spare cells in the last row as well.
-                for (int i = 0; i < list.Items.Count; i++)
+                // Only sample WPF positions when layout changes, not on every pointer move.
+                if(LauncherEngine.HitTest!=null && list.Items.Count>0)
+                {
+                    int n=list.Items.Count;
+                    if(tileBounds==null || tileBounds.Length<n) { tileBounds=new LauncherEngine.Tile[n];layoutChanged=true; }
+                    if(layoutChanged)
+                    {
+                        for(int i=0;i<n;i++)
+                        {
+                            var tile=list.ItemContainerGenerator.ContainerFromIndex(i) as ListBoxItem;
+                            if(tile==null) {tileBounds[i].Width=-1;continue;}
+                            var p=tile.TranslatePoint(new Point(),list);
+                            tileBounds[i]=new LauncherEngine.Tile { X=p.X,Y=p.Y,Width=tile.ActualWidth,Height=tile.ActualHeight };
+                        }
+                        layoutChanged=false;
+                    }
+                    int side;
+                    int index=LauncherEngine.HitTest(tileBounds,n,pointer.X,pointer.Y,out side);
+                    if(index>=0) target=list.ItemContainerGenerator.ContainerFromIndex(index) as ListBoxItem;
+                    insertAfter=side!=0;
+                }
+                else for (int i = 0; i < list.Items.Count; i++)
                 {
                     var tile = list.ItemContainerGenerator.ContainerFromIndex(i) as ListBoxItem;
                     if (tile == null) continue;

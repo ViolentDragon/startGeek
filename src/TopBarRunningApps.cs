@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -241,21 +242,9 @@ namespace Qige
 
         internal static BitmapSource TrimPadding(BitmapSource source)
         {
-            int w=source.PixelWidth,h=source.PixelHeight;
-            var pixels=new byte[w*h*4];
-            BitmapSource rgba=source.Format==PixelFormats.Bgra32 ? source :
-                new FormatConvertedBitmap(source,PixelFormats.Bgra32,null,0);
-            rgba.CopyPixels(pixels,w*4,0);
-            int left=w,right=-1,top=h,bottom=-1;
-            for(int y=0;y<h;y++)
-                for(int x=0;x<w;x++)
-                    if(pixels[(y*w+x)*4+3]>=16)
-                    {
-                        left=Math.Min(left,x);right=Math.Max(right,x);
-                        top=Math.Min(top,y);bottom=y;
-                    }
-            if(right<left || (left==0 && top==0 && right==w-1 && bottom==h-1)) return source;
-            var trimmed=new CroppedBitmap(source,new Int32Rect(left,top,right-left+1,bottom-top+1));
+            var bounds=IconContrast.Bounds(source);
+            if(bounds.IsEmpty || (bounds.Width==source.PixelWidth && bounds.Height==source.PixelHeight)) return source;
+            var trimmed=new CroppedBitmap(source,bounds);
             trimmed.Freeze();
             return trimmed;
         }
@@ -328,30 +317,42 @@ namespace Qige
             Reorder(order.Move(tile.Key,toRight,before));
         }
 
-        private struct Span
+        internal struct Span
         {
             internal double Start,End;
             internal int Slots { get { return (int)((End-Start)/Slot); } }
         }
 
+        internal delegate int ArrangeStrip([In,Out] Span[] spans,int n,double length,double slot,int left,int right,
+            [Out] double[] positions,out Span limits,out int packed);
+        internal static readonly ArrangeStrip Native=NativeCore.Bind<ArrangeStrip>("qige_layout");
+        private Span[] blocks=new Span[16];
+        private double[] positions=new double[16];
+
         // Read actual occupied ranges, including the island. Never split the space
         // at the clock or midpoint when one group has more icons than its share.
-        private List<Span> FreeSpace(Rect cover,double length)
+        private int ReadBlocks(Rect cover)
         {
-            var blocks=new List<Span>();
+            int n=0;
+            if(blocks.Length<=root.Children.Count) blocks=new Span[root.Children.Count+1];
             foreach(FrameworkElement item in root.Children)
             {
                 if(item==Strip || item.Visibility!=Visibility.Visible || item.Opacity==0) continue;
                 double start=Offset(item);
                 double size=vertical ? item.ActualHeight : item.ActualWidth;
-                if(size>0 && !double.IsNaN(start)) blocks.Add(new Span { Start=start,End=start+size });
+                if(size>0 && !double.IsNaN(start)) blocks[n++]=new Span { Start=start,End=start+size };
             }
             if(!cover.IsEmpty && (vertical ? cover.Right>7 && cover.Left<root.Width-7 :
                 cover.Bottom>7 && cover.Top<root.Height-7))
-                blocks.Add(new Span { Start=vertical ? cover.Top : cover.Left,End=vertical ? cover.Bottom : cover.Right });
+                blocks[n++]=new Span { Start=vertical ? cover.Top : cover.Left,End=vertical ? cover.Bottom : cover.Right };
+            return n;
+        }
+
+        private List<Span> FreeSpace(int n,double length)
+        {
             var gaps=new List<Span>();
             double cursor=8;
-            foreach(var block in blocks.OrderBy(b=>b.Start))
+            foreach(var block in blocks.Take(n).OrderBy(b=>b.Start))
             {
                 double end=Math.Min(length-8,Math.Floor(block.Start));
                 if(end-cursor>=Slot) gaps.Add(new Span { Start=cursor,End=end });
@@ -367,8 +368,21 @@ namespace Qige
             Strip.Width=root.ActualWidth;
             Strip.Height=root.ActualHeight;
             double length=vertical ? Strip.Height : Strip.Width;
-            var gaps=FreeSpace(cover,length);
-            int count=Math.Min(sequence.Count,gaps.Sum(g=>g.Slots));
+            int n=ReadBlocks(cover),count=-1;
+            List<Span> gaps=null;
+            if(Native!=null)
+            {
+                if(positions.Length<sequence.Count) positions=new double[sequence.Count];
+                Span limits;
+                int packed;
+                count=Native(blocks,n,length,Slot,left.Count,right.Count,positions,out limits,out packed);
+                if(count>0) { leading=limits.Start; trailing=limits.End; Packed=packed!=0; }
+            }
+            if(count<0)
+            {
+                gaps=FreeSpace(n,length);
+                count=Math.Min(sequence.Count,gaps.Sum(g=>g.Slots));
+            }
             if(visible!=count)
             {
                 visible=count;
@@ -380,6 +394,11 @@ namespace Qige
                 Strip.Children.Add(marker);
             }
             if(count==0) return;
+            if(gaps==null)
+            {
+                for(int i=0;i<count;i++) Position((Button)Strip.Children[i],positions[i]);
+                return;
+            }
             leading=gaps[0].Start;
             trailing=gaps[gaps.Count-1].End;
             double middle=length/2;

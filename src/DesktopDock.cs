@@ -10,11 +10,9 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
-using Forms = System.Windows.Forms;
 
 namespace Qige
 {
@@ -105,56 +103,15 @@ namespace Qige
             this.readTray=readTray ?? SystemTray.Read;
             this.createQuickSettings=createQuickSettings ?? (button=>new DockQuickSettings(button,openSettings:this.openSystemPage));
             this.reorder = reorder;
-            tileTemplate = (ControlTemplate)XamlReader.Parse(
-                @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
-                    <Border x:Name=""Surface"" CornerRadius=""13"" Background=""Transparent"" BorderThickness=""1"">
-                        <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property=""IsPressed"" Value=""True"">
-                            <Setter TargetName=""Surface"" Property=""Opacity"" Value=""0.72""/>
-                        </Trigger>
-                        <Trigger Property=""IsKeyboardFocused"" Value=""True"">
-                            <Setter TargetName=""Surface"" Property=""BorderBrush"" Value=""#AFC6F0""/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                  </ControlTemplate>");
-            nameTipTemplate=(ControlTemplate)XamlReader.Parse(
-                @"<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" TargetType=""ToolTip"">
-                    <Border Name=""DockNameTipSurface"" Background=""#F7F8FBFF"" BorderBrush=""#A7B8D1"" BorderThickness=""1""
-                        CornerRadius=""11"" Padding=""12,6"" SnapsToDevicePixels=""True"">
-                        <ContentPresenter/>
-                    </Border>
-                  </ControlTemplate>");
+            var templates=Views.Load<ResourceDictionary>("DockControls.xaml");
+            tileTemplate = (ControlTemplate)templates["DockTile"];
+            nameTipTemplate=(ControlTemplate)templates["DockName"];
             items.Margin = new Thickness(0,HoverSpace,0,0);
             items.MinHeight = TileHeight;
             scroll = new ScrollViewer { Content=items, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, Focusable=false };
             // The overflow rail lives below the plate, with a wider transparent drag target.
-            scroll.Resources[typeof(ScrollBar)]=XamlReader.Parse(
-                @"<Style xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""ScrollBar"">
-                    <Setter Property=""Height"" Value=""12""/>
-                    <Setter Property=""Template""><Setter.Value><ControlTemplate TargetType=""ScrollBar"">
-                      <Grid Background=""#01000000"" Margin=""12,0"">
-                        <Border Height=""3"" CornerRadius=""1.5"" Background=""#5510233E""/>
-                        <Track x:Name=""PART_Track"" Orientation=""Horizontal"">
-                          <Track.DecreaseRepeatButton><RepeatButton Command=""ScrollBar.PageLeftCommand"" Focusable=""False"" Opacity=""0""/></Track.DecreaseRepeatButton>
-                          <Track.Thumb><Thumb>
-                            <Thumb.Template><ControlTemplate TargetType=""Thumb"">
-                              <Grid Background=""Transparent"">
-                                <Border x:Name=""DockScrollThumb"" Height=""5"" CornerRadius=""2.5"" Background=""#E4ECF5FF"" BorderBrush=""#8C132641"" BorderThickness=""1""/>
-                              </Grid>
-                              <ControlTemplate.Triggers>
-                                <Trigger Property=""IsMouseOver"" Value=""True""><Setter TargetName=""DockScrollThumb"" Property=""Height"" Value=""7""/></Trigger>
-                                <Trigger Property=""IsDragging"" Value=""True""><Setter TargetName=""DockScrollThumb"" Property=""Background"" Value=""#84E9C2""/></Trigger>
-                              </ControlTemplate.Triggers>
-                            </ControlTemplate></Thumb.Template>
-                          </Thumb></Track.Thumb>
-                          <Track.IncreaseRepeatButton><RepeatButton Command=""ScrollBar.PageRightCommand"" Focusable=""False"" Opacity=""0""/></Track.IncreaseRepeatButton>
-                        </Track>
-                      </Grid>
-                    </ControlTemplate></Setter.Value></Setter>
-                  </Style>");
+            scroll.Resources[typeof(ScrollBar)]=templates["DockScroll"];
             dragTimer.Tick += (sender,args) => ScrollDuringDrag();
             scroll.ScrollChanged += (sender,args) =>
             {
@@ -601,11 +558,15 @@ namespace Qige
             items.Children.Clear();
             var previousIcons=new Dictionary<string,Image>(windowAnimations.Icons,Paths);
             windowAnimations.Icons.Clear();
-            for (int index=0;index<pins.Count;index++)
-                items.Children.Add(AppTile(pins[index],index,previousIcons));
-            if (!settings.HideSystemTray) items.Children.Add(SystemTrayTile());
-            if (!settings.HideQuickSettings) items.Children.Add(QuickSettingsTile());
-            if (!settings.HideOpenApps) items.Children.Add(RunningAppsTile());
+            int[] nodes;
+            int count=ControlBindings.DockNodes(pins.Count,settings,out nodes);
+            for(int i=0;i<count;i++)
+            {
+                int index=nodes[i];
+                items.Children.Add(index==ControlBindings.Tray ? SystemTrayTile() :
+                    index==ControlBindings.Quick ? QuickSettingsTile() :
+                    index==ControlBindings.Running ? RunningAppsTile() : AppTile(pins[index],index,previousIcons));
+            }
             UpdateRunningMarks();
             UpdateHoverPadding();
             UpdatePlateVisibility();
@@ -893,11 +854,16 @@ namespace Qige
             nameTip.Opened += (sender,args) => motion.UpdateNamePosition(nameTip);
             button.Click += (sender,args) =>
             {
-                if(dragging) return;
-                if(OpenApps!=null && OpenApps.Anchor!=button) OpenApps.Close();
-                if(TrayPanel!=null && TrayPanel.IsOpen && !TrayPanel.IsAnchor(button)) TrayPanel.Close();
-                if(quickSettings!=null && quickSettings.IsOpen && !quickSettings.IsAnchor(button)) quickSettings.Close();
-                action();
+                int open=(OpenApps!=null ? 1 : 0)|(TrayPanel!=null && TrayPanel.IsOpen ? 2 : 0)|
+                    (quickSettings!=null && quickSettings.IsOpen ? 4 : 0);
+                int anchor=(OpenApps!=null && OpenApps.Anchor==button ? 1 : 0)|
+                    (TrayPanel!=null && TrayPanel.IsAnchor(button) ? 2 : 0)|
+                    (quickSettings!=null && quickSettings.IsAnchor(button) ? 4 : 0);
+                int effects=ControlBindings.DockClick(dragging,open,anchor);
+                if((effects&1)!=0) OpenApps.Close();
+                if((effects&2)!=0) TrayPanel.Close();
+                if((effects&4)!=0) quickSettings.Close();
+                if((effects&8)!=0) action();
             };
             return button;
         }
@@ -1210,8 +1176,8 @@ namespace Qige
 
         private void ResizeForWorkArea()
         {
-            var screen=String.IsNullOrEmpty(settings.Monitor) ? Forms.Screen.PrimaryScreen :
-                Forms.Screen.AllScreens.FirstOrDefault(candidate=>Paths.Equals(candidate.DeviceName,settings.Monitor)) ?? Forms.Screen.PrimaryScreen;
+            var screen=String.IsNullOrEmpty(settings.Monitor) ? DesktopDisplay.PrimaryScreen :
+                DesktopDisplay.AllScreens.FirstOrDefault(candidate=>Paths.Equals(candidate.DeviceName,settings.Monitor)) ?? DesktopDisplay.PrimaryScreen;
             workArea=screen==null || screen.Primary ? SystemParameters.WorkArea :
                 ToWorkArea(screen.WorkingArea,VisualTreeHelper.GetDpi(window));
             scroll.MaxWidth=Math.Max(64,workArea.Width/(settings.Scale/100.0)-55);

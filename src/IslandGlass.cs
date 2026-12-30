@@ -59,34 +59,31 @@ namespace Qige
 
         internal void SetState(bool atEdge,bool showDetails,IslandAnchor anchor)
         {
-            bool parked = atEdge && !showDetails;
-            Dock side=anchor==null ? Dock.Top : anchor.Side;
-            bool vertical=side==Dock.Left || side==Dock.Right;
+            var layout=ControlBindings.Layout(atEdge,showDetails,anchor==null ? -1 : (int)anchor.Side);
+            bool parked=layout.Parked!=0;
+            bool vertical=Math.Abs(layout.Rotation)==90;
             along=anchor==null ? 0.5 : anchor.Along;
-            attachment=!parked && (atEdge || anchor!=null) ? (Dock?)side : null;
+            attachment=layout.Attached<0 ? (Dock?)null : (Dock)layout.Attached;
             revealFrom = showDetails && !expanded && window.IsVisible && SystemParameters.ClientAreaAnimation
                 ? window.RenderSize : new Size();
             expanded = showDetails;
             HideMaterial();
             // Keep the text and controls upright. At the bottom the body opens above the clock.
-            DockPanel.SetDock(header,side==Dock.Bottom ? Dock.Bottom : Dock.Top);
+            DockPanel.SetDock(header,(Dock)layout.Header);
             edge.Width=vertical ? 76 : CompactWidth;
-            edge.LayoutTransform=vertical ? (Transform)new RotateTransform(side==Dock.Left ? -90 : 90) :
-                side==Dock.Bottom ? new ScaleTransform(1,-1) : Transform.Identity;
+            edge.LayoutTransform=vertical ? (Transform)new RotateTransform(layout.Rotation) :
+                layout.Rotation==180 ? new ScaleTransform(1,-1) : Transform.Identity;
             edge.Visibility = parked ? Visibility.Visible : Visibility.Collapsed;
             fill.Visibility = surface.Visibility = parked ? Visibility.Collapsed : Visibility.Visible;
-            double r=expanded ? (attachment.HasValue ? 28 : 30) : 24;
-            surface.CornerRadius=Corners(r);
+            HasShoulders=layout.Shoulders!=0;
+            surface.CornerRadius=Corners(layout.Radius);
             surface.Padding=Insets(1,0);
             surface.Margin=HasShoulders ? new Thickness(Shoulder,0,Shoulder,0) : new Thickness(0);
             UpdateOutline();
             if (!parked) Schedule();
         }
 
-        private bool HasShoulders
-        {
-            get { return expanded && (attachment==Dock.Top || attachment==Dock.Bottom); }
-        }
+        private bool HasShoulders {get;set;}
 
         // Feather only the tint, inwards. All contours share the same arc centres
         // so the shoulders blend straight into the sides, even on a bright desktop.

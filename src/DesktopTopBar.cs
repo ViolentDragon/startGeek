@@ -419,7 +419,7 @@ namespace Qige
         {
             if(settings.ShowTopBar && !settings.OverlayTopBar)
             {
-                var monitor=System.Windows.Forms.Screen.PrimaryScreen;
+                var monitor=DesktopDisplay.PrimaryScreen;
                 var source=PresentationSource.FromVisual(window);
                 if(monitor!=null && source!=null && source.CompositionTarget!=null)
                 {

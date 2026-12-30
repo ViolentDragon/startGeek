@@ -13,7 +13,6 @@ using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
-using Forms=System.Windows.Forms;
 
 namespace Qige
 {
@@ -147,7 +146,7 @@ namespace Qige
             this.select=select;
             this.dismissed=dismissed;
             var origin=anchor.PointToScreen(new Point(anchor.ActualWidth/2,0));
-            var screen=Forms.Screen.FromPoint(new System.Drawing.Point((int)origin.X,(int)origin.Y));
+            var screen=DesktopDisplay.FromPoint(new System.Drawing.Point((int)origin.X,(int)origin.Y));
             double available=screen.WorkingArea.Width/VisualTreeHelper.GetDpi(anchor).DpiScaleX;
             if(placement==PlacementMode.Left || placement==PlacementMode.Right) available-=anchor.ActualWidth+4;
             topBar=placement!=PlacementMode.Custom;

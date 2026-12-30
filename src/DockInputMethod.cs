@@ -7,7 +7,6 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
-using System.Windows.Forms;
 using System.Windows.Media.Imaging;
 
 namespace Qige
@@ -59,6 +58,51 @@ namespace Qige
             return input;
         }
 
+        [UnmanagedFunctionPointer(CallingConvention.Winapi,CharSet=CharSet.Unicode)]
+        internal delegate int LayoutLabel(IntPtr layout,[Out] StringBuilder name,int capacity);
+        internal static readonly LayoutLabel ReadLabel=NativeCore.Bind<LayoutLabel>("qige_keyboard_name");
+        [ThreadStatic] private static IntPtr lastLayout;
+        [ThreadStatic] private static string lastName;
+
+        private static string LayoutName(IntPtr layout)
+        {
+            if(lastLayout==layout && lastName!=null) return lastName;
+            var text=new StringBuilder(512);
+            string value=ReadLabel!=null && ReadLabel(layout,text,text.Capacity)!=0 ?
+                text.ToString() : ResolveAlias(layout);
+            lastLayout=layout;
+            return lastName=value;
+        }
+
+        private static string ResolveAlias(IntPtr layout)
+        {
+            const string root=@"SYSTEM\CurrentControlSet\Control\Keyboard Layouts";
+            uint hkl=unchecked((uint)layout.ToInt64());
+            uint id=hkl>>16;
+            string key=(id==0 || id==(hkl&65535) ? hkl&65535 : hkl).ToString("X8");
+            using(var layouts=Registry.LocalMachine.OpenSubKey(root))
+            {
+                if(layouts==null) return null;
+                if((id&0xf000)==0xf000)
+                {
+                    string alias=(id&0xfff).ToString("x4");
+                    foreach(string name in layouts.GetSubKeyNames())
+                        using(var entry=layouts.OpenSubKey(name))
+                            if(entry!=null && String.Equals(alias,entry.GetValue("Layout Id") as string,
+                                StringComparison.OrdinalIgnoreCase)){key=name;break;}
+                }
+                using(var entry=layouts.OpenSubKey(key))
+                {
+                    if(entry==null) return null;
+                    string resource=entry.GetValue("Layout Display Name") as string;
+                    var name=new StringBuilder(512);
+                    if(!String.IsNullOrEmpty(resource) && SHLoadIndirectString(resource,name,name.Capacity,IntPtr.Zero)==0)
+                        return name.ToString();
+                    return entry.GetValue("Layout Text") as string;
+                }
+            }
+        }
+
         private static ushort LanguageOf(IntPtr layout) { return unchecked((ushort)layout.ToInt64()); }
 
         private static DockInputMethod Describe(Profile item)
@@ -69,8 +113,7 @@ namespace Qige
             catch(CultureNotFoundException) { input.Language="键盘布局"; }
             if(item.Type==Layout)
             {
-                var keyboard=InputLanguage.InstalledInputLanguages.Cast<InputLanguage>().FirstOrDefault(k=>k.Handle==item.Layout);
-                input.Name=keyboard==null ? input.Language : keyboard.LayoutName;
+                input.Name=LayoutName(item.Layout) ?? input.Language;
             }
             if(input.Icon==null)
             {
@@ -197,8 +240,7 @@ namespace Qige
             var requested=profile;
             var layout=requested.Type==Layout ? requested.Layout : requested.Substitute;
             if(layout==IntPtr.Zero)
-                layout=InputLanguage.InstalledInputLanguages.Cast<InputLanguage>().Select(k=>k.Handle)
-                    .FirstOrDefault(h=>LanguageOf(h)==requested.Language);
+                layout=DesktopServices.KeyboardLayout(requested.Language);
 
             // Use the foreground editor's standard language-change request, without
             // taking focus, synthesizing a shortcut or changing the default layout.

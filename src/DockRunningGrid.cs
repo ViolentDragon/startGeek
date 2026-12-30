@@ -9,7 +9,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
-using Forms=System.Windows.Forms;
 
 namespace Qige
 {
@@ -215,7 +214,7 @@ namespace Qige
         {
             if(preview!=null) preview.Close();
             var origin=Anchor.PointToScreen(new Point(Anchor.ActualWidth/2,0));
-            var area=Forms.Screen.FromPoint(new System.Drawing.Point((int)origin.X,(int)origin.Y)).WorkingArea;
+            var area=DesktopDisplay.FromPoint(new System.Drawing.Point((int)origin.X,(int)origin.Y)).WorkingArea;
             var dpi=VisualTreeHelper.GetDpi(Anchor);
             int fit=Math.Max(1,Math.Min(9,(int)((area.Width/dpi.DpiScaleX/scale-64)/Cell)));
             int rows=Math.Max(1,(apps.Count+fit-1)/fit);

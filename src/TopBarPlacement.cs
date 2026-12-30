@@ -101,7 +101,7 @@ namespace Qige
 
         private Point Pointer()
         {
-            var p=System.Windows.Forms.Control.MousePosition;
+            var p=DesktopServices.PointerPosition;
             return window.PointFromScreen(new Point(p.X,p.Y))+new Vector(window.Left,window.Top);
         }
 

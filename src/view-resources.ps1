@@ -22,7 +22,7 @@ try {
         $styles=$settings.SelectSingleNode("/*/*[local-name()='Window.Resources']/*[local-name()='ResourceDictionary']")
         $ns=$settings.DocumentElement.NamespaceURI
         $x=$settings.DocumentElement.GetNamespaceOfPrefix('x')
-        foreach($name in 'Library','Dock','Options','Island','Cursor','Appearance'){
+        foreach($name in 'Library','Dock','Options','Island','Cursor','Appearance','About'){
             # The Dock editor also owns the animation controls on Appearance.
             if($name -eq $entry -or ($entry -eq 'Dock' -and $name -eq 'Appearance')){continue}
             $pane=$settings.SelectSingleNode("//*[@*[local-name()='Name' and .='$($name)Pane']]")

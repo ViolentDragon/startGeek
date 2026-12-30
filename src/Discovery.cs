@@ -177,24 +177,39 @@ namespace Qige
             }
 
             // AppsFolder supplies packaged apps without ordinary Start Menu shortcuts.
-            dynamic shell = null;
-            dynamic apps = null;
-            dynamic items = null;
+            var names=new HashSet<string>(result.Entries.Select(entry=>entry.Name),StringComparer.CurrentCultureIgnoreCase);
+            if(Installed!=null)
+            {
+                int count=Installed((label,length,path,characters)=>{
+                    if(cancellation.IsCancellationRequested) return 0;
+                    var title=Marshal.PtrToStringUni(label,length);
+                    if(!String.IsNullOrWhiteSpace(title) && names.Add(title))
+                        result.Entries.Add(new AppEntry {Name=title,Target=AppEntry.ShellPrefix+
+                            Marshal.PtrToStringUni(path,characters),Category=""});
+                    return 1;
+                });
+                cancellation.ThrowIfCancellationRequested();
+                if(count<0) result.Skipped++;
+                return result;
+            }
+            object shell = null;
+            object apps = null;
+            object items = null;
             try
             {
                 shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-                apps = shell.NameSpace("shell:AppsFolder");
+                apps = Automation.Call(shell,"NameSpace","shell:AppsFolder");
                 if (apps == null) return result;
-                items = apps.Items();
-                var names = new HashSet<string>(result.Entries.Select(entry => entry.Name), StringComparer.CurrentCultureIgnoreCase);
-                for (int index = 0; index < (int)items.Count; index++)
+                items = Automation.Call(apps,"Items");
+                int count=(int)Automation.Get(items,"Count");
+                for (int index = 0; index < count; index++)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    dynamic item = items.Item(index);
+                    object item = Automation.Call(items,"Item",index);
                     try
                     {
-                        string name = (string)item.Name;
-                        string id = (string)item.Path;
+                        string name = (string)Automation.Get(item,"Name");
+                        string id = (string)Automation.Get(item,"Path");
                         if (!String.IsNullOrWhiteSpace(name) && !String.IsNullOrWhiteSpace(id) &&
                             id.Contains("!") && id.IndexOfAny(new[] { '"', '\\', '/' }) < 0 && names.Add(name))
                         {
@@ -205,10 +220,14 @@ namespace Qige
                 }
             }
             catch (COMException) { result.Skipped++; }
-            catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { result.Skipped++; }
+            catch (MissingMemberException) { result.Skipped++; }
             finally { Release(items); Release(apps); Release(shell); }
             return result;
         }
+
+        internal delegate int AppReceiver(IntPtr title,int length,IntPtr path,int characters);
+        internal delegate int ReadApps(AppReceiver receive);
+        internal static readonly ReadApps Installed=NativeCore.Bind<ReadApps>("qige_registered_apps");
 
         private static void Release(object item)
         {

@@ -15,7 +15,6 @@ using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
-using Forms = System.Windows.Forms;
 
 namespace Qige
 {
@@ -130,7 +129,7 @@ namespace Qige
                 {
                     var message=(MSG)Marshal.PtrToStructure(data,typeof(MSG));
                     var picker=GetActiveWindow();
-                    if (message.wParam.ToInt32()=='O' && Forms.Control.ModifierKeys==Forms.Keys.Control &&
+                    if (message.wParam.ToInt32()=='O' && System.Windows.Input.Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control &&
                         picker!=IntPtr.Zero && GetWindow(picker,4)==parent)
                     {
                         if ((message.lParam.ToInt64() & (1L<<30))==0)
@@ -160,25 +159,14 @@ namespace Qige
 
         public static string PickFolder(Window owner)
         {
-            using (var picker = new Forms.FolderBrowserDialog { Description = "选择要收纳软件的文件夹", ShowNewFolderButton = false })
-            {
-                var handle = new System.Windows.Interop.WindowInteropHelper(owner).Handle;
-                return picker.ShowDialog(new OwnerHandle(handle)) == Forms.DialogResult.OK ? picker.SelectedPath : null;
-            }
+            return DesktopServices.PickFolder(new WindowInteropHelper(owner).Handle,"选择要收纳软件的文件夹");
         }
+
         public static Color? PickColor(Window owner, Color initial)
         {
-            using (var picker = new Forms.ColorDialog { FullOpen = true, Color = System.Drawing.Color.FromArgb(initial.R, initial.G, initial.B) })
-            {
-                var handle = new System.Windows.Interop.WindowInteropHelper(owner).Handle;
-                if (picker.ShowDialog(new OwnerHandle(handle)) != Forms.DialogResult.OK) return null;
-                return Color.FromRgb(picker.Color.R, picker.Color.G, picker.Color.B);
-            }
-        }
-        private sealed class OwnerHandle : Forms.IWin32Window
-        {
-            public IntPtr Handle {get; private set;}
-            public OwnerHandle(IntPtr handle) { Handle = handle; }
+            uint value=(uint)(initial.R | initial.G<<8 | initial.B<<16);
+            if(!DesktopServices.PickColor(new WindowInteropHelper(owner).Handle,ref value)) return null;
+            return Color.FromRgb((byte)value,(byte)(value>>8),(byte)(value>>16));
         }
     }
 

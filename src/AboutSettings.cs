@@ -118,6 +118,16 @@ namespace Qige
             changeText.Text=release.Changes ?? "";
             changes.Visibility=changeText.Text.Length==0 ? Visibility.Collapsed : Visibility.Visible;
             if(!changed) return;
+            SetIndicator(tab,updateDot,release);
+        }
+
+        internal static void SetIndicator(Window window,UpdateRelease release)
+        {
+            SetIndicator((RadioButton)window.FindName("AboutTab"),(FrameworkElement)window.FindName("AboutUpdateDot"),release);
+        }
+
+        private static void SetIndicator(RadioButton tab,FrameworkElement updateDot,UpdateRelease release)
+        {
             bool available=release.Version>AppUpdate.CurrentVersion;
             updateDot.Visibility=available ? Visibility.Visible : Visibility.Collapsed;
             tab.ToolTip=available ? "启格 v"+release.Version+" 可更新" : null;

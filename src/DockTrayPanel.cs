@@ -6,7 +6,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
@@ -45,7 +44,7 @@ namespace Qige
             this.launcher=launcher;
             this.settings=settings;
             this.quit=quit;
-            card=(Border)XamlReader.Parse(Layout);
+            card=Views.Load<Border>("DockTrayView.xaml");
             DockPopup.AddQuickGlass(card);
             actions=(StackPanel)card.FindName("Actions");
             list=(ScrollViewer)card.FindName("List");
@@ -413,56 +412,5 @@ namespace Qige
             return tile;
         }
 
-        private const string Layout=@"
-<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
-        xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
-        Width=""294"" CornerRadius=""22"" BorderThickness=""1""
-        Background=""{DynamicResource QuickGlassFill}"" BorderBrush=""{DynamicResource QuickGlassEdge}""
-        UseLayoutRounding=""True"" Focusable=""True"" TextElement.FontFamily=""Microsoft YaHei UI, Segoe UI""
-        TextElement.Foreground=""#F6FAFF"" KeyboardNavigation.TabNavigation=""Cycle"" AutomationProperties.Name=""启格系统托盘"">
-  <Border.Resources>
-    <Style TargetType=""Button"">
-      <Setter Property=""Width"" Value=""30""/><Setter Property=""Height"" Value=""30""/>
-      <Setter Property=""Cursor"" Value=""Hand""/><Setter Property=""Foreground"" Value=""#EAF4FF""/>
-      <Setter Property=""Background"" Value=""Transparent""/>
-      <Setter Property=""Template""><Setter.Value><ControlTemplate TargetType=""Button"">
-        <Border x:Name=""Plate"" CornerRadius=""12"" Background=""{TemplateBinding Background}"" BorderThickness=""1"" BorderBrush=""Transparent"">
-          <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
-        </Border>
-        <ControlTemplate.Triggers>
-          <Trigger Property=""IsMouseOver"" Value=""True"">
-            <Setter TargetName=""Plate"" Property=""Background"" Value=""#30CFEAFF""/>
-            <Setter TargetName=""Plate"" Property=""BorderBrush"" Value=""#40E3F2FF""/>
-          </Trigger>
-          <Trigger Property=""IsKeyboardFocused"" Value=""True""><Setter TargetName=""Plate"" Property=""BorderBrush"" Value=""#81DAFF""/></Trigger>
-          <Trigger Property=""IsPressed"" Value=""True""><Setter TargetName=""Plate"" Property=""Background"" Value=""#4E8CD9FF""/></Trigger>
-          <Trigger Property=""IsEnabled"" Value=""False""><Setter Property=""Opacity"" Value=""0.55""/></Trigger>
-        </ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
-    </Style>
-  </Border.Resources>
-  <StackPanel Margin=""16,12,16,15"">
-    <DockPanel x:Name=""Header"" Margin=""5,0,0,8"">
-      <Button x:Name=""Back"" DockPanel.Dock=""Left"" ToolTip=""返回"" AutomationProperties.Name=""返回""
-              FontFamily=""Segoe MDL2 Assets"" Content=""&#xE72B;"" Visibility=""Collapsed""/>
-      <Button x:Name=""Settings"" DockPanel.Dock=""Right"" ToolTip=""Dock 设置"" AutomationProperties.Name=""Dock 设置""
-              FontFamily=""Segoe MDL2 Assets"" FontSize=""16"" Content=""&#xE713;""/>
-      <Button x:Name=""Refresh"" DockPanel.Dock=""Right"" ToolTip=""刷新"" AutomationProperties.Name=""刷新托盘""
-              FontFamily=""Segoe MDL2 Assets"" FontSize=""14"" Content=""&#xE72C;""/>
-      <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
-        <TextBlock x:Name=""Caption"" Text=""系统托盘"" FontSize=""14"" MaxWidth=""155"" TextTrimming=""CharacterEllipsis""/>
-        <TextBlock x:Name=""Count"" Margin=""9,0,0,0"" FontSize=""12"" Foreground=""#AAC7EB"" VerticalAlignment=""Center""/>
-      </StackPanel>
-    </DockPanel>
-    <Border Height=""1"" Margin=""4,0,4,7"" Background=""#25D3E5FF""/>
-    <ScrollViewer x:Name=""List"" MaxHeight=""208"" Margin=""-5,0,-11,0"" VerticalScrollBarVisibility=""Auto"" HorizontalScrollBarVisibility=""Disabled"" Focusable=""False"">
-      <StackPanel>
-        <WrapPanel x:Name=""Icons"" Width=""260"" Margin=""5,0,0,0"" HorizontalAlignment=""Left"" KeyboardNavigation.DirectionalNavigation=""Cycle""/>
-        <StackPanel x:Name=""Actions"" Visibility=""Collapsed"" Margin=""5,0,0,0"" HorizontalAlignment=""Left""/>
-      </StackPanel>
-    </ScrollViewer>
-    <TextBlock x:Name=""Status"" HorizontalAlignment=""Center"" TextWrapping=""Wrap"" TextAlignment=""Center"" FontSize=""12"" Margin=""0,12,0,10""/>
-  </StackPanel>
-</Border>";
     }
 }

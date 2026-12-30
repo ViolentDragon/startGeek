@@ -5,15 +5,11 @@ type H=isize;
 #[repr(C)]
 #[derive(Default)]
 struct Rect { left:i32, top:i32, right:i32, bottom:i32 }
-#[repr(C)]
-struct Monitor { size:u32, bounds:Rect, work:Rect, flags:u32 }
 extern "system" {
     fn SHQueryUserNotificationState(state:&mut u32)->i32;
     fn GetShellWindow()->H;
     fn GetClientRect(window:H,rect:&mut Rect)->i32;
     fn ClientToScreen(window:H,point:&mut [i32;2])->i32;
-    fn MonitorFromWindow(window:H,mode:u32)->H;
-    fn GetMonitorInfoW(monitor:H,info:&mut Monitor)->i32;
     fn GetClassNameW(window:H,buf:*mut u16,size:i32)->i32;
 }
 #[no_mangle]
@@ -24,11 +20,9 @@ pub unsafe extern "system" fn qige_quiet(window:H)->i32 {
     let mut rect=Rect::default();
     let mut pos=[0;2];
     if GetClientRect(window,&mut rect)==0 || ClientToScreen(window,&mut pos)==0 {return 0;}
-    let mut info=Monitor{size:core::mem::size_of::<Monitor>() as u32,bounds:Rect::default(),work:Rect::default(),flags:0};
-    if GetMonitorInfoW(MonitorFromWindow(window,2),&mut info)==0 {return -1;}
-    let b=info.bounds;
-    if pos[0]>b.left || pos[1]>b.top || pos[0].saturating_add(rect.right)<b.right ||
-        pos[1].saturating_add(rect.bottom)<b.bottom {return 0;}
+    let Some([left,top,right,bottom])=crate::system_ui::window_bounds(window) else {return -1;};
+    if pos[0]>left || pos[1]>top || pos[0].saturating_add(rect.right)<right ||
+        pos[1].saturating_add(rect.bottom)<bottom {return 0;}
     let mut class=[0u16;64];
     let n=GetClassNameW(window,class.as_mut_ptr(),64) as usize;
     let name=&class[..n];

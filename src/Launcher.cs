@@ -21,6 +21,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using PanelCommand = Qige.PanelEngine.Command;
+using ButtonAction = Qige.ControlBindings.Command;
 using PanelFocus = Qige.PanelEngine.Focus;
 using SettingsAction = Qige.SettingsEngine.Action;
 
@@ -352,7 +353,7 @@ namespace Qige
             visibleRows=firstPage.Rows;
             var tileMenu = (ContextMenu)Main.Resources["TileMenu"];
             tileMenu.Items.Add(new MenuItem { Header = "设置", Tag="\uE713", InputGestureText = "F5", Command = new ClickCommand(Settings) });
-            PopupUi.ApplyMenu(tileMenu);
+            PopupUi.OnFirstMenu(results,tileMenu,null);
             tileMenu.Opened += (s,e) => PopulateGroupMenu(tileMenu);
             var dockPin = tileMenu.Items.OfType<MenuItem>().Single(item => item.Name == "DockPin");
             dockPin.Click += (s,e) =>
@@ -365,7 +366,6 @@ namespace Qige
             };
             results.Tag = columns;
             tileArea.Tag = visibleRows;
-            results.ItemsSource = visibleTiles;
             tileReorder = new TileReorder(results, tileArea, () => CanReorderTiles, MoveTile, direction =>
             {
                 int next = topRow + direction;
@@ -378,12 +378,6 @@ namespace Qige
             {
                 if (!updatingScroll) ScrollTiles((int)Math.Round(args.NewValue), topRow * columns + Math.Max(0, results.SelectedIndex));
             };
-            tileAlphabet = new AlphabetBar((Style)Main.Resources["LetterButton"], initial =>
-            {
-                FilterByInitial(tileAlphabet.FilterInitial == initial ? 0 : initial);
-                tileArea.Focus();
-            }, filter: true) { Margin = new Thickness(0) };
-            Get<ContentControl>("TileAlphabet").Content = tileAlphabet;
             Main.SourceInitialized += (s,e) => HwndSource.FromHwnd(new WindowInteropHelper((Window)s).Handle).AddHook(Messages);
             Main.StateChanged += (s,e) =>
             {
@@ -417,8 +411,7 @@ namespace Qige
                 var destination = tab == null ? null : tab.Content as CategoryItem;
                 ImportFiles(paths, destination == null ? null : destination.Key);
             });
-            On("SettingsButton",Settings);
-            On("CloseButton",Main.Hide);
+            Main.AddHandler(Button.ClickEvent,new RoutedEventHandler(PanelButton));
             tileArea.SizeChanged += (sender, args) => LayoutTiles();
             Main.MouseLeftButtonDown += (sender, args) =>
             {
@@ -426,7 +419,6 @@ namespace Qige
                 var bar = Get<Grid>("SearchBar");
                 if (hit != null && hit != bar && !bar.IsAncestorOf(hit)) LeaveQueryEditor();
             };
-            On("PrevPage", () => TurnPage(-1)); On("NextPage", () => TurnPage(1));
             results.PreviewMouseMove += (sender, args) =>
             {
                 if (args.LeftButton != MouseButtonState.Released || args.RightButton != MouseButtonState.Released) return;
@@ -446,8 +438,6 @@ namespace Qige
                 ScrollTiles(row, topRow * columns + Math.Max(0, results.SelectedIndex));
                 args.Handled = true;
             };
-            On("EmptyAction",() => { if(emptyAction != null) emptyAction(); });
-            On("ClearButton",() => { search.Clear(); search.Focus(); });
             Get<RadioButton>("LibraryScope").Checked += (s,e) => ScopeChanged();
             Get<RadioButton>("EverythingScope").Checked += (s,e) => ScopeChanged();
             search.TextChanged += (s,e) =>
@@ -567,7 +557,20 @@ namespace Qige
             unfilteredMatches = null; unfilteredSummary = null;
         }
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
-        private void On(string name, Action action) { Get<Button>(name).Click += (s,e) => action(); }
+        private void PanelButton(object sender,RoutedEventArgs args)
+        {
+            var source=args.OriginalSource as Button;
+            if(source==null || !source.IsEnabled || sender!=main || source.Name.Length==0 || main.FindName(source.Name)!=source) return;
+            switch(ControlBindings.Button(ControlBindings.Surface.Panel,source.Name,0))
+            {
+                case ButtonAction.SettingsButton: Settings();break;
+                case ButtonAction.CloseButton: main.Hide();break;
+                case ButtonAction.PrevPage: TurnPage(-1);break;
+                case ButtonAction.NextPage: TurnPage(1);break;
+                case ButtonAction.EmptyAction: if(emptyAction!=null) emptyAction();break;
+                case ButtonAction.ClearButton: search.Clear();search.Focus();break;
+            }
+        }
         private bool Global { get { return searching && Get<RadioButton>("EverythingScope").IsChecked == true; } }
         private void ClearGroupFilter()
         {
@@ -843,7 +846,7 @@ namespace Qige
         }
         private bool CanReorderTiles
         {
-            get { return !searching && tileAlphabet.FilterInitial == 0; }
+            get { return !searching && !HasInitial; }
         }
         private void MoveTile(Row sourceRow, Row destination, bool after)
         {
@@ -891,6 +894,14 @@ namespace Qige
             // Keep the whole group or query available when switching between initials.
             unfilteredMatches = rows;
             unfilteredSummary = summary;
+            if(tileAlphabet!=null) UpdateInitials();
+            FilterByInitial(0);
+            Get<Border>("EmptyView").Visibility=Visibility.Collapsed;
+        }
+        private bool HasInitial { get { return tileAlphabet!=null && tileAlphabet.FilterInitial!=0; } }
+        private void UpdateInitials()
+        {
+            var rows=unfilteredMatches;
             if(PanelEngine.Initials!=null)
             {
                 if(initials==null || initials.Length<rows.Count) initials=new byte[rows.Count];
@@ -900,12 +911,10 @@ namespace Qige
                 tileAlphabet.SetAvailable(available);
             }
             else tileAlphabet.SetAvailable(rows.Select(row => row.SortInitial));
-            FilterByInitial(0);
-            Get<Border>("EmptyView").Visibility=Visibility.Collapsed;
         }
         private void FilterByInitial(int initial)
         {
-            tileAlphabet.SetFilter(initial);
+            if(tileAlphabet!=null) tileAlphabet.SetFilter(initial);
             if(initial==0) matches=unfilteredMatches;
             else if(PanelEngine.Initials!=null)
             {
@@ -963,6 +972,16 @@ namespace Qige
             var view=MeasureTiles();
             topRow=view.Top;
             int start=view.First,count=view.Visible;
+            if(results.ItemsSource==null)
+            {
+                // Bind after the first page is populated, avoiding per-row
+                // ListCollectionView, selection and container work on startup.
+                for(int i=0;i<count;i++) visibleTiles.Add(matches[start+i]);
+                results.ItemsSource=visibleTiles;
+                SelectTile(index);
+                UpdateTileScroll(view);
+                return;
+            }
             bool same=visibleTiles.Count==count;
             for(int i=0;same && i<count;i++) same=visibleTiles[i]==matches[start+i];
             if (!same)
@@ -1001,13 +1020,25 @@ namespace Qige
             }
             finally { updatingScroll = false; }
             // A short filtered list still needs its alphabet to switch or clear the filter.
-            var navigation = last > 0 ? Visibility.Visible : searching ? Visibility.Hidden : Visibility.Collapsed;
-            tileScroll.Visibility = searching ? navigation : Visibility.Collapsed;
-            Get<Border>("AlphabetFrame").Visibility = tileAlphabet.FilterInitial != 0 ? Visibility.Visible : navigation;
-            Get<StackPanel>("Pager").Visibility = searching && last > 0 ? Visibility.Visible : Visibility.Collapsed;
+            int flags=ControlBindings.PanelControls(topRow,last,searching,HasInitial);
+            var absent=(flags&4)!=0 ? Visibility.Hidden : Visibility.Collapsed;
+            tileScroll.Visibility=(flags&2)!=0 ? Visibility.Visible : absent;
+            // A small library may never overflow. A later resize or a new group
+            // must build the same index before the first click on the rail.
+            if((flags&1)!=0 && tileAlphabet==null)
+            {
+                tileAlphabet=new AlphabetBar((Style)Main.Resources["LetterButton"],initial=>{
+                    FilterByInitial(initial);
+                    tileArea.Focus();
+                },filter:true) {Margin=new Thickness(0)};
+                UpdateInitials();
+                Get<ContentControl>("TileAlphabet").Content=tileAlphabet;
+            }
+            Get<Border>("AlphabetFrame").Visibility=(flags&1)!=0 ? Visibility.Visible : absent;
+            Get<StackPanel>("Pager").Visibility=(flags&2)!=0 ? Visibility.Visible : Visibility.Collapsed;
             Get<TextBlock>("PageNumber").Text = view.Page + " / " + view.Pages;
-            Get<Button>("PrevPage").IsEnabled = topRow > 0;
-            Get<Button>("NextPage").IsEnabled = topRow < last;
+            Get<Button>("PrevPage").IsEnabled=(flags&8)!=0;
+            Get<Button>("NextPage").IsEnabled=(flags&16)!=0;
         }
         private void ScrollTiles(int row, int index)
         {
@@ -1429,7 +1460,7 @@ namespace Qige
             if(e.Key==Key.Escape)
             {
                 e.Handled=true;
-                if (tileAlphabet.FilterInitial != 0) { FilterByInitial(0); tileArea.Focus(); }
+                if (HasInitial) { FilterByInitial(0); tileArea.Focus(); }
                 else if(searching) { ResetSearch(); search.Focus(); } else Main.Hide();
                 return;
             }
@@ -1464,7 +1495,7 @@ namespace Qige
             var focus=(browsing ? PanelFocus.Grid : 0) | (search.IsKeyboardFocusWithin ? PanelFocus.Editor : 0) |
                 (results.IsKeyboardFocusWithin ? PanelFocus.Results : 0) | (Keyboard.FocusedElement is Button ? PanelFocus.Button : 0) |
                 (search.Text.Length>0 ? PanelFocus.Query : 0) | (searching ? PanelFocus.Search : 0) |
-                (tileAlphabet.FilterInitial!=0 ? PanelFocus.Filter : 0) | (matches.Count==0 ? PanelFocus.Empty : 0) |
+                (HasInitial ? PanelFocus.Filter : 0) | (matches.Count==0 ? PanelFocus.Empty : 0) |
                 (e.IsRepeat ? PanelFocus.Repeat : 0) | (dragging ? PanelFocus.Drag : 0) | (ime ? PanelFocus.Composing : 0);
             var command=PanelEngine.Key(KeyInterop.VirtualKeyFromKey(e.Key),(int)e.KeyboardDevice.Modifiers,focus);
             if(command==PanelCommand.None)
@@ -1690,6 +1721,7 @@ namespace Qige
             var release=updateReminder.Latest;
             if(island!=null) island.SetUpdateNotice(release==null ? null : release.Version,updateReminder.Arrival,backgroundUpdate.State,backgroundUpdate.Transfer);
             if(activeAboutEditor!=null) activeAboutEditor.PresentRelease(release);
+            else if(settingsWindow!=null && release!=null) AboutSettings.SetIndicator(settingsWindow,release);
         }
 
         private async void DownloadUpdate()
@@ -2348,7 +2380,11 @@ namespace Qige
                 if(pane is ScrollViewer) pane.Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
             ((ScrollViewer)w.FindName("SettingsNavigationScroll")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
             ((ListBox)w.FindName("SettingMatches")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
-            activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder,backgroundUpdate);
+            if(w.Resources.Contains("AboutBody"))
+            {
+                if(updateReminder!=null && updateReminder.Latest!=null) AboutSettings.SetIndicator(w,updateReminder.Latest);
+            }
+            else activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder,backgroundUpdate);
             bool libraryFirst=initialPage==null || initialPage=="LibraryTab";
             session.Appearance=new AppearanceEditor(w,data.Settings.Appearance,()=>DefaultWallpaper,deferControls:libraryFirst);
             Action bindDock=()=>{
@@ -2364,6 +2400,11 @@ namespace Qige
             Action complete=()=>{
                 if(session.Navigate!=null) return;
                 completeSettings=null;
+                if(activeAboutEditor==null)
+                {
+                    AttachSettingsBody(w,"About");
+                    activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder,backgroundUpdate);
+                }
                 if(initialPage=="DockTab")
                     foreach(string page in new[]{"Library","Options","Island","Cursor"}) AttachSettingsBody(w,page);
                 if(libraryFirst)
@@ -2421,7 +2462,6 @@ namespace Qige
             ((ScrollViewer)w.FindName("LibraryScroll")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");
-            ((Button)w.FindName("ClearFilter")).Click+=(s,e)=>{filter.Clear();filter.Focus();};
             w.PreviewKeyDown+=(s,e)=>{
                 if(!filter.IsVisible) return;
                 if(e.Key==Key.F && Keyboard.Modifiers==ModifierKeys.Control)
@@ -2543,14 +2583,27 @@ namespace Qige
             };
             filter.TextChanged+=(s,e)=>fillList(false);
             entries.SelectionChanged+=(s,e)=>updateSelection();
-            selectAll.Click+=(s,e)=>{entries.SelectAll();entries.Focus();};
-            manageGroups.Click+=(s,e)=>{ManageGroups();refresh();};
-            edit.Click+=(s,e)=>{var row=entries.SelectedItem as Row;if(entries.SelectedItems.Count==1 && row!=null){Edit(row.Entry);refresh();}};
-            move.Click+=(s,e)=>{
-                MoveToGroup(w, entries.SelectedItems.Cast<Row>().Select(row=>row.Entry).ToList());
-                refresh();
-            };
-            remove.Click+=(s,e)=>{
+            w.AddHandler(Button.ClickEvent,new RoutedEventHandler((s,e)=>{
+                var source=e.OriginalSource as Button;
+                if(source==null || !source.IsEnabled || source.Name.Length==0 || w.FindName(source.Name)!=source) return;
+                switch(ControlBindings.Button(ControlBindings.Surface.Library,source.Name,entries.SelectedItems.Count))
+                {
+                    case ButtonAction.ClearFilter: filter.Clear();filter.Focus();return;
+                    case ButtonAction.SelectEntries: entries.SelectAll();entries.Focus();return;
+                    case ButtonAction.ManageGroups: ManageGroups();refresh();return;
+                    case ButtonAction.EditEntry:
+                        var row=entries.SelectedItem as Row;
+                        if(row!=null) {Edit(row.Entry);refresh();}
+                        return;
+                    case ButtonAction.MoveEntries:
+                        MoveToGroup(w,entries.SelectedItems.Cast<Row>().Select(item=>item.Entry).ToList());
+                        refresh();return;
+                    case ButtonAction.ScanFolder: ChooseFolder();refresh();return;
+                    case ButtonAction.AddFile: PickFiles();refresh();return;
+                    case ButtonAction.ImportMenu: Import(null);refresh();return;
+                    case ButtonAction.RemoveEntry: break;
+                    default: return;
+                }
                 var selected = entries.SelectedItems.Cast<Row>().ToList();
                 if (selected.Count == 0) return;
                 var confirm = new Dialog(w, "移出软件", "移出收纳库", "\uE74D", destructive:true);
@@ -2569,10 +2622,7 @@ namespace Qige
                     QueueSearch();
                     status.Text = "已移出" + selection + "。";
                 }
-            };
-            ((Button)w.FindName("ScanFolder")).Click+=(s,e)=>{ChooseFolder();refresh();};
-            ((Button)w.FindName("AddFile")).Click+=(s,e)=>{PickFiles();refresh();};
-            ((Button)w.FindName("ImportMenu")).Click+=(s,e)=>{Import(null);refresh();};
+            }));
         }
 
         private void BindSettingsPages(Window w,SettingsSession session,RadioButton[] tabs)

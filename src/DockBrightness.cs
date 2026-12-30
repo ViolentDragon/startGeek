@@ -2,7 +2,7 @@ using System;
 using System.Drawing;
 using System.Management;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
+using Screen = Qige.DesktopDisplay;
 
 namespace Qige
 {

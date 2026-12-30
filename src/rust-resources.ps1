@@ -58,7 +58,7 @@ function Build-RustResources {
                 }
             }
             [IO.File]::WriteAllLines($def,[string[]](@('EXPORTS')+$exports),[Text.Encoding]::ASCII)
-            & $linker -shared -static '-Wl,--no-insert-timestamp,--gc-sections' -s $def $obj -lkernel32 -luser32 -lgdi32 -ldwmapi -lshell32 -lole32 -lbcrypt -lcomctl32 -lruntimeobject -ladvapi32 -o $dll | Out-Host
+            & $linker -shared -static '-Wl,--no-insert-timestamp,--gc-sections' -s $def $obj -lkernel32 -luser32 -lgdi32 -ldwmapi -lshell32 -lshlwapi -lole32 -loleaut32 -lbcrypt -lcomctl32 -lruntimeobject -lpowrprof -lcomdlg32 -ladvapi32 -o $dll | Out-Host
         }else{
             & $linker -mwindows -static '-Wl,--no-insert-timestamp,--gc-sections' -s $obj -luser32 -lshell32 -ladvapi32 -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -o $guard | Out-Host
         }

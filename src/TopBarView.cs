@@ -7,7 +7,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media;
-using Forms=System.Windows.Forms;
 
 namespace Qige
 {
@@ -35,14 +34,11 @@ namespace Qige
                 catch(Exception) { } // The default device can disappear while switching outputs.
             }
             if((items & TopBarItem.Battery)==0) return status;
-            var power=Forms.SystemInformation.PowerStatus;
-            var flags=power.BatteryChargeStatus;
-            float percent=power.BatteryLifePercent;
-            if(flags!=Forms.BatteryChargeStatus.Unknown && (flags & Forms.BatteryChargeStatus.NoSystemBattery)==0 &&
-                percent>=0 && percent<=1)
+            var power=DesktopServices.PowerStatus;
+            if(power.Present && power.Percent<=100)
             {
-                status.Battery=(int)Math.Round(100*percent);
-                status.Charging=(flags & Forms.BatteryChargeStatus.Charging)!=0;
+                status.Battery=power.Percent;
+                status.Charging=power.Charging;
             }
             return status;
         }

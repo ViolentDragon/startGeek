@@ -12,61 +12,87 @@ namespace Qige
     internal sealed class AlphabetBar : UniformGrid
     {
         private readonly Button[] letters = new Button[26];
-        public int FilterInitial { get; private set; }
+        private ControlBindings.Letters state;
+        public int FilterInitial { get { return state.Selected; } }
 
         public AlphabetBar(Style style, Action<int> select, bool filter = false)
         {
-            Columns = 1;
+            Columns = state.Columns = 1;
             Width = 24;
             Margin = new Thickness(4, 0, 0, 0);
             AutomationProperties.SetName(this, filter ? "按软件首字母筛选" : "按软件首字母跳转");
             for (int index = 0; index < letters.Length; index++)
             {
-                int initial = index + 1;
                 string label = ((char)('A' + index)).ToString();
                 var button = new Button { Style = style, Content = label, FontSize = 11, Padding = new Thickness(0), IsEnabled = false };
                 if (filter)
                 {
-                    button.Foreground = FilterColors[index];
+                    button.Foreground = Palette.Colors[index];
                     button.FontWeight = FontWeights.Bold;
                     button.FontSize = 12;
                 }
                 AutomationProperties.SetName(button, (filter ? "筛选 " : "跳到 ") + label);
-                button.Click += (sender, args) => select(initial);
                 letters[index] = button;
                 Children.Add(button);
             }
+            AddHandler(Button.ClickEvent, new RoutedEventHandler((sender, args) =>
+            {
+                var button = args.OriginalSource as Button;
+                if (button == null || button.Parent != this || !button.IsEnabled) return;
+                int initial = ((string)button.Content)[0] - 'A' + 1;
+                int command = ControlBindings.Letter != null
+                    ? ControlBindings.Letter(ref state, filter ? 1 : 0, ControlBindings.LetterEvent.Click, (uint)initial, 0)
+                    : filter && state.Selected == initial ? 0 : initial;
+                if (command >= 0) select(command);
+            }));
             SizeChanged += (sender, args) =>
             {
-                // Short management lists need room for 26 letters, including the hover enlargement.
-                Columns = !filter && ActualHeight < 240 ? 3 : ActualHeight >= 390 ? 1 : 2;
+                if (ControlBindings.Letter != null)
+                    ControlBindings.Letter(ref state, filter ? 1 : 0, ControlBindings.LetterEvent.Resize, 0, ActualHeight);
+                else state.Columns = !filter && ActualHeight < 240 ? 3 : ActualHeight >= 390 ? 1 : 2;
+                if (Columns == state.Columns) return;
+                Columns = state.Columns;
                 Width = 24 * Columns;
             };
         }
 
-        // A fixed color per initial keeps the spectrum stable as letters become unavailable.
-        private static readonly Brush[] FilterColors = Array.ConvertAll(new[] {
-            "#E51B58", "#E6223C", "#DF3618", "#CE5000", "#B76700", "#968000",
-            "#638900", "#328E16", "#039044", "#008D61", "#008878", "#008494",
-            "#007EB4", "#0075D5", "#1464ED", "#3151F5", "#5142F0", "#6937E8",
-            "#852BE0", "#9B23D5", "#B11DC6", "#C416B0", "#D21099", "#DC0F83",
-            "#E01470", "#E51863"
-        }, hex => {
-            var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-            brush.Freeze();
-            return (Brush)brush;
-        });
+        private static class Palette
+        {
+            internal static readonly Brush[] Colors = Create();
+            private static Brush[] Create()
+            {
+                var fallback = ControlBindings.Letter != null ? null : new int[] {
+                    0xE51B58,0xE6223C,0xDF3618,0xCE5000,0xB76700,0x968000,0x638900,
+                    0x328E16,0x039044,0x008D61,0x008878,0x008494,0x007EB4,0x0075D5,
+                    0x1464ED,0x3151F5,0x5142F0,0x6937E8,0x852BE0,0x9B23D5,0xB11DC6,
+                    0xC416B0,0xD21099,0xDC0F83,0xE01470,0xE51863
+                };
+                var result = new Brush[26];
+                var blank = new ControlBindings.Letters();
+                for (int i = 0; i < result.Length; i++)
+                {
+                    int rgb = fallback != null ? fallback[i] :
+                        ControlBindings.Letter(ref blank, 1, ControlBindings.LetterEvent.Color, (uint)i, 0);
+                    var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+                    brush.Freeze();
+                    result[i] = brush;
+                }
+                return result;
+            }
+        }
 
         public void SetFilter(int initial)
         {
-            if (FilterInitial == initial) return;
+            if (initial < 0 || initial > letters.Length || FilterInitial == initial) return;
             if (FilterInitial != 0)
             {
                 var previous = letters[FilterInitial - 1];
                 previous.Tag = null;
                 AutomationProperties.SetItemStatus(previous, "");
             }
-            FilterInitial = initial;
+            if (ControlBindings.Letter != null)
+                ControlBindings.Letter(ref state, 1, ControlBindings.LetterEvent.Selection, (uint)initial, 0);
+            else state.Selected = initial;
             if (initial == 0) return;
             var current = letters[initial - 1];
             current.Tag = "Selected";
@@ -83,11 +109,15 @@ namespace Qige
 
         internal void SetAvailable(uint mask)
         {
-            for(int i=0;i<letters.Length;i++)
+            if (ControlBindings.Letter != null)
+                ControlBindings.Letter(ref state, 0, ControlBindings.LetterEvent.Availability, mask, 0);
+            else
             {
-                bool enabled=(mask & (1u<<i))!=0;
-                if(!Equals(letters[i].ReadLocalValue(IsEnabledProperty),enabled)) letters[i].IsEnabled=enabled;
+                state.Dirty = state.Enabled ^ mask;
+                state.Enabled = mask;
             }
+            for (int i = 0; i < letters.Length && state.Dirty != 0; i++, state.Dirty >>= 1)
+                if ((state.Dirty & 1) != 0) letters[i].IsEnabled = (state.Enabled & (1u << i)) != 0;
         }
 
         public static void JumpTo(ListBox list, object item)

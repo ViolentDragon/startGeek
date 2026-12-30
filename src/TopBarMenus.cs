@@ -115,8 +115,7 @@ namespace Qige
                 Item("搜索","\uE721",()=>open(DesktopTopBar.SystemPage("search-ms:","ms-search","ms-windows-search"))),
                 Item("运行","\uE768",Command.Run),
                 new Separator(),power,Item("桌面","\uE7F4",Command.Desktop));
-            var charge=System.Windows.Forms.SystemInformation.PowerStatus.BatteryChargeStatus;
-            if((charge & System.Windows.Forms.BatteryChargeStatus.NoSystemBattery)==0 && File.Exists(SystemFile("mblctr.exe")))
+            if(DesktopServices.PowerStatus.Present && File.Exists(SystemFile("mblctr.exe")))
                 menu.Items.Insert(1,Item("移动中心","\uE770",SystemFile("mblctr.exe")));
             // Fit the full Windows shortcut menu when the monitor has enough room.
             menu.MaxHeight=Math.Max(160,SystemParameters.WorkArea.Height-12);
@@ -140,7 +139,7 @@ namespace Qige
                     case Command.Run: DesktopShell.ShowRunDialog(); break;
                     case Command.Desktop: DesktopShell.ToggleDesktop(); break;
                     case Command.Sleep:
-                        if(!System.Windows.Forms.Application.SetSuspendState(System.Windows.Forms.PowerState.Suspend,false,false))
+                        if(!DesktopServices.RequestSleep())
                             throw new InvalidOperationException("此设备当前无法进入睡眠。");
                         break;
                     case Command.SignOut:

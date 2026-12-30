@@ -649,6 +649,7 @@ class Test
             CheckNativeProfile();
             CheckNativePolicies();
             CheckEverythingEngine();
+            CheckRustDesktop();
             CheckIconService();
             CheckLibraryFirst();
             CheckNativeBackdrop();
@@ -1017,8 +1018,7 @@ class Test
                 var hotkeyDock = groups.TranslatePoint(new Point(),w);
                 var hotkeyGrid = list.RenderSize;
                 w.Hide();
-                Action trayClick=()=>typeof(System.Windows.Forms.NotifyIcon).GetMethod("OnMouseClick",BindingFlags.NonPublic|BindingFlags.Instance)
-                    .Invoke(tray, new object[] {new System.Windows.Forms.MouseEventArgs(System.Windows.Forms.MouseButtons.Left,1,0,0,0)});
+                Action trayClick=()=>TrayCommand(launcher,4);
                 trayClick();
                 trayClick();
                 Assert(!w.IsVisible,"a second click on the tray shortcut hides the panel");
@@ -3817,6 +3817,82 @@ class Test
         }
     }
 
+    static void CheckRustDesktop()
+    {
+        if(IntPtr.Size!=8) return;
+        Assert(ControlBindings.Native && DesktopDisplay.Native && DesktopServices.Native &&
+            DesktopShell.Native && Discovery.Installed!=null,"desktop controls and services use Rust exports");
+        foreach(ControlBindings.Command command in Enum.GetValues(typeof(ControlBindings.Command)))
+        {
+            if(command==ControlBindings.Command.None) continue;
+            var surface=command<=ControlBindings.Command.ClearButton ? ControlBindings.Surface.Panel :
+                command<=ControlBindings.Command.ImportMenu ? ControlBindings.Surface.Library : ControlBindings.Surface.Island;
+            Assert(ControlBindings.Button(surface,command.ToString(),1)==command &&
+                ControlBindings.Button((ControlBindings.Surface)(((int)surface+1)%3),command.ToString(),1)==ControlBindings.Command.None,
+                "scoped native command "+command);
+        }
+        Assert(ControlBindings.Button(ControlBindings.Surface.Library,"RemoveEntry",0)==ControlBindings.Command.None &&
+            ControlBindings.Button(ControlBindings.Surface.Library,"EditEntry",2)==ControlBindings.Command.None &&
+            ControlBindings.Button(ControlBindings.Surface.Library,"MoveEntries",0)==ControlBindings.Command.None,
+            "invalid selection does not trigger a library change");
+        Assert(ControlBindings.PanelControls(0,0,false,false)==0 && ControlBindings.PanelControls(0,0,true,true)==5 &&
+            ControlBindings.PanelControls(0,4,true,false)==19 && ControlBindings.PanelControls(4,4,false,false)==9,
+            "single page, filtered search, first page and last page navigation");
+        var monitors=DesktopDisplay.AllScreens;
+        var keyboardName=new System.Text.StringBuilder(512);
+        Assert(DockInputMethod.ReadLabel!=null &&
+            DockInputMethod.ReadLabel(new IntPtr(0x04090409),keyboardName,keyboardName.Capacity)!=0 && keyboardName.Length>0,
+            "registered US keyboard has a localized display name");
+        Assert(DockInputMethod.ReadLabel(IntPtr.Zero,keyboardName,keyboardName.Capacity)==0,
+            "an absent keyboard does not return a stale label");
+        var primary=DesktopDisplay.PrimaryScreen;
+        Assert(primary.Primary && monitors.Any(m=>m.Primary && m.Bounds==primary.Bounds &&
+            m.DeviceName==primary.DeviceName && m.WorkingArea==primary.WorkingArea),"monitor snapshot and primary match");
+        foreach(var screen in System.Windows.Forms.Screen.AllScreens)
+            Assert(monitors.Any(m=>m.Bounds==screen.Bounds && m.DeviceName==screen.DeviceName &&
+                m.WorkingArea==screen.WorkingArea),"native bounds and working area match Windows");
+
+        var task=new LoginTask(typeof(Launcher).Assembly.Location);
+        Assert(task.ValidateDefinition(new Preferences {Key=115,Modifiers=2}),"in-memory login definition with no task registered");
+        int calls=0;
+        int apps=System.Threading.Tasks.Task.Run(()=>Discovery.Installed((n,l,p,c)=>{
+            calls++;
+            return 0;
+        })).GetAwaiter().GetResult();
+        Assert(apps>=0 && calls<=1 && (apps==0 || calls==1),"worker COM apartment and early end of AppsFolder enumeration");
+
+        for(int flags=0;flags<8;flags++)
+        {
+            int[] nodes;
+            var options=new DockSettings {HideSystemTray=(flags&1)!=0, HideQuickSettings=(flags&2)!=0, HideOpenApps=(flags&4)!=0};
+            int count=ControlBindings.DockNodes(2,options,out nodes);
+            var expected=new List<int>{0,1};
+            for(int i=0;i<3;i++) if((flags&(1<<i))==0) expected.Add(-1-i);
+            Assert(expected.SequenceEqual(nodes.Take(count)),"pinned and optional dock buttons preserve order");
+            Assert(ControlBindings.DockClick(true,7,flags)==0 && ControlBindings.DockClick(false,7,flags)==(15^flags),
+                "drag blocks action and popup toggles keep only their own anchor");
+        }
+        Assert(ControlBindings.Change(false,false,false)==1 && ControlBindings.Change(true,true,true)==0 &&
+            ControlBindings.Change(false,true,false)==518 && ControlBindings.Change(true,false,true)==1563,
+            "island expansion, idle polling and USB cancellation");
+        for(int side=0;side<4;side++)
+        {
+            var parked=ControlBindings.Layout(true,false,side);
+            var open=ControlBindings.Layout(true,true,side);
+            Assert(parked.Parked==1 && parked.Attached==-1 && parked.Radius==24 && open.Attached==side &&
+                open.Radius==28 && open.Shoulders==side%2 && open.Rotation==new[]{-90,0,90,180}[side],"attached island geometry");
+        }
+        var letters=new ControlBindings.Letters();
+        ControlBindings.Letter(ref letters,1,ControlBindings.LetterEvent.Availability,5,0);
+        ControlBindings.Letter(ref letters,1,ControlBindings.LetterEvent.Availability,1,0);
+        Assert(letters.Dirty==4 && letters.Enabled==1,"letters update only affected controls");
+        ControlBindings.Letter(ref letters,1,ControlBindings.LetterEvent.Selection,1,0);
+        Assert(ControlBindings.Letter(ref letters,1,ControlBindings.LetterEvent.Click,1,0)==0 &&
+            ControlBindings.Letter(ref letters,0,ControlBindings.LetterEvent.Click,1,0)==1 &&
+            ControlBindings.Letter(ref letters,0,ControlBindings.LetterEvent.Click,3,0)==-1,
+            "filter toggles, management jumps and unavailable letters reject clicks");
+    }
+
     static void CheckIconService()
     {
         Assert(Discovery.NativeIcons,"Rust reads icon file metadata and shell handles");
@@ -3859,6 +3935,10 @@ class Test
                     try
                     {
                         Find<ListBox>(w,"TabStyle").SelectedIndex=3;
+                        var filter=Find<TextBox>(w,"Filter");
+                        filter.Text="test";
+                        Click(Find<Button>(w,"ClearFilter"));
+                        Assert(filter.Text=="","library command clears the current filter");
                         Assert(w.FindName("DockAvailableApps")==null && w.FindName("Hotkey")==null &&
                             w.FindName("CursorList")==null && w.FindName("IslandMusicChoice")==null,
                             "editing the library does not create other page controls");
@@ -3873,6 +3953,57 @@ class Test
                 Assert(settings.TabMode==(apply ? 3 : 1) && settings.EverythingInstance=="保存测试" &&
                     settings.HideIsland && settings.HideDock,"library-only save and cancel preserve unvisited preferences");
             }
+            var panel=launcher.Main;
+            Assert(Find<ContentControl>(panel,"TileAlphabet").Content==null,
+                "no letter controls built for a library that fits on one page");
+            launcher.Show();
+            panel.UpdateLayout();
+            Assert(Find<ContentControl>(panel,"TileAlphabet").Content==null,"no hidden letter buttons on first paint");
+            if(!SystemParameters.HighContrast)
+            {
+                var editor=Find<TextBox>(panel,"Search");
+                editor.Focus();
+                var menu=editor.ContextMenu;
+                Assert(menu!=null && menu.Items.Count==0,"focus alone does not create editing commands");
+                menu.PlacementTarget=editor;
+                for(int i=0;i<2;i++)
+                {
+                    menu.IsOpen=true;
+                    try
+                    {
+                        Assert(menu.Style!=null && menu.Items.Count==7 &&
+                            menu.Items.OfType<MenuItem>().All(m=>m.CommandTarget==editor),
+                            "first and repeated menu opening bind exactly one set of editor commands");
+                    }
+                    finally {menu.IsOpen=false;}
+                }
+            }
+            var result=new Row {Owner=launcher,Entry=new AppEntry{Name="Alpha",Target=Path.Combine(dir,"QigeMarker.exe")},SortInitial=1};
+            var rows=new List<Row>{result};
+            var show=typeof(Launcher).GetMethod("ShowRows",flags);
+            show.Invoke(launcher,new object[]{rows,"1 项"});
+            panel.UpdateLayout();
+            var list=Find<ListBox>(panel,"Results");
+            var grid=FindVisual<Grid>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0),"AppTile");
+            var add=grid.Children.OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="收纳此软件");
+            Assert(add.IsVisible && add.Command==result.Action && FindVisual<TextBlock>(add,"").Text=="\uE710",
+                "a global result materializes its add button with the original icon");
+            result.Saved=true;
+            panel.UpdateLayout();
+            Assert(!add.IsVisible && add.Command==null,"saved tiles release the hidden command binding");
+            for(int i=0;i<200;i++)
+                rows.Add(new Row {Owner=launcher,Entry=new AppEntry{Name="Zoom "+i,Target=Path.Combine(path,i+".exe")},Saved=true,SortInitial=26});
+            show.Invoke(launcher,new object[]{rows,"201 项"});
+            panel.UpdateLayout();
+            var rail=(AlphabetBar)Find<ContentControl>(panel,"TileAlphabet").Content;
+            Assert(rail.IsVisible && rail.Children[0].IsEnabled && rail.Children[25].IsEnabled,
+                "first overflow installs the letter rail and indexes the current list");
+            Click((Button)rail.Children[0]);
+            Assert(rail.FilterInitial==1 && list.Items.Count==1 && rail.IsVisible,"first click filters down to one item");
+            Click((Button)rail.Children[0]);
+            Assert(rail.FilterInitial==0 && list.Items.Count>1,"clicking the selected letter again clears the filter");
+            Click(Find<Button>(panel,"CloseButton"));
+            Assert(!panel.IsVisible,"native panel command hides the correct window");
         }
     }
 
@@ -3929,7 +4060,11 @@ class Test
                             "unvisited pages create no gallery, player, key editor or pet");
                         Assert(w.FindName("DockHoverSample")==null && w.FindName("DockTrayPreview")==null &&
                             w.FindName("DockReflectionSample")==null,"library opens without any Dock preview controls");
+                        Assert(w.FindName("AboutUpdateSource")==null && w.FindName("AboutChangeLog")==null &&
+                            w.FindName("AboutUpdateDot")!=null,"update indicator works without constructing About");
                         Find<RadioButton>(w,"DockTab").IsChecked=true;
+                        Assert(Find<TextBlock>(w,"AboutVersion").Text=="v"+AppUpdate.CurrentVersion,
+                            "deferred update controls have their original name scope and version");
                         var hover=Find<Canvas>(w,"DockHoverSample");
                         var tray=Find<Viewbox>(w,"DockTrayPreview");
                         var scene=Find<Border>(w,"DockShelf").Background as ImageBrush;
@@ -6614,8 +6749,15 @@ class Test
             list.UpdateLayout();
             var gesture=(TileReorder)typeof(Launcher).GetField("tileReorder",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
             var moving=(Row)list.Items[0];
+            // The non-interactive desktop cannot own the hardware mouse.
+            // Drive both capture outcomes without moving it or switching desktops.
+            var edge=new Point(list.ActualWidth/2,list.ActualHeight-5);
             gesture.Begin(moving,new Point(50,40));
-            gesture.Track(new Point(list.ActualWidth/2,list.ActualHeight-5));
+            gesture.Track(edge,()=>false);
+            Assert(!gesture.Dragging && list.Items[0]==moving,"failed capture cancels the gesture without scrolling");
+            gesture.Begin(moving,new Point(50,40));
+            if(Environment.GetEnvironmentVariable("QIGE_ISOLATED_INPUT")=="1") gesture.Track(edge,()=>true);
+            else gesture.Track(edge);
             for(int i=0;i<15 && list.Items.Contains(moving);i++) await Task.Delay(80);
             Assert(gesture.Dragging && !list.Items.Contains(moving),"holding a tile near the bottom scrolls to the next grid row");
             var destination=(Row)list.Items[list.Items.Count-1];

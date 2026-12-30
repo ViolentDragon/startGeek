@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,6 +12,17 @@ namespace Qige
     // and managed tools should be started directly by the launcher.
     internal static class DesktopShell
     {
+        [UnmanagedFunctionPointer(CallingConvention.Winapi,CharSet=CharSet.Unicode)]
+        private delegate int ShellAction(int command,string target,string arguments,string directory,int show);
+        private static readonly ShellAction Shell=NativeCore.Bind<ShellAction>("qige_explorer");
+        internal static bool Native {get{return Shell!=null;}}
+        private static int Execute(int command,string path="",string arguments="",string directory="",int show=1)
+        {
+            int result=Shell(command,path ?? "",arguments ?? "",directory ?? "",show);
+            if(result<0) throw new InvalidOperationException("Windows 资源管理器无法打开此项。",new COMException(null,result));
+            return result;
+        }
+
         private static readonly Guid ShellWindows = new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
         private const int DesktopWindow = 8, NeedDispatch = 1;
 
@@ -35,7 +47,8 @@ namespace Qige
             // ShellExecute expects SW_* values, not the ProcessWindowStyle enum.
             int show = style == ProcessWindowStyle.Hidden ? 0 : style == ProcessWindowStyle.Minimized ? 2 :
                 style == ProcessWindowStyle.Maximized ? 3 : 1;
-            WithExplorer(shell => shell.ShellExecute(target, arguments, directory, "", show));
+            if(Shell!=null) Execute(0,target,arguments,directory,show);
+            else WithExplorer(shell=>Automation.Call(shell,"ShellExecute",target,arguments,directory,"",show));
         }
 
         internal static void OpenExplorer(string arguments, ProcessWindowStyle style = ProcessWindowStyle.Normal)
@@ -58,22 +71,23 @@ namespace Qige
             return completion.Task;
         }
 
-        internal static void ShowRunDialog() { WithExplorer(shell=>shell.FileRun()); }
-        internal static void ToggleDesktop() { WithExplorer(shell=>shell.ToggleDesktop()); }
+        internal static void ShowRunDialog() { if(Shell!=null) Execute(1); else WithExplorer(shell=>Automation.Call(shell,"FileRun")); }
+        internal static void ToggleDesktop() { if(Shell!=null) Execute(2); else WithExplorer(shell=>Automation.Call(shell,"ToggleDesktop")); }
 
         internal static bool OpenRegisteredApp(string id)
         {
+            if(Shell!=null) return Execute(3,id)!=0;
             bool found = false;
             WithExplorer(shell =>
             {
                 object folder = null, app = null;
                 try
                 {
-                    folder = shell.NameSpace("shell:AppsFolder");
+                    folder = Automation.Call(shell,"NameSpace","shell:AppsFolder");
                     if (folder == null) return;
-                    app = ((dynamic)folder).ParseName(id);
+                    app = Automation.Call(folder,"ParseName",id);
                     if (app == null) return;
-                    ((dynamic)app).InvokeVerb("open");
+                    Automation.Call(app,"InvokeVerb","open");
                     found = true;
                 }
                 finally { Release(app); Release(folder); }
@@ -81,7 +95,7 @@ namespace Qige
             return found;
         }
 
-        private static void WithExplorer(Action<dynamic> launch)
+        private static void WithExplorer(Action<object> launch)
         {
             object windows = null, desktop = null, view = null, shell = null;
             try
@@ -89,11 +103,12 @@ namespace Qige
                 // Get the desktop's automation object, even with no folder windows open.
                 // A locally created Shell.Application could launch the app under Qige.
                 windows = Activator.CreateInstance(Type.GetTypeFromCLSID(ShellWindows));
-                object location = 0, root = null;
-                int handle;
-                desktop = ((dynamic)windows).FindWindowSW(ref location, ref root, DesktopWindow, out handle, NeedDispatch);
-                if (desktop != null) view = ((dynamic)desktop).Document;
-                if (view != null) shell = ((dynamic)view).Application;
+                var byRef=new ParameterModifier(5);
+                byRef[0]=byRef[1]=byRef[3]=true;
+                desktop=windows.GetType().InvokeMember("FindWindowSW",BindingFlags.InvokeMethod,null,windows,
+                    new object[]{0,null,DesktopWindow,0,NeedDispatch},new[]{byRef},null,null);
+                if(desktop!=null) view=Automation.Get(desktop,"Document");
+                if(view!=null) shell=Automation.Get(view,"Application");
                 if (shell == null) throw new InvalidOperationException("Windows 资源管理器暂时不可用，请稍后重试。");
                 launch(shell);
             }
@@ -101,7 +116,7 @@ namespace Qige
             {
                 throw new InvalidOperationException("Windows 资源管理器无法打开此项。", error);
             }
-            catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException error)
+            catch (MissingMemberException error)
             {
                 throw new InvalidOperationException("Windows 资源管理器暂时不可用，请稍后重试。", error);
             }
@@ -118,5 +133,25 @@ namespace Qige
         {
             if (value != null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
         }
+    }
+
+    // Only used if this installation cannot load the packaged native core.
+    internal static class Automation
+    {
+        private static object Invoke(object instance,string member,BindingFlags mode,object[] args)
+        {
+            try {return instance.GetType().InvokeMember(member,mode,null,instance,args);}
+            catch(TargetInvocationException error)
+            {
+                if(error.InnerException!=null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();
+                throw;
+            }
+        }
+        internal static object Get(object instance,string property,params object[] args)
+        {return Invoke(instance,property,BindingFlags.GetProperty,args);}
+        internal static object Call(object instance,string method,params object[] args)
+        {return Invoke(instance,method,BindingFlags.InvokeMethod,args);}
+        internal static void Set(object instance,string member,object value)
+        {Invoke(instance,member,BindingFlags.SetProperty,new[]{value});}
     }
 }

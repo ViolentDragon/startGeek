@@ -110,7 +110,6 @@ namespace Qige
             clock = Find<TextBlock>("IslandClock");
             clockTime = Find<TextBlock>("IslandClockTime");
             noticePrompt = new IslandNoticePrompt(Find<Grid>("IslandClockSlot"),clock,Find<TextBlock>("IslandNoticePrompt"));
-            Find<Button>("OpenIslandPrompt").Click += OpenNotice;
             date = Find<TextBlock>("IslandDate");
             weather = Find<TextBlock>("WeatherLine");
             weatherCredit = Find<TextBlock>("WeatherCredit");
@@ -150,9 +149,7 @@ namespace Qige
                 { args.Handled=true; if(!args.IsRepeat) settings(); }
             };
             window.SizeChanged += (sender,args) => Position();
-            toggle.Click += (sender,args) => SetExpanded(true);
-            access.Click += async (sender,args) => await RequestAccess();
-            clear.Click += (sender,args) => ClearNotifications();
+            window.AddHandler(Button.ClickEvent,new RoutedEventHandler(IslandButton));
             music.IsVisibleChanged += (sender,args) => AnimateMusicIcon();
             allNotices.Checked += (sender,args) => FilterNotifications(null);
             var menu=new ContextMenu();
@@ -167,11 +164,9 @@ namespace Qige
             var restoreItem = new MenuItem { Header = "复原位置", Tag="\uE777", ToolTip = "回到主屏幕顶部中央" };
             restoreItem.Click += (sender,args) => placement.Restore();
             menu.Items.Add(restoreItem);
-            Find<Button>("OpenPhone").Click += (sender,args) => OpenPhone();
             PopupUi.ApplyMenu(menu);
             window.ContextMenu=menu;
             menu.Closed+=(sender,args)=>{ if(!disposed && !window.IsMouseOver) collapse.Start(); };
-            Find<Button>("SystemNotifications").Click += (sender,args) => OpenNotifications();
             timeTick.Tick += (sender,args) => UpdateClock();
             monitor.Changed += MonitorChanged;
             taskbarNotices.Received += ReadConversations;
@@ -372,20 +367,35 @@ namespace Qige
 
         private void SetExpanded(bool expanded)
         {
-            if (!expanded) petDrag.Reset();
-            if ((details.Visibility == Visibility.Visible) == expanded) return;
-            if (!expanded && usb.KeepExpanded) usb.CancelSelection();
+            int effects=ControlBindings.Change(details.Visibility==Visibility.Visible,expanded,usb.KeepExpanded);
+            if((effects&ControlBindings.ResetDrag)!=0) petDrag.Reset();
+            if((effects&ControlBindings.Update)==0) return;
+            if((effects&ControlBindings.CancelUsb)!=0) usb.CancelSelection();
             details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            monitor.Poll.Interval = TimeSpan.FromSeconds(expanded ? 2 : 6);
+            monitor.Poll.Interval=TimeSpan.FromSeconds(effects>>8);
             UpdateHeader();
-            if (!expanded)
+            if((effects&ControlBindings.CancelRead)!=0 && chatRead!=null) chatRead.Cancel();
+            if((effects&ControlBindings.Refresh)!=0)
             {
-                if (chatRead != null) chatRead.Cancel();
-                return;
+                UpdateNoticeDot();
+                RefreshWeather();
+                ReadPendingChat();
             }
-            UpdateNoticeDot();
-            RefreshWeather();
-            ReadPendingChat();
+        }
+
+        private async void IslandButton(object sender,RoutedEventArgs args)
+        {
+            var source=args.OriginalSource as Button;
+            if(disposed || source==null || !source.IsEnabled || source.Name.Length==0 || window.FindName(source.Name)!=source) return;
+            switch(ControlBindings.Button(ControlBindings.Surface.Island,source.Name,0))
+            {
+                case ControlBindings.Command.IslandToggle: SetExpanded(true);break;
+                case ControlBindings.Command.NotificationAccess: await RequestAccess();break;
+                case ControlBindings.Command.ClearNotices: ClearNotifications();break;
+                case ControlBindings.Command.OpenPhone: OpenPhone();break;
+                case ControlBindings.Command.SystemNotifications: OpenNotifications();break;
+                case ControlBindings.Command.OpenIslandPrompt: OpenNotice(source,args);break;
+            }
         }
 
         private async Task RequestAccess()

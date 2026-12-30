@@ -134,7 +134,7 @@ namespace Qige
             // Skip the capture when a foreground window covers the desktop Dock.
             if (WindowFromPoint(new ScreenPoint(plate.X+plate.Width/2,plate.Y+plate.Height/2)) != window) return;
 
-            var screenBounds=System.Windows.Forms.Screen.FromHandle(window).Bounds;
+            var screenBounds=DesktopDisplay.FromHandle(window).Bounds;
             var bounds=plate;
             int inset=padding;
             var frame=pending=capture;

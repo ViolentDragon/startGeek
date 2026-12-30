@@ -25,39 +25,56 @@ namespace Qige
         {
             this.executable = Path.GetFullPath(executable);
         }
-        private static dynamic Connect()
+        [UnmanagedFunctionPointer(CallingConvention.Winapi,CharSet=CharSet.Unicode)]
+        private delegate int TaskService(int command,string name,string sid,string executable,string directory,string arguments);
+        private static readonly TaskService Service=NativeCore.Bind<TaskService>("qige_login_task");
+
+        private bool Run(int command,Preferences prefs)
+        {
+            var sid=Sid;
+            int result=Service(command,"QigeLauncher_"+sid,sid,executable,Path.GetDirectoryName(executable),
+                prefs==null ? "" : Arguments(prefs));
+            if(result==unchecked((int)0x800700b7)) throw new InvalidOperationException("同名任务已被其他程序使用。");
+            if(result<0) throw new COMException("无法访问 Windows 任务计划程序。",result);
+            return result!=0;
+        }
+        internal bool ValidateDefinition(Preferences prefs) {return Service!=null && Run(4,prefs);}
+
+        private static object Connect()
         {
             var service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
-            ((dynamic)service).Connect();
+            Automation.Call(service,"Connect");
             return service;
         }
-        private static dynamic Existing(dynamic folder,string name)
+        private static object Existing(object folder,string name)
         {
-            try{return folder.GetTask(name);}
+            try{return Automation.Call(folder,"GetTask",name);}
             catch(FileNotFoundException){return null;}
             catch(COMException ex){if(ex.ErrorCode==unchecked((int)0x80070002))return null;throw;}
         }
         public bool IsEnabled()
         {
-            dynamic service=Connect();
+            if(Service!=null) return Run(0,null);
+            object service=Connect();
             try
             {
-                dynamic task=Existing(service.GetFolder(@"\"),"QigeLauncher_"+Sid);
-                return task != null && task.Enabled && IsOwned(task);
+                object task=Existing(Automation.Call(service,"GetFolder",@"\"),"QigeLauncher_"+Sid);
+                return task != null && (bool)Automation.Get(task,"Enabled") && IsOwned(task);
             }
             finally{Marshal.ReleaseComObject(service);}
         }
         public void Configure(bool enabled,Preferences prefs)
         {
+            if(Service!=null){Run(enabled ? 2 : 1,prefs);return;}
             string sid=Sid,name="QigeLauncher_"+sid;
-            dynamic service=Connect();
+            object service=Connect();
             try
             {
-                dynamic root=service.GetFolder(@"\");
-                dynamic existing=Existing(root,name);
+                object root=Automation.Call(service,"GetFolder",@"\");
+                object existing=Existing(root,name);
                 if(existing!=null && !IsOwned(existing))
                     throw new InvalidOperationException("同名任务已被其他程序使用。");
-                if(!enabled){if(existing!=null)root.DeleteTask(name,0);return;}
+                if(!enabled){if(existing!=null)Automation.Call(root,"DeleteTask",name,0);return;}
                 Register(service,root,name,sid,Arguments(prefs),6);
             }
             finally{Marshal.ReleaseComObject(service);}
@@ -65,54 +82,71 @@ namespace Qige
 
         public void Repair(Preferences prefs)
         {
+            if(Service!=null){Run(3,prefs);return;}
             string sid=Sid,name="QigeLauncher_"+sid;
-            dynamic service=Connect();
+            object service=Connect();
             try
             {
-                dynamic root=service.GetFolder(@"\");
-                dynamic existing=Existing(root,name);
-                if (existing==null || !existing.Enabled || !IsOwned(existing)) return;
+                object root=Automation.Call(service,"GetFolder",@"\");
+                object existing=Existing(root,name);
+                if (existing==null || !(bool)Automation.Get(existing,"Enabled") || !IsOwned(existing)) return;
                 string arguments=Arguments(prefs);
-                dynamic definition=existing.Definition;
-                if (definition.Actions.Count==1 && definition.Triggers.Count==1)
+                var definition=Automation.Get(existing,"Definition");
+                var actions=Automation.Get(definition,"Actions");
+                var triggers=Automation.Get(definition,"Triggers");
+                if((int)Automation.Get(actions,"Count")==1 && (int)Automation.Get(triggers,"Count")==1)
                 {
-                    dynamic action=definition.Actions.Item(1);
-                    dynamic trigger=definition.Triggers.Item(1);
-                    dynamic settings=definition.Settings;
-                    if (action.Type==0 && trigger.Type==9 && trigger.Enabled &&
-                        String.Equals((string)action.Path,executable,StringComparison.OrdinalIgnoreCase) &&
-                        String.Equals((string)action.WorkingDirectory,Path.GetDirectoryName(executable),StringComparison.OrdinalIgnoreCase) &&
-                        action.Arguments==arguments && !settings.RunOnlyIfIdle && !settings.RunOnlyIfNetworkAvailable &&
-                        !settings.DisallowStartIfOnBatteries && !settings.StopIfGoingOnBatteries &&
-                        settings.ExecutionTimeLimit=="PT0S" && settings.RestartCount==RestartCount &&
-                        settings.RestartInterval==RestartInterval) return;
+                    var action=Automation.Get(actions,"Item",1);
+                    var trigger=Automation.Get(triggers,"Item",1);
+                    var settings=Automation.Get(definition,"Settings");
+                    if((int)Automation.Get(action,"Type")==0 && (int)Automation.Get(trigger,"Type")==9 &&
+                        (bool)Automation.Get(trigger,"Enabled") &&
+                        String.Equals((string)Automation.Get(action,"Path"),executable,StringComparison.OrdinalIgnoreCase) &&
+                        String.Equals((string)Automation.Get(action,"WorkingDirectory"),Path.GetDirectoryName(executable),StringComparison.OrdinalIgnoreCase) &&
+                        (string)Automation.Get(action,"Arguments")==arguments && !(bool)Automation.Get(settings,"RunOnlyIfIdle") &&
+                        !(bool)Automation.Get(settings,"RunOnlyIfNetworkAvailable") && !(bool)Automation.Get(settings,"DisallowStartIfOnBatteries") &&
+                        !(bool)Automation.Get(settings,"StopIfGoingOnBatteries") && (string)Automation.Get(settings,"ExecutionTimeLimit")=="PT0S" &&
+                        (int)Automation.Get(settings,"RestartCount")==RestartCount &&
+                        (string)Automation.Get(settings,"RestartInterval")==RestartInterval) return;
                 }
                 Register(service,root,name,sid,arguments,4);
             }
             finally{Marshal.ReleaseComObject(service);}
         }
 
-        private static bool IsOwned(dynamic task) { return task.Definition.RegistrationInfo.Source==Source; }
+        private static bool IsOwned(object task) { return (string)Automation.Get(Automation.Get(Automation.Get(task,"Definition"),"RegistrationInfo"),"Source")==Source; }
 
         private static string Arguments(Preferences prefs)
         {
             return String.Format(CultureInfo.InvariantCulture,"--startup {0} {1}",prefs.Modifiers,prefs.Key);
         }
 
-        private void Register(dynamic service,dynamic root,string name,string sid,string arguments,int flags)
+        private void Register(object service,object root,string name,string sid,string arguments,int flags)
         {
-            dynamic task=service.NewTask(0);
-            task.RegistrationInfo.Source=Source;task.RegistrationInfo.Description="登录后立即在后台启动启格并注册呼出快捷键。";
-            task.Principal.UserId=sid;task.Principal.LogonType=3;task.Principal.RunLevel=0;
-            dynamic trigger=task.Triggers.Create(9);trigger.UserId=sid;trigger.Delay="PT0S";
-            task.Settings.DisallowStartIfOnBatteries=false;task.Settings.StopIfGoingOnBatteries=false;
-            task.Settings.ExecutionTimeLimit="PT0S";task.Settings.MultipleInstances=2;task.Settings.Priority=5;
-            task.Settings.RestartInterval=RestartInterval;task.Settings.RestartCount=RestartCount;
-            dynamic action=task.Actions.Create(0);
-            action.Path=executable;
-            action.WorkingDirectory=Path.GetDirectoryName(executable);
-            action.Arguments=arguments;
-            root.RegisterTaskDefinition(name,task,flags,sid,null,3,null);
+            var task=Automation.Call(service,"NewTask",0);
+            var info=Automation.Get(task,"RegistrationInfo");
+            Automation.Set(info,"Source",Source);
+            Automation.Set(info,"Description","登录后立即在后台启动启格并注册呼出快捷键。");
+            var principal=Automation.Get(task,"Principal");
+            Automation.Set(principal,"UserId",sid);
+            Automation.Set(principal,"LogonType",3);
+            Automation.Set(principal,"RunLevel",0);
+            var trigger=Automation.Call(Automation.Get(task,"Triggers"),"Create",9);
+            Automation.Set(trigger,"UserId",sid);
+            Automation.Set(trigger,"Delay","PT0S");
+            var settings=Automation.Get(task,"Settings");
+            Automation.Set(settings,"DisallowStartIfOnBatteries",false);
+            Automation.Set(settings,"StopIfGoingOnBatteries",false);
+            Automation.Set(settings,"ExecutionTimeLimit","PT0S");
+            Automation.Set(settings,"MultipleInstances",2);
+            Automation.Set(settings,"Priority",5);
+            Automation.Set(settings,"RestartInterval",RestartInterval);
+            Automation.Set(settings,"RestartCount",RestartCount);
+            var action=Automation.Call(Automation.Get(task,"Actions"),"Create",0);
+            Automation.Set(action,"Path",executable);
+            Automation.Set(action,"WorkingDirectory",Path.GetDirectoryName(executable));
+            Automation.Set(action,"Arguments",arguments);
+            Automation.Call(root,"RegisterTaskDefinition",name,task,flags,sid,null,3,null);
         }
     }
 

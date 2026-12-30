@@ -9,7 +9,6 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Drawing=System.Drawing;
-using Forms=System.Windows.Forms;
 
 namespace Qige
 {
@@ -265,7 +264,7 @@ namespace Qige
             Drawing.Rectangle client;
             var origin=new Drawing.Point();
             if(!GetClientRect(window,out client) || !ClientToScreen(window,ref origin)) return false;
-            var bounds=Forms.Screen.FromHandle(window).Bounds;
+            var bounds=DesktopDisplay.FromHandle(window).Bounds;
             if(origin.X>bounds.Left || origin.Y>bounds.Top || origin.X+client.Width<bounds.Right ||
                 origin.Y+client.Height<bounds.Bottom) return false;
             var type=new System.Text.StringBuilder(64);

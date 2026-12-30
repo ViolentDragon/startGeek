@@ -4,7 +4,7 @@ $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (!(Test-Path -LiteralPath $framework)) { $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
 [void][IO.Directory]::CreateDirectory($OutDir)
 $target = Join-Path $OutDir 'Qige.exe'
-$refs = @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Runtime.Serialization.dll','System.Windows.Forms.dll','System.Drawing.dll','Microsoft.CSharp.dll')
+$refs = @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Runtime.Serialization.dll','System.Drawing.dll')
 $arguments = @('/nologo','/target:winexe','/optimize+','/platform:anycpu','/codepage:65001',"/out:$target","/resource:$PSScriptRoot\StarTide.jpg,StarTide.jpg","/win32icon:$PSScriptRoot\Qige.ico","/win32manifest:$PSScriptRoot\app.manifest")
 foreach ($ref in $refs) { $arguments += '/reference:' + (Join-Path $framework $ref) }
 $arguments += (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs').FullName

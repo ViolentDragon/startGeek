@@ -2,7 +2,6 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Windows.Media.Imaging;
-using Forms=System.Windows.Forms;
 
 namespace Qige
 {
@@ -13,9 +12,9 @@ namespace Qige
         // Screen.Bounds is in physical pixels in this DPI-aware process.
         internal static Size RequiredSize()
         {
-            var bounds=Forms.Screen.PrimaryScreen.Bounds;
+            var bounds=DesktopDisplay.PrimaryScreen.Bounds;
             int width=bounds.Width,height=bounds.Height;
-            foreach(var screen in Forms.Screen.AllScreens)
+            foreach(var screen in DesktopDisplay.AllScreens)
             {
                 var other=screen.Bounds;
                 if(other.Width<other.Height) continue;

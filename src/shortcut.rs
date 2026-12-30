@@ -3,7 +3,7 @@
 use core::{ffi::c_void, ptr};
 
 #[repr(C)]
-struct Guid(u32,u16,u16,[u8;8]);
+pub(crate) struct Guid(pub u32,pub u16,pub u16,pub [u8;8]);
 const fn ole(id:u32)->Guid { Guid(id,0,0,[0xc0,0,0,0,0,0,0,0x46]) }
 const SHELL_LINK:Guid=ole(0x21401);
 const LINK_W:Guid=ole(0x214f9);

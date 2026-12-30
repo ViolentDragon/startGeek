@@ -505,11 +505,19 @@
                       </Grid>
                     </StackPanel>
                   </Button>
-                  <Button Command="{Binding Action}" ToolTip="收纳此软件" AutomationProperties.Name="收纳此软件" Width="24" Height="24" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top">
-                    <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ButtonBase}"><Style.Triggers>
-                      <DataTrigger Binding="{Binding Saved}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-                    </Style.Triggers></Style></Button.Style>
-                    <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}"/>
+                  <Button ToolTip="收纳此软件" AutomationProperties.Name="收纳此软件" Width="24" Height="24" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top">
+                    <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ButtonBase}">
+                      <Setter Property="Visibility" Value="Collapsed"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Saved}" Value="False">
+                          <Setter Property="Visibility" Value="Visible"/>
+                          <Setter Property="Command" Value="{Binding Action}"/>
+                          <Setter Property="ContentTemplate"><Setter.Value><DataTemplate>
+                            <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}"/>
+                          </DataTemplate></Setter.Value></Setter>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style></Button.Style>
                   </Button>
                   <Border x:Name="InsertionLine" IsHitTestVisible="False" Visibility="Collapsed" HorizontalAlignment="Left"
                           VerticalAlignment="Center" Width="5" Height="64" CornerRadius="2.5" Background="{DynamicResource Accent}"

@@ -5,7 +5,6 @@ using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Forms = System.Windows.Forms;
 
 namespace Qige
 {
@@ -215,7 +214,7 @@ namespace Qige
             original=new List<string>(paths);
             material.ItemsSource=new[]{"毛玻璃","实色","透明"};
             alignment.ItemsSource=new[]{"居中","靠左","靠右"};
-            var displays=Forms.Screen.AllScreens;
+            var displays=DesktopDisplay.AllScreens;
             var choices=new List<DisplayChoice> { new DisplayChoice("", "主显示器") };
             for(int i=0;i<displays.Length;i++)
                 if(!displays[i].Primary)

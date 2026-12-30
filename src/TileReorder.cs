@@ -70,7 +70,12 @@ namespace Qige
             start = position;
         }
 
-        internal void Track(Point position)
+        private bool CaptureGrid()
+        {
+            return area.CaptureMouse() && area.IsMouseCaptured;
+        }
+
+        internal void Track(Point position, Func<bool> capture = null)
         {
             if (source == null) return;
             if (!Dragging)
@@ -79,7 +84,7 @@ namespace Qige
                     Math.Abs(position.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
                 // Taking capture away from the launch button cancels its pending click.
                 Dragging = true;
-                if (!enabled() || !area.CaptureMouse() || !area.IsMouseCaptured) { Cancel(); return; }
+                if (!enabled() || !(capture==null ? CaptureGrid() : capture())) { Cancel(); return; }
                 area.Cursor = Cursors.SizeAll;
                 area.ForceCursor = true;
             }

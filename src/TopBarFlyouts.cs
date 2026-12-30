@@ -8,7 +8,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
-using Forms=System.Windows.Forms;
 
 namespace Qige
 {
@@ -154,7 +153,7 @@ namespace Qige
         private static Rect WorkArea(Button button)
         {
             var point=button.PointToScreen(new Point(button.ActualWidth/2,button.ActualHeight/2));
-            var area=Forms.Screen.FromPoint(new System.Drawing.Point((int)point.X,(int)point.Y)).WorkingArea;
+            var area=DesktopDisplay.FromPoint(new System.Drawing.Point((int)point.X,(int)point.Y)).WorkingArea;
             return new Rect(area.Left,area.Top,area.Width,area.Height);
         }
 

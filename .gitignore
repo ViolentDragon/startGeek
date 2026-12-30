@@ -10,6 +10,7 @@
 !/src/
 /src/*
 !/src/*.cs
+!/src/*.rs
 !/src/*.xaml
 !/src/*.ps1
 !/src/*.ico

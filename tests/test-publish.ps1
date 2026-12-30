@@ -99,7 +99,7 @@ try {
     $config=Join-Path $root 'publish.config.json'
     [IO.File]::WriteAllText($config,'{"deltaVersions":3}')
     # Build the real managed launcher without regenerating large embedded third-party archives for each tag.
-    foreach ($resource in @('phone-resources.ps1','genie-resources.ps1')) {
+    foreach ($resource in @('phone-resources.ps1','genie-resources.ps1','rust-resources.ps1')) {
         [IO.File]::WriteAllText((Join-Path $root "src\$resource"),'# No native resources in publisher fixture')
     }
     # Static artwork doesn't affect the release protocol. Shrink only the isolated copies.

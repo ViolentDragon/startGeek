@@ -74,6 +74,7 @@ $arguments += "/resource:$source\QigeLogo.xaml,QigeLogo.xaml"
 $arguments += "/resource:$source\CursorThemes.zip,CursorThemes.zip"
 $arguments += & (Join-Path $source 'hao-resources.ps1')
 $arguments += & (Join-Path $source 'phone-resources.ps1')
+$arguments += & (Join-Path $source 'rust-resources.ps1')
 $arguments += '/r:'+(Join-Path $framework 'System.IO.Compression.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationProvider.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationClient.dll')

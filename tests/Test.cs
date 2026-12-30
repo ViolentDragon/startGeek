@@ -153,7 +153,7 @@ class Test
             Assert(panelField.GetValue(launcher) == null && typeof(Launcher).GetField("island", members).GetValue(launcher) == null,
                 "tray startup defers both windows when the desktop island is disabled");
             var idleTimer=(DispatcherTimer)typeof(Launcher).GetField("releasePanel",members).GetValue(launcher);
-            Assert(!idleTimer.IsEnabled && idleTimer.Interval>=TimeSpan.FromSeconds(30),
+            Assert(!idleTimer.IsEnabled && idleTimer.Interval==TimeSpan.FromSeconds(30),
                 "tray-only startup has no panel to release and repeated launches retain a warm panel");
             var watcherField = typeof(Launcher).GetField("usbPhoneWatcher", members);
             var watcher = (AndroidPhoneUsbWatcher)watcherField.GetValue(launcher);
@@ -164,6 +164,13 @@ class Test
             launcher.StartIsland();
             Assert(watcherField.GetValue(launcher) == null, "disabling automatic USB mirroring stops the tray watcher");
             var first = launcher.Main;
+            var unused = (Row)typeof(Launcher).GetMethod("MakeRow",members).Invoke(launcher,new object[]{activeData.Entries[0],true});
+            Assert(new[]{"open","action","revealFile","searchText"}.All(key=>typeof(Row).GetField(key,members).GetValue(unused)==null),
+                "unseen library entries defer commands and detailed search text");
+            Assert(unused.Open!=null && unused.Action!=null && unused.RevealFile!=null &&
+                unused.Open==unused.Open && unused.Action==unused.Action && unused.RevealFile==unused.RevealFile &&
+                unused.SearchText==unused.Entry.SearchText && Object.ReferenceEquals(unused.SearchText,unused.SearchText),
+                "tile and menu bindings reuse the same commands and search string");
             first.WindowStartupLocation = WindowStartupLocation.Manual;
             first.Left = -4800; first.Top = 20; first.Width = 1180; first.Height = 686;
             launcher.Show();
@@ -3649,8 +3656,34 @@ class Test
         return app;
     }
 
+    static void CheckProcessScan()
+    {
+        if(IntPtr.Size!=8) return;
+        using(var me=Process.GetCurrentProcess())
+        {
+            var pid=(uint)me.Id;
+            var session=(uint)me.SessionId;
+            var exe=Path.GetFileName(me.MainModule.FileName).ToUpperInvariant();
+            var scan=new ProcessScan(new[]{"a.exe","不存在的程序.exe",exe,"another app.exe"});
+            uint[] pairs,second;
+            var count=scan.Read(session,0,false,out pairs);
+            Assert(count>0 && Enumerable.Range(0,count).Any(i=>pairs[i*2]==pid && pairs[i*2+1]==1),
+                "Rust scanner matches the calling executable case-insensitively");
+            count=scan.Read(session,pid,false,out second);
+            Assert(count>=0 && Object.ReferenceEquals(second,pairs) && Enumerable.Range(0,count).All(i=>pairs[2*i]!=pid),
+                "native scans reuse their buffer and skip the launcher");
+            Assert(scan.Read(UInt32.MaxValue,0,false,out pairs)==0,"native scans exclude other sessions");
+            var packages=new ProcessScan(new string[0]);
+            count=packages.Read(session,0,true,out pairs);
+            Assert(count>0 && Enumerable.Range(0,count).Any(i=>pairs[2*i]==pid && pairs[2*i+1]==0),
+                "a package-only catalog keeps process candidates for identity checks");
+            Assert(packages.Read(session,0,false,out pairs)==0,"an empty executable set does not admit unrelated processes");
+        }
+    }
+
     static async Task CheckTopBarRunningApps()
     {
+        CheckProcessScan();
         var collected=RunningSample(61);
         collected.Entry.KeepOnPanel=true;
         var pinned=RunningSample(62);

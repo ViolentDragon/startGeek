@@ -152,7 +152,7 @@ namespace Qige
 
         internal void SetLibrary(IEnumerable<AppEntry> entries)
         {
-            apps=entries.Select(entry=>new Row {Entry=entry,SearchText=entry.SearchText}).ToList();
+            apps=entries.Select(entry=>new Row {Entry=entry}).ToList();
             lookup=apps.ToDictionary(row=>row.Entry.Target,StringComparer.OrdinalIgnoreCase);
             Filter();
         }

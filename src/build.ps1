@@ -32,6 +32,7 @@ $arguments += "/resource:$PSScriptRoot\CursorThemes.zip,CursorThemes.zip"
 $arguments += & (Join-Path $PSScriptRoot 'hao-resources.ps1')
 $arguments += & (Join-Path $PSScriptRoot 'phone-resources.ps1')
 $arguments += & (Join-Path $PSScriptRoot 'genie-resources.ps1')
+$arguments += & (Join-Path $PSScriptRoot 'rust-resources.ps1')
 $arguments += '/reference:' + (Join-Path $framework 'System.IO.Compression.dll')
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed ($LASTEXITCODE)" }

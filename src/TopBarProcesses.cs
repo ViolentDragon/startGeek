@@ -16,6 +16,7 @@ namespace Qige
             private readonly HashSet<string> targets=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             private readonly HashSet<string> names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             private readonly bool packaged;
+            private readonly ProcessScan scanner;
 
             internal TopBarProcesses(IEnumerable<AppEntry> entries)
             {
@@ -34,6 +35,7 @@ namespace Qige
                     else continue;
                     targets.Add(path);
                 }
+                scanner=new ProcessScan(names.Select(n=>n+".exe"));
             }
 
             internal bool Matches(DockApplication app)
@@ -46,15 +48,12 @@ namespace Qige
                 var found=new Dictionary<string,DockApplication>(TopBarAppOrder.Keys);
                 uint session;
                 if(targets.Count==0 || !ProcessIdToSessionId(CurrentPid,out session)) return new List<DockApplication>();
-                foreach(var process in Process.GetProcesses())
-                using(process)
+                foreach(var process in Candidates(session))
                 {
                     try
                     {
-                        uint pid=(uint)process.Id;
-                        if(pid==CurrentPid || process.SessionId!=session) continue;
-                        bool candidate=names.Contains(process.ProcessName);
-                        if(!candidate && !packaged) continue;
+                        uint pid=process.Key;
+                        bool candidate=process.Value;
                         DateTime started;
                         string shell;
                         var entry=ReadEntry(pid,previous,out started,out shell,candidate ? null : targets);
@@ -76,6 +75,33 @@ namespace Qige
                     catch(NotSupportedException) { }
                 }
                 return found.Values.OrderBy(app=>app.Entry.Target,TopBarAppOrder.Keys).ToList();
+            }
+
+            private IEnumerable<KeyValuePair<uint,bool>> Candidates(uint session)
+            {
+                uint[] pairs;
+                int count=scanner.Read(session,CurrentPid,packaged,out pairs);
+                if(count>=0)
+                {
+                    for(int i=0;i<count;i++)
+                        yield return new KeyValuePair<uint,bool>(pairs[2*i],pairs[2*i+1]!=0);
+                    yield break;
+                }
+                // Compatibility path for 32-bit hosts or policies blocking native modules.
+                foreach(var process in Process.GetProcesses())
+                using(process)
+                {
+                    uint pid=(uint)process.Id;
+                    bool candidate;
+                    try
+                    {
+                        if(pid==CurrentPid || process.SessionId!=session) continue;
+                        candidate=names.Contains(process.ProcessName);
+                    }
+                    catch(Win32Exception) { continue; }
+                    catch(InvalidOperationException) { continue; }
+                    if(candidate || packaged) yield return new KeyValuePair<uint,bool>(pid,candidate);
+                }
             }
 
             internal static List<DockApplication> Merge(List<DockApplication> windows,List<DockApplication> background)

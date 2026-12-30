@@ -30,6 +30,7 @@ namespace Qige
         public AppEntry Entry { get; set; }
         internal void RefreshEntry()
         {
+            searchText = null;
             if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs("Entry"));
         }
         private bool saved;
@@ -54,14 +55,18 @@ namespace Qige
         public string LocationPrefix { get { return Detail.Substring(0, FileStart); } }
         public string IconHint { get { return iconStatus == null ? Detail : iconStatus + Environment.NewLine + Detail; } }
         internal int SortInitial { get; set; }
-        internal string SearchText { get; set; }
+        private string searchText;
+        internal string SearchText { get { return searchText ?? (searchText = Entry.SearchText); } }
         internal string[] SearchFileNames { get; set; }
         public string Label { get { return Saved ? (String.IsNullOrEmpty(Entry.Category) ? "已收纳" : Entry.Category) : "全盘结果"; } }
         public string ActionLabel { get { return Saved ? "编辑软件" : "收纳此软件"; } }
         public string ActionGlyph { get { return Saved ? "\uE712" : "\uE710"; } }
-        public ICommand Action { get; set; }
-        public ICommand Open { get; set; }
-        public ICommand RevealFile { get; set; }
+        // Only realized tiles and the active context menu need command objects.
+        internal Launcher Owner { private get; set; }
+        private ICommand action, open, revealFile;
+        public ICommand Action { get { return Owner == null ? null : action ?? (action = new ClickCommand(() => Owner.EditOrAdd(this))); } }
+        public ICommand Open { get { return Owner == null ? null : open ?? (open = new ClickCommand(() => Owner.Launch(this))); } }
+        public ICommand RevealFile { get { return Owner == null ? null : revealFile ?? (revealFile = new ClickCommand(() => Owner.RevealFile(Entry))); } }
         public bool HasFile { get { return !Entry.IsShellApp; } }
         private bool loading;
         private string iconStatus;
@@ -181,7 +186,8 @@ namespace Qige
         private readonly DispatcherTimer debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
         private readonly DispatcherTimer checkIndex = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         // Reuse the visual tree and decoded icons during a sequence of launches.
-        private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromMinutes(1) };
+        private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(30) };
+        private readonly Stopwatch lastIdleTrim = new Stopwatch();
         private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
         private readonly HwndSource hotkeySource;
         private readonly ILoginTask loginTask;
@@ -402,14 +408,24 @@ namespace Qige
             return true;
         }
 
-        private void ReleasePanel()
+        private async void ReleasePanel()
         {
             releasePanel.Stop();
             if (disposed || exiting || main == null || main.IsVisible) return;
             if (!DesktopIdle()) { releasePanel.Start(); return; }
-            // Leave collection and paging to the runtime and OS. The Dock and
-            // island still need their code and images while the panel is hidden.
             CloseHiddenPanel();
+            // Let queued WPF layout and rendering callbacks drop the old window first.
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if(disposed || exiting || main!=null || !DesktopIdle()) return;
+            GC.Collect(GC.MaxGeneration,GCCollectionMode.Forced,false);
+            // Only after a real panel close, never on a periodic timer. Do not repeatedly
+            // page out the code used by the Dock when a user is switching between apps.
+            if(lastIdleTrim.IsRunning && lastIdleTrim.Elapsed<TimeSpan.FromMinutes(5)) return;
+            await Task.Delay(1200);
+            if(disposed || exiting || main!=null || launching.Count!=0 || !DesktopIdle() ||
+                (backgroundUpdate!=null && backgroundUpdate.State==UpdateState.Downloading)) return;
+            lastIdleTrim.Restart();
+            K32EmptyWorkingSet(GetCurrentProcess());
         }
 
         private void CloseHiddenPanel()
@@ -431,7 +447,8 @@ namespace Qige
             tileScroll = null; tileAlphabet = null;
             defaultBackdrop = null;
             emptyAction = null;
-            libraryRows.Clear(); panelRows.Clear(); newRows.Clear(); matches.Clear();
+            libraryRows=new List<Row>(); panelRows=new List<Row>();
+            newRows=new List<Row>(); matches=new List<Row>();
             unfilteredMatches = null; unfilteredSummary = null;
         }
         private T Get<T>(string name) where T:class { return (T)Main.FindName(name); }
@@ -643,11 +660,13 @@ namespace Qige
         }
         private Row MakeRow(AppEntry entry,bool saved)
         {
-            var row=new Row{Entry=entry,Saved=saved,SortInitial=AlphabetBar.Initial(entry.Name),SearchText=entry.SearchText};
+            var row=new Row{Owner=this,Entry=entry,Saved=saved,SortInitial=AlphabetBar.Initial(entry.Name)};
             if (saved) row.SearchFileNames = entry.SearchFileNames();
-            row.Open=new ClickCommand(()=>Launch(row));
-            row.RevealFile=new ClickCommand(()=>RevealFile(entry));
-            row.Action=new ClickCommand(()=>{if(saved) Edit(entry); else Add(new[]{entry});}); return row;
+            return row;
+        }
+        internal void EditOrAdd(Row row)
+        {
+            if(row.Saved) Edit(row.Entry); else Add(new[]{row.Entry});
         }
         private static List<Row> SortRows(IEnumerable<Row> rows)
         {
@@ -1088,7 +1107,7 @@ namespace Qige
             if (search != null && search.IsKeyboardFocusWithin)
                 Get<Border>("SearchFrame").BorderBrush = (Brush)Main.Resources["Accent"];
         }
-        private void Launch(Row row)
+        internal void Launch(Row row)
         {
             if (row != null) LaunchApp(row.Entry, row.Saved);
         }
@@ -1131,7 +1150,7 @@ namespace Qige
             try { await store.SaveHistory(data); }
             catch (Exception ex) { if (!disposed && !exiting) Notify("无法保存打开记录。 "+ex.Message); }
         }
-        private async void RevealFile(AppEntry entry)
+        internal async void RevealFile(AppEntry entry)
         {
             try
             {
@@ -2398,6 +2417,8 @@ namespace Qige
         [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd,int id);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] private static extern bool K32EmptyWorkingSet(IntPtr process);
         [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr hwnd,bool enable);
     }
 }

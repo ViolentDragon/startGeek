@@ -210,6 +210,8 @@
 
 ## 编译源码
 
+顶栏的后台应用扫描模块使用 Rust。首次构建从 Rust 官方站点下载并校验 1.85.1 版编译器和标准库，复用动效模块的 LLVM 工具链。构建缓存默认保存在 `%LOCALAPPDATA%\QigeBuildCache\rust-1.85.1`，可用 `QIGE_RUST_CACHE` 指定目录。主程序内嵌 x64 模块，运行时无需安装 Rust。模块不可用时自动使用 .NET 扫描。
+
 构建脚本将官方 scrcpy 5.0.1 的 x86、x64、ARM64 Windows 压缩包按上游 SHA-256 校验后嵌入同一个 EXE，并保留包内许可证。首次构建会获取这些压缩包；离线构建可将三个官方 ZIP 放入环境变量 `QIGE_SCRCPY_CACHE` 指定的目录，或默认的 `%LOCALAPPDATA%\QigeBuildCache\scrcpy`。[官方包和校验值](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/windows.md)
 
 在 Windows PowerShell 或 PowerShell 7 中进入源码目录，执行 `.\build.ps1`。生成文件位于 上一级项目目录的 `Qige.exe`。编译脚本使用 Windows 中的 .NET Framework C# 编译器与 WPF 程序集。Everything 查询通过 [voidtools 的 Windows IPC 接口](https://www.voidtools.com/support/everything/sdk/) 在本机完成。

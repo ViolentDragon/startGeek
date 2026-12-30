@@ -29,6 +29,7 @@ namespace Qige
         internal Action<DockApplication> Activate;
         internal Action<string,IslandNotice> SelectWindow;
         internal DockWindowPreview Preview { get; private set; }
+        private ContextMenu openMenu;
         internal bool Enabled { get; private set; }
         private bool vertical;
         private AppBarEdge edge;
@@ -187,7 +188,9 @@ namespace Qige
                 tiles[key]=tile;
                 button.Tag=tile;
                 button.MouseEnter+=(s,e)=>{ if(Preview!=null && !Preview.IsAnchoredTo(button)) ClosePreview(); };
-                button.ToolTipOpening+=(s,e)=>{ if(ShowPreview(button)) e.Handled=true; };
+                button.ToolTipOpening+=(s,e)=>{ if(MenuActive || ShowPreview(button)) e.Handled=true; };
+                button.ContextMenu.Opened+=(s,e)=>{ ClosePreview();openMenu=button.ContextMenu; };
+                button.ContextMenu.Closed+=(s,e)=>{ if(openMenu==button.ContextMenu) openMenu=null; };
                 button.Click+=(s,e)=>{e.Handled=true;Open(tile);};
                 button.ContextMenuOpening+=(s,e)=>PopulateOptions(tile);
                 LoadOriginal(tile,text);
@@ -204,8 +207,11 @@ namespace Qige
             if(Preview!=null) Preview.Close();
         }
 
+        private bool MenuActive { get { return openMenu!=null || Mouse.RightButton==MouseButtonState.Pressed; } }
+
         internal bool ShowPreview(Button button)
         {
+            if(MenuActive) return false;
             if(Preview!=null && Preview.IsAnchoredTo(button)) return true;
             ClosePreview();
             var tile=button.Tag as Tile;
@@ -214,6 +220,12 @@ namespace Qige
             string path=tile.App.Entry.Target;
             Preview=DockWindowPreview.Show(button,path,tile.App.Handles,tile.Icon.Source,
                 target=>{ if(SelectWindow!=null) SelectWindow(path,target); },()=>Preview=null,Placement);
+            if(Preview!=null) Preview.OpenWindowOptions=(group,current)=>{
+                var menu=ResetMenu(button);
+                menu.Items.Add(CloseOthersItem(group,current));
+                menu.PlacementTarget=button;
+                menu.IsOpen=true;
+            };
             return Preview!=null;
         }
 
@@ -288,19 +300,37 @@ namespace Qige
             return item;
         }
 
-        private void PopulateOptions(Tile tile)
+        private static MenuItem CloseOthersItem(IList<IslandNotice> group,IslandNotice current)
         {
-            var menu=tile.Button.ContextMenu;
+            var item=Command("关闭其他全部窗口",()=>DockWindowPreview.CloseOthers(group,current));
+            item.Tag="\uE923";
+            item.IsEnabled=group.Count>1;
+            return item;
+        }
+
+        private static ContextMenu ResetMenu(Button button)
+        {
+            var menu=button.ContextMenu;
             if(menu.Items.Count==0) PopupUi.ApplyMenu(menu);
             menu.Items.Clear();
-            if(tile.App!=null && tile.App.Handles.Count>1)
+            return menu;
+        }
+
+        private void PopulateOptions(Tile tile)
+        {
+            ClosePreview();
+            var menu=ResetMenu(tile.Button);
+            if(tile.App!=null && tile.App.Handles.Count>0)
             {
-                foreach(var handle in tile.App.Handles)
+                var group=DockWindowPreview.Resolve(tile.App.Entry.Target,tile.App.Handles);
+                if(group.Count>1)
+                    foreach(var target in group) menu.Items.Add(Command(target.Title,()=>IslandNoticeActions.Open(target)));
+                if(group.Count>0)
                 {
-                    var target=DockWindows.PreviewTarget(handle,tile.App.Entry.Target);
-                    if(target!=null) menu.Items.Add(Command(target.Title,()=>IslandNoticeActions.Open(target)));
+                    // The icon represents its frontmost window in the current Z-order snapshot.
+                    menu.Items.Add(CloseOthersItem(group,group[0]));
+                    menu.Items.Add(new Separator());
                 }
-                if(menu.Items.Count>0) menu.Items.Add(new Separator());
             }
             menu.Items.Add(Command(vertical ? "移到上端" : "移到左端",()=>Move(tile,false,FirstOther(left,tile))));
             menu.Items.Add(Command(vertical ? "移到下端" : "移到右端",()=>Move(tile,true,null)));

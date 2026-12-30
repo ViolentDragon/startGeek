@@ -50,6 +50,7 @@ namespace Qige
         private readonly bool topBar;
         private readonly int tileWidth;
         private readonly Button anchor;
+        internal Action<IList<IslandNotice>,IslandNotice> OpenWindowOptions;
         internal bool IsAnchoredTo(Button button) { return anchor==button; }
         private readonly string path;
         private readonly List<IslandNotice> targets;
@@ -94,6 +95,14 @@ namespace Qige
             return windows.Distinct().Select(h=>DockWindows.PreviewTarget(h,path)).Where(t=>t!=null).ToList();
         }
 
+        internal static void CloseOthers(IList<IslandNotice> group,IslandNotice current)
+        {
+            // Use only the windows present when the menu opened, across all preview pages.
+            if(!IslandNoticeActions.OwnsWindow(current) || !DockWindows.IsIsolatedAppWindow(current.TargetWindow)) return;
+            foreach(var target in group)
+                if(target.TargetWindow!=current.TargetWindow) DockWindows.ClosePreviewWindow(target);
+        }
+
         internal static ContextMenu WindowMenu(IList<IslandNotice> group,IslandNotice current)
         {
             var menu=new ContextMenu { Placement=PlacementMode.MousePoint };
@@ -106,12 +115,7 @@ namespace Qige
             add("关闭当前窗口","\uE8BB",()=>DockWindows.ClosePreviewWindow(current));
             if(group.Count>1)
             {
-                // Include every preview page, never a window opened after the menu was shown.
-                add("关闭其他窗口","\uE923",()=>{
-                    if(!IslandNoticeActions.OwnsWindow(current) || !DockWindows.IsIsolatedAppWindow(current.TargetWindow)) return;
-                    foreach(var target in group)
-                        if(target.TargetWindow!=current.TargetWindow) DockWindows.ClosePreviewWindow(target);
-                });
+                add("关闭其他窗口","\uE923",()=>CloseOthers(group,current));
                 add("关闭全部窗口","\uE894",()=>{
                     foreach(var target in group) DockWindows.ClosePreviewWindow(target);
                 });
@@ -254,6 +258,12 @@ namespace Qige
                     if(e.ChangedButton!=MouseButton.Middle) return;
                     e.Handled=true;
                     closeTarget();
+                };
+                tile.PreviewMouseRightButtonDown+=(s,e)=>{
+                    if(OpenWindowOptions==null || closed || !row.Children.Contains(tile)) return;
+                    e.Handled=true;
+                    Close();
+                    OpenWindowOptions(targets,target);
                 };
                 tile.MouseRightButtonUp+=(s,e)=>{
                     e.Handled=true;

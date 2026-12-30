@@ -4579,6 +4579,25 @@ class Test
             Click(card);
             Assert(selected!=null && selected.TargetWindow==running.Handles.Single() && apps.Preview==null,
                 "selecting a top bar thumbnail targets exactly its window and dismisses the preview");
+            Assert(apps.ShowPreview(anchor),"top bar preview can reopen after selection");
+            surface=apps.Preview.Surface;
+            surface.UpdateLayout();
+            row=((StackPanel)((Border)surface).Child).Children.OfType<StackPanel>().Single();
+            card=row.Children.OfType<Button>().Single();
+            card.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Right)
+                { RoutedEvent=UIElement.PreviewMouseRightButtonDownEvent });
+            var menu=anchor.ContextMenu;
+            var only=menu.Items.OfType<MenuItem>().Single();
+            Assert(menu.IsOpen && apps.Preview==null && !apps.ShowPreview(anchor) &&
+                Equals(only.Header,"关闭其他全部窗口") && !only.IsEnabled,
+                "right-click removes the thumbnail and never offers to close the last window");
+            menu.IsOpen=false;
+            OpenContextMenuAt(bar,anchor.TranslatePoint(new Point(12,12),bar));
+            Assert(menu.IsOpen && apps.Preview==null && !apps.ShowPreview(anchor) &&
+                menu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,"关闭其他全部窗口") && !item.IsEnabled) &&
+                menu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,"移到左端")),
+                "right-clicking the app icon restores its placement commands without a thumbnail");
+            menu.IsOpen=false;
         }
         finally { apps.ClosePreview();bar.Close(); }
     }

@@ -54,6 +54,11 @@ namespace Qige
         {
             if(String.IsNullOrWhiteSpace(name)) return null;
             name=name.Trim();
+            if(NoticeEngine.Sender!=null)
+            {
+                int app=NoticeEngine.Sender(name,name.Length);
+                if(app>=0) return app<NoticeEngine.Names.Length ? NoticeEngine.Names[app] : null;
+            }
             if(name.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
             {
                 int start=Math.Max(name.LastIndexOf('\\'),name.LastIndexOf('/'))+1;
@@ -85,9 +90,7 @@ namespace Qige
             var live=new HashSet<string>();
             foreach(var item in Monitor.Snapshot())
             {
-                if(item.Created<since || item.LocalDay!=today || item.IsUpdate || item.IsQigeMessage ||
-                    IslandBrowserSource.Matches(item) || Monitor.History.IsRead(item) ||
-                    item.Created.UtcDateTime.Ticks<=prefs.IslandNoticeCutoff(item)) continue;
+                if(NoticeEngine.Filter(item,today,since.UtcDateTime.Ticks,prefs,Monitor.History)!=2) continue;
                 string app=item.Schedule!=null ? item.Source : AppName(item.TargetProcessName) ?? AppName(item.Source);
                 DateTimeOffset through;
                 if(app==null || (acknowledged.TryGetValue(app,out through) && item.Created<=through) || !live.Add(app)) continue;
@@ -157,14 +160,22 @@ namespace Qige
             if(foreground!=null && pending.ContainsKey(foreground)) Acknowledge(foreground,now);
             var host=bar();
             var desktop=dock();
-            foreach(var hint in pending.Values.ToArray())
+            var day=now.LocalDateTime.Date;
+            List<string> expired=null;
+            foreach(var hint in pending.Values)
             {
-                if(hint.Notice.LocalDay!=now.LocalDateTime.Date) { Remove(hint.App);continue; }
+                if(hint.Notice.LocalDay!=day)
+                {
+                    if(expired==null) expired=new List<string>();
+                    expired.Add(hint.App);
+                    continue;
+                }
                 if(quiet) { hint.Hide(); continue; }
                 var icon=desktop==null || (host!=null && host.Running.Enabled && hint.Notice.Schedule==null) ?
                     null : desktop.MessageIcon(hint.App,hint.Notice);
                 hint.Display(icon,Visible(icon),host,stack,now);
             }
+            if(expired!=null) foreach(var name in expired) Remove(name);
             if(stack.Children.Count==0) CloseEdge();
             else ShowEdge();
             if(pending.Count==0) Sleep();
@@ -203,8 +214,9 @@ namespace Qige
         {
             if(edge==null) return;
             var area=SystemParameters.WorkArea;
-            edge.Left=area.Right-stack.DesiredSize.Width;
-            edge.Top=Math.Max(area.Top,area.Bottom-area.Height*.16-stack.DesiredSize.Height);
+            double x=area.Right-stack.DesiredSize.Width,y=Math.Max(area.Top,area.Bottom-area.Height*.16-stack.DesiredSize.Height);
+            if(edge.Left!=x) edge.Left=x;
+            if(edge.Top!=y) edge.Top=y;
         }
 
         private void CloseEdge()
@@ -242,6 +254,11 @@ namespace Qige
 
         private static bool Quiet(IntPtr window)
         {
+            if(NoticeEngine.Quiet!=null)
+            {
+                int mode=NoticeEngine.Quiet(window);
+                if(mode>=0) return mode!=0;
+            }
             int state;
             if(SHQueryUserNotificationState(out state)==0 && (state==1 || state==3 || state==4)) return true;
             if(window==IntPtr.Zero || window==GetShellWindow()) return false;

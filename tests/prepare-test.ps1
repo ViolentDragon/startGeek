@@ -82,6 +82,8 @@ $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationTypes.dll')
 & (Join-Path $source 'view-resources.ps1') -CompilerArgs $arguments -AssemblyName Test
 $updateFixtureArgs=@('/nologo','/target:winexe','/main:UpdateFixture','/codepage:65001',(Join-Path $source 'AppUpdate.cs'),(Join-Path $source 'UpdateDelta.cs'),(Join-Path $source 'BackgroundUpdate.cs'),(Join-Path $PSScriptRoot 'UpdateFixture.cs'))
 $updateFixtureArgs+=@("/resource:$source\UpgradeAssistant.xaml,UpgradeAssistant.xaml",(Join-Path $source 'UpgradeAssistant.cs'))
+$updateFixtureArgs+=@((Join-Path $source 'NativeCore.cs'),(Join-Path $source 'UpdateEngine.cs'))
+$updateFixtureArgs+=& (Join-Path $source 'rust-resources.ps1') -CoreOnly
 $updateFixtureArgs+="/resource:$source\QigeLogo.xaml,QigeLogo.xaml"
 foreach($ref in @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Runtime.Serialization.dll','System.Net.Http.dll')) {
   $updateFixtureArgs += '/r:'+(Join-Path $framework $ref)

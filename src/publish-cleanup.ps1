@@ -4,11 +4,12 @@ function Confirm-UpdateDownloads([string]$build,[string]$previous,[string]$tag,[
     if(!(Test-Path $framework)){ $framework=Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
     $probe=Join-Path $build 'VerifyRelease.exe'
     $source=Join-Path $build 'source\src'
+    $core=@(& (Join-Path $source 'rust-resources.ps1') -CoreOnly)
     $refs=foreach($ref in 'WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Runtime.Serialization.dll','System.Net.Http.dll'){
         '/reference:'+(Join-Path $framework $ref)
     }
     & (Join-Path $framework 'csc.exe') /nologo /target:exe /codepage:65001 "/out:$probe" @refs `
-        "$source\AppUpdate.cs" "$source\UpdateDelta.cs" "$source\ReleaseVersion.cs" "$build\source\tests\VerifyRelease.cs"
+        @core "$source\NativeCore.cs" "$source\UpdateEngine.cs" "$source\AppUpdate.cs" "$source\UpdateDelta.cs" "$source\ReleaseVersion.cs" "$build\source\tests\VerifyRelease.cs"
     if($LASTEXITCODE){throw 'Update verification could not be compiled.'}
     foreach($site in 'GitHub','Gitee'){
         # Allow time for public metadata caches to catch up, never switch to another host.

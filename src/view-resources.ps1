@@ -15,6 +15,17 @@ try {
     $styles=$settings.SelectSingleNode("/*/*[local-name()='Window.Resources']/*[local-name()='ResourceDictionary']")
     if(!$styles){ throw 'Missing settings styles' }
     [IO.File]::WriteAllText("$work\SettingsStyles.xaml",$styles.OuterXml)
+    $panel=[xml][IO.File]::ReadAllText("$work\Main.xaml")
+    $shared=$panel.SelectSingleNode("/*/*[local-name()='Window.Resources']")
+    if(!$shared){throw 'Missing panel styles'}
+    $dictionary=$panel.CreateElement("ResourceDictionary",$panel.DocumentElement.NamespaceURI)
+    foreach($a in $panel.DocumentElement.Attributes) {
+        if($a.Prefix -eq 'xmlns'){[void]$dictionary.Attributes.Append($a.CloneNode($true))}
+    }
+    foreach($style in $shared.ChildNodes){
+        if($style.LocalName -ne 'ContextMenu'){ [void]$dictionary.AppendChild($style.CloneNode($true)) }
+    }
+    [IO.File]::WriteAllText("$work\PanelStyles.xaml",$dictionary.OuterXml)
     $pages=Get-ChildItem -LiteralPath $work -Filter '*.xaml' -File | Sort-Object Name
     $project=@'
 <Project ToolsVersion="4.0" DefaultTargets="Compile" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">

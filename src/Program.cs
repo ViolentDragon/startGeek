@@ -39,7 +39,7 @@ namespace Qige
                     var opening=new Launcher.OpenLibrary(folder);
                     var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
                     var loginTask=new LoginTask(Assembly.GetExecutingAssembly().Location);
-                    using(var launcher=new Launcher(folder,early,loginTask,opening))
+                    using(var launcher=new Launcher(folder,early,loginTask,opening,!startup))
                     {
                         var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
                             if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(()=>launcher.TogglePanel(true)));

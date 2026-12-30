@@ -25,10 +25,29 @@ namespace Qige
         internal delegate int PaintPixels([In] EdgeSample[] samples,int count,[In] byte[] screen,int srcSize,
             [In,Out] byte[] pixels,int dstSize,int refract);
         internal static readonly PaintPixels Native=NativeCore.Bind<PaintPixels>("qige_paint");
+        internal delegate int BuildLens(int w,int h,int radius,int padding,double scale,[Out] EdgeSample[] samples,int count);
+        internal static readonly BuildLens Lens=NativeCore.Bind<BuildLens>("qige_lens");
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Dib
+        {
+            internal IntPtr Dc,Bitmap,Previous,Bits;
+            internal int Width,Height;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct CaptureClip { internal int Left,Top,Right,Bottom; }
+        internal delegate int CreateDib(ref Dib dib,int w,int h);
+        internal delegate void ReleaseDib(ref Dib dib);
+        internal delegate int ReadDib(ref Dib dib,ref CaptureClip monitor,int x,int y,int padding);
+        private delegate int PaintDib([In] EdgeSample[] samples,int count,IntPtr src,int srcSize,IntPtr dst,int dstSize,int refract);
+        internal static readonly CreateDib Create=NativeCore.Bind<CreateDib>("qige_dib_create");
+        internal static readonly ReleaseDib Release=NativeCore.Bind<ReleaseDib>("qige_dib_release");
+        internal static readonly ReadDib ReadPixels=NativeCore.Bind<ReadDib>("qige_dib_read");
+        private static readonly PaintDib PaintPixelsDirect=NativeCore.Bind<PaintDib>("qige_paint");
         private EdgeSample[] samples;
         private Capture capture, pending;
         private byte[] pixels;
         private WriteableBitmap material;
+        private double rasterScale;
         private bool raised;
         internal bool Raised
         {
@@ -86,8 +105,10 @@ namespace Qige
         internal void SetPlate(Int32Rect bounds,int cornerRadius,double scale)
         {
             if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0) { Dispose(); return; }
-            if (plate == bounds && radius == cornerRadius && material != null) return;
-            bool sizeChanged=material == null || plate.Width != bounds.Width || plate.Height != bounds.Height || radius != cornerRadius;
+            bool sizeChanged=material == null || plate.Width != bounds.Width || plate.Height != bounds.Height ||
+                radius != cornerRadius || rasterScale != scale;
+            if (!sizeChanged && plate == bounds) return;
+            rasterScale=scale;
             plate=bounds;
             radius=cornerRadius;
             lastFrame=unchecked(Environment.TickCount-175);
@@ -96,9 +117,12 @@ namespace Qige
             ReleaseCapture();
             padding=Math.Max(6,(int)Math.Ceiling(13*scale));
             capture=new Capture(plate.Width+padding*2,plate.Height+padding*2);
-            pixels=new byte[plate.Width*plate.Height*4];
+            pixels=capture.Surface.Bits==IntPtr.Zero ? new byte[plate.Width*plate.Height*4] : null;
             material=new WriteableBitmap(plate.Width,plate.Height,96*scale,96*scale,PixelFormats.Pbgra32,null);
-            samples=BuildSamples(scale).ToArray();
+            int count=Lens==null ? -1 : Lens(plate.Width,plate.Height,radius,padding,scale,null,0);
+            samples=count>=0 ? new EdgeSample[count] : null;
+            if(count<0 || Lens(plate.Width,plate.Height,radius,padding,scale,samples,count)!=count)
+                samples=BuildSamples(scale).ToArray();
             Paint(false);
             Source=material;
         }
@@ -132,12 +156,15 @@ namespace Qige
         {
             internal readonly int Width, Height;
             internal readonly byte[] Screen;
+            internal Dib Surface;
             private readonly Drawing.Bitmap bitmap;
             private readonly Drawing.Graphics graphics;
 
             internal Capture(int width,int height)
             {
                 Width=width; Height=height;
+                if(Create!=null && Release!=null && ReadPixels!=null && PaintPixelsDirect!=null &&
+                    Create(ref Surface,width,height)!=0) return;
                 bitmap=new Drawing.Bitmap(width,height,Imaging.PixelFormat.Format32bppArgb);
                 graphics=Drawing.Graphics.FromImage(bitmap);
                 Screen=new byte[width*height*4];
@@ -146,6 +173,11 @@ namespace Qige
             internal bool Read(Drawing.Rectangle monitor,Int32Rect bounds,int inset)
             {
                 int x=bounds.X-inset, y=bounds.Y-inset;
+                if(Surface.Bits!=IntPtr.Zero)
+                {
+                    var clip=new CaptureClip { Left=monitor.Left,Top=monitor.Top,Right=monitor.Right,Bottom=monitor.Bottom };
+                    return ReadPixels(ref Surface,ref clip,x,y,inset)!=0;
+                }
                 try
                 {
                     graphics.Clear(Drawing.Color.Black);
@@ -170,7 +202,12 @@ namespace Qige
                     graphics.CopyFromScreen(strip.Left,strip.Top,strip.Left-originX,strip.Top-originY,strip.Size);
             }
 
-            public void Dispose() { graphics.Dispose(); bitmap.Dispose(); }
+            public void Dispose()
+            {
+                if(Surface.Dc!=IntPtr.Zero) Release(ref Surface);
+                if(graphics!=null) graphics.Dispose();
+                if(bitmap!=null) bitmap.Dispose();
+            }
         }
 
         private List<EdgeSample> BuildSamples(double scale)
@@ -239,6 +276,20 @@ namespace Qige
 
         private void Paint(bool refract)
         {
+            if(capture.Surface.Bits!=IntPtr.Zero)
+            {
+                if(samples.Length==0) return;
+                if(refract && !material.TryLock(new Duration(TimeSpan.Zero))) return;
+                if(!refract) material.Lock();
+                try
+                {
+                    int status=PaintPixelsDirect(samples,samples.Length,capture.Surface.Bits,capture.Width*capture.Height*4,
+                        material.BackBuffer,material.BackBufferStride*plate.Height,refract?1:0);
+                    if(status>0) material.AddDirtyRect(new Int32Rect(0,0,plate.Width,plate.Height));
+                }
+                finally { material.Unlock(); }
+                return;
+            }
             if(Native!=null && samples.Length>0)
             {
                 var screen=capture.Screen;

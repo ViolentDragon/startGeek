@@ -45,6 +45,11 @@ namespace Qige
         {
             if(String.IsNullOrWhiteSpace(name)) return false;
             name=name.Trim();
+            if(NoticeEngine.Sender!=null)
+            {
+                int sender=NoticeEngine.Sender(name,name.Length);
+                if(sender>=0) return sender==12;
+            }
             if(name.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
             {
                 int start=Math.Max(name.LastIndexOf('\\'),name.LastIndexOf('/'))+1;
@@ -135,6 +140,7 @@ namespace Qige
         private readonly string file;
         private readonly HashSet<string> toasts = new HashSet<string>();
         private readonly HashSet<ulong> alerts = new HashSet<ulong>();
+        internal int Revision { get; private set; }
 
         internal IslandNoticeHistory(string directory)
         {
@@ -165,6 +171,7 @@ namespace Qige
 
         internal void MarkRead(IslandNotice item,IEnumerable<IslandNotice> snapshot)
         {
+            Revision++;
             if (item.TaskbarSourceKey != null)
             {
                 alerts.IntersectWith(snapshot.Select(entry => entry.NoticeKey));

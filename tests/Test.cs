@@ -612,6 +612,9 @@ class Test
             await CheckAppUpdate();
             CheckInactiveSettings();
             CheckLauncherEngine();
+            CheckNativeSurfaces();
+            CheckNativePolicies();
+            CheckSettingsFirst();
             await CheckWindowSnapshot();
             CheckNativeCore();
             CheckNativeCatalog();
@@ -3719,6 +3722,184 @@ class Test
                     if(!guard.WaitForExit(2000)) guard.Kill();
                 }
             }
+        }
+    }
+
+    static void CheckSettingsFirst()
+    {
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+        var main=typeof(Launcher).GetField("main",flags);
+        var rows=typeof(Launcher).GetField("libraryRows",flags);
+        string path=Path.Combine(root,"direct-settings-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(path);
+        var data=store.Load();
+        data.Settings.HideIsland=true;
+        data.Settings.HideDock=true;
+        data.Settings.ShowTopBar=false;
+        data.Entries.Add(AppEntry.FromFile(Path.Combine(dir,"QigeMarker.exe"),""));
+        store.Save(data);
+        using(var launcher=new Launcher(path))
+        {
+            Action<bool> open=apply=>{
+                var inspect=app.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+                    var w=app.Windows.Cast<Window>().Single(window=>window.Title=="启格设置");
+                    try
+                    {
+                        w.UpdateLayout();
+                        Assert(main.GetValue(launcher)==null && Find<ListBox>(w,"Entries").Items.Count>0,
+                            "opening settings from the tray loads the library with no launcher window");
+                        Assert(Find<ItemsControl>(w,"SampleIcons").ItemsSource==null &&
+                            !w.Resources.Contains("ScenicBackdrop") && Find<Border>(w,"ImagePreview").Background==null,
+                            "unvisited appearance page decodes no sample art");
+                        Assert(Find<ComboBox>(w,"IslandMusicChoice").ItemsSource==null && Find<ContentControl>(w,"IslandPetPreview").Content==null,
+                            "unvisited Island tab has no hidden animation or player scan");
+                        var hover=Find<Canvas>(w,"DockHoverSample");
+                        var tray=Find<Viewbox>(w,"DockTrayPreview");
+                        Assert(!hover.Children.OfType<DockHover>().Any() && tray.Child==null &&
+                            Find<StackPanel>(w,"DockReflectionSample").Children.Count==0,
+                            "no Dock animation, tray artwork or reflection sample before first visit");
+                        Find<RadioButton>(w,"DockTab").IsChecked=true;
+                        var scene=Find<Border>(w,"DockShelf").Background as ImageBrush;
+                        Assert(scene!=null && scene.ImageSource!=null,"Dock has its scenery even before visiting Appearance");
+                        var sample=hover.Children.OfType<DockHover>().Single();
+                        Assert(tray.Child!=null && Find<StackPanel>(w,"DockReflectionSample").Children.Count==3,
+                            "first Dock visit prepares the hover, reflections and tray previews");
+                        Find<RadioButton>(w,"IslandTab").IsChecked=true;
+                        Assert(Find<Border>(w,"IslandDrop").Background==scene,"Island shares the Dock scenery");
+                        Assert(Find<ComboBox>(w,"IslandMusicChoice").Items.Count>=2 && Find<ContentControl>(w,"IslandPetPreview").Content!=null,
+                            "Island preview and music choices are available on first tab switch");
+                        Find<RadioButton>(w,"DockTab").IsChecked=true;
+                        Assert(hover.Children.OfType<DockHover>().Single()==sample,"returning to Dock reuses its animation");
+                        Find<RadioButton>(w,"OptionsTab").IsChecked=true;
+                        Find<ListBox>(w,"TabStyle").SelectedIndex=4;
+                        Find<RadioButton>(w,"AppearanceTab").IsChecked=true;
+                        w.UpdateLayout();
+                        Assert(Find<ItemsControl>(w,"SampleIcons").Items.Count==5 &&
+                            Find<Border>(w,"ImagePreview").Background is ImageBrush && main.GetValue(launcher)==null,
+                            "first appearance visit renders the complete preview without creating the launcher");
+                        Find<RadioButton>(w,"LibraryTab").IsChecked=true;
+                        Find<TextBox>(w,"Filter").Text="QigeMarker";
+                        Assert(Find<ListBox>(w,"Entries").Items.Count==1,"library filter works without an owner panel");
+                        if(apply) Click(Find<Button>(w,"Apply"));
+                        else Click(Find<Button>(w,"HideButton"));
+                        Assert(!w.IsVisible,"settings-only session closes normally");
+                    }
+                    finally { if(w.IsVisible) w.Close(); }
+                }));
+                typeof(Launcher).GetMethod("OpenSettingsPage",flags).Invoke(launcher,new object[]{"LibraryTab"});
+                inspect.Task.GetAwaiter().GetResult();
+                Assert(main.GetValue(launcher)==null && ((List<Row>)rows.GetValue(launcher)).Count==0,
+                    "closing the last editor releases its rows and preview");
+            };
+            open(false);
+            Assert(store.Load().Settings.TabMode==data.Settings.TabMode,"cancel leaves the launch preference unchanged");
+            open(true);
+            Assert(store.Load().Settings.TabMode==4,"settings-only changes persist");
+            launcher.Show();
+            launcher.Main.UpdateLayout();
+            Assert(launcher.Main.IsVisible && ((List<Row>)rows.GetValue(launcher)).Count==data.Entries.Count,
+                "first panel open rebuilds the library after settings close");
+        }
+    }
+
+    static void CheckNativeSurfaces()
+    {
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+        Assert(DockGlassEdge.Create!=null && DockGlassEdge.ReadPixels!=null && DockGlassEdge.Release!=null &&
+            DockGlassEdge.Lens!=null && GlassSurface.Native!=null,"native DWM, capture, geometry and rasterizer available");
+        foreach(double scale in new[]{1.0,1.25,1.5,2.0})
+        foreach(int width in new[]{39,400,973})
+        {
+            int w=(int)(width*scale),h=(int)(62*scale),r=h/2;
+            using(var edge=new DockGlassEdge())
+            {
+                edge.SetPlate(new Int32Rect(-123,0,w,h),r,scale);
+                var expected=(List<DockGlassEdge.EdgeSample>)typeof(DockGlassEdge).GetMethod("BuildSamples",flags).Invoke(edge,new object[]{scale});
+                var actual=(DockGlassEdge.EdgeSample[])typeof(DockGlassEdge).GetField("samples",flags).GetValue(edge);
+                Assert(actual.SequenceEqual(expected),"lens sample positions and alpha match at "+width+" x "+scale);
+                Assert(typeof(DockGlassEdge).GetField("pixels",flags).GetValue(edge)==null,
+                    "direct drawing does not retain a second frame");
+                var bitmap=(BitmapSource)edge.Source;
+                var pixels=new byte[w*h*4];
+                bitmap.CopyPixels(pixels,w*4,0);
+                var gold=new byte[pixels.Length];
+                DockGlassEdge.Native(actual,actual.Length,new byte[4],4,gold,gold.Length,0);
+                Assert(gold.SequenceEqual(pixels) && pixels.Any(b=>b!=0),"direct WPF drawing matches reference pixels");
+            }
+        }
+        using(var edge=new DockGlassEdge())
+        {
+            var bounds=new Int32Rect(0,0,200,60);
+            edge.SetPlate(bounds,30,1);
+            var first=edge.Source;
+            edge.SetPlate(bounds,30,1.5);
+            Assert(first!=edge.Source && ((BitmapSource)edge.Source).DpiX==144,
+                "a DPI change rebuilds the lens even when pixel bounds are unchanged");
+        }
+        var dib=new DockGlassEdge.Dib();
+        var clip=new DockGlassEdge.CaptureClip();
+        Assert(DockGlassEdge.Create(ref dib,80,40)==1,"allocate GDI surface");
+        try
+        {
+            // An empty monitor clips every strip, without sampling a desktop.
+            Marshal.WriteInt32(dib.Bits,-1);
+            Assert(DockGlassEdge.ReadPixels(ref dib,ref clip,100,100,5)==1 && Marshal.ReadInt32(dib.Bits)==0,
+                "stale pixels outside the current monitor are cleared");
+        }
+        finally { DockGlassEdge.Release(ref dib); }
+        DockGlassEdge.Release(ref dib);
+        Assert(dib.Bits==IntPtr.Zero && dib.Dc==IntPtr.Zero,"native surface releases once");
+    }
+
+    static void CheckNativePolicies()
+    {
+        Assert(SettingsEngine.Native!=null && SettingsEngine.NormalizeDock!=null && SettingsEngine.Select!=null &&
+            NoticeEngine.Route!=null && NoticeEngine.Sender!=null && NoticeEngine.Native!=null &&
+            NoticeEngine.Merge!=null && NoticeEngine.Quiet!=null,"native preferences and notification handlers available");
+        var random=new Random(187);
+        bool equivalent=true;
+        for(int i=0;i<4096;i++)
+        {
+            var d=new SettingsEngine.Draft {Events=random.Next(128),Original=random.Next(16),Current=random.Next(16),
+                OldKey=32,Key=(uint)random.Next(31,33),OldModifiers=3,Modifiers=(uint)random.Next(2,4)};
+            var page=(SettingsEngine.Page)(i%7);
+            equivalent&=d.Managed(page)==d.Plan(page);
+        }
+        Assert(equivalent,"settings navigation, dirty state, validation and save effects match in 4096 combinations");
+        for(int f=0;f<64;f++)
+        {
+            bool bar=(f&1)!=0, merged=bar && (f&6)==2, folded=(f&16)!=0, visible=(f&8)!=0;
+            int result=merged ? 1 : ((folded ? 2 : 0)|(bar && folded ? 4 : visible ? 0 : 8)|(visible && (f&32)!=0 ? 16 : 0));
+            equivalent&=NoticeEngine.Route(f)==result;
+        }
+        Assert(equivalent && NoticeEngine.Merge(40000000,0,1,0)==1 && NoticeEngine.Merge(39999999,0,1,0)==0 &&
+            NoticeEngine.Merge(60000000,0,0,1)==1 && NoticeEngine.Merge(60000001,0,0,1)==0,
+            "notification placement matches all 64 combinations and burst boundaries");
+        var first=new IslandNotice { Id=2,Created=DateTimeOffset.UtcNow,Source="微信",AppId="id",Title="group",Message="one" };
+        var copy=new IslandNotice { Id=first.Id,Created=first.Created,Source=first.Source,AppId=first.AppId,Title=first.Title,Message=first.Message };
+        var list=new List<IslandNotice>{first};
+        var next=new List<IslandNotice>{copy};
+        Assert(NoticeMonitor.SameToasts(list,next),"unchanged notification snapshot can reuse visible cards");
+        copy.Message="two";
+        Assert(!NoticeMonitor.SameToasts(list,next),"in-place toast edits still refresh visible cards");
+        copy.Message=first.Message; copy.Created=first.Created.AddSeconds(1);
+        Assert(!NoticeMonitor.SameToasts(list,next),"a reused notification ID does not hide a fresh arrival");
+        Assert(UpdateEngine.Resume!=null && UpdateEngine.Replace!=null && UpdateEngine.Digest!=null &&
+            UpdateEngine.Slow!=null && UpdateEngine.Parse!=null,"shared native update engine loaded");
+        Assert(UpdateEngine.Resume(4,8,10,7)==-2 && UpdateEngine.Resume(0,8,10,6)==-1 &&
+            UpdateEngine.Resume(0,8,10,4)==8 && UpdateEngine.Resume(0,10,10,4)==0,
+            "clean retry, last origin, valid partial and complete prefix");
+        foreach(int n in new[]{0,1,32767,32768,32769,1048577})
+        {
+            var path=Path.Combine(root,"hash-"+n+".bin");
+            var bytes=new byte[n]; random.NextBytes(bytes);
+            File.WriteAllBytes(path,bytes);
+            var hash=new byte[32];
+            using(var sha=SHA256.Create())
+            using(var input=File.OpenRead(path))
+                Assert(UpdateEngine.Digest(input.SafeFileHandle,hash,32)!=0 && sha.ComputeHash(bytes).SequenceEqual(hash),
+                    "Windows SHA-256 matches managed provider for "+n+" bytes");
+            File.Delete(path);
         }
     }
 

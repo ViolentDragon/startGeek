@@ -4,11 +4,15 @@
 mod process_scan;
 mod motion;
 mod visual;
+mod surface;
 mod catalog;
 mod desktop;
 mod windows;
 mod launcher;
 mod panel;
+mod settings;
+mod notice;
+mod upgrade;
 mod outline;
 mod shortcut;
 

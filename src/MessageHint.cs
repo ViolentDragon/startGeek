@@ -70,14 +70,15 @@ namespace Qige
         {
             bool first=!foldAt.HasValue;
             if(first) foldAt=now.AddSeconds(4);
-            Merge(bar!=null && bar.Running.Enabled && Notice.Schedule==null ? bar.Running : null);
+            int route=NoticeEngine.Display(bar!=null,bar!=null && bar.Running.Enabled,Notice.Schedule!=null,visible,now>=foldAt,first);
+            Merge((route&1)!=0 ? bar.Running : null);
             if(merged!=null) return;
             if(dockImage!=icon) AttachBadge(icon);
-            if(first && visible && SystemParameters.ClientAreaAnimation) Bounce();
-            folded=now>=foldAt;
-            var next=folded ? bar : null;
+            if((route&16)!=0 && SystemParameters.ClientAreaAnimation) Bounce();
+            folded=(route&2)!=0;
+            var next=(route&4)!=0 ? bar : null;
             if(next!=host) AttachBar(next);
-            bool showCard=!visible && host==null;
+            bool showCard=(route&8)!=0;
             if(!showCard) RemoveCard();
             else
             {
@@ -102,6 +103,7 @@ namespace Qige
 
         private void SetIcon(ImageSource image)
         {
+            if(ReferenceEquals(artwork,image)) return;
             artwork=image;
             if(smallIcon!=null) smallIcon.Source=image;
             if(largeIcon!=null) largeIcon.Source=image;
@@ -200,7 +202,8 @@ namespace Qige
             body.Children.Add(Icon(30,out largeIcon));
             label=new StackPanel { Width=155,Margin=new Thickness(12,0,0,0) };
             label.Children.Add(new TextBlock { Text=App,FontWeight=FontWeights.SemiBold,FontSize=14,Foreground=Brushes.White });
-            summary=new TextBlock { FontSize=12,Foreground=new SolidColorBrush(Color.FromRgb(202,219,241)),Margin=new Thickness(0,2,0,0) };
+            summary=new TextBlock { FontSize=12,Foreground=new SolidColorBrush(Color.FromRgb(202,219,241)),Margin=new Thickness(0,2,0,0),
+                TextTrimming=TextTrimming.CharacterEllipsis };
             label.Children.Add(summary);
             body.Children.Add(label);
             var view=new Button { Template=Plain,Content=body,Padding=new Thickness(10,8,9,8),Cursor=System.Windows.Input.Cursors.Hand };
@@ -214,6 +217,7 @@ namespace Qige
             row.Children.Add(view);
             row.Children.Add(fold);
             card=new Border { Child=row,HorizontalAlignment=HorizontalAlignment.Right,
+                CornerRadius=new CornerRadius(14,0,0,14),
                 Background=new SolidColorBrush(Color.FromArgb(242,21,37,61)),BorderBrush=new SolidColorBrush(Color.FromArgb(65,255,255,255)),
                 BorderThickness=new Thickness(1),Margin=new Thickness(0,4,0,4) };
             card.MouseEnter+=(s,e)=>{ hovered=true;UpdateCard(); };
@@ -229,10 +233,10 @@ namespace Qige
         private void UpdateCard()
         {
             bool compact=collapsedByUser || (folded && !hovered);
-            card.CornerRadius=new CornerRadius(14,0,0,14);
-            label.Visibility=fold.Visibility=compact ? Visibility.Collapsed : Visibility.Visible;
-            summary.TextTrimming=TextTrimming.CharacterEllipsis;
-            summary.Text=failed ? "未能打开，点击重试" : Notice.Schedule!=null ? Notice.Title : "有新消息，点击查看";
+            var visibility=compact ? Visibility.Collapsed : Visibility.Visible;
+            if(label.Visibility!=visibility) label.Visibility=fold.Visibility=visibility;
+            string text=failed ? "未能打开，点击重试" : Notice.Schedule!=null ? Notice.Title : "有新消息，点击查看";
+            if(summary.Text!=text) summary.Text=text;
         }
 
         private void RemoveCard()

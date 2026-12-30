@@ -527,11 +527,17 @@ namespace Qige
         private void UpdateNotifications(List<IslandNotice> snapshot)
         {
             var today = localNow().Date;
-            noticeSnapshot = snapshot.Where(notice => !notice.IsUpdate && notice.LocalDay == today).ToList();
-            current = noticeSnapshot.Where(notice => !notice.IsQigeMessage && !IslandBrowserSource.Matches(notice) && !noticeHistory.IsRead(notice) &&
-                notice.Created.UtcDateTime.Ticks > notificationPreferences.IslandNoticeCutoff(notice)).ToList();
+            var retained=new List<IslandNotice>(snapshot.Count);
+            current=new List<IslandNotice>();
             // A confirmed update belongs to the installed version, independent of daily messages and clear history.
-            if(updateNotice!=null) current.Insert(0,updateNotice);
+            if(updateNotice!=null) current.Add(updateNotice);
+            foreach(var item in snapshot)
+            {
+                int state=NoticeEngine.Filter(item,today,0,notificationPreferences,noticeHistory);
+                if(state!=0) retained.Add(item);
+                if(state==2) current.Add(item);
+            }
+            noticeSnapshot=retained;
             noticePrompt.Observe(current);
             seen.IntersectWith(current.Select(notice => notice.NoticeKey));
             UpdateNoticeFilters();

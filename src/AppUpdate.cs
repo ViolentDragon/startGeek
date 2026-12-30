@@ -8,7 +8,6 @@ using System.Reflection;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Security.Authentication;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -239,6 +238,13 @@ namespace Qige
         private static bool TryVersion(string tag,out Version version)
         {
             version=null;
+            if(UpdateEngine.Parse!=null)
+            {
+                UpdateEngine.Numbers numbers;
+                if(tag==null || UpdateEngine.Parse(tag,tag.Length,out numbers)==0) return false;
+                version=new Version(numbers.Major,numbers.Minor,numbers.Build);
+                return true;
+            }
             return !String.IsNullOrEmpty(tag) && tag[0]=='v' && Version.TryParse(tag.Substring(1),out version) &&
                 version.Build>=0 && version.Revision<0 && tag=="v"+version.ToString(3);
         }
@@ -346,6 +352,7 @@ namespace Qige
         private const int SampleSeconds=8;
         internal static bool IsSlow(long bytes,TimeSpan elapsed,long remaining)
         {
+            if(UpdateEngine.Slow!=null) return UpdateEngine.Slow(bytes,elapsed.TotalSeconds,remaining)!=0;
             if(elapsed.TotalSeconds<SampleSeconds) return false;
             double rate=bytes/elapsed.TotalSeconds;
             // Avoid a new connection when this one is already close to finishing.
@@ -363,8 +370,13 @@ namespace Qige
                 try
                 {
                     await Transfer(client,asset,url,path,progress,token,offset,asset.Automatic && !last).ConfigureAwait(false);
-                    // Check the entire assembled file before trusting any bytes from another server.
-                    if(!last || offset>0) await Task.Run(()=>VerifyHash(path,asset.Hash),token).ConfigureAwait(false);
+                    // Verify the assembled package once, including any resumed prefix.
+                    // The install worker still rechecks its inputs before replacing a file.
+                    await Task.Run(()=>{
+                        var full=asset as UpdateRelease;
+                        if(full!=null) VerifyPackage(path,full.Version,full.Hash);
+                        else VerifyHash(path,asset.Hash);
+                    },token).ConfigureAwait(false);
                     return;
                 }
                 catch(Exception error)
@@ -374,10 +386,13 @@ namespace Qige
                     if(!(invalid || error is HttpRequestException || error is IOException ||
                         error is OperationCanceledException || error is ObjectDisposedException)) throw;
                     // A bad prefix or an unsupported Range gets one clean attempt on this server.
-                    if(invalid && offset>0) index--;
-                    else if(last) throw;
-                    offset=asset.Automatic && !invalid && File.Exists(path) ? new FileInfo(path).Length : 0;
-                    if(offset>=asset.Size) offset=0;
+                    long bytes=asset.Automatic && !invalid && !last && File.Exists(path) ? new FileInfo(path).Length : 0;
+                    long next=UpdateEngine.Resume!=null ?
+                        UpdateEngine.Resume(offset,bytes,asset.Size,(invalid ? 1 : 0)|(last ? 2 : 0)|(asset.Automatic ? 4 : 0)) :
+                        invalid && offset>0 ? -2 : last ? -1 : bytes>=asset.Size ? 0 : bytes;
+                    if(next==-1) throw;
+                    if(next==-2) index--;
+                    offset=Math.Max(0,next);
                     if(offset==0) File.Delete(path);
                 }
             }
@@ -497,7 +512,6 @@ namespace Qige
             {
                 await Fetch(client,release.Delta,patch,progress,token).ConfigureAwait(false);
                 await Task.Run(()=>{
-                    VerifyHash(patch,release.Delta.Hash);
                     token.ThrowIfCancellationRequested();
                     UpdateDelta.Apply(target,patch,package);
                     token.ThrowIfCancellationRequested();
@@ -526,7 +540,7 @@ namespace Qige
             {
                 if(await TryDelta(client,release,target,package,progress,token).ConfigureAwait(false)) return;
                 await Fetch(client,release,package,progress,token).ConfigureAwait(false);
-                await Task.Run(()=>VerifyPackage(package,release.Version,release.Hash),token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
             }
         }
 
@@ -553,8 +567,7 @@ namespace Qige
 
         private static string FileHash(string file)
         {
-            using(var algorithm=SHA256.Create())
-            using(var stream=File.OpenRead(file)) return BitConverter.ToString(algorithm.ComputeHash(stream)).Replace("-","");
+            return BitConverter.ToString(UpdateEngine.FileDigest(file)).Replace("-","");
         }
 
         private static void VerifyHash(string file,string expectedHash)
@@ -669,6 +682,14 @@ namespace Qige
 
         private static void SwapFiles(string package,string target,string backup)
         {
+            if(UpdateEngine.Replace!=null)
+            {
+                int error=UpdateEngine.Replace(package,target,backup);
+                if(error==0) return;
+                var reason=new System.ComponentModel.Win32Exception(error);
+                if(error==5) throw new UnauthorizedAccessException(reason.Message,reason);
+                throw new IOException(reason.Message,reason);
+            }
             try { File.Replace(package,target,backup); }
             catch(UnauthorizedAccessException)
             {

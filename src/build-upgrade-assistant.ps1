@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference='Stop'
 $framework=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (!(Test-Path -LiteralPath $framework)) { $framework=Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
-$files=@('UpgradeAssistant.cs','AppUpdate.cs','UpdateDelta.cs','ReleaseVersion.cs') |
+$files=@('UpgradeAssistant.cs','AppUpdate.cs','UpdateDelta.cs','UpdateEngine.cs','NativeCore.cs','ReleaseVersion.cs') |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 $name='Qige-Upgrade.exe'
 $mode=@('/target:winexe','/main:Qige.UpgradeAssistant')
@@ -23,6 +23,7 @@ $options=@('/nologo','/optimize+','/platform:anycpu','/codepage:65001','/define:
 foreach($ref in @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll',
     'System.Runtime.Serialization.dll','System.Net.Http.dll')) { $options+='/reference:'+(Join-Path $framework $ref) }
 $options+=$files
+$options+=& (Join-Path $PSScriptRoot 'rust-resources.ps1') -CoreOnly
 & (Join-Path $framework 'csc.exe') @options | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Upgrade assistant compilation failed.' }
 return $exe

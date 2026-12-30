@@ -145,8 +145,9 @@ namespace Qige
             IslandNotice previous;
             latest.TryGetValue(name,out previous);
             bool sameDay = previous != null && previous.LocalDay == received.LocalDateTime.Date;
-            if (previous != null && (received < previous.Created ||
-                sameDay && received - previous.Created < TimeSpan.FromSeconds(4))) return;
+            if(previous!=null && (NoticeEngine.Merge!=null ?
+                NoticeEngine.Merge(received.UtcDateTime.Ticks,previous.Created.UtcDateTime.Ticks,sameDay ? 1 : 0,0)==0 :
+                received<previous.Created || sameDay && received-previous.Created<TimeSpan.FromSeconds(4))) return;
             if (previous == null && latest.Count == MaxSources)
                 latest.Remove(latest.OrderBy(pair => pair.Value.Created).First().Key);
             alert.Id = ++sequence;
@@ -192,14 +193,21 @@ namespace Qige
         {
             if (latest.Count == 0) return toasts;
             var result = new List<IslandNotice>(toasts);
+            var senders=new Dictionary<string,IslandNotice>(StringComparer.OrdinalIgnoreCase);
+            foreach(var item in toasts)
+            {
+                string source=DisplayName(item.Source);
+                if(source!=null && !senders.ContainsKey(source)) senders.Add(source,item);
+            }
             foreach (var pair in latest.ToArray())
             {
                 var alert = pair.Value;
-                var toast = toasts.FirstOrDefault(item => String.Equals(DisplayName(item.Source),pair.Key,StringComparison.OrdinalIgnoreCase));
-                if (toast != null)
+                IslandNotice toast;
+                if (senders.TryGetValue(pair.Key,out toast))
                 {
                     // Give a real toast from the same app priority when it describes the same arrival.
-                    if (toast.Created >= alert.Created.AddSeconds(-6))
+                    if (NoticeEngine.Merge!=null ? NoticeEngine.Merge(alert.Created.UtcDateTime.Ticks,toast.Created.UtcDateTime.Ticks,0,1)!=0 :
+                        alert.Created-toast.Created<=TimeSpan.FromSeconds(6))
                     {
                         latest.Remove(pair.Key);
                         continue;

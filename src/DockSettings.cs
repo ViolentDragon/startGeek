@@ -43,6 +43,23 @@ namespace Qige
 
         internal DockSettings Normalized()
         {
+            if(SettingsEngine.NormalizeDock!=null)
+            {
+                var state=new SettingsEngine.Dock { Scale=Scale,Material=(int)Material,Alignment=(int)Alignment,
+                    Offset=BottomOffset,Opacity=ReflectionOpacity,Length=ReflectionLength,Hover=(int)HoverStyle,Duration=AnimationDuration };
+                SettingsEngine.NormalizeDock(ref state);
+                var result=(DockSettings)MemberwiseClone();
+                result.Monitor=Monitor ?? "";
+                result.Scale=state.Scale;
+                result.Material=(DockMaterial)state.Material;
+                result.Alignment=(DockAlignment)state.Alignment;
+                result.BottomOffset=state.Offset;
+                result.ReflectionOpacity=state.Opacity;
+                result.ReflectionLength=state.Length;
+                result.HoverStyle=(DockHoverStyle)state.Hover;
+                result.AnimationDuration=state.Duration;
+                return result;
+            }
             return new DockSettings {
                 Scale=Scale == 0 ? 100 : Math.Max(65,Math.Min(135,Scale)),
                 Material=Enum.IsDefined(typeof(DockMaterial),Material) ? Material : DockMaterial.Clear,
@@ -103,7 +120,7 @@ namespace Qige
         private readonly Slider duration;
         private readonly TextBox durationText;
         private readonly ComboBox monitor,hoverStyle;
-        private readonly DockHoverSample hoverSample;
+        private DockHoverSample hoverSample;
         private readonly ListBox material, alignment;
         private readonly Slider scale, offset;
         private readonly CheckBox reflection;
@@ -148,7 +165,7 @@ namespace Qige
             }
         }
 
-        internal DockSettingsEditor(Window window,Preferences preferences,IEnumerable<string> initialPins)
+        internal DockSettingsEditor(Window window,Preferences preferences,IEnumerable<string> initialPins,bool deferPreview=false)
         {
             show=(CheckBox)window.FindName("ShowDock");
             quickSettings=(CheckBox)window.FindName("ShowQuickSettings");
@@ -156,7 +173,6 @@ namespace Qige
             openApps=(CheckBox)window.FindName("DockOpenApps");
             magnify=(CheckBox)window.FindName("DockMagnify");
             hoverStyle=(ComboBox)window.FindName("DockHoverStyle");
-            hoverSample=new DockHoverSample((Canvas)window.FindName("DockHoverSample"));
             hoverStyle.ItemsSource=new[]{"平滑波浪","扇形展开","磨砂透镜","磁吸跟随","墨滴相连",
                 "聚光追踪","弹线落点","抽屉书签","星环环绕","层叠卡片"};
             reflection=(CheckBox)window.FindName("DockReflection");
@@ -191,13 +207,10 @@ namespace Qige
             previewBorder=previewPlate.BorderBrush;
             previewControls=(StackPanel)window.FindName("DockPreviewControls");
             trayPreview=(Viewbox)window.FindName("DockTrayPreview");
-            trayPreview.Child=DesktopDock.TrayArtwork();
             quickPreview=(Image)window.FindName("DockQuickPreview");
-            quickPreview.Source=DockQuickSettings.Icon();
             openAppsPreview=(Image)window.FindName("DockOpenAppsPreview");
-            openAppsPreview.Source=DockRunningGrid.Icon();
             empty=(TextBlock)window.FindName("DockEmpty");
-            PrepareReflections((StackPanel)window.FindName("DockReflectionSample"));
+            if(!deferPreview) PreparePreview(window);
             paths=ValidPinPaths(initialPins).ToList();
             original=new List<string>(paths);
             material.ItemsSource=new[]{"毛玻璃","实色","透明"};
@@ -384,6 +397,18 @@ namespace Qige
             UpdatePreview(notify);
         }
 
+        // Keep the draft live for external edits even before the Dock page is visited.
+        // LoadStyle / RefreshEntries call UpdatePreview after populating the controls.
+        internal void PreparePreview(Window window)
+        {
+            if(hoverSample!=null) return;
+            hoverSample=new DockHoverSample((Canvas)window.FindName("DockHoverSample"));
+            trayPreview.Child=DesktopDock.TrayArtwork();
+            quickPreview.Source=DockQuickSettings.Icon();
+            openAppsPreview.Source=DockRunningGrid.Icon();
+            PrepareReflections((StackPanel)window.FindName("DockReflectionSample"));
+        }
+
         private void PrepareReflections(StackPanel sample)
         {
             // Pinned items are created and recycled by the list's data template.
@@ -421,6 +446,11 @@ namespace Qige
         private void UpdatePreview(bool notify=true)
         {
             if(loading) return;
+            if(hoverSample==null)
+            {
+                if(notify && Changed!=null) Changed();
+                return;
+            }
             var settings=Settings;
             hoverSample.Apply(settings.HoverStyle,!settings.DisableMagnification);
             previewPlate.Opacity=Visible ? 1 : 0.72;

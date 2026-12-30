@@ -130,7 +130,7 @@ namespace Qige
         private readonly Func<bool> systemDark;
         private bool themeRefreshPending;
         internal bool ThemeChanged { get { return Settings.DarkSettings != initialDark; } }
-        internal ImageSource Wallpaper { get { return image ?? defaultWallpaper(); } }
+        internal ImageSource Wallpaper { get { return image ?? (image=Settings.Wallpaper() ?? defaultWallpaper()); } }
         internal event Action Changed;
 
         public AppearanceEditor(Window window, AppearanceSettings loaded, Func<ImageSource> defaultWallpaper,
@@ -138,10 +138,6 @@ namespace Qige
         {
             this.window = window;
             this.defaultWallpaper = defaultWallpaper;
-            // A fixed desktop behind the panel makes changes in transparency visible.
-            window.Resources["ScenicBackdrop"] = new ImageBrush(DefaultBackdrop.StarTide.SettingsPreview()) { Stretch = Stretch.UniformToFill };
-            Find<ItemsControl>("SampleIcons").ItemsSource = Array.ConvertAll(
-                new[] { 0, 2, 3, 4, 7 }, i => new { BuiltInIcon.All[i].Name, BuiltInIcon.All[i].Image });
             backdrop = Find<Border>("BackdropPreview");
             imagePreview = Find<Border>("ImagePreview");
             accentPreview = Find<Border>("AccentPreview");
@@ -174,7 +170,13 @@ namespace Qige
             Load(loaded);
             gallery.IsVisibleChanged += (sender, args) =>
             {
-                if (gallery.IsVisible && gallery.ItemsSource == null) FillGallery();
+                if(!gallery.IsVisible || gallery.ItemsSource!=null) return;
+                PrepareBackdrop();
+                Find<ItemsControl>("SampleIcons").ItemsSource = Array.ConvertAll(
+                    new[] { 0, 2, 3, 4, 7 }, i => new { BuiltInIcon.All[i].Name, BuiltInIcon.All[i].Image });
+                FillGallery();
+                imagePreview.Background=Settings.ImageBrush(Wallpaper);
+                sampleLabels.Apply(Settings.FixedLabelColor);
             };
 
             fit.SelectionChanged += (sender, args) => { Settings.Fit = fit.SelectedIndex; Update(); };
@@ -224,6 +226,18 @@ namespace Qige
                 LoadLabelOptions();
             };
             Find<Button>("ResetAppearance").Click += (sender, args) => { feedback.Text = ""; Load(null); };
+        }
+
+        internal void PrepareBackdrop()
+        {
+            if(window.Resources.Contains("ScenicBackdrop")) return;
+            // Reuse the launcher wallpaper at its original resolution for the default theme.
+            var star=DefaultBackdrop.StarTide;
+            var useDefault=Settings.WallpaperId==star.Id ||
+                (String.IsNullOrEmpty(Settings.WallpaperId) && Settings.WallpaperBytes==null);
+            var brush=new ImageBrush(useDefault ? star.Image : star.SettingsPreview()) { Stretch=Stretch.UniformToFill };
+            brush.Freeze();
+            window.Resources["ScenicBackdrop"]=brush;
         }
 
         internal static bool SystemUsesDarkApps()
@@ -289,7 +303,7 @@ namespace Qige
         private void Load(AppearanceSettings settings)
         {
             Settings = settings == null ? AppearanceSettings.Default() : settings.Copy();
-            image = Settings.Wallpaper();
+            image = null;
             int fitIndex = Math.Max(0, Math.Min(2, Settings.Fit));
             int imageOpacity = Math.Max(0, Math.Min(100, Settings.Opacity));
             loading=true;
@@ -352,7 +366,7 @@ namespace Qige
         {
             if (loading) return;
             backdrop.Background = Settings.GlassTint();
-            imagePreview.Background = Settings.ImageBrush(Wallpaper);
+            if(gallery.ItemsSource!=null) imagePreview.Background = Settings.ImageBrush(Wallpaper);
             Find<Grid>("PreviewLayers").Opacity = Settings.BackdropOpacity;
             accentPreview.BorderBrush = new SolidColorBrush(Settings.Accent);
             Find<Border>("GlassSwatch").Background = new SolidColorBrush(Settings.BaseColor);

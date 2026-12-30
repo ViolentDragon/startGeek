@@ -23,6 +23,8 @@ internal static class UpgradeAssistantTests
             File.Copy(Path.Combine(root,"UpdateBase.exe"),target);
             File.Copy(next,Path.Combine(stage,"Qige.exe"));
             var original=UpgradeAssistant.Fingerprint(target);
+            Check(UpdateEngine.Digest!=null && UpdateEngine.Replace!=null && UpdateEngine.Resume!=null,
+                "standalone upgrade assistant includes the same Rust installer as the launcher");
             var release=new UpdateRelease { Version=UpgradeAssistant.Inspect(next),
                 Hash=UpgradeAssistant.Fingerprint(next).Replace("-","").ToLowerInvariant() };
             Check(UpgradeAssistant.Inspect(target)==AppUpdate.CurrentVersion,"assistant recognizes a renamed current build");

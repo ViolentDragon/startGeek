@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -99,8 +98,7 @@ namespace Qige
 
         internal static string Fingerprint(string file)
         {
-            using(var stream=File.OpenRead(file))
-            using(var hash=SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(stream));
+            return BitConverter.ToString(UpdateEngine.FileDigest(file));
         }
 
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]

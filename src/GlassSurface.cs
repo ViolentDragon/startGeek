@@ -8,6 +8,8 @@ namespace Qige
 {
     internal static class GlassSurface
     {
+        internal delegate int ConfigureMaterial(IntPtr hwnd,int dark,int acrylic);
+        internal static readonly ConfigureMaterial Native=NativeCore.Bind<ConfigureMaterial>("qige_material");
         private const int ImmersiveDarkMode = 20;
         private const int SystemBackdropType = 38;
         private const int DesktopAcrylic = 3;
@@ -20,8 +22,7 @@ namespace Qige
         {
             window.SourceInitialized += (sender, args) =>
             {
-                SetTitleBar(window,false);
-                if (SupportsAcrylic && ApplyAcrylic(window))
+                if (Apply(window,false))
                     window.Background = new SolidColorBrush(Color.FromArgb(238, 242, 246, 253));
             };
         }
@@ -29,30 +30,35 @@ namespace Qige
         internal static void ApplySettingsTheme(Window window,bool dark)
         {
             if (new WindowInteropHelper(window).Handle==IntPtr.Zero) return;
-            SetTitleBar(window,dark);
             var color=((SolidColorBrush)window.Resources["SettingsBase"]).Color;
-            if (SupportsAcrylic && ApplyAcrylic(window)) color.A=242;
+            if (Apply(window,dark)) color.A=242;
             window.Background=new SolidColorBrush(color);
         }
 
-        private static void SetTitleBar(Window window,bool dark)
+        private static bool Apply(Window window,bool dark)
         {
             var handle = new WindowInteropHelper(window).Handle;
             int enabled = dark ? 1 : 0;
-            if (DwmSetWindowAttribute(handle, ImmersiveDarkMode, ref enabled, sizeof(int)) != 0)
-                DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
+            bool acrylic=SupportsAcrylic;
+            if(Native!=null)
+            {
+                if(Native(handle,enabled,acrylic ? 1 : 0)==0) return false;
+            }
+            else if(!ApplyManaged(handle,enabled,acrylic)) return false;
+            HwndSource.FromHwnd(handle).CompositionTarget.BackgroundColor = Colors.Transparent;
+            return true;
         }
 
-        private static bool ApplyAcrylic(Window window)
+        private static bool ApplyManaged(IntPtr handle,int enabled,bool acrylic)
         {
-            var handle = new WindowInteropHelper(window).Handle;
+            if (DwmSetWindowAttribute(handle, ImmersiveDarkMode, ref enabled, sizeof(int)) != 0)
+                DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
+            if(!acrylic) return false;
             int material = DesktopAcrylic;
             if (DwmSetWindowAttribute(handle, SystemBackdropType, ref material, sizeof(int)) != 0) return false;
             // Extend the system material through the client area underneath WPF's translucent brushes.
             var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-            if (DwmExtendFrameIntoClientArea(handle, ref margins) != 0) return false;
-            HwndSource.FromHwnd(handle).CompositionTarget.BackgroundColor = Colors.Transparent;
-            return true;
+            return DwmExtendFrameIntoClientArea(handle, ref margins) == 0;
         }
 
         [StructLayout(LayoutKind.Sequential)]

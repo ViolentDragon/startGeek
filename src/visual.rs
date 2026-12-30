@@ -28,15 +28,16 @@ pub unsafe extern "system" fn qige_icon(pixels:*const u8,len:i32,w:i32,h:i32,bou
 
 #[repr(C)]
 pub struct Sample {
-    output:u32, backdrop:u32, before:u32, after:u32, near:u32, far:u32,
-    light:u8, reflection:u8, alpha:u8, pad:u8,
+    pub output:u32, pub backdrop:u32, pub before:u32, pub after:u32, pub near:u32, pub far:u32,
+    pub light:u8, pub reflection:u8, pub alpha:u8, pub pad:u8,
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn qige_paint(samples:*const Sample,count:i32,screen:*const u8,src_len:i32,
     output:*mut u8,dst_len:i32,refract:i32)->i32 {
     if count<0 || samples.is_null() || screen.is_null() || src_len<4 || output.is_null() || dst_len<4 {return -1;}
-    let src=slice::from_raw_parts(screen,src_len as usize);
+    // A resize can request an unlit frame while the worker is capturing.
+    let src=if refract==0 { &[][..] } else {slice::from_raw_parts(screen,src_len as usize)};
     let dst=slice::from_raw_parts_mut(output,dst_len as usize);
     let mut changed=false;
     for sample in slice::from_raw_parts(samples,count as usize) {

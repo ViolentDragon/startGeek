@@ -184,6 +184,8 @@ namespace Qige
             var status=(TextBlock)window.FindName("Status");
             var progress=(ProgressBar)window.FindName("Progress");
             var choose=(Button)window.FindName("Choose");
+            var changes=(FrameworkElement)window.FindName("ChangesPanel");
+            var changeText=(TextBlock)window.FindName("ChangeText");
             var upgrade=(Button)window.FindName("Upgrade");
             var cancel=(Button)window.FindName("Cancel");
             string target=null;
@@ -196,6 +198,7 @@ namespace Qige
             bool committing=false;
             Func<string,Task> select=async path=>{
                 target=null;
+                changes.Visibility=Visibility.Collapsed;
                 release=null;
                 upgrade.IsEnabled=false;
                 upgrade.Content="立即更新";
@@ -212,6 +215,8 @@ namespace Qige
                     status.Text="正在检查最新正式版…";
                     release=await check(operation.Token,version);
                     operation.Token.ThrowIfCancellationRequested();
+                    changeText.Text=release.Changes ?? "";
+                    if(changeText.Text.Length>0) changes.Visibility=Visibility.Visible;
                     if(version>=release.Version)
                     {
                         heading.Text="无需更新";

@@ -95,6 +95,8 @@ try {
             Copy-Item -LiteralPath (Join-Path $project $path) -Destination $root -Recurse
         }
     }
+    $config=Join-Path $root 'publish.config.json'
+    [IO.File]::WriteAllText($config,'{"deltaVersions":3}')
     # Build the real managed launcher without regenerating large embedded third-party archives for each tag.
     foreach ($resource in @('phone-resources.ps1','genie-resources.ps1')) {
         [IO.File]::WriteAllText((Join-Path $root "src\$resource"),'# No native resources in publisher fixture')
@@ -217,6 +219,16 @@ Start-Sleep -Seconds 60
     $state.FailFeed=$false
     Publish-Changes
     Assert-That ($state.Mirrored -ceq 'v3.2.11' -and $feedCommit -ceq (Invoke-Git --git-dir $remoteUrl rev-parse refs/heads/qige-updates)) 'feed retry verifies the original commit and version'
+    Assert-That (@(Get-DeltaBases 'v3.2.12' 1).Count -eq 1 -and @(Get-DeltaBases 'v3.2.12' 4).Count -eq 4) 'configurable history can exceed three bases'
+    [IO.File]::WriteAllText($config,'{"deltaVersions":0}')
+    $state.Scanned=$false
+    function Get-DeltaBases { $state.Scanned=$true }
+    $Message='新增更新日志'
+    Publish-Changes
+    $full=Get-Content -Raw -LiteralPath (Join-Path $cache 'download-v3.2.12-Qige-update.json') | ConvertFrom-Json
+    Assert-That (!$state.Scanned -and $full.assets.Count -eq 1 -and $full.assets[0].name -ceq 'Qige.exe' -and
+        !(Invoke-Git --git-dir $remoteUrl ls-tree -r --name-only qige-updates | Where-Object { $_ -like '*.delta' })) 'zero skips base scans and publishes only a full package'
+    Assert-That ($full.changes[0].tag_name -ceq 'v3.2.12' -and $full.changes[0].summary -ceq $Message) 'release summary is included even with deltas disabled'
 } finally {
     Pop-Location
     $resolved = (Resolve-Path -LiteralPath $fixture).Path

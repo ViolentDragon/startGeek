@@ -7,15 +7,15 @@ namespace Qige
     // Shared by the release script and the launcher. Use raw bytes, including embedded resources.
     public static class UpdateDelta
     {
-        public const int Window=3;
         private const long Raw=1, IgnoreFileSizeLimit=0x20000;
 
         public static string AssetName(Version source) { return "Qige-from-v"+source.ToString(3)+".delta"; }
 
-        public static bool Supports(Version source,Version target)
+        public static bool Supports(Version source,Version target,bool separate=false)
         {
+            // Legacy release attachments used a fixed window. A dedicated feed lists each supported base explicitly.
             return source.Major==target.Major && source.Minor==target.Minor &&
-                target.Build>source.Build && target.Build-source.Build<=Window;
+                target.Build>source.Build && (separate || target.Build-source.Build<=3);
         }
 
         [StructLayout(LayoutKind.Sequential)]

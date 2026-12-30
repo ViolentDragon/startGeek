@@ -103,6 +103,8 @@ function Send-GiteeRequest([string]$method,[string]$path,[hashtable]$fields,[str
 try {
     $release=Send-GiteeRequest GET "/tags/$Tag"
     $notes="[下载 Qige.exe]($url/releases/download/$Tag/Qige.exe) · [查看源码]($url/tree/$Tag)`n`nSHA-256 $((Get-FileHash $files['Qige.exe']).Hash)"
+    $summary = $metadata.changes | Where-Object tag_name -ceq $Tag | Select-Object -First 1
+    if ($summary) { $notes = "$($summary.summary)`n`n$notes" }
     $details=@{tag_name=$Tag;name="Qige $Tag";body=$notes}
     if(!$release.id){
         $release=Send-GiteeRequest POST '' ($details+@{target_commitish=$commit;prerelease='true'})

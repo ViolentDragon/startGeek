@@ -6682,6 +6682,8 @@ class Test
         var current=AppUpdate.FromMetadata(AppUpdate.CurrentVersion,1024,new string('a',64));
         var old=AppUpdate.FromMetadata(new Version(65000,0,0),2048,new string('b',64));
         var newest=AppUpdate.FromMetadata(new Version(65000,0,1),3072,new string('c',64));
+        old.Changes="上一版说明";
+        newest.Changes="新版说明\n上一版说明";
         Window w;
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
             w=(Window)System.Windows.Markup.XamlReader.Load(stream);
@@ -6706,6 +6708,9 @@ class Test
         {
             var editor=new AboutSettings(w,()=>restarts++,reminder,background);
             Click(refresh);
+            var changes=Find<StackPanel>(w,"AboutChanges");
+            var log=Find<TextBlock>(w,"AboutChangeText");
+            Assert(changes.Visibility==Visibility.Visible && log.Text==old.Changes,"refresh displays the matching changelog");
             Assert(checks==1 && latest.Text=="v"+old.Version && downloads.Count==0 &&
                 AutomationProperties.GetName(refresh).Contains("刷新") && (string)update.Content=="立即更新",
                 "refresh shows the latest version without downloading it");
@@ -6720,12 +6725,14 @@ class Test
             for(int i=0;i<100 && editor.Busy;i++) await Task.Delay(10);
             Assert(downloads.Single()==newest && latest.Text=="v"+newest.Version && update.IsEnabled && refresh.IsEnabled,
                 "update downloads the newer release returned at click time, not the displayed version");
+            Assert(log.Text==newest.Changes,"the changelog follows the rechecked release");
             var failed=new TaskCompletionSource<UpdateRelease>();
             failed.SetException(new IOException("offline"));
             response=failed.Task;
             Click(update);
             Assert(checks==3 && downloads.Count==1 && latest.Text=="获取失败" && restarts==0,
                 "a failed check never downloads the stale version");
+            Assert(changes.Visibility==Visibility.Collapsed,"a failed check hides the stale log");
             response=Task.FromResult(current);
             Click(update);
             Assert(checks==4 && downloads.Count==1 && latest.Text=="v"+current.Version &&
@@ -6897,6 +6904,17 @@ class Test
             Assert(rejected,"a Gitee metadata redirect outside the trusted hosts is refused");
 
             string single=json.Substring(0,json.IndexOf("},{",StringComparison.Ordinal)+1)+"]}";
+            string notes=single.Replace("\"assets\":","\"changes\":["+
+                "{\"tag_name\":\"v3.2.141\",\"summary\":\"已安装\"},"+
+                "{\"tag_name\":\"v3.2.142\",\"summary\":\"修复顶栏\"},"+
+                "{\"tag_name\":\"v3.2.143\",\"summary\":\"更新日志\"},"+
+                "{\"tag_name\":\"v3.2.144\",\"summary\":\"未发布\"}],\"assets\":");
+            mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
+                url.Host=="api.github.com" ? single : notes)};
+            var history=await AppUpdate.CheckLatest(client,CancellationToken.None,new Version(3,2,141));
+            Assert(history.Delta==null && history.Changes=="v3.2.143    更新日志\nv3.2.142    修复顶栏",
+                "a full download includes only pending releases in descending order");
+            Assert(ParseUpdate(notes,history.Version).Changes=="v3.2.143    更新日志","current release retains its own notes");
             string feed=json.Replace("\"assets\":","\"update_branch\":\"qige-updates\",\"assets\":")
                 .Replace(prefix+"Qige-from-",AppUpdate.GitHubUpdates+"Qige-from-");
             mock.Requests.Clear();
@@ -6907,6 +6925,8 @@ class Test
                 split.Download.AbsoluteUri==prefix+"Qige.exe" && split.Delta.Download.AbsoluteUri==AppUpdate.GitHubUpdates+"Qige-from-v3.2.142.delta" &&
                 split.Delta.Fallbacks.Last().AbsoluteUri==AppUpdate.GiteeUrl+"/raw/qige-updates/Qige-from-v3.2.142.delta",
                 "single-asset release obtains matching patches from separate first-party branches");
+            Assert(ParseUpdate(feed.Replace("v3.2.142","v3.2.139"),new Version(3,2,139)).Delta!=null,
+                "dedicated feeds can explicitly support more than three previous versions");
             mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
                 url.Host=="api.github.com" ? single : feed.Replace(new string('a',64),new string('c',64)))};
             var mismatch=await AppUpdate.CheckLatest(client,CancellationToken.None,installed);

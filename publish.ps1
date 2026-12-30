@@ -16,7 +16,7 @@ $repo = 'ViolentDragon/startGeek'
 $remoteUrl = 'https://github.com/ViolentDragon/startGeek.git'
 $api = "https://api.github.com/repos/$repo"
 $cache = Join-Path $root '.publish'
-$paths = @('.gitignore','.gitattributes','README.md','publish.ps1','publish.cmd','界面预览.png','src','tests')
+$paths = @('.gitignore','.gitattributes','README.md','publish.ps1','publish.config.json','publish.cmd','界面预览.png','src','tests')
 $versionPath = 'src/ReleaseVersion.cs'
 $tagPattern = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
@@ -207,6 +207,7 @@ function Publish-Changes([switch]$OnlyIfChanged) {
     Set-ReleaseVersion $next
     Invoke-Git add -- $versionPath
     $tree = Invoke-Git write-tree
+    [void](Get-DeltaVersionCount $tree)
     $exe = Build-Snapshot $tree
     Assert-PackageVersion $exe $next
     Invoke-Git commit --allow-empty -m $Message -m "Qige-Release: $next" | Out-Host
@@ -257,14 +258,24 @@ function Send-Asset($release, [string]$name, [string]$path, $headers) {
     return $asset
 }
 
-function Get-DeltaBases([string]$tag) {
+function Get-DeltaVersionCount([string]$tree) {
+    # Resume using the exact release configuration, even if the working copy changed.
+    $config = Invoke-Git show "${tree}:publish.config.json" | Out-String | ConvertFrom-Json
+    $count = $config.deltaVersions
+    if (($count -isnot [int] -and $count -isnot [long]) -or $count -lt 0 -or $count -gt 65534) {
+        throw 'publish.config.json requires an integer deltaVersions from 0 to 65534.'
+    }
+    return [int]$count
+}
+
+function Get-DeltaBases([string]$tag, [int]$count) {
     if (!('Qige.UpdateDelta' -as [type])) { Add-Type -Path (Join-Path $root 'src\UpdateDelta.cs') }
     $target = [version]$tag.Substring(1)
-    for ($step=1; $step -le [Qige.UpdateDelta]::Window -and $step -le $target.Build; $step++) {
+    for ($step=1; $step -le $count -and $step -le $target.Build; $step++) {
         $version = [version]::new($target.Major,$target.Minor,($target.Build-$step))
         $previous = "v$version"
         # Only use previously downloaded release bytes and their verified manifest.
-        # A cold cache must not cause three extra full downloads.
+        # A cold cache must not trigger extra full downloads.
         $source = Join-Path $cache "download-$previous.exe"
         $receipt = Join-Path $cache "download-$previous-Qige-update.json"
         if (!(Test-Path -LiteralPath $source) -or !(Test-Path -LiteralPath $receipt)) { continue }
@@ -326,7 +337,13 @@ function Write-UpdateManifest([string]$tag, $assets, [string]$file) {
              else{"$rawGitHub/qige-updates/$($asset.name)"}
         [ordered]@{ name=$asset.name; state='uploaded'; size=$asset.size; digest=$asset.digest; browser_download_url=$url }
     })
-    $json = [ordered]@{ tag_name=$tag; draft=$false; prerelease=$false; update_branch='qige-updates'; assets=$entries } | ConvertTo-Json -Depth 5 -Compress
+    $changes = @(foreach ($row in (Invoke-Git for-each-ref "--merged=$tag" --sort=-version:refname '--format=%(refname:short)%09%(subject)' 'refs/tags/v*')) {
+        $label,$summary = $row.Split([char]9,2)
+        if ($label -cmatch $tagPattern -and $summary -and $summary -ne 'Update Qige launcher') {
+            [ordered]@{ tag_name=$label; summary=$summary }
+        }
+    })
+    $json = [ordered]@{ tag_name=$tag; draft=$false; prerelease=$false; update_branch='qige-updates'; assets=$entries; changes=$changes } | ConvertTo-Json -Depth 5 -Compress
     [IO.File]::WriteAllText($file,$json,[Text.UTF8Encoding]::new($false))
 }
 
@@ -340,6 +357,7 @@ function Publish-Launcher([string]$tag, [string]$commit, $headers, $metadata, $e
     $localHash = Get-Sha256 $exe
     $release = Find-Release $tag $headers
     $notes = "[下载 Qige.exe](https://github.com/$repo/releases/download/$tag/Qige.exe) · [下载源码 ZIP](https://github.com/$repo/archive/refs/tags/$tag.zip)`n`n已安装启格可在「设置 → 关于」中点击「立即更新」。`n`n提交 $commit`n`nSHA-256 $localHash"
+    $notes = "$(Invoke-Git log -1 --format=%s $commit)`n`n$notes"
     if (!$release) {
         $release = Send-ReleaseJson Post "$api/releases" @{tag_name=$tag;target_commitish=$commit;name="启格 $tag";body=$notes;draft=$true} $headers
     }
@@ -366,6 +384,8 @@ function Publish-Launcher([string]$tag, [string]$commit, $headers, $metadata, $e
 
 function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $tree = Invoke-Git rev-parse "${commit}^{tree}"
+    # Releases created before configuration was introduced used three bases.
+    $count = if (Invoke-Git ls-tree --name-only $tree -- publish.config.json) { Get-DeltaVersionCount $tree } else { 3 }
     $exe = Build-Snapshot $tree
     Assert-PackageVersion $exe $tag
     $assistantName='Qige-Upgrade.exe'
@@ -382,12 +402,14 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $retry=Test-Path -LiteralPath $manifest
     try {
         try {
-            $bases=@(Get-DeltaBases $tag)
-            if (!$retry) { $worker=Start-DeltaBuild $tag $exe $bases }
+            if ($count -gt 0) {
+                $bases=@(Get-DeltaBases $tag $count)
+                if (!$retry) { $worker=Start-DeltaBuild $tag $exe $bases }
+            }
         } catch { Write-Verbose "Optional delta build unavailable: $_" }
         $published=Publish-Launcher $tag $commit $headers $metadata $exe $download
     } finally {
-        # One extra wait for all three bases combined, only after the upload succeeds.
+        # One extra wait for all bases combined, only after the upload succeeds.
         $wait=if ($published) { $DeltaWaitSeconds } else { 0 }
         Stop-DeltaBuild $worker $wait $tag
     }

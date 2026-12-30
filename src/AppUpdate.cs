@@ -31,6 +31,7 @@ namespace Qige
         internal Version Version;
         internal UpdateAsset Delta;
         internal bool SeparateUpdates;
+        internal string Changes;
     }
 
     internal sealed class UpdateProgress
@@ -207,7 +208,7 @@ namespace Qige
             catch(OperationCanceledException) { token.ThrowIfCancellationRequested(); }
 
             if(latest==null) return await ReadGitHubFeed(client,installed,token).ConfigureAwait(false);
-            if(latest.Delta!=null || !UpdateDelta.Supports(installed,latest.Version)) return latest;
+            if(latest.Delta!=null || latest.Version<installed) return latest;
             // The release may be live before the update branch. Never pair different builds.
             using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token))
             {
@@ -215,7 +216,7 @@ namespace Qige
                 try
                 {
                     var feed=await ReadGitHubFeed(client,installed,deadline.Token).ConfigureAwait(false);
-                    if(feed.Version==latest.Version && feed.Size==latest.Size && feed.Delta!=null &&
+                    if(feed.Version==latest.Version && feed.Size==latest.Size &&
                         String.Equals(feed.Hash,latest.Hash,StringComparison.OrdinalIgnoreCase)) return feed;
                 }
                 catch(Exception error)
@@ -248,14 +249,14 @@ namespace Qige
         }
 
         internal static UpdateRelease FromMetadata(Version version,long size,string hash,
-            long deltaSize=0,string deltaHash=null,Version installed=null)
+            long deltaSize=0,string deltaHash=null,Version installed=null,bool separate=false)
         {
             if(version==null || version.Build<0 || version.Revision>=0 || version.Major>65534 || version.Minor>65534 ||
                 version.Build>65534 || size<=0 || size>MaxPackageSize || !IsHash(hash)) return null;
             string directory=ProjectUrl+"/releases/download/v"+version+"/";
-            var result=new UpdateRelease { Version=version, Size=size, Hash=hash, Download=new Uri(directory+PackageName) };
+            var result=new UpdateRelease { Version=version, Size=size, Hash=hash, Download=new Uri(directory+PackageName), SeparateUpdates=separate };
             var source=installed ?? CurrentVersion;
-            if(UpdateDelta.Supports(source,version) && deltaSize>0 && deltaSize<size && IsHash(deltaHash))
+            if(UpdateDelta.Supports(source,version,separate) && deltaSize>0 && deltaSize<size && IsHash(deltaHash))
                 result.Delta=new UpdateAsset { Size=deltaSize, Hash=deltaHash, Download=new Uri(directory+UpdateDelta.AssetName(source)) };
             return result;
         }
@@ -273,9 +274,18 @@ namespace Qige
             var delta=assets.FirstOrDefault(a=>a!=null && a.Name==deltaName);
             bool separate=release.UpdateBranch=="qige-updates";
             var result=asset==null ? null : FromMetadata(version,asset.Size,AssetHash(asset,directory),
-                delta==null ? 0 : delta.Size,AssetHash(delta,separate ? GitHubUpdates : directory),installed);
+                delta==null ? 0 : delta.Size,AssetHash(delta,separate ? GitHubUpdates : directory),installed,separate);
             if(result==null) throw new InvalidDataException("最新版安装包尚未就绪或缺少有效的校验信息。");
-            result.SeparateUpdates=separate;
+            var current=installed ?? CurrentVersion;
+            var changes=new System.Collections.Generic.SortedDictionary<Version,string>();
+            foreach(var entry in release.Changes ?? new ChangeInfo[0])
+            {
+                Version item;
+                if(entry==null || String.IsNullOrWhiteSpace(entry.Summary) || !TryVersion(entry.Tag,out item) ||
+                   item>version || (item<=current && !(current==version && item==version))) continue;
+                changes[item]=entry.Summary.Replace('\n',' ').Replace('\r',' ').Trim();
+            }
+            result.Changes=String.Join("\n",changes.Reverse().Select(row=>"v"+row.Key+"    "+row.Value));
             if(separate && result.Delta!=null) result.Delta.Download=new Uri(GitHubUpdates+deltaName);
             return result;
         }
@@ -834,6 +844,14 @@ namespace Qige
             [DataMember(Name="prerelease")] public bool Prerelease { get; set; }
             [DataMember(Name="update_branch")] public string UpdateBranch { get; set; }
             [DataMember(Name="assets")] public AssetInfo[] Assets { get; set; }
+            [DataMember(Name="changes")] public ChangeInfo[] Changes { get; set; }
+        }
+
+        [DataContract]
+        private sealed class ChangeInfo
+        {
+            [DataMember(Name="tag_name")] public string Tag { get; set; }
+            [DataMember(Name="summary")] public string Summary { get; set; }
         }
 
         [DataContract]

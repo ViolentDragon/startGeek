@@ -44,18 +44,22 @@ namespace Qige
                 {
                     string[] lines=File.ReadAllLines(file);
                     Version version; long size;
-                    if(lines.Length==10 || lines.Length==11 ? lines[9]==Source.ToString() : Source==UpdateSource.Auto && (lines.Length==6 || lines.Length==9))
+                    if(lines.Length>=10 && lines.Length<=12 ? lines[9]==Source.ToString() : Source==UpdateSource.Auto && (lines.Length==6 || lines.Length==9))
                     {
                         // Keep the package metadata for About. Check dates and notification arrivals
                         // belong to this process so even a same-day restart checks again.
                         long deltaSize=0;
-                        if(lines.Length>=9 && lines[6]==AppUpdate.CurrentVersion.ToString(3))
+                        bool sameBase=lines.Length>=9 && lines[6]==AppUpdate.CurrentVersion.ToString(3);
+                        if(sameBase)
                             Int64.TryParse(lines[7],NumberStyles.None,CultureInfo.InvariantCulture,out deltaSize);
                         if(Version.TryParse(lines[3],out version) && Int64.TryParse(lines[4],NumberStyles.None,CultureInfo.InvariantCulture,out size))
-                            Latest=AppUpdate.FromMetadata(version,size,lines[5],deltaSize,deltaSize>0 ? lines[8] : null);
+                            Latest=AppUpdate.FromMetadata(version,size,lines[5],deltaSize,deltaSize>0 ? lines[8] : null,
+                                separate:lines.Length>=11 && lines[10]=="qige-updates");
                         if(Latest!=null)
                         {
-                            Latest.SeparateUpdates=lines.Length==11 && lines[10]=="qige-updates";
+                            if(sameBase && lines.Length==12)
+                                try { Latest.Changes=System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(lines[11])); }
+                                catch(FormatException) {}
                             AppUpdate.Route(Latest,Source);
                         }
                     }
@@ -168,7 +172,8 @@ namespace Qige
                     Latest.Version.ToString(3),Latest.Size.ToString(CultureInfo.InvariantCulture),
                     Latest.Hash,AppUpdate.CurrentVersion.ToString(3),
                     delta==null ? "0" : delta.Size.ToString(CultureInfo.InvariantCulture),delta==null ? "" : delta.Hash,Source.ToString(),
-                    Latest.SeparateUpdates ? "qige-updates" : ""});
+                    Latest.SeparateUpdates ? "qige-updates" : "",
+                    Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(Latest.Changes ?? ""))});
                 if(File.Exists(file)) File.Replace(temporary,file,null);
                 else File.Move(temporary,file);
             }

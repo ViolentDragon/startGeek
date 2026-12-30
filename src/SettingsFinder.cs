@@ -260,7 +260,7 @@ namespace Qige
             add("AboutVersion","当前版本","版本号");
             add("AboutUpdateSource","更新源","自动选择 镜像 Gitee GitHub 码云");
             add("AboutRefresh","刷新版本信息","最新版本");
-            add("AboutUpdate","软件更新","立即更新 检查更新 下载 升级");
+            add("AboutUpdate","软件更新","立即更新 检查更新 下载 升级 更新日志");
             add("AboutGitHub","项目主页","GitHub");
             return results;
         }

@@ -1347,6 +1347,13 @@ namespace Qige
             prompt.Buttons.Children.OfType<Button>().Single(button=>button.IsCancel).Content="稍后";
             prompt.Fields.Children.Add(new TextBlock { Text="启格 v"+updateReminder.Latest.Version+" 已下载并通过校验。安装时会重启启格。",
                 TextWrapping=TextWrapping.Wrap });
+            var changes=updateReminder.Latest.Changes;
+            if(!String.IsNullOrWhiteSpace(changes))
+            {
+                prompt.Fields.Children.Add(new TextBlock { Text="更新日志", FontWeight=FontWeights.SemiBold, Margin=new Thickness(0,12,0,4) });
+                prompt.Fields.Children.Add(new ScrollViewer { MaxHeight=132, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                    Content=new TextBlock { Text=changes, LineHeight=22, TextWrapping=TextWrapping.Wrap } });
+            }
             prompt.Status.Text="本次运行期间，也可以在「设置 → 关于」中安装。";
             prompt.Accept.Click+=(sender,args)=>prompt.Window.DialogResult=true;
             if(prompt.Window.ShowDialog()!=true || exiting || backgroundUpdate.State!=UpdateState.Ready) return;

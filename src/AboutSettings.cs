@@ -8,7 +8,8 @@ namespace Qige
 {
     internal sealed class AboutSettings
     {
-        private readonly TextBlock latest,status;
+        private readonly TextBlock latest,status,changeText;
+        private readonly FrameworkElement changes;
         private readonly RadioButton tab;
         private readonly FrameworkElement updateDot;
         private readonly Button refresh,update,cancel;
@@ -33,6 +34,8 @@ namespace Qige
             updateDot=(FrameworkElement)window.FindName("AboutUpdateDot");
             ((TextBlock)window.FindName("AboutVersion")).Text="v"+AppUpdate.CurrentVersion;
             latest=(TextBlock)window.FindName("AboutLatestVersion");
+            changes=(FrameworkElement)window.FindName("AboutChanges");
+            changeText=(TextBlock)window.FindName("AboutChangeText");
             status=(TextBlock)window.FindName("AboutUpdateStatus");
             refresh=(Button)window.FindName("AboutRefresh");
             source=(ComboBox)window.FindName("AboutUpdateSource");
@@ -51,6 +54,7 @@ namespace Qige
                     }
                 }
                 release=null;
+                changes.Visibility=Visibility.Collapsed;
                 updateDot.Visibility=Visibility.Collapsed;
                 tab.ToolTip=null;
                 AutomationProperties.SetName(tab,"关于");
@@ -108,6 +112,8 @@ namespace Qige
             bool changed=release==null || release.Version!=detected.Version;
             release=detected;
             latest.Text="v"+release.Version;
+            changeText.Text=release.Changes ?? "";
+            changes.Visibility=changeText.Text.Length==0 ? Visibility.Collapsed : Visibility.Visible;
             if(!changed) return;
             bool available=release.Version>AppUpdate.CurrentVersion;
             updateDot.Visibility=available ? Visibility.Visible : Visibility.Collapsed;
@@ -186,7 +192,11 @@ namespace Qige
             {
                 if(!closed)
                 {
-                    if(checking && !action.IsCancellationRequested) latest.Text="获取失败";
+                    if(checking && !action.IsCancellationRequested)
+                    {
+                        latest.Text="获取失败";
+                        changes.Visibility=Visibility.Collapsed;
+                    }
                     if(action.IsCancellationRequested) status.Text=checking ? "已取消检查。" : "已取消更新。";
                     else if(error is UnauthorizedAccessException) status.Text="程序目录不可写，请以具有写入权限的方式启动启格后重试。";
                     else if(error is OperationCanceledException) status.Text="连接超时，请稍后重试。";

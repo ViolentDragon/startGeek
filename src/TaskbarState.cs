@@ -68,13 +68,21 @@ namespace Qige
         }
 
         private const uint GetState=4,SetState=10,AutoHide=1;
-        [DllImport("shell32.dll")] private static extern UIntPtr SHAppBarMessage(uint message,ref AppBarData data);
+        [DllImport("shell32.dll")] private static extern IntPtr SHAppBarMessage(uint message,ref AppBarData data);
+
+        internal static IntPtr BottomBar(System.Drawing.Rectangle screen)
+        {
+            const uint getAutoHideBarEx=11,bottom=3;
+            var data=new AppBarData { Size=(uint)Marshal.SizeOf(typeof(AppBarData)),Edge=bottom,
+                Left=screen.Left,Top=screen.Top,Right=screen.Right,Bottom=screen.Bottom };
+            return SHAppBarMessage(getAutoHideBarEx,ref data);
+        }
 
         private static uint ShellState(IntPtr window,uint? flags)
         {
             var data=new AppBarData { Size=(uint)Marshal.SizeOf(typeof(AppBarData)),
                 Window=window,Param=new IntPtr((int)flags.GetValueOrDefault()) };
-            return SHAppBarMessage(flags.HasValue ? SetState : GetState,ref data).ToUInt32();
+            return unchecked((uint)SHAppBarMessage(flags.HasValue ? SetState : GetState,ref data).ToInt64());
         }
 
         private readonly TaskbarState saved;

@@ -15,6 +15,14 @@ namespace Qige
         private const double Shoulder = 12;
         // These overlapping alpha stops reach 12%, 30%, 53%, 73%, 87%, 95%, 100%.
         private static readonly byte[] EdgeAlpha = { 31, 53, 82, 108, 138, 163, 255 };
+        private static readonly Brush[] EdgeBrushes=Array.ConvertAll<byte,Brush>(EdgeAlpha,value=>{
+            var brush=new SolidColorBrush(Color.FromArgb(value,255,255,255));
+            brush.Freeze();
+            return brush;
+        });
+        private Size maskSize;
+        private Dock? maskEdge;
+        private double maskRadius;
         private double EdgeWidth { get { return expanded ? 3 : 2; } }
         private readonly FrameworkElement edge, frame, header;
         private readonly DockBackdrop backdrop = new DockBackdrop();
@@ -87,14 +95,14 @@ namespace Qige
             double width=fill.ActualWidth, height=fill.ActualHeight;
             if (width<=2*EdgeWidth || height<=2*EdgeWidth || fill.Visibility==Visibility.Collapsed) return;
             double r=Math.Max(surface.CornerRadius.BottomLeft,surface.CornerRadius.TopRight);
+            if(maskSize==fill.RenderSize && maskEdge==attachment && maskRadius==r && fill.OpacityMask!=null) return;
             var layers=new DrawingGroup();
             using (var dc=layers.Open())
             {
                 for (int i=0;i<EdgeAlpha.Length;i++)
                 {
                     double inset=EdgeWidth*i/(EdgeAlpha.Length-1);
-                    var alpha=new SolidColorBrush(Color.FromArgb(EdgeAlpha[i],255,255,255));
-                    dc.DrawGeometry(alpha,null,Contour(width,height,r,inset));
+                    dc.DrawGeometry(EdgeBrushes[i],null,Contour(width,height,r,inset));
                 }
             }
             var mask=new DrawingBrush(layers) {
@@ -102,6 +110,9 @@ namespace Qige
             };
             mask.Freeze();
             fill.OpacityMask=mask;
+            maskSize=fill.RenderSize;
+            maskEdge=attachment;
+            maskRadius=r;
         }
 
         private Geometry Contour(double width,double height,double radius,double inset)
@@ -119,6 +130,7 @@ namespace Qige
             var corner=new Size(r,r);
             var shape=new StreamGeometry();
             using (var path=shape.Open())
+            if(!VectorOutline.Draw(path,true,width,height,radius,inset,0,Shoulder))
             {
                 path.BeginFigure(new Point(0,-inset),true,true);
                 path.LineTo(new Point(width,-inset),false,false);

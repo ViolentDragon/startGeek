@@ -365,8 +365,8 @@ namespace Qige
         internal void Place(Rect cover)
         {
             if(!Enabled) return;
-            Strip.Width=root.ActualWidth;
-            Strip.Height=root.ActualHeight;
+            if(Strip.Width!=root.ActualWidth) Strip.Width=root.ActualWidth;
+            if(Strip.Height!=root.ActualHeight) Strip.Height=root.ActualHeight;
             double length=vertical ? Strip.Height : Strip.Width;
             int n=ReadBlocks(cover),count=-1;
             List<Span> gaps=null;
@@ -425,8 +425,9 @@ namespace Qige
 
         private void Position(Button button,double offset)
         {
-            Canvas.SetLeft(button,vertical ? 0 : offset);
-            Canvas.SetTop(button,vertical ? offset : 0);
+            double x=vertical ? 0 : offset,y=vertical ? offset : 0;
+            if(Canvas.GetLeft(button)!=x) Canvas.SetLeft(button,x);
+            if(Canvas.GetTop(button)!=y) Canvas.SetTop(button,y);
         }
 
         private Button More(List<Tile> hidden)

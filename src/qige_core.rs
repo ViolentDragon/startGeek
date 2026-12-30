@@ -8,6 +8,9 @@ mod catalog;
 mod desktop;
 mod windows;
 mod launcher;
+mod panel;
+mod outline;
+mod shortcut;
 
 extern "C" { fn abort() -> !; }
 #[panic_handler]

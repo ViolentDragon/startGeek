@@ -96,8 +96,7 @@ namespace Qige
             this.openUpdate = openUpdate;
             this.downloadUpdate = downloadUpdate;
             this.localNow = localNow ?? (() => DateTime.Now);
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
-                window = (Window)XamlReader.Load(stream);
+            window = Views.Load<Window>("Island.xaml");
             details = Find<StackPanel>("IslandDetails");
             widgets = new IslandWidgets(window,saveTodos,readNews);
             usb = new IslandUsb(window,() => SetExpanded(true),readUsb ?? UsbVolume.FindConnected,openUsbFolder);

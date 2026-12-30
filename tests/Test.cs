@@ -3725,6 +3725,7 @@ class Test
     static void CheckLauncherEngine()
     {
         if(IntPtr.Size!=8) return;
+        CheckNativeViews();
         Assert(LauncherEngine.Start!=null && LauncherEngine.Shortcut!=null && LauncherEngine.Move!=null &&
             LauncherEngine.HitTest!=null && LauncherEngine.Scroll!=null,"native launcher exports are present");
         string name=@"Local\Qige.Tests."+Guid.NewGuid().ToString("N");
@@ -3768,6 +3769,90 @@ class Test
         grid.Columns=6;
         LauncherEngine.Move(ref grid,0,0);
         Assert(grid.Top==6 && grid.Selection==40,"resizing retains the selected app");
+    }
+
+    static void CheckNativeViews()
+    {
+        Assert(PanelEngine.Pinyin!=null && Enumerable.Range(0x4e00,0x9fff-0x4e00+1)
+            .All(c=>PanelEngine.Pinyin((ushort)c)==AlphabetBar.ChineseInitial((char)c)),
+            "native pinyin initials match managed CP936 for all U+4E00 to U+9FFF");
+        var mixed=new[]{" QQ","Ａ","QQ","qq","启格","启格","影音","  ü","1","🤔","Z","ｚ","a","  ","\t工具"};
+        var rows=mixed.Select(name=>new Row {Entry=new AppEntry {Name=name},SortInitial=AlphabetBar.Initial(name)}).ToList();
+        Assert(Launcher.SortRows(rows).SequenceEqual(rows.OrderBy(row=>row.SortInitial)
+            .ThenBy(row=>row.Name,StringComparer.CurrentCultureIgnoreCase)) &&
+            AlphabetBar.Initial("\t工具")==7 && AlphabetBar.Initial("  ü")==21 && AlphabetBar.Initial("Ａ")==1,
+            "stable catalog order with duplicate names, case, diacritics and full-width letters");
+        Assert(PanelEngine.Startup!=null && PanelEngine.Layout!=null && PanelEngine.Grid!=null &&
+            PanelEngine.Key!=null && PanelEngine.Strip!=null && PanelEngine.Initials!=null &&
+            VectorOutline.Native!=null && LauncherFiles.NativeLink!=null,"native panel, top bar, drawing and shell readers are bound");
+        Func<bool,bool,string> sequence=(show,reserve)=>String.Join(",",Enumerable.Range(0,6)
+            .Select(i=>PanelEngine.Next(show,reserve,i)).TakeWhile(p=>p!=PanelEngine.Phase.Done));
+        Assert(sequence(true,false)=="Show,Island,Dock,Update" && sequence(true,true)=="Reserve,Show,Island,Dock,Update" &&
+            sequence(false,true)=="Island,Dock,Update" && sequence(false,false)=="Island,Dock,Update",
+            "first frame precedes background services, reserved screen bounds are prepared first, login stays silent");
+        var query=PanelEngine.Focus.Search|PanelEngine.Focus.Editor|PanelEngine.Focus.Query;
+        Assert(PanelEngine.Key(27,0,query|PanelEngine.Focus.Filter)==PanelEngine.Command.ClearLetter &&
+            PanelEngine.Key(27,0,query)==PanelEngine.Command.ClearSearch &&
+            PanelEngine.Key(27,0,0)==PanelEngine.Command.Hide && PanelEngine.Key(27,0,PanelEngine.Focus.Drag)==PanelEngine.Command.CancelDrag,
+            "Escape leaves drag, letter filter, search and panel in the correct order");
+        Assert(PanelEngine.Key(13,0,query|PanelEngine.Focus.Composing)==PanelEngine.Command.None &&
+            PanelEngine.Key(37,0,query)==PanelEngine.Command.None && PanelEngine.Key(40,0,query)==PanelEngine.Command.LeaveEditor &&
+            PanelEngine.Key(86,2,PanelEngine.Focus.Grid)==PanelEngine.Command.Paste &&
+            PanelEngine.Key(13,0,PanelEngine.Focus.Button|PanelEngine.Focus.Results)==PanelEngine.Command.None &&
+            PanelEngine.Key(116,0,PanelEngine.Focus.Repeat)==PanelEngine.Command.Consume &&
+            PanelEngine.Key(13,0,PanelEngine.Focus.Grid)==PanelEngine.Command.Launch,"IME, caret, button, paste and repeat handling");
+        bool layout=true;
+        for(int mode=0;mode<5;mode++)
+        for(int flags=0;flags<32;flags++)
+        {
+            var panel=new PanelEngine.Panel { Mode=mode,Flags=flags };
+            PanelEngine.Layout(ref panel);
+            bool active=(flags&1)!=0 && (flags&4)==0 && mode!=3 && (mode!=0 || (flags&2)!=0);
+            bool bottom=mode==1 && (flags&1)!=0;
+            int inset=(flags&16)==0 ? 150 : 194;
+            layout&=(panel.Visible!=0)==active && panel.GroupRow==(mode==1 ? 0 : mode==2 ? 1 : 2) &&
+                panel.GroupInset==(mode==2 ? 0 : mode!=1 && (flags&8)!=0 ? inset : 48) &&
+                panel.SearchStart==(bottom ? 96 : 52) && panel.SearchEnd==(bottom ? inset : 52) &&
+                panel.StatusEnd==((flags&16)!=0 ? 54 : 14) && panel.SearchRow==(bottom ? 2 : 0);
+        }
+        Assert(layout,"all group rail modes and search/settings combinations keep their original insets");
+        bool grid=true;
+        foreach(int n in new[]{0,1,24,39,40,41,103,3000})
+        foreach(double width in new[]{99.0,719.5,1056,1180,2400})
+        foreach(int top in new[]{-1,0,4,30,300})
+        {
+            var v=new PanelEngine.Viewport{Width=width,Height=560,RowHeight=108,Count=n,Top=top};
+            PanelEngine.Grid(ref v);
+            int columns=Math.Max(1,(int)(width/132)),last=Math.Max(0,(n+columns-1)/columns-5);
+            int row=Math.Max(0,Math.Min(last,top)),capacity=5*columns,pages=Math.Max(1,(n+capacity-1)/capacity);
+            grid&=v.Columns==columns && v.Rows==5 && v.Last==last && v.Top==row && v.First==row*columns &&
+                v.Visible==Math.Min(n-row*columns,capacity) && v.Pages==pages && v.Page==(row==last ? pages : row/5+1);
+        }
+        Assert(grid,"fractional layouts, empty collections and partial last pages keep the selected row visible");
+        byte[] letters={1,26,0,1,2,26};
+        var output=new int[letters.Length];
+        uint available;
+        Assert(PanelEngine.Initials(letters,letters.Length,1,output,out available)==2 && output[0]==0 &&
+            output[1]==3 && available==((1u<<25)|3u) && PanelEngine.Initials(null,0,0,null,out available)==0 &&
+            available==0,"initial filter preserves stable order and can clear all letters");
+        string profile=Path.Combine(dir,"工具","独立工作区.lnk");
+        var buffer=Marshal.AllocCoTaskMem(69632*2);
+        try
+        {
+            Assert(LauncherFiles.NativeLink(profile,buffer,10)==-1 && LauncherFiles.NativeLink(profile,buffer,69632)==1 &&
+                Marshal.PtrToStringUni(IntPtr.Add(buffer,131072))=="--workspace test","Rust reads link arguments without starting the target");
+        }
+        finally { Marshal.FreeCoTaskMem(buffer); }
+        var link=LauncherFiles.ReadShortcut(profile,true);
+        Assert(link!=null && link.Target==Path.Combine(dir,"工具","QigeStudio.exe") && link.Arguments=="--workspace test" &&
+            link.WorkingDirectory=="" && LauncherFiles.ReadShortcut(Path.Combine(dir,"QigeMarker.lnk"),true).Target==Path.Combine(dir,"QigeMarker.exe"),
+            "native shortcut reads retain non-ASCII paths, arguments and default directories");
+        var example=new VectorOutline.Segment[9];
+        Assert(VectorOutline.Native(0,300,64,31,1,16,90,example,example.Length)==9 &&
+            example[2].X==210 && example[3].Y==-15 && example[8].X==1 && example[8].Y==32 &&
+            VectorOutline.Native(0,72,64,31,1,16,90,example,example.Length)==7 &&
+            example[1].Y==-15 && VectorOutline.Native(1,370,220,28,3,0,12,example,9)==9 &&
+            example[2].X==355 && example[4].Y==217 && example[8].Verb==-1,"Dock lift and island shoulders use the original arcs");
     }
 
     static async Task CheckWindowSnapshot()
@@ -3886,6 +3971,24 @@ class Test
     static void CheckNativeCatalog()
     {
         if(IntPtr.Size!=8) return;
+        var controls=new List<SettingsFinder.Result> {
+            new SettingsFinder.Result{Title="切换网络",Keywords="网络 WiFi 设置"},
+            new SettingsFinder.Result{Title="WiFi 连接",Keywords="WiFi 连接 网络"},
+            new SettingsFinder.Result{Title="WiFi",Keywords="WiFi 设置"},
+            new SettingsFinder.Result{Title="A B",Keywords="A B 组"},
+            new SettingsFinder.Result{Title="A",Keywords="A group B"},
+            new SettingsFinder.Result{Title="天气",Keywords="顶栏 天气城市"},
+            new SettingsFinder.Result{Title="café",Keywords="Café e\u0301 中文💡"}
+        };
+        var settings=new CatalogSearch(controls);
+        foreach(var term in new[]{"wifi","A B","A","顶栏 天气","设置 wifi","天气城市","CAFE","é","e\u0301","💡","不存在"})
+        {
+            var words=term.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+            var expectedSettings=controls.Where(r=>words.All(t=>r.Keywords.IndexOf(t,StringComparison.OrdinalIgnoreCase)>=0))
+                .OrderByDescending(r=>r.Title.Equals(term,StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(r=>r.Title.IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0);
+            Assert(settings.Match(controls,term,words).SequenceEqual(expectedSettings),"native setting title and keyword order for "+term);
+        }
         var rows=new List<Row>();
         int n=0;
         foreach(string name in new[]{"Win","we","WeChat","微信","企业微信","WeWork","i","İstanbul","应用1","e\u0301","\u00e9","Größe","Résumé","café","a-b","A B","你好💡","中文软件"})

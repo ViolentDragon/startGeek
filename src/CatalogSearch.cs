@@ -11,6 +11,8 @@ namespace Qige
     internal sealed class CatalogSearch
     {
         internal enum Mode { Panel, Library, Dock }
+        // Settings take a title/keyword pair, never a row's file and category.
+        private const int SettingsMode=3;
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi,CharSet=CharSet.Unicode)]
         internal delegate int Search(string locale,string query,int length,[In] int[] terms,int wordCount,
@@ -20,15 +22,19 @@ namespace Qige
         private readonly byte[] ranks;
         private readonly string text;
         private readonly List<Row> rows;
-        private readonly Mode mode;
+        private readonly int mode;
 
-        private CatalogSearch(List<Row> source,Mode kind)
+        private CatalogSearch(int count,int kind)
+        {
+            mode=kind;
+            starts=new int[count*3+1];
+            indices=new int[count];
+            ranks=new byte[count];
+        }
+
+        private CatalogSearch(List<Row> source,Mode kind) : this(source.Count,(int)kind)
         {
             rows=source;
-            mode=kind;
-            starts=new int[rows.Count*3+1];
-            indices=new int[rows.Count];
-            ranks=new byte[rows.Count];
             var data=new StringBuilder();
             for(int i=0;i<rows.Count;i++)
             {
@@ -52,10 +58,22 @@ namespace Qige
             text=data.ToString();
         }
 
-        internal static List<Row> Filter(ref CatalogSearch cache,List<Row> rows,Mode mode,string query,string[] terms)
+        internal CatalogSearch(List<SettingsFinder.Result> source) : this(source.Count,SettingsMode)
         {
-            if(Native==null || rows.Count==0 || terms.Length==0) return null;
-            if(cache==null || cache.rows!=rows || cache.mode!=mode) cache=new CatalogSearch(rows,mode);
+            var data=new StringBuilder();
+            for(int i=0;i<source.Count;i++)
+            {
+                data.Append(source[i].Title);
+                starts[i*3+1]=starts[i*3+2]=data.Length;
+                data.Append(source[i].Keywords);
+                starts[i*3+3]=data.Length;
+            }
+            text=data.ToString();
+        }
+
+        internal List<T> Match<T>(List<T> source,string query,string[] terms)
+        {
+            if(source.Count!=indices.Length || source.Count==0 || terms.Length==0 || Native==null) return null;
             var ranges=new int[terms.Length*2];
             int end=0;
             for(int i=0;i<terms.Length;i++)
@@ -66,11 +84,18 @@ namespace Qige
                 ranges[2*i+1]=end=start+terms[i].Length;
             }
             int count=Native(CultureInfo.CurrentCulture.Name,query,query.Length,ranges,terms.Length,
-                cache.text,cache.text.Length,cache.starts,rows.Count,(int)mode,cache.ranks,cache.indices);
-            if(count<0 || count>rows.Count) return null;
-            var result=new List<Row>(count);
-            for(int i=0;i<count;i++) result.Add(rows[cache.indices[i]]);
+                text,text.Length,starts,source.Count,mode,ranks,indices);
+            if(count<0 || count>source.Count) return null;
+            var result=new List<T>(count);
+            for(int i=0;i<count;i++) result.Add(source[indices[i]]);
             return result;
+        }
+
+        internal static List<Row> Filter(ref CatalogSearch cache,List<Row> rows,Mode mode,string query,string[] terms)
+        {
+            if(Native==null || rows.Count==0 || terms.Length==0) return null;
+            if(cache==null || cache.rows!=rows || cache.mode!=(int)mode) cache=new CatalogSearch(rows,mode);
+            return cache.Match(rows,query,terms);
         }
     }
 }

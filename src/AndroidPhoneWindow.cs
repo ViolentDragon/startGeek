@@ -36,8 +36,7 @@ namespace Qige
             this.manualUsb = manualUsb;
             this.bluetoothGateway = bluetoothGateway ?? AndroidPhoneBluetooth.Gateway;
             session = new AndroidPhoneSession(tools.DirectoryPath);
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("AndroidPhone.xaml"))
-                window = (Window)XamlReader.Load(stream);
+            window = Views.Load<Window>("AndroidPhone.xaml");
             PopupUi.Apply(window,null);
             window.MaxHeight = Math.Max(200, SystemParameters.WorkArea.Height - 24);
             address = Find<TextBox>("Address");

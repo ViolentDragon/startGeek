@@ -129,16 +129,51 @@ namespace Qige
             public string WorkingDirectory = "";
         }
 
+        [UnmanagedFunctionPointer(CallingConvention.Winapi,CharSet=CharSet.Unicode)]
+        internal delegate int ReadLink(string path,IntPtr buffer,int characters);
+        internal static readonly ReadLink NativeLink=NativeCore.Bind<ReadLink>("qige_shortcut_read");
+
         internal static Shortcut ReadShortcut(string path, bool checkTarget)
         {
-            var link = (IShellLinkW)new ShellLink();
+            IShellLinkW link=null;
             try
             {
                 if (Maintenance.IsMatch(Path.GetFileNameWithoutExtension(path))) return null;
-                ((IPersistFile)link).Load(path, 0);
-                var target = new StringBuilder(32768);
-                link.GetPath(target, target.Capacity, IntPtr.Zero, 0);
-                string file = Environment.ExpandEnvironmentVariables(target.ToString());
+                string raw=null,arguments=null,directory=null;
+                if(NativeLink!=null)
+                {
+                    // Copy only the used characters into managed strings. Release
+                    // the long-path workspace even on broken or inaccessible links.
+                    const int length=32768,count=length*2+4096;
+                    var buffer=Marshal.AllocCoTaskMem(count*2);
+                    try
+                    {
+                        int read=NativeLink(path,buffer,count);
+                        if(read==0) return null;
+                        if(read>0)
+                        {
+                            raw=Marshal.PtrToStringUni(buffer);
+                            directory=Marshal.PtrToStringUni(IntPtr.Add(buffer,length*2));
+                            arguments=Marshal.PtrToStringUni(IntPtr.Add(buffer,length*4));
+                        }
+                    }
+                    finally { Marshal.FreeCoTaskMem(buffer); }
+                }
+                if(raw==null)
+                {
+                    link=(IShellLinkW)new ShellLink();
+                    ((IPersistFile)link).Load(path,0);
+                    var target=new StringBuilder(32768);
+                    link.GetPath(target,target.Capacity,IntPtr.Zero,0);
+                    raw=target.ToString();
+                    var argsBuffer=new StringBuilder(4096);
+                    link.GetArguments(argsBuffer,argsBuffer.Capacity);
+                    arguments=argsBuffer.ToString();
+                    target.Clear();
+                    link.GetWorkingDirectory(target,target.Capacity);
+                    directory=target.ToString();
+                }
+                string file = Environment.ExpandEnvironmentVariables(raw);
                 if (String.IsNullOrEmpty(file))
                     return checkTarget && MsiGetShortcutTarget(path, new StringBuilder(39), new StringBuilder(256), new StringBuilder(39)) == 0
                         ? new Shortcut { Path = path, Target = path, Arguments = "" } : null;
@@ -146,14 +181,10 @@ namespace Qige
                 if (!extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) && !extension.Equals(".appref-ms", StringComparison.OrdinalIgnoreCase)) return null;
                 if (checkTarget && !File.Exists(file)) return null;
                 string name = Path.GetFileNameWithoutExtension(file);
-                var arguments = new StringBuilder(4096);
-                link.GetArguments(arguments, arguments.Capacity);
-                string args = arguments.ToString().Trim();
+                string args = arguments.Trim();
                 if (Maintenance.IsMatch(name) && !(name.Equals("Update", StringComparison.OrdinalIgnoreCase) &&
                     Regex.IsMatch(args, @"^--processStart(?:AndWait)?(?:\s|=)", RegexOptions.IgnoreCase))) return null;
-                var directory = new StringBuilder(32768);
-                link.GetWorkingDirectory(directory, directory.Capacity);
-                string working = Environment.ExpandEnvironmentVariables(directory.ToString()).TrimEnd('\\', '/');
+                string working = Environment.ExpandEnvironmentVariables(directory).TrimEnd('\\', '/');
                 return new Shortcut { Path = path, Target = file, Arguments = args,
                     WorkingDirectory = String.Equals(working, Path.GetDirectoryName(file), StringComparison.OrdinalIgnoreCase) ? "" : working };
             }
@@ -163,7 +194,7 @@ namespace Qige
             catch (UnauthorizedAccessException) { return null; }
             catch (COMException) { return null; }
             catch (ArgumentException) { return null; }
-            finally { Marshal.FinalReleaseComObject(link); }
+            finally { if(link!=null) Marshal.FinalReleaseComObject(link); }
         }
 
         [DllImport("msi.dll", CharSet = CharSet.Unicode)]

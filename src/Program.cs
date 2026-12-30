@@ -3,7 +3,6 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows;
-using System.Windows.Threading;
 
 [assembly: AssemblyTitle("启格 · 软件收纳")]
 [assembly: AssemblyProduct("启格")]
@@ -36,24 +35,19 @@ namespace Qige
                     }
                     using(var early=startup?new EarlyHotkey(mods,key):null)
                     {
-                    var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
                     string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QigeLauncher");
+                    var opening=new Launcher.OpenLibrary(folder);
+                    var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
                     var loginTask=new LoginTask(Assembly.GetExecutingAssembly().Location);
-                    using(var launcher=new Launcher(folder,early,loginTask))
+                    using(var launcher=new Launcher(folder,early,loginTask,opening))
                     {
-                        launcher.StartIsland();
-                        launcher.StartDock();
-                        launcher.StartUpdateChecks();
-                        AppUpdate.CleanupAfterRestart(args);
-                        app.Dispatcher.BeginInvoke(new Action(launcher.RepairLoginTask),DispatcherPriority.ApplicationIdle);
                         var signal=ThreadPool.RegisterWaitForSingleObject(wake,(state,timedOut)=>{
                             if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(()=>launcher.TogglePanel(true)));
                         },null,Timeout.Infinite,false);
                         try
                         {
                             if(early!=null) early.Activate=()=>launcher.TogglePanel();
-                            if(!startup) launcher.Show();
-                            else if(early.Queued) launcher.Show();
+                            launcher.StartDesktop(!startup || early.Queued,args);
                             app.Run();
                         }
                         finally {signal.Unregister(null);}

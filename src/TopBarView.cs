@@ -84,8 +84,7 @@ namespace Qige
 
         internal TopBarView()
         {
-            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("TopBar.xaml"))
-                Root=(Canvas)XamlReader.Load(stream);
+            Root=Views.Load<Canvas>("TopBar.xaml");
             Running=new TopBarRunningApps(Root,Layout);
             Apps=(Button)Root.FindName("Apps");
             Clock=(StackPanel)Root.FindName("Clock");
@@ -259,6 +258,7 @@ namespace Qige
 
         private void Layout()
         {
+            if(PanelEngine.Strip!=null) { LayoutMeasuredBar();return; }
             if(vertical) { LayoutRail(); return; }
             double width=Root.ActualWidth;
             if(width<=16) return;
@@ -334,6 +334,75 @@ namespace Qige
             Cover(cover);
         }
 
+        private double Extent(FrameworkElement item)
+        {
+            return item.Visibility==Visibility.Collapsed ? -1 : vertical ? item.ActualHeight : item.ActualWidth;
+        }
+
+        private void LayoutMeasuredBar()
+        {
+            double length=vertical ? Root.ActualHeight : Root.ActualWidth;
+            if(length<=16) return;
+            bool intersects=!cover.IsEmpty && (vertical ? cover.Right>7 && cover.Left<Root.Width-7 :
+                cover.Bottom>7 && cover.Top<Root.Height-7);
+            var plan=new PanelEngine.Bar {
+                Length=length,Vertical=vertical ? 1 : 0,Align=(int)clockPosition,
+                Date=(items & TopBarItem.Date)!=0 ? 1 : 0,App=Extent(Apps),Status=Extent(Status),
+                Input=Extent(Input),Performance=Extent(Performance),Clock=Extent(Clock),
+                Time=Math.Max(0,Extent(Time)),Alerts=Math.Max(0,Extent(Reminders)),
+                Running=Running.Minimum,Weather=Extent(Weather),News=Extent(News),
+                Near=intersects ? (vertical ? cover.Top : cover.Left) : length,
+                Far=intersects ? (vertical ? cover.Bottom : cover.Right) : 0
+            };
+            PanelEngine.Strip(ref plan);
+            if(vertical)
+            {
+                if(Apps.Height!=plan.Slot)
+                {
+                    Apps.Height=Weather.Height=News.Height=Time.Height=Cpu.Height=Memory.Height=
+                        Input.Height=Network.Height=Volume.Height=Battery.Height=plan.Slot;
+                }
+                Date.Height=52;
+                Canvas.SetTop(Apps,8);
+                Canvas.SetTop(Weather,plan.WeatherAt);
+                Canvas.SetTop(News,plan.NewsAt);
+                Canvas.SetTop(Status,plan.StatusAt);
+                Canvas.SetTop(Input,plan.InputAt);
+                Canvas.SetTop(Performance,plan.CountersAt);
+                Canvas.SetLeft(Reminders,(Root.Width-Reminders.ActualWidth)/2);
+                Canvas.SetTop(Reminders,plan.AlertAt);
+                Canvas.SetTop(Clock,plan.ClockAt);
+            }
+            else
+            {
+                Canvas.SetLeft(Apps,8);
+                Canvas.SetLeft(Status,plan.StatusAt);
+                Canvas.SetLeft(Input,plan.InputAt);
+                if(plan.Performance>=0) Performance.Visibility=plan.ShowPerformance!=0 ? Visibility.Visible : Visibility.Hidden;
+                Date.Visibility=plan.Date!=0 && plan.DateSpace>=78 ? Visibility.Visible : Visibility.Collapsed;
+                if(Date.Visibility==Visibility.Visible)
+                {
+                    double full=day.DesiredSize.Width+lunarDate.DesiredSize.Width+Date.Padding.Left+Date.Padding.Right;
+                    calendarDate.Orientation=plan.DateSpace<full ? Orientation.Vertical : Orientation.Horizontal;
+                    Date.MaxWidth=plan.DateSpace;
+                }
+                if(plan.Clock>=0) Clock.Visibility=plan.ShowClock!=0 ? Visibility.Visible : Visibility.Hidden;
+                Canvas.SetLeft(Reminders,plan.AlertAt);
+                Canvas.SetLeft(Performance,plan.CountersAt);
+                if(plan.Clock>0 && plan.ShowClock!=0) Canvas.SetLeft(Clock,plan.ClockAt);
+                if(plan.Weather>=0)
+                {
+                    Weather.MaxWidth=Math.Max(0,Math.Min(196,plan.WeatherSpace));
+                    FeedLabel(forecast,railWeather,plan.WeatherSpace);
+                    Weather.Visibility=plan.WeatherSpace>=40 ? Visibility.Visible : Visibility.Hidden;
+                    Canvas.SetLeft(Weather,plan.WeatherAt);
+                }
+                Canvas.SetLeft(News,plan.NewsAt);
+                newsSpace=plan.NewsSpace;
+            }
+            Cover(cover);
+        }
+
         private double newsSpace;
         internal void Cover(Rect bounds)
         {
@@ -360,8 +429,9 @@ namespace Qige
                 var overlap=Rect.Intersect(new Rect(Canvas.GetLeft(item),vertical ? Canvas.GetTop(item) : 0,
                     item.ActualWidth,item.ActualHeight),bounds);
                 bool hidden=overlap.Height>7 && overlap.Width>7;
-                item.Opacity=hidden ? 0 : 1;
-                item.IsHitTestVisible=!hidden;
+                double opacity=hidden ? 0 : 1;
+                if(item.Opacity!=opacity) item.Opacity=opacity;
+                if(item.IsHitTestVisible==hidden) item.IsHitTestVisible=!hidden;
             }
             Running.Place(bounds);
         }

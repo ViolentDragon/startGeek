@@ -30,6 +30,7 @@ namespace Qige
         private readonly ScrollViewer navigation;
         private readonly TextBlock empty;
         private List<Result> index;
+        private CatalogSearch catalog;
         private Action clearHighlight;
 
         internal SettingsFinder(Window window)
@@ -85,9 +86,14 @@ namespace Qige
             matches.Visibility=terms.Length==0 ? Visibility.Collapsed : Visibility.Visible;
             empty.Visibility=Visibility.Collapsed;
             if(terms.Length==0) { matches.ItemsSource=null; return; }
-            if(index==null) index=BuildIndex();
+            if(index==null)
+            {
+                index=BuildIndex();
+                if(CatalogSearch.Native!=null) catalog=new CatalogSearch(index);
+            }
             var text=query.Text.Trim();
-            matches.ItemsSource=index.Where(r=>terms.All(t=>r.Keywords.IndexOf(t,StringComparison.OrdinalIgnoreCase)>=0))
+            var ranked=catalog==null ? null : catalog.Match(index,text,terms);
+            matches.ItemsSource=ranked ?? index.Where(r=>terms.All(t=>r.Keywords.IndexOf(t,StringComparison.OrdinalIgnoreCase)>=0))
                 .OrderByDescending(r=>r.Title.Equals(text,StringComparison.OrdinalIgnoreCase))
                 .ThenByDescending(r=>r.Title.IndexOf(text,StringComparison.OrdinalIgnoreCase)>=0).ToList();
             if(!matches.HasItems) { empty.Visibility=Visibility.Visible;return; }

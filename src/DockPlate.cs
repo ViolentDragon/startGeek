@@ -34,6 +34,7 @@ namespace Qige
             const double k=.55228475; // quarter-circle cubic tangent
             var shape=new StreamGeometry();
             using(var path=shape.Open())
+            if(!VectorOutline.Draw(path,false,w,h,r,half,Lift,Shoulder))
             {
                 path.BeginFigure(new Point(half,mid),true,true);
                 path.BezierTo(new Point(half,leftTop+(mid-leftTop)*(1-k)),

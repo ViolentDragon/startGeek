@@ -16,12 +16,13 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
+using PanelCommand = Qige.PanelEngine.Command;
+using PanelFocus = Qige.PanelEngine.Focus;
 
 namespace Qige
 {
@@ -31,6 +32,7 @@ namespace Qige
         internal void RefreshEntry()
         {
             searchText = null;
+            fileNames = null;
             if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs("Entry"));
         }
         private bool saved;
@@ -57,7 +59,19 @@ namespace Qige
         internal int SortInitial { get; set; }
         private string searchText;
         internal string SearchText { get { return searchText ?? (searchText = Entry.SearchText); } }
-        internal string[] SearchFileNames { get; set; }
+        private string[] fileNames;
+        internal string[] SearchFileNames
+        {
+            get
+            {
+                if(fileNames!=null) return fileNames;
+                var values=Entry.SearchFileNames();
+                // Native indexes already retain these strings in a single packed buffer.
+                if(CatalogSearch.Native==null) fileNames=values;
+                return values;
+            }
+            set { fileNames = value; }
+        }
         public string Label { get { return Saved ? (String.IsNullOrEmpty(Entry.Category) ? "已收纳" : Entry.Category) : "全盘结果"; } }
         public string ActionLabel { get { return Saved ? "编辑软件" : "收纳此软件"; } }
         public string ActionGlyph { get { return Saved ? "\uE712" : "\uE710"; } }
@@ -189,6 +203,7 @@ namespace Qige
         private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(30) };
         private readonly Stopwatch lastIdleTrim = new Stopwatch();
         private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
+        private System.Drawing.Icon trayIcon;
         private readonly HwndSource hotkeySource;
         private readonly ILoginTask loginTask;
         private int keyId = 7270, revision;
@@ -212,31 +227,67 @@ namespace Qige
         private int columns = 6, visibleRows = 4, topRow;
         private bool updatingScroll;
         private Point? pointerAtLastKey;
+        // Deserialize and resolve shortcuts on one STA, in parallel with WPF
+        // and the tray initialization. The live library has one owner after Read.
+        internal sealed class OpenLibrary
+        {
+            internal readonly LibraryStore Store;
+            private readonly Task pending;
+            private LibraryData loaded;
+            internal OpenLibrary(string directory)
+            {
+                Store=new LibraryStore(directory);
+                pending=DesktopShell.RunAsync(()=>loaded=Store.Load());
+            }
+            internal LibraryData Read()
+            {
+                pending.GetAwaiter().GetResult();
+                var data=loaded;
+                loaded=null;
+                return data;
+            }
+        }
+
         public Launcher(string directory, EarlyHotkey early = null, ILoginTask loginTask = null)
+            : this(directory,early,loginTask,new OpenLibrary(directory)) { }
+
+        internal Launcher(string directory, EarlyHotkey early, ILoginTask loginTask,OpenLibrary opening)
         {
             this.loginTask = loginTask;
             dataDirectory = directory;
             schedules=new CalendarSchedules(directory);
-            store = new LibraryStore(directory);
-            data = store.Load();
+            store = opening.Store;
+            // Build shell resources while the STA reads the library. Publish the
+            // notification icon only after its commands have a usable model.
+            try
+            {
+                SetupTray();
+                data=opening.Read();
+            }
+            catch
+            {
+                DisposeTray();
+                throw;
+            }
             group = data.Settings.DisplayCategory;
             hotkeySource = new HwndSource(new HwndSourceParameters("Qige.Hotkey") { ParentWindow = new IntPtr(-3) });
             hotkeySource.AddHook(Messages);
             if (early != null) early.ReleaseBinding();
             hotkey = BindHotkey(keyId, data.Settings);
-            SetupTray();
+            tray.Visible=true;
             debounce.Tick += (s,e) => { debounce.Stop(); Refresh(); };
             checkIndex.Tick += (s,e) => { if (UpdateIndex()) QueueSearch(); };
             releasePanel.Tick += (s,e) => ReleasePanel();
         }
         private Window CreatePanel()
         {
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
-                main = (Window)XamlReader.Load(stream);
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("QigeLogo.xaml"))
-                main.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(stream));
+            var appearance=CurrentVisualSettings.Appearance ?? AppearanceSettings.Default();
+            // Decode only when there is a panel to display. All decoders return
+            // frozen sources. Never retain a full-size preload on a tray login.
+            var wallpaper=appearance.Opacity>0 ? Task.Run(()=>appearance.Wallpaper() ?? DefaultWallpaper) : null;
+            main = Views.Load<Window>("Main.xaml");
             labelContrast = new LabelContrast(Get<ListBox>("Results"), Get<Grid>("PanelBackdrop"), main);
-            ApplyAppearance();
+            ApplyPanelAppearance(appearance,wallpaper==null ? null : wallpaper.GetAwaiter().GetResult());
             if (panelBounds.IsEmpty)
             {
                 Main.Width = Math.Min(Main.Width, Math.Max(Main.MinWidth, SystemParameters.WorkArea.Width - 36));
@@ -250,6 +301,12 @@ namespace Qige
             }
             search = Get<TextBox>("Search"); results = Get<ListBox>("Results");
             tileArea = Get<Grid>("TileArea");
+            // Estimate the first page before creating item containers. The actual
+            // SizeChanged event corrects DPI rounding and any shell size changes.
+            double insets=2*Get<RowDefinition>("ToolbarRow").Height.Value+4;
+            var firstPage=MeasureTiles(Main.Width-insets,Main.Height-insets);
+            columns=firstPage.Columns;
+            visibleRows=firstPage.Rows;
             var tileMenu = (ContextMenu)Main.Resources["TileMenu"];
             tileMenu.Items.Add(new MenuItem { Header = "设置", Tag="\uE713", InputGestureText = "F5", Command = new ClickCommand(Settings) });
             PopupUi.ApplyMenu(tileMenu);
@@ -445,6 +502,8 @@ namespace Qige
             finally { releasingPanel = false; }
             main = null;
             labelContrast = null;
+            initials=null;
+            letterMatches=null;
             search = null; results = null; tileArea = null; tileReorder = null;
             tileScroll = null; tileAlphabet = null;
             defaultBackdrop = null;
@@ -572,24 +631,35 @@ namespace Qige
             int mode = settings.TabMode;
             bool side = mode == 2;
             bool top = mode == 1;
-            bool show = tabs.HasItems && !Global && mode != 3 && (mode != 0 || autoShowTabs);
+            var layout=new PanelEngine.Panel { Mode=mode,Flags=(tabs.HasItems ? 1 : 0)|(autoShowTabs ? 2 : 0)|
+                (Global ? 4 : 0)|(searching ? 8 : 0)|(settings.HideSettingsButton ? 0 : 16) };
+            if(PanelEngine.Layout!=null) PanelEngine.Layout(ref layout);
+            else
+            {
+                layout.Visible=tabs.HasItems && !Global && mode!=3 && (mode!=0 || autoShowTabs) ? 1 : 0;
+                layout.GroupRow=top ? 0 : side ? 1 : 2;
+                layout.SearchRow=top && tabs.HasItems ? 2 : 0;
+                int pager=settings.HideSettingsButton ? 150 : 194;
+                layout.StatusEnd=settings.HideSettingsButton ? 14 : 54;
+                layout.SearchStart=layout.SearchRow==2 ? 96 : 52;
+                layout.SearchEnd=layout.SearchRow==2 ? pager : 52;
+                layout.GroupInset=side ? 0 : searching && !top ? pager : 48;
+            }
             // All three rails live in the existing 44-DIP edge insets, outside the icon grid.
-            Grid.SetRow(Get<DockPanel>("PanelContent"), top ? 0 : side ? 1 : 2);
+            Grid.SetRow(Get<DockPanel>("PanelContent"), layout.GroupRow);
             var gear = Get<Button>("SettingsButton");
             gear.Visibility = settings.HideSettingsButton ? Visibility.Collapsed : Visibility.Visible;
-            Get<DockPanel>("SearchStatus").Margin = new Thickness(14,0,settings.HideSettingsButton ? 14 : 54,0);
+            Get<DockPanel>("SearchStatus").Margin = new Thickness(14,0,layout.StatusEnd,0);
             // Keep the top tabs accessible during search. Reserve room for the count and pager.
             var bar = Get<Grid>("SearchBar");
-            bool searchBelow = top && tabs.HasItems;
-            Grid.SetRow(bar,searchBelow ? 2 : 0);
-            double pagerInset = settings.HideSettingsButton ? 150 : 194;
-            bar.Margin = searchBelow ? new Thickness(96,0,pagerInset,0) : new Thickness(52,0,52,0);
-            tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            Grid.SetRow(bar,layout.SearchRow);
+            bar.Margin = new Thickness(layout.SearchStart,0,layout.SearchEnd,0);
+            tabs.Visibility = layout.Visible!=0 ? Visibility.Visible : Visibility.Collapsed;
             DockPanel.SetDock(tabs,side ? Dock.Left : top ? Dock.Top : Dock.Bottom);
             tabs.Tag = side ? "Side" : top ? "Top" : "Bottom";
             tabs.HorizontalAlignment = side ? HorizontalAlignment.Left : HorizontalAlignment.Center;
             tabs.VerticalAlignment = side ? VerticalAlignment.Center : top ? VerticalAlignment.Top : VerticalAlignment.Bottom;
-            double inset = side ? 0 : searching && !top ? pagerInset : 48;
+            double inset = layout.GroupInset;
             tabs.Margin = new Thickness(inset,0,inset,0);
         }
         private bool UpdateIndex()
@@ -664,30 +734,44 @@ namespace Qige
         private Row MakeRow(AppEntry entry,bool saved)
         {
             var row=new Row{Owner=this,Entry=entry,Saved=saved,SortInitial=AlphabetBar.Initial(entry.Name)};
-            if (saved) row.SearchFileNames = entry.SearchFileNames();
             return row;
         }
         internal void EditOrAdd(Row row)
         {
             if(row.Saved) Edit(row.Entry); else Add(new[]{row.Entry});
         }
-        private static List<Row> SortRows(IEnumerable<Row> rows)
+        internal static List<Row> SortRows(List<Row> rows)
         {
-            return rows.OrderBy(row => row.SortInitial).ThenBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            // Preserve equal-name order without separate LINQ key arrays and a copy of all rows.
+            var order=new int[rows.Count];
+            for(int i=0;i<order.Length;i++) order[i]=i;
+            var names=StringComparer.CurrentCultureIgnoreCase;
+            Array.Sort(order,(a,b)=>{
+                var left=rows[a];
+                var right=rows[b];
+                int comparison=left.SortInitial.CompareTo(right.SortInitial);
+                if(comparison==0) comparison=names.Compare(left.Name,right.Name);
+                return comparison!=0 ? comparison : a.CompareTo(b);
+            });
+            var sorted=new List<Row>(rows.Count);
+            foreach(int index in order) sorted.Add(rows[index]);
+            return sorted;
         }
         private void IndexLibrary()
         {
-            var existing = libraryRows.ToDictionary(row => row.Entry);
-            var rows = data.Entries.Select(entry =>
+            var existing = libraryRows.Count==0 ? null : libraryRows.ToDictionary(row => row.Entry);
+            var rows = new List<Row>(data.Entries.Count);
+            foreach(var entry in data.Entries)
             {
                 Row row;
-                return existing.TryGetValue(entry, out row) ? row : MakeRow(entry, true);
-            }).ToList();
+                rows.Add(existing!=null && existing.TryGetValue(entry,out row) ? row : MakeRow(entry,true));
+            }
             libraryRows = SortRows(rows);
             panelSearch=librarySearch=null;
             panelRows = data.Settings.CustomTileOrder ? rows : libraryRows;
             // Collection appends entries. Show the latest first without changing their normal slots.
-            newRows = rows.Where(row => row.Entry.IsNew).Reverse().ToList();
+            newRows=new List<Row>();
+            for(int i=rows.Count-1;i>=0;i--) if(rows[i].Entry.IsNew) newRows.Add(rows[i]);
         }
         private bool CanReorderTiles
         {
@@ -732,34 +816,75 @@ namespace Qige
             return libraryRows.Select(row => new { Row = row, Rank = AppEntry.SearchRank(row.Name, row.SearchFileNames, query, terms) })
                 .Where(match => match.Rank >= 0).OrderBy(match => match.Rank).Select(match => match.Row);
         }
+        private byte[] initials;
+        private int[] letterMatches;
         private void ShowRows(List<Row> rows,string summary)
         {
             // Keep the whole group or query available when switching between initials.
             unfilteredMatches = rows;
             unfilteredSummary = summary;
-            tileAlphabet.SetAvailable(rows.Select(row => row.SortInitial));
+            if(PanelEngine.Initials!=null)
+            {
+                if(initials==null || initials.Length<rows.Count) initials=new byte[rows.Count];
+                for(int i=0;i<rows.Count;i++) initials[i]=(byte)rows[i].SortInitial;
+                uint available;
+                PanelEngine.Initials(initials,rows.Count,0,null,out available);
+                tileAlphabet.SetAvailable(available);
+            }
+            else tileAlphabet.SetAvailable(rows.Select(row => row.SortInitial));
             FilterByInitial(0);
             Get<Border>("EmptyView").Visibility=Visibility.Collapsed;
         }
         private void FilterByInitial(int initial)
         {
             tileAlphabet.SetFilter(initial);
-            matches = initial == 0 ? unfilteredMatches : unfilteredMatches.Where(row => row.SortInitial == initial).ToList();
+            if(initial==0) matches=unfilteredMatches;
+            else if(PanelEngine.Initials!=null)
+            {
+                int count=unfilteredMatches.Count;
+                if(letterMatches==null || letterMatches.Length<count) letterMatches=new int[count];
+                uint available;
+                int found=PanelEngine.Initials(initials,count,initial,letterMatches,out available);
+                matches=new List<Row>(found);
+                for(int i=0;i<found;i++) matches.Add(unfilteredMatches[letterMatches[i]]);
+            }
+            else matches=unfilteredMatches.Where(row=>row.SortInitial==initial).ToList();
             topRow = 0;
             DisplayTiles(0);
             Get<TextBlock>("ResultSummary").Text = initial == 0 ? unfilteredSummary : matches.Count + " 项";
         }
         private int LastTopRow { get { return Math.Max(0, (matches.Count + columns - 1) / columns - visibleRows); } }
+        private PanelEngine.Viewport MeasureTiles(double width=0,double height=0)
+        {
+            var v=new PanelEngine.Viewport{Width=width,Height=height,RowHeight=width>0 ? (double)Main.Resources["TileRowHeight"] : 0,
+                Count=matches.Count,Columns=columns,Rows=visibleRows,Top=topRow};
+            if(PanelEngine.Grid!=null) PanelEngine.Grid(ref v);
+            else
+            {
+                if(width>0 && height>0)
+                {
+                    v.Columns=Math.Max(1,(int)(width/132));
+                    v.Rows=Math.Max(1,(int)((height-2)/v.RowHeight));
+                }
+                v.Last=Math.Max(0,(v.Count+v.Columns-1)/v.Columns-v.Rows);
+                v.Top=Math.Max(0,Math.Min(v.Top,v.Last));
+                int capacity=v.Rows*v.Columns;
+                v.Pages=Math.Max(1,(v.Count+capacity-1)/capacity);
+                v.Page=v.Top==v.Last ? v.Pages : v.Top/v.Rows+1;
+                v.First=v.Top*v.Columns;
+                v.Visible=Math.Min(capacity,v.Count-v.First);
+            }
+            return v;
+        }
         private void LayoutTiles()
         {
             var area = Get<Grid>("TileArea");
             if (area.ActualWidth < 1 || area.ActualHeight < 1) return;
             int anchor = topRow * columns + Math.Max(results.SelectedIndex, 0);
-            int nextColumns = Math.Max(1, (int)(area.ActualWidth / 132));
-            int nextRows = Math.Max(1, (int)((area.ActualHeight - 2) / (double)Main.Resources["TileRowHeight"]));
-            if (columns == nextColumns && visibleRows == nextRows) return;
-            columns = nextColumns;
-            visibleRows = nextRows;
+            var view=MeasureTiles(area.ActualWidth,area.ActualHeight);
+            if (columns == view.Columns && visibleRows == view.Rows) return;
+            columns = view.Columns;
+            visibleRows = view.Rows;
             results.Tag = columns;
             area.Tag = visibleRows;
             if(!Navigate(0,anchor,0)) topRow = Math.Min(anchor / columns, LastTopRow);
@@ -767,8 +892,9 @@ namespace Qige
         }
         private void DisplayTiles(int index)
         {
-            int start = topRow * columns;
-            int count=Math.Min(visibleRows*columns,matches.Count-start);
+            var view=MeasureTiles();
+            topRow=view.Top;
+            int start=view.First,count=view.Visible;
             bool same=visibleTiles.Count==count;
             for(int i=0;same && i<count;i++) same=visibleTiles[i]==matches[start+i];
             if (!same)
@@ -787,16 +913,16 @@ namespace Qige
                 }
             }
             SelectTile(index);
-            UpdateTileScroll();
+            UpdateTileScroll(view);
         }
         private void SelectTile(int index)
         {
             if (results.Items.Count > 0)
                 results.SelectedIndex = Math.Max(0, Math.Min(index - topRow * columns, results.Items.Count - 1));
         }
-        private void UpdateTileScroll()
+        private void UpdateTileScroll(PanelEngine.Viewport view)
         {
-            int last = LastTopRow;
+            int last = view.Last;
             updatingScroll = true;
             try
             {
@@ -810,9 +936,8 @@ namespace Qige
             var navigation = last > 0 ? Visibility.Visible : searching ? Visibility.Hidden : Visibility.Collapsed;
             tileScroll.Visibility = searching ? navigation : Visibility.Collapsed;
             Get<Border>("AlphabetFrame").Visibility = tileAlphabet.FilterInitial != 0 ? Visibility.Visible : navigation;
-            int pages = Math.Max(1, (matches.Count + columns * visibleRows - 1) / (columns * visibleRows));
             Get<StackPanel>("Pager").Visibility = searching && last > 0 ? Visibility.Visible : Visibility.Collapsed;
-            Get<TextBlock>("PageNumber").Text = (topRow == last ? pages : topRow / visibleRows + 1) + " / " + pages;
+            Get<TextBlock>("PageNumber").Text = view.Page + " / " + view.Pages;
             Get<Button>("PrevPage").IsEnabled = topRow > 0;
             Get<Button>("NextPage").IsEnabled = topRow < last;
         }
@@ -1190,6 +1315,11 @@ namespace Qige
         }
         private void OnKey(object sender,KeyEventArgs e)
         {
+            if(PanelEngine.Key!=null)
+            {
+                DispatchKey(e);
+                return;
+            }
             if (tileReorder.Dragging)
             {
                 if (e.Key == Key.Escape) tileReorder.Cancel();
@@ -1252,8 +1382,68 @@ namespace Qige
             if (horizontal && search.IsKeyboardFocusWithin && search.Text.Length > 0) return;
             if (!horizontal && e.Key != Key.Up && e.Key != Key.Down) return;
             e.Handled = true;
+            MoveSelection(horizontal ? (e.Key == Key.Right ? 1 : -1) : (e.Key == Key.Down ? columns : -columns));
+        }
+
+        private void DispatchKey(KeyEventArgs e)
+        {
+            bool dragging=tileReorder.Dragging;
+            bool browsing=tileArea.IsKeyboardFocused;
+            bool ime=composing || e.Key==Key.ImeProcessed || e.Key==Key.DeadCharProcessed;
+            if(!dragging) pointerAtLastKey=Mouse.GetPosition(Main);
+            var focus=(browsing ? PanelFocus.Grid : 0) | (search.IsKeyboardFocusWithin ? PanelFocus.Editor : 0) |
+                (results.IsKeyboardFocusWithin ? PanelFocus.Results : 0) | (Keyboard.FocusedElement is Button ? PanelFocus.Button : 0) |
+                (search.Text.Length>0 ? PanelFocus.Query : 0) | (searching ? PanelFocus.Search : 0) |
+                (tileAlphabet.FilterInitial!=0 ? PanelFocus.Filter : 0) | (matches.Count==0 ? PanelFocus.Empty : 0) |
+                (e.IsRepeat ? PanelFocus.Repeat : 0) | (dragging ? PanelFocus.Drag : 0) | (ime ? PanelFocus.Composing : 0);
+            var command=PanelEngine.Key(KeyInterop.VirtualKeyFromKey(e.Key),(int)e.KeyboardDevice.Modifiers,focus);
+            if(command==PanelCommand.None)
+            {
+                if((!searching || browsing) && StartsTextEntry(e.Key,Keyboard.Modifiers))
+                {
+                    RevealSearch();
+                    search.Focus();
+                }
+                return;
+            }
+            e.Handled=true;
+            switch(command)
+            {
+                case PanelCommand.CancelDrag: tileReorder.Cancel(); break;
+                case PanelCommand.Settings: Settings(); break;
+                case PanelCommand.Backspace:
+                case PanelCommand.Delete:
+                case PanelCommand.Paste:
+                    var edit=command==PanelCommand.Paste ? ApplicationCommands.Paste :
+                        command==PanelCommand.Delete ? EditingCommands.Delete : EditingCommands.Backspace;
+                    search.Focus();
+                    if(edit.CanExecute(null,search)) edit.Execute(null,search);
+                    break;
+                case PanelCommand.ClearLetter: FilterByInitial(0); tileArea.Focus(); break;
+                case PanelCommand.ClearSearch: ResetSearch(); search.Focus(); break;
+                case PanelCommand.Hide: Main.Hide(); break;
+                case PanelCommand.Add: PickFiles(); break;
+                case PanelCommand.Search: ToggleSearch(); break;
+                case PanelCommand.Launch: Launch(results.SelectedItem as Row); break;
+                case PanelCommand.LeaveEditor:
+                    if(!LeaveQueryEditor())
+                    {
+                        if(matches.Count==0) e.Handled=false;
+                        else MoveSelection(e.Key==Key.Down ? columns : -columns);
+                    }
+                    break;
+                case PanelCommand.PageDown: TurnPage(1); break;
+                case PanelCommand.PageUp: TurnPage(-1); break;
+                case PanelCommand.Left: MoveSelection(-1); break;
+                case PanelCommand.Right: MoveSelection(1); break;
+                case PanelCommand.Up: MoveSelection(-columns); break;
+                case PanelCommand.Down: MoveSelection(columns); break;
+            }
+        }
+
+        private void MoveSelection(int step)
+        {
             int current = topRow * columns + Math.Max(0, results.SelectedIndex);
-            int step = horizontal ? (e.Key == Key.Right ? 1 : -1) : (e.Key == Key.Down ? columns : -columns);
             if(!Navigate(1,current,step))
             {
                 int next = Math.Max(0, Math.Min(matches.Count - 1, current + step));
@@ -1317,8 +1507,9 @@ namespace Qige
 
         private void SetupTray()
         {
-            tray.Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location) ?? System.Drawing.SystemIcons.Application;
-            tray.Text="启格 · 软件收纳"; tray.Visible=true;
+            trayIcon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+            tray.Icon=trayIcon ?? System.Drawing.SystemIcons.Application;
+            tray.Text="启格 · 软件收纳";
             var menu=new Forms.ContextMenuStrip();
             menu.Items.Add("打开启格",null,(s,e)=>Show()).Tag="\uE71D";
             menu.Items.Add("设置",null,(s,e)=>Settings()).Tag="\uE713";
@@ -1326,6 +1517,14 @@ namespace Qige
             if (!Forms.SystemInformation.HighContrast) new TrayMenuRenderer(menu);
             tray.ContextMenuStrip=menu;
             tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) TogglePanel(true);};
+        }
+        private void DisposeTray()
+        {
+            tray.Visible=false;
+            var menu=tray.ContextMenuStrip;
+            tray.Dispose();
+            if(menu!=null) menu.Dispose();
+            if(trayIcon!=null) { trayIcon.Dispose(); trayIcon=null; }
         }
         private IntPtr Messages(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled)
         {
@@ -1352,6 +1551,46 @@ namespace Qige
         private void Settings()
         {
             OpenSettingsPage(null);
+        }
+
+        internal void StartDesktop(bool show,string[] args)
+        {
+            var settings=data.Settings;
+            bool workArea=settings.HideWindowsTaskbar || (settings.ShowTopBar && !settings.OverlayTopBar);
+            int step=0;
+            bool prepared=false;
+            var dispatcher=hotkeySource.Dispatcher;
+            Action advance=null;
+            advance=()=>{
+                if(exiting || disposed || dispatcher.HasShutdownStarted) return;
+                var phase=PanelEngine.Next(show,workArea,step++);
+                if(phase==PanelEngine.Phase.Reserve)
+                {
+                    // Only these windows set the screen bounds. Scanning pins and
+                    // drawing the Dock can wait until after the first panel frame.
+                    PrepareWorkArea();
+                    prepared=true;
+                    phase=PanelEngine.Next(show,workArea,step++);
+                }
+                switch(phase)
+                {
+                    case PanelEngine.Phase.Show: Show(); break;
+                    case PanelEngine.Phase.Dock:
+                        if(prepared) LoadDock();
+                        else StartDock();
+                        break;
+                    case PanelEngine.Phase.Island: StartIsland(); break;
+                    case PanelEngine.Phase.Update:
+                        StartUpdateChecks();
+                        AppUpdate.CleanupAfterRestart(args);
+                        dispatcher.BeginInvoke(new Action(RepairLoginTask),DispatcherPriority.ApplicationIdle);
+                        return;
+                    default: return;
+                }
+                // User input and ContentRendered take priority over the next desktop surface.
+                dispatcher.BeginInvoke(DispatcherPriority.Background,advance);
+            };
+            advance();
         }
 
         internal void StartIsland()
@@ -1410,7 +1649,12 @@ namespace Qige
 
         internal void StartDock()
         {
-            dockStarted=true;
+            PrepareWorkArea();
+            LoadDock();
+        }
+
+        private void PrepareWorkArea()
+        {
             if(data.Settings.HideWindowsTaskbar)
             {
                 try { taskbar.Apply(true); }
@@ -1418,6 +1662,11 @@ namespace Qige
             }
             else WindowsTaskbar.Recover();
             ApplyTopBar(data.Settings);
+        }
+
+        private void LoadDock()
+        {
+            dockStarted=true;
             if (!data.Settings.HideDock && data.Settings.DockPins == null)
             {
                 var defaults=SuggestedDockPins();
@@ -1854,9 +2103,9 @@ namespace Qige
                 if(startUpdate) activeAboutEditor.StartUpdateFromNotice();
                 return;
             }
-            Window w;
-            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) w=(Window)XamlReader.Load(stream);
+            var w=Views.Load<Window>("Settings.xaml");
             w.Resources.MergedDictionaries.Add(Main.Resources);
+            w.Resources.MergedDictionaries.Add(Views.Load<ResourceDictionary>("QigeLogo.xaml"));
             if (!Main.IsVisible)
             {
                 // The tray can open settings before the launcher has ever been shown.
@@ -2431,10 +2680,7 @@ namespace Qige
             hotkeySource.Dispose();
             var source = main == null ? null : PresentationSource.FromVisual(main) as HwndSource;
             if (source != null && !source.IsDisposed) source.RemoveHook(Messages);
-            tray.Visible=false;
-            var menu=tray.ContextMenuStrip;
-            tray.Dispose();
-            if (menu!=null) menu.Dispose();
+            DisposeTray();
             if (everything != null) everything.Dispose();
             // The writer never waits on the dispatcher. Finish accepted launches before exiting.
             try { store.PendingHistory.GetAwaiter().GetResult(); }

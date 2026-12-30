@@ -24,8 +24,7 @@ namespace Qige
             this.selected=selected;
             this.settings=settings;
             this.available=available ?? DockInputMethod.ListEnabled;
-            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("DockInputList.xaml"))
-                Card=(Border)XamlReader.Load(stream);
+            Card=Views.Load<Border>("DockInputList.xaml");
             rows=(StackPanel)Card.FindName("Choices");
             Card.IsVisibleChanged+=(s,e)=>{ if(!Card.IsVisible) generation++; };
         }

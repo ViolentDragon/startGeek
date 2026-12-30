@@ -41,8 +41,7 @@ namespace Qige
             this.disconnect=disconnect;
             this.forget=forget;
             overview=card.Child;
-            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("TopBarWifi.xaml"))
-                page=(FrameworkElement)XamlReader.Load(stream);
+            page=Views.Load<FrameworkElement>("TopBarWifi.xaml");
             list=(ItemsControl)page.FindName("Networks");
             refresh=(Button)page.FindName("Refresh");
             connect=(Button)page.FindName("Connect");

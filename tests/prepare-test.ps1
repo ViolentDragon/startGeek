@@ -79,8 +79,7 @@ $arguments += '/r:'+(Join-Path $framework 'System.IO.Compression.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationProvider.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationClient.dll')
 $arguments += '/r:'+(Join-Path $framework 'WPF\UIAutomationTypes.dll')
-& $csc @arguments
-if ($LASTEXITCODE -ne 0) {throw 'test compile failed'}
+& (Join-Path $source 'view-resources.ps1') -CompilerArgs $arguments -AssemblyName Test
 $updateFixtureArgs=@('/nologo','/target:winexe','/main:UpdateFixture','/codepage:65001',(Join-Path $source 'AppUpdate.cs'),(Join-Path $source 'UpdateDelta.cs'),(Join-Path $source 'BackgroundUpdate.cs'),(Join-Path $PSScriptRoot 'UpdateFixture.cs'))
 $updateFixtureArgs+=@("/resource:$source\UpgradeAssistant.xaml,UpgradeAssistant.xaml",(Join-Path $source 'UpgradeAssistant.cs'))
 $updateFixtureArgs+="/resource:$source\QigeLogo.xaml,QigeLogo.xaml"

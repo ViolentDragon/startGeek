@@ -3,6 +3,7 @@
 use core::slice;
 
 extern "system" {
+    fn FindStringOrdinal(flags:u32,source:*const u16,n:i32,value:*const u16,m:i32,ignore:i32)->i32;
     fn CompareStringEx(locale:*const u16,flags:u32,a:*const u16,n:i32,b:*const u16,m:i32,
         version:usize,reserved:usize,param:isize)->i32;
     fn FindNLSStringEx(locale:*const u16,flags:u32,a:*const u16,n:i32,b:*const u16,m:i32,
@@ -34,6 +35,22 @@ fn prefix(text:&[u16],value:&[u16])->bool {
 }
 
 impl Search<'_> {
+    fn ordinal(&self,text:&[u16],needle:&[u16])->bool {
+        if text.len()<needle.len() { return false; }
+        if self.simple && basic(text) {
+            return text.windows(needle.len()).any(|s| same(s[0],needle[0]) && prefix(s,needle));
+        }
+        unsafe {FindStringOrdinal(CONTAINS,text.as_ptr(),text.len() as i32,needle.as_ptr(),needle.len() as i32,1)>=0}
+    }
+
+    fn setting(&self,title:&[u16],keywords:&[u16])->u8 {
+        if !self.words.chunks_exact(2).all(|range|
+            self.ordinal(keywords,&self.query[range[0] as usize..range[1] as usize])) {return MISS;}
+        if !self.ordinal(title,self.query) {2}
+        else if title.len()==self.query.len() {0}
+        else {1}
+    }
+
     fn equal(&self,text:&[u16])->bool {
         if text==self.query {return true;}
         if text.is_empty() {return false;}
@@ -97,7 +114,9 @@ pub unsafe extern "system" fn qige_search(locale:*const u16,query:*const u16,len
         let (a,b,c,d)=(bounds[at] as usize,bounds[at+1] as usize,bounds[at+2] as usize,bounds[at+3] as usize);
         if a>b || b>c || c>d || d>input.len() { return -1; }
         let name=&input[a..b];
-        *rank=if mode!=0 {
+        *rank=if mode==3 {
+            search.setting(name,&input[b..d])
+        } else if mode!=0 {
             if !search.all(&input[a..d]) {MISS}
             else if mode==2 && !search.contains(name,search.query,STARTS) {1}
             else {0}

@@ -1,11 +1,8 @@
 using System;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Markup;
-using System.Xml;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
@@ -22,15 +19,7 @@ namespace Qige
             if (owner != null) window.Resources.MergedDictionaries.Add(owner.Resources);
             if (window.Resources["Action"] == null)
             {
-                if (editor == null)
-                {
-                    using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
-                    using (var xml = XmlReader.Create(stream))
-                    {
-                        if (!xml.ReadToFollowing("ResourceDictionary")) throw new InvalidOperationException("缺少设置样式。");
-                        using (var styles = xml.ReadSubtree()) editor = (ResourceDictionary)XamlReader.Load(styles);
-                    }
-                }
+                if(editor==null) editor=Views.Load<ResourceDictionary>("SettingsStyles.xaml");
                 window.Resources.MergedDictionaries.Add(editor);
             }
             window.Resources.MergedDictionaries.Add(Styles);
@@ -42,8 +31,7 @@ namespace Qige
             get
             {
                 if (popups == null)
-                    using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Popups.xaml"))
-                        popups = (ResourceDictionary)XamlReader.Load(stream);
+                    popups = Views.Load<ResourceDictionary>("Popups.xaml");
                 return popups;
             }
         }

@@ -35,18 +35,14 @@ namespace Qige
 
         internal static Border LoadQuickSurface(string resource)
         {
-            var assembly=Assembly.GetExecutingAssembly();
-            Border card;
-            using(var stream=assembly.GetManifestResourceStream(resource))
-                card=(Border)XamlReader.Load(stream);
+            var card=Views.Load<Border>(resource);
             AddQuickGlass(card);
             return card;
         }
 
         internal static void AddQuickGlass(Border card)
         {
-            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("QuickGlass.xaml"))
-                card.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(stream));
+            card.Resources.MergedDictionaries.Add(Views.Load<ResourceDictionary>("QuickGlass.xaml"));
         }
 
         internal DockPopup(Popup popup,params Border[] surfaces)

@@ -75,8 +75,19 @@ namespace Qige
 
         public void SetAvailable(IEnumerable<int> initials)
         {
-            var available = new HashSet<int>(initials);
-            for (int index = 0; index < letters.Length; index++) letters[index].IsEnabled = available.Contains(index + 1);
+            uint available=0;
+            foreach(int initial in initials)
+                if(initial>=1 && initial<=26) available|=1u<<(initial-1);
+            SetAvailable(available);
+        }
+
+        internal void SetAvailable(uint mask)
+        {
+            for(int i=0;i<letters.Length;i++)
+            {
+                bool enabled=(mask & (1u<<i))!=0;
+                if(!Equals(letters[i].ReadLocalValue(IsEnabledProperty),enabled)) letters[i].IsEnabled=enabled;
+            }
         }
 
         public static void JumpTo(ListBox list, object item)
@@ -102,16 +113,24 @@ namespace Qige
         // Returns zero for digits and names outside the Latin and common Chinese initial ranges.
         public static int Initial(string name)
         {
-            if (String.IsNullOrWhiteSpace(name)) return 0;
-            char first = name.TrimStart()[0];
+            if (String.IsNullOrEmpty(name)) return 0;
+            int at=0;
+            while(at<name.Length && Char.IsWhiteSpace(name[at])) at++;
+            if(at==name.Length) return 0;
+            char first = name[at];
             if (first >= '\uFF21' && first <= '\uFF3A') first = (char)(first - '\uFF21' + 'A');
             if (first >= '\uFF41' && first <= '\uFF5A') first = (char)(first - '\uFF41' + 'a');
             if (first >= '\u00C0' && first <= '\u024F') first = first.ToString().Normalize(NormalizationForm.FormD)[0];
             char letter = Char.ToUpperInvariant(first);
             if (letter >= 'A' && letter <= 'Z') return letter - 'A' + 1;
             if (first < '\u4E00' || first > '\u9FFF') return 0;
+            int initial=PanelEngine.Pinyin!=null ? PanelEngine.Pinyin(first) : -1;
+            return initial>=0 ? initial : ChineseInitial(first);
+        }
 
-            var bytes = Chinese.GetBytes(new[] { first });
+        internal static int ChineseInitial(char first)
+        {
+            var bytes = Encoding.GetEncoding(936).GetBytes(new[] { first });
             if (bytes.Length != 2 || bytes[1] < 0xA1) return 0;
             int code = (bytes[0] << 8) | bytes[1];
             if (code < ChineseBoundaries[0] || code > 0xD7F9) return 0;
@@ -120,7 +139,6 @@ namespace Qige
             return ChineseLetters[index] - 'A' + 1;
         }
 
-        private static readonly Encoding Chinese = Encoding.GetEncoding(936);
         // The first level of GB2312 is ordered by pinyin.
         private const string ChineseLetters = "ABCDEFGHJKLMNOPQRSTWXYZ";
         private static readonly int[] ChineseBoundaries = {

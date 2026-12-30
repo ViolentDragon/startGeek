@@ -279,7 +279,7 @@ impl Request {
         let owner = Window::resolve(self.owner)?;
         let mut class = [0u16; 64];
         if unsafe { GetClassNameW(self.owner, class.as_mut_ptr(), 64) } <= 0
-            || string(&class) != "Qige.Rust.Preview"
+            || string(&class) != "Qige.Rust.Desktop"
         {
             return None;
         }

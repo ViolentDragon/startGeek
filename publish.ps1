@@ -19,7 +19,7 @@ $remoteUrl = 'https://github.com/ViolentDragon/startGeek.git'
 $api = "https://api.github.com/repos/$repo"
 $cache = Join-Path $root '.publish'
 $paths = @('.gitignore','.gitattributes','README.md','publish.ps1','publish.config.json','publish.cmd','界面预览.png','src','tests')
-$versionPath = 'src/ReleaseVersion.cs'
+$versionPath = 'src/native/version.rs'
 $tagPattern = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
 function Invoke-Git {
@@ -96,15 +96,13 @@ function Build-Snapshot([string]$tree) {
     $assistant = Join-Path $working 'bin\Qige-Upgrade.exe'
     $buildAssistant = Join-Path $working 'source\src\build-upgrade-assistant.ps1'
     $receipt = Join-Path $working 'sha256.txt'
-    $preview = Join-Path $working 'bin\Qige-Rust.exe'
-    $native = Test-PreviewFeed $root $tree
+    $native = Test-NativeFeed $root $tree
     if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $receipt)) {
         $hashes=[IO.File]::ReadAllLines($receipt)
         if ((Get-Sha256 $exe) -eq $hashes[0] -and
-            (!$native -or ((Test-Path -LiteralPath $preview) -and (Get-Sha256 $preview) -eq $hashes[2])) -and
             (!(Test-Path -LiteralPath $buildAssistant) -or
              ((Test-Path -LiteralPath $assistant) -and (Get-Sha256 $assistant) -eq $hashes[1]))) {
-            if ($native) { New-PreviewFeed (Split-Path $exe -Parent) }
+            if ($native) { New-NativeFeed (Split-Path $exe -Parent) }
             return $exe
         }
     }
@@ -120,12 +118,7 @@ function Build-Snapshot([string]$tree) {
         & $buildAssistant -OutDir (Split-Path $exe -Parent) | Out-Host
         $hashes+=Get-Sha256 $assistant
     }
-    if ($native) {
-        & (Join-Path $snapshot 'src\build-native.cmd') (Split-Path $exe -Parent) | Out-Host
-        if($LASTEXITCODE -ne 0){throw 'Standalone preview build failed'}
-        New-PreviewFeed (Split-Path $exe -Parent)
-        $hashes+=Get-Sha256 $preview
-    }
+    if ($native) { New-NativeFeed (Split-Path $exe -Parent) }
     [IO.File]::WriteAllLines($receipt,[string[]]$hashes)
     return $exe
 }
@@ -140,10 +133,29 @@ function Get-NextReleaseTag([string]$previous) {
     return "v$major.$minor.$patch"
 }
 
+function Get-ProductSummary([string]$text) {
+    $visible = @($text -split '(?<=[。！？])' | Where-Object {
+        ![string]::IsNullOrWhiteSpace($_) -and
+        $_ -notmatch '更新日志|版本日志|更新说明|变更日志|发布说明|日志默认|日志.*(展开|收起)|changelog|release notes|发布脚本|构建脚本|发行附件|增量包'
+    })
+    return ($visible -join '').Trim()
+}
+
 function Set-ReleaseVersion([string]$tag) {
     $number = $tag.Substring(1)
-    $lines = @('using System.Reflection;', '', "[assembly: AssemblyVersion(`"$number.0`")]", "[assembly: AssemblyInformationalVersion(`"$number`")]")
-    [IO.File]::WriteAllLines((Join-Path $root $versionPath), $lines, [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $root $versionPath), ('"'+$number+'"'+[char]10), [Text.UTF8Encoding]::new($false))
+    $summary = Get-ProductSummary ($ReleaseNotes -replace '\s+', ' ')
+    if ($summary) {
+        $notesPath = Join-Path $root 'src/native/notes.rs'
+        $lines = [IO.File]::ReadAllLines($notesPath)
+        if ($lines[0] -cne 'const NOTES: &[(&str, &str)] = &[') { throw 'Invalid release history.' }
+        $prefix = '    ("'+$tag+'",'
+        $entry = $prefix+' "'+($summary.Replace('\','\\').Replace('"','\"'))+'"),'
+        $body = @($lines | Select-Object -Skip 1 | Where-Object { !$_.StartsWith($prefix) })
+        $content = (@($lines[0],$entry)+$body) -join "`n"
+        [IO.File]::WriteAllText($notesPath, $content+"`n", [Text.UTF8Encoding]::new($false))
+        Invoke-Git add -- src/native/notes.rs
+    }
 }
 
 function Test-GitAncestor([string]$older, [string]$newer) {
@@ -178,7 +190,7 @@ function Publish-Changes([switch]$OnlyIfChanged) {
     $staged = @(Invoke-Git diff --cached --no-renames --name-only)
     foreach ($file in $staged) {
         if (($paths -cnotcontains $file) -and $file -cne 'src/CursorThemes.zip' -and
-            $file -cne 'src/build-native.cmd' -and $file -cnotmatch '^src/native/[a-z][a-z0-9_]*\.(rs|rc)$' -and
+            $file -cnotin @('src/build-native.cmd','src/build-delta-tool.cmd') -and $file -cnotmatch '^src/native/[a-z][a-z0-9_]*\.(rs|rc)$' -and
             $file -cnotmatch '^(src|tests)/[^/]+\.(cs|ps1|xaml|manifest|ico|png|jpe?g|md)$' -and
             $file -cne 'tests/guard_fixture.rs' -and $file -cne 'tests/native_test.rs' -and $file -cnotmatch '^src/[a-z][a-z0-9_]*\.rs$') {
             throw "Unexpected staged path: $file"
@@ -289,7 +301,6 @@ function Get-DeltaVersionCount([string]$tree) {
 }
 
 function Get-DeltaBases([string]$tag, [int]$count) {
-    if (!('Qige.UpdateDelta' -as [type])) { Add-Type -Path (Join-Path $root 'src\UpdateDelta.cs') }
     $target = [version]$tag.Substring(1)
     for ($step=1; $step -le $count -and $step -le $target.Build; $step++) {
         $version = [version]::new($target.Major,$target.Minor,($target.Build-$step))
@@ -305,7 +316,7 @@ function Get-DeltaBases([string]$tag, [int]$count) {
             if ($old.tag_name -cne $previous -or $old.draft -or $old.prerelease -or
                 !$asset -or "sha256:$(Get-Sha256 $source)" -ne $asset.digest) { continue }
             Assert-PackageVersion $source $previous
-            [pscustomobject]@{ Version=$version; Name=[Qige.UpdateDelta]::AssetName($version); Source=$source }
+            [pscustomobject]@{ Version=$version; Name="Qige-from-v$version.delta"; Source=$source }
         } catch { Write-Verbose "Skipping unavailable base $previous" }
     }
 }
@@ -316,12 +327,10 @@ function Start-DeltaBuild([string]$tag, [string]$exe, $bases) {
     if (!$versions.Count) { return }
     # MSDelta is a blocking native call. Isolate it so a slow patch can be
     # cancelled without waiting for it to finish or affecting the publisher.
-    $hostExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
-    $script = Join-Path $root 'src\build-deltas.ps1'
-    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME $hostExe))
+    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $cache 'Qige-Delta.exe'))
     $info.UseShellExecute=$false
     $info.CreateNoWindow=$true
-    $info.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$script+'" "'+$exe+'" "'+$cache+'" '+$tag+' '+($versions -join ' ')
+    $info.Arguments='batch "'+$exe+'" "'+$cache+'" '+$tag+' '+($versions -join ' ')
     [Diagnostics.Process]::Start($info)
 }
 
@@ -341,11 +350,8 @@ function Stop-DeltaBuild($worker, [int]$seconds, [string]$tag) {
 }
 
 function Assert-Delta([string]$source, [string]$patch, [string]$expected) {
-    $result = Join-Path $cache ("check-" + [guid]::NewGuid().ToString('N') + ".exe")
-    try {
-        [Qige.UpdateDelta]::Apply($source,$patch,$result)
-        if ((Get-Sha256 $result) -ne $expected) { throw "Delta does not reproduce the published program: $patch" }
-    } finally { [IO.File]::Delete($result) }
+    & (Join-Path $cache 'Qige-Delta.exe') verify $source $patch $expected | Out-Host
+    if ($LASTEXITCODE) { throw "Delta does not reproduce the published program: $patch" }
 }
 
 function Get-ReleaseChanges([string]$tag) {
@@ -363,12 +369,9 @@ function Get-ReleaseChanges([string]$tag) {
         if ($label -cnotmatch $tagPattern -or [version]$label.Substring(1) -gt [version]$tag.Substring(1)) { continue }
         if ($notes.ContainsKey($label)) { $summary=$notes[$label] }
         # Skip notes about the changelog itself or release operations, including historical overrides.
-        $visible = @($summary -split '(?<=[。！？])' | Where-Object {
-            ![string]::IsNullOrWhiteSpace($_) -and
-            $_ -notmatch '更新日志|版本日志|更新说明|变更日志|发布说明|日志默认|日志.*(展开|收起)|changelog|release notes|发布脚本|构建脚本|发行附件|增量包'
-        })
-        if (!$visible.Count) { continue }
-        [pscustomobject]@{ tag_name=$label; summary=($visible -join '').Trim() }
+        $visible = Get-ProductSummary $summary
+        if (!$visible) { continue }
+        [pscustomobject]@{ tag_name=$label; summary=$visible }
     }
 }
 
@@ -444,7 +447,11 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
         try {
             if ($count -gt 0) {
                 $bases=@(Get-DeltaBases $tag $count)
-                if (!$retry) { $worker=Start-DeltaBuild $tag $exe $bases }
+                if ($bases.Count) {
+                    & (Join-Path $root 'src\build-delta-tool.cmd') $cache | Out-Host
+                    if ($LASTEXITCODE) { $bases=@(); throw 'Native delta build unavailable.' }
+                    if (!$retry) { $worker=Start-DeltaBuild $tag $exe $bases }
+                }
             }
         } catch { Write-Verbose "Optional delta build unavailable: $_" }
         $published=Publish-Launcher $tag $commit $headers $metadata $exe $download
@@ -459,7 +466,7 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     $updates=@($asset)
     $files=[ordered]@{}
     $files[$assistantName]=$assistant
-    if (Test-PreviewFeed $root $tree) { Add-PreviewFeed $files (Split-Path $exe -Parent) '' }
+    if (Test-NativeFeed $root $tree) { Add-NativeFeed $files (Split-Path $exe -Parent) '' }
     # Once the update branch may have been pushed, retry the exact same set.
     if ($retry) { $prior=[IO.File]::ReadAllText($manifest) | ConvertFrom-Json }
     foreach ($base in $bases) {

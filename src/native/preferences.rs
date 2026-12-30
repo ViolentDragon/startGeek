@@ -1,5 +1,13 @@
 use super::surfaces::icon;
 use super::*;
+#[path = "appearance.rs"]
+pub(super) mod appearance;
+#[path = "dock_editor.rs"]
+pub(super) mod dock_editor;
+#[path = "history.rs"]
+pub(super) mod history;
+#[path = "library_editor.rs"]
+pub(super) mod library_editor;
 
 struct Style {
     bg: u32,
@@ -154,37 +162,42 @@ impl App {
             "快捷键已被占用，可在「面板与启动」中更换。"
         } else {
             if self.updates.available() {
-                "有预览版更新，请在「关于」中查看"
+                "有新版本，请在「关于」中查看"
             } else {
-                "Rust 预览版  ·  独立收纳库"
+                "启格  ·  软件收纳"
             }
         };
         c.text(rect(217, 623, 528, 40), status, 13, s.highlight);
         let mut f = Form { c, s, hot: self.hover[PREFS], hits };
         f.button(rect(763, 626, 73, 36), A::Close, "关闭", false);
         f.button(rect(844, 626, 108, 36), A::Save, "保存设置", true);
-        match self.page {
+        let page = self.page;
+        match page {
             0 => self.library(&mut f),
             1 => {
-                f.choice_row(
-                    69,
-                    "RustHotkey",
-                    "唤起面板的快捷键",
-                    cfg.num("RustHotkey", 81),
-                    &[("Ctrl + Alt + Q", 81), ("Ctrl + Alt + G", 71), ("Ctrl + Alt + K", 75)],
+                c.box_at(rect(217, 69, 735, 73), 14, f.s.card, f.s.stroke);
+                c.bold(rect(237, 69, 230, 73), "唤起面板的快捷键", 15, f.s.text);
+                f.button(
+                    rect(603, 86, 326, 39),
+                    A::CaptureShortcut,
+                    &self.shortcut_name(),
+                    self.launch.listening,
                 );
-                f.row(
-                    151,
-                    "StayOpen",
-                    "打开软件后保留面板",
-                    "关闭后，启动软件时会自动隐藏面板。",
-                    cfg.flag("StayOpen"),
-                );
+                for (x, key, label, on) in [
+                    (217, A::Toggle("StayOpen"), "打开软件后保留面板", cfg.flag("StayOpen")),
+                    (589, A::Login, "开机自启", self.launch.enabled),
+                ] {
+                    let r = rect(x, 151, 363, 78);
+                    c.box_at(r, 14, f.s.card, f.s.stroke);
+                    c.bold(rect(x + 20, r.y, 260, 78), label, 15, f.s.text);
+                    f.switch(x + 296, r.y + 27, key, on);
+                    f.hits.push((r, key));
+                }
                 f.row(
                     241,
                     "ShowTopBar",
                     "顶部信息栏",
-                    "在屏幕顶部显示应用入口和日期时间。",
+                    "可停靠在屏幕四边，显示应用入口和日期时间。",
                     cfg.flag("ShowTopBar"),
                 );
                 f.button(rect(721, 261, 134, 37), A::Page(7), "自定义顶栏", false);
@@ -220,13 +233,25 @@ impl App {
                     "拖动软件调整位置，关闭后按名称排序。",
                     cfg.flag("CustomTileOrder"),
                 );
-                f.row(
-                    511,
-                    "SearchEntireIndex",
-                    "同时搜索 Everything",
-                    "在「全部」中输入关键词，可右键将索引结果加入收纳库。",
-                    cfg.flag("SearchEntireIndex"),
+                c.box_at(rect(217, 511, 735, 91), 14, f.s.card, f.s.stroke);
+                c.bold(rect(237, 517, 290, 32), "默认全盘搜索", 15, f.s.text);
+                f.toggle(475, 521, "SearchEntireIndex", cfg.flag("SearchEntireIndex"));
+                let instance = cfg.text("EverythingInstance");
+                c.text(
+                    rect(237, 550, 314, 37),
+                    if self.prompt == A::Instance {
+                        "实例名留空使用默认实例"
+                    } else {
+                        "使用 Everything 检索未收纳的软件"
+                    },
+                    13,
+                    f.s.muted,
                 );
+                if self.prompt == A::None {
+                    let name = format!("实例名  ·  {}", if instance.is_empty() { "默认" } else { instance });
+                    f.button(rect(552, 538, 202, 37), A::Instance, &name, false);
+                    f.button(rect(766, 538, 164, 37), A::StartIndex, "启动 Everything", false);
+                }
             }
             2 => {
                 for (id, label) in ["消息与互联", "待办事项", "桌宠", "布局与内容"].iter().enumerate()
@@ -262,10 +287,10 @@ impl App {
                     );
                     f.row(
                         384,
-                        "RustAutoUsb",
+                        "DisableAutoUsbMirror",
                         "连接 USB 手机时自动投屏",
-                        "仅用于已授权的 Android 设备，避免与正式版同时开启。",
-                        cfg.flag("RustAutoUsb"),
+                        "仅在连接已授权的 Android 设备时自动启动。",
+                        !cfg.flag("DisableAutoUsbMirror"),
                     );
                     f.button(
                         rect(217, 478, 181, 38),
@@ -382,137 +407,36 @@ impl App {
                     }
                 }
             }
-            3 => {
-                f.row(69, "HideDock", "显示 Dock", "将常用软件固定到屏幕底部。", !cfg.flag("HideDock"));
-                let d = cfg.get("Dock");
-                f.row(
-                    159,
-                    "HideOpenApps",
-                    "显示运行软件",
-                    "移到顶栏后，Dock 只保留已固定的软件。",
-                    !d.flag("HideOpenApps"),
-                );
-                f.row(
-                    249,
-                    "DisableMagnification",
-                    "悬停放大",
-                    "鼠标移入时放大当前图标。",
-                    !d.flag("DisableMagnification"),
-                );
-                f.choice_row(
-                    339,
-                    "Scale",
-                    "图标大小",
-                    match d.num("Scale", 100) {
-                        0 => 100,
-                        v => v,
-                    },
-                    &[("小", 80), ("标准", 100), ("大", 120), ("特大", 140)],
-                );
-                f.row(
-                    421,
-                    "RustHideTaskbar",
-                    "接管系统任务栏",
-                    self.taskbar.note(self.alongside),
-                    cfg.flag("RustHideTaskbar"),
-                );
-                c.box_at(rect(217, 511, 735, 80), 14, f.s.card, f.s.stroke);
-                if self.prompt == A::None {
-                    c.bold(
-                        rect(237, 521, 410, 27),
-                        &format!(
-                            "已固定 {} 项    ·    悬停动画  {}",
-                            self.root.pins().len(),
-                            self.motion_name()
-                        ),
-                        15,
-                        f.s.text,
-                    );
-                    c.text(
-                        rect(237, 550, 410, 26),
-                        "在软件管理中固定软件，拖动 Dock 图标可排序。",
-                        13,
-                        f.s.muted,
-                    );
-                    f.button(rect(671, 533, 122, 36), A::Page(0), "软件管理", false);
-                    f.button(rect(805, 533, 125, 36), A::Pet(2), "动画效果", false);
-                } else {
-                    let label = match self.prompt {
-                        A::Pet(20) => "窗口动画时长（毫秒）",
-                        A::Pet(21) => "倒影强度（%）",
-                        _ => "倒影长度（%）",
-                    };
-                    c.bold(rect(237, 516, 570, 28), label, 15, f.s.text);
-                }
-            }
-            4 => {
-                self.gallery.prepare(self.windows[PREFS]);
-                let theme = cfg.get("Appearance");
-                f.row(69, "DarkSettings", "深色设置界面", "即时预览设置窗口的颜色。", self.dark_mode());
-                c.bold(rect(217, 155, 300, 34), "面板壁纸", 16, f.s.text);
-                let sel = WALLS.iter().position(|w| w.1 == theme.text("WallpaperId")).unwrap_or(0);
-                for (i, &(caption, _, _)) in WALLS.iter().enumerate() {
-                    let b = rect(217 + (i as i32 % 3) * 248, 194 + (i as i32 / 3) * 63, 238, 55);
-                    let active = sel == i;
-                    c.box_at(
-                        b,
-                        10,
-                        if active { f.s.soft } else { f.s.card },
-                        if active { f.s.highlight } else { f.s.stroke },
-                    );
-                    c.fill(
-                        rect(b.x + 11, b.y + 12, 31, 31),
-                        8,
-                        [
-                            0x4173ba, 0xeea75b, 0x588781, 0x67749c, 0xcc7882, 0x8eb1da, 0xdb7d62, 0x48896e,
-                            0x7474b5,
-                        ][i],
-                    );
-                    self.gallery.draw(c, i, rect(b.x + 10, b.y + 10, 58, 34));
-                    c.text(rect(b.x + 80, b.y, 100, 55), caption, 14, f.s.text);
-                    if active {
-                        c.glyph(rect(b.right - 40, b.y, 34, 55), 0xe73e, 16, f.s.highlight);
-                    }
-                    f.hits.push((b, A::Wallpaper(i)));
-                }
-                f.choice_row(
-                    390,
-                    "Opacity",
-                    "壁纸不透明度",
-                    theme.num("Opacity", 32),
-                    &[("0%", 0), ("20%", 20), ("32%", 32), ("50%", 50), ("80%", 80), ("100%", 100)],
-                );
-                f.choice_row(
-                    468,
-                    "Fit",
-                    "壁纸适配",
-                    theme.num("Fit", 0),
-                    &[("填充", 0), ("适应", 1), ("拉伸", 2)],
-                );
-                f.choice_row(
-                    542,
-                    "LabelSize",
-                    "名称字号",
-                    match theme.num("LabelSize", 14) {
-                        0 => 14,
-                        n => n,
-                    },
-                    &[("12", 12), ("14", 14), ("16", 16), ("18", 18), ("20", 20)],
-                );
-            }
+            3 => self.dock_editor_view(&mut f),
+            4 => self.appearance_view(&mut f),
             5 => {
                 self.cursor_page(c, f.hits);
             }
             7 => {
-                f.row(
-                    69,
-                    "ShowTopBar",
-                    "顶部信息栏",
-                    "使用下方开关选择显示内容。运行软件和固定项在「面板与启动」中配置。",
-                    cfg.flag("ShowTopBar"),
+                for (j, (key, label)) in [
+                    ("ShowTopBar", "显示信息栏"),
+                    ("ClearTopBar", "透明背景"),
+                    ("OverlayTopBar", "为信息栏预留空间"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let x = 217 + j as i32 * 248;
+                    let r = rect(x, 69, 239, 54);
+                    c.box_at(r, 13, f.s.card, f.s.stroke);
+                    c.bold(rect(x + 16, r.y, 157, 54), label, 14, f.s.text);
+                    f.toggle(x + 181, r.y + 16, key, cfg.flag(key) ^ (key == "OverlayTopBar"));
+                    f.hits.push((r, A::Toggle(key)));
+                }
+                f.choice_row(
+                    132,
+                    "TopBarEdge",
+                    "停靠位置",
+                    self.bar_edge(),
+                    &[("顶部", 1), ("底部", 3), ("左侧", 0), ("右侧", 2)],
                 );
                 f.choice_row(
-                    158,
+                    211,
                     "TopBarClock",
                     "日期与时间位置",
                     cfg.num("TopBarClock", 0),
@@ -536,22 +460,33 @@ impl App {
                 .enumerate()
                 {
                     let x = 217 + (i % 3) as i32 * 248;
-                    let y = 242 + (i / 3) as i32 * 70;
-                    let r = rect(x, y, 239, 60);
+                    let y = 290 + (i / 3) as i32 * 63;
+                    let r = rect(x, y, 239, 54);
                     let action = A::BarItem(bit);
                     c.box_at(r, 13, f.s.card, if f.hot == action { f.s.highlight } else { f.s.stroke });
-                    c.bold(rect(x + 18, y, 136, 60), label, 15, f.s.text);
-                    f.switch(x + 181, y + 19, action, flags & bit != 0);
+                    c.bold(rect(x + 18, y, 136, 54), label, 15, f.s.text);
+                    f.switch(x + 181, y + 16, action, flags & bit != 0);
                     f.hits.push((r, action));
                 }
-                f.button(rect(713, 452, 239, 60), A::Widget(0), "设置天气城市", false);
-                f.button(rect(217, 539, 230, 42), A::Page(1), "管理运行软件与固定项", false);
-                c.text(rect(465, 539, 484, 42), "顶栏空间不足时，左右两侧的图标会自动连排。", 13, f.s.muted);
+                f.button(rect(713, 479, 239, 54), A::Widget(0), "设置天气城市", false);
+                f.button(rect(217, 547, 230, 42), A::Page(1), "管理运行软件与固定项", false);
+                c.text(
+                    rect(463, 547, 488, 42),
+                    if self.alongside {
+                        "请先退出独立预览版以启用预留空间。"
+                    } else {
+                        "预留空间开关保存后生效。图标过多时会自动连排。"
+                    },
+                    13,
+                    f.s.muted,
+                );
             }
+            6 if self.history_view(&mut f) => {}
             _ => {
+                let cfg = self.root.cfg();
                 c.box_at(rect(217, 69, 735, 174), 15, f.s.card, f.s.stroke);
                 c.icon(rect(238, 90, 65, 65), self.logo);
-                c.bold(rect(323, 90, 382, 36), "启格 · Rust 预览版", 21, f.s.text);
+                c.bold(rect(323, 90, 382, 36), "启格 · 软件收纳", 21, f.s.text);
                 c.text(
                     rect(323, 128, 338, 24),
                     &format!("{}    /    Windows x64", crate::update::VERSION),
@@ -573,7 +508,7 @@ impl App {
                 f.choice_row(
                     255,
                     "RustUpdateSource",
-                    "预览版更新源",
+                    "更新源",
                     cfg.num("RustUpdateSource", 0),
                     &[("自动选择", 0), ("GitHub", 1), ("Gitee", 2)],
                 );
@@ -593,7 +528,7 @@ impl App {
                 );
                 c.text(
                     rect(219, 526, 725, 31),
-                    "预览版单独更新，不会更改正式版主程序或正式版收纳库。",
+                    "下载后会校验版本和文件完整性，确认安装后自动重启启格。",
                     14,
                     f.s.muted,
                 );
@@ -605,6 +540,7 @@ impl App {
             f.button(rect(714, 556, 102, 36), A::Cancel, "取消", false);
             f.button(rect(828, 556, 105, 36), A::Submit, "确定", true);
         }
+        self.finder_view(c, hits);
     }
     fn library(&mut self, f: &mut Form) {
         let c = f.c;
@@ -625,7 +561,19 @@ impl App {
             cfg.num("TabMode", 0),
             &[("自动", 0), ("顶部", 1), ("左侧", 2), ("隐藏", 3), ("底部", 4)],
         );
-        c.text(rect(661, 117, 260, 25), "筛选分组", 13, f.s.muted);
+        c.text(rect(661, 117, 130, 25), "筛选分组", 13, f.s.muted);
+        let default = self.root.default_group(&self.groups) == self.group;
+        let b = rect(820, 114, 114, 28);
+        if f.hot == A::DefaultGroup {
+            c.fill(b, 6, f.s.soft);
+        }
+        c.center(
+            b,
+            if default { "默认显示" } else { "设为默认显示" },
+            12,
+            if default { f.s.muted } else { f.s.highlight },
+        );
+        f.hits.push((b, A::DefaultGroup));
         f.button(
             rect(661, 142, 273, 37),
             A::Menu,
@@ -637,56 +585,6 @@ impl App {
         f.button(rect(537, 201, 157, 36), A::Import, "从开始菜单添加", false);
         f.button(rect(703, 201, 121, 36), A::EditGroup, "新建分组", false);
         f.button(rect(833, 201, 119, 36), A::Clear, "清除筛选", false);
-        c.box_at(rect(217, 248, 735, 306), 14, f.s.card, f.s.stroke);
-        c.fill(rect(218, 249, 733, 35), 7, f.s.soft);
-        c.bold(rect(234, 249, 250, 35), "名称与位置", 12, f.s.text);
-        c.text(rect(786, 249, 161, 35), "可直接拖入软件或快捷方式", 12, f.s.muted);
-        for (j, &i) in self.view.iter().skip(self.offset).take(5).enumerate() {
-            let a = &self.root.apps()[i];
-            let b = rect(223, 289 + j as i32 * 52, 714, 51);
-            if self.selected == Some(i) || self.hover[PREFS] == A::Entry(i) {
-                c.fill(b, 8, f.s.soft);
-            }
-            icon(c, &mut self.worker, rect(235, b.y + 9, 32, 32), a.text("Target"), Some(a));
-            c.bold(rect(277, b.y + 3, 477, 24), a.text("Name"), 14, f.s.text);
-            c.text(rect(277, b.y + 26, 477, 20), a.text("Target"), 12, f.s.muted);
-            if self.pin(a.text("Target")) {
-                c.glyph(rect(754, b.y, 27, 50), 0xe718, 14, f.s.highlight);
-            }
-            let badge = rect(789, b.y + 14, 133, 23);
-            c.fill(badge, 6, f.s.soft);
-            c.center(badge, name(a.text("Category")), 12, f.s.highlight);
-            f.hits.push((b, A::Entry(i)));
-        }
-        if self.view.len() > 5 {
-            let h = (254 * 5 / self.view.len() as i32).max(18);
-            let y = 290 + (254 - h) * self.offset as i32 / (self.view.len() - 5) as i32;
-            c.fill(rect(939, y, 5, h), 3, f.s.muted);
-        }
-        if self.view.is_empty() {
-            c.center(rect(221, 366, 724, 70), "暂无软件，可拖入快捷方式或从开始菜单添加", 15, f.s.muted);
-        }
-        if self.prompt != A::None {
-            return;
-        }
-        if let Some(i) = self.selected {
-            let is_pin = self.pin(self.root.apps()[i].text("Target"));
-            f.button(
-                rect(217, 565, 135, 37),
-                A::TogglePin,
-                if is_pin { "从 Dock 取消固定" } else { "固定到 Dock" },
-                false,
-            );
-            f.button(rect(625, 565, 98, 37), A::EditName, "编辑名称", false);
-            f.button(rect(731, 565, 106, 37), A::EditGroupMove, "移动到分组", false);
-            f.button(rect(845, 565, 107, 37), A::Remove, "移出收纳库", false);
-        } else {
-            c.text(
-                rect(218, 563, 600, 38),
-                &format!("共 {} 项    选中软件可编辑、移动或固定到 Dock", self.view.len()),
-                13,
-                f.s.muted,
-            );
-        }
+        self.library_rows(f);
     }
 }

@@ -37,8 +37,8 @@ foreach($asset in $metadata.assets){
 }
 $files['Qige-Upgrade.exe']=Join-Path $cache "download-$Tag-Qige-Upgrade.exe"
 $files['Qige-update.json']=$manifest
-if(!$ArchiveOnly -and (Test-PreviewFeed $root $tree)){
-    Add-PreviewFeed $files (Join-Path $cache "$tree/bin") (Join-Path $cache "download-$Tag-")
+if(!$ArchiveOnly -and (Test-NativeFeed $root $tree)){
+    Add-NativeFeed $files (Join-Path $cache "$tree/bin") (Join-Path $cache "download-$Tag-")
 }
 foreach($name in 'Qige.exe','Qige-Upgrade.exe'){
     if((Get-FileHash -LiteralPath $files[$name]).Hash -ne (Get-FileHash -LiteralPath (Join-Path $cache "$tree/bin/$name")).Hash){

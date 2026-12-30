@@ -1,15 +1,14 @@
-# One background worker per release. Publish only closed, complete files.
-param([string]$Target,[string]$Cache,[string]$Tag)
+# Standalone compatibility entry point. The publisher starts the native
+# worker directly, so its timeout still owns the process running MSDelta.
+param(
+    [Parameter(Mandatory)][string]$Target,
+    [Parameter(Mandatory)][string]$Cache,
+    [Parameter(Mandatory)][string]$Tag,
+    [Parameter(ValueFromRemainingArguments)][string[]]$Versions
+)
 $ErrorActionPreference='Stop'
-Add-Type -Path (Join-Path $PSScriptRoot 'UpdateDelta.cs')
-$part=Join-Path $Cache "$Tag-$PID.delta.part"
-foreach ($version in $args) {
-    $source=Join-Path $Cache "download-v$version.exe"
-    $patch=Join-Path $Cache "$Tag-$([Qige.UpdateDelta]::AssetName([version]$version))"
-    if (Test-Path -LiteralPath $patch) { continue }
-    try {
-        if (Test-Path -LiteralPath $part) { [IO.File]::Delete($part) }
-        [Qige.UpdateDelta]::Create($source,$Target,$part)
-        [IO.File]::Move($part,$patch)
-    } catch { Write-Verbose "Skipping $version delta: $_" }
-}
+if (!$Versions.Count) {return}
+& (Join-Path $PSScriptRoot 'build-delta-tool.cmd') $Cache
+if ($LASTEXITCODE) {throw 'Could not build the native delta tool.'}
+& (Join-Path $Cache 'Qige-Delta.exe') batch $Target $Cache $Tag @Versions
+if ($LASTEXITCODE) {throw "Delta worker failed with exit code $LASTEXITCODE."}

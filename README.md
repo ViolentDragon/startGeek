@@ -1,93 +1,34 @@
 # 启格 · startGeek
 
-## 独立 Rust 预览版
+Windows x64 软件收纳与快捷启动器。主面板、设置、Dock、顶栏、灵动岛及升级助手使用 Rust 和 Windows 原生接口。程序无需安装 .NET、WPF 或额外的 Rust 运行库。
 
-正式版仍以发行页的 `Qige.exe` 提供。预览版使用 Rust 和 Windows 原生窗口，可与正式版并行运行，构建和运行均无需 C#、WPF 或 .NET。默认按 **Ctrl + Alt + Q** 唤起，右键托盘图标可打开设置或退出。
+[下载 Qige.exe](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige.exe) · [Gitee 发行页](https://gitee.com/silencedragon/start-geek/releases) · [使用说明](src/README.md)
 
-首次启动时，预览版从 `%LOCALAPPDATA%\QigeLauncher` 导入已有的收纳库和日历，之后在 `%LOCALAPPDATA%\QigeLauncher-Rust` 独立保存。两边的修改不会相互同步。系统指针、壁纸等 Windows 设置由两个版本共用。请只在其中一个版本开启 USB 自动投屏。
+## 使用和升级
 
-0.4.0 支持把灵动岛拖到屏幕四边。软件库搜索按需处理路径和分组，Dock 重绘复用图标索引。主面板和外观页在后台分批解码壁纸，只保留合成后的 24 位图像，面板隐藏后释放背景。
+双击 `Qige.exe`，或按 **Ctrl + Alt + 空格** 呼出面板。直接输入可查找软件，按 **F5** 打开设置。若已修改快捷键，沿用保存的组合键。
 
-- 在「设置 → 灵动岛 → 布局与内容」选择停靠边缘和默认内容。拖动时钟或空白处调整位置，右键可重置。拖动桌宠切换贴边隐藏和常驻显示。桌宠收起时暂停动画并释放图像，展开后继续播放。
-- 点击灵动岛上的信封查看未读消息，滚轮翻页，点击「消息中心」打开完整列表。点击加号可直接添加待办，回车确认，Esc 取消。打开设置时新增的待办会随设置一起保存或取消。
-- 点击音符展开音乐卡片，在「灵动岛 → 消息与互联」中选择播放器。播放控制和曲目信息取决于播放器提供的 Windows 媒体会话。连接 U 盘后，可从卡片打开根目录或把本地文件拖到灵动岛进行复制。遇到同名文件会自动改名，原文件保留。
-- 「设置 → 顶栏显示」可单独开关日期、时间、天气、新闻、输入法、网络、音量、电量、CPU 和内存等项目。运行软件较多时，左右两侧的图标共用剩余空间。
+正式版继续使用 `%LOCALAPPDATA%\QigeLauncher` 下的收纳库和日历。原收纳库缺失或损坏时会尝试读取现有的 `library.json.bak`。只有正式版收纳库及其备份均不存在时，才从 `QigeLauncher-Rust` 导入原预览版数据。两套数据不会自动合并。升级前请退出独立预览版，避免同时接管任务栏。
 
-- 在「设置 → Dock」开启「接管系统任务栏」并保存。此项默认关闭。预览版单独运行且 Dock 可见时才会接管，退出或关闭选项后会恢复 Windows 任务栏。守护进程由同一个 Rust 程序启动，预览版异常退出时也能恢复。不要同时用其他工具隐藏任务栏。
-- 在「Dock → 动画效果」选择悬停效果、调节倒影和窗口动画时长，或关闭系统最小化与还原动画。与正式版并行运行、系统关闭动画或开启高对比度时，预览版暂停全局窗口过渡。
-- 在消息中心点击微信未读会话，可定位到微信提供的对应会话行。遇到同名、焦点变化或无法确认会话时会停止定位。使用对勾可直接标记已读。
-- 右键桌宠可选择「使用哲风在线壁纸」。单击桌宠后才访问官网，使用系统 WebView2 运行时登录，按网站的下载权限和配额获取一张原图。也可继续使用内置、本地壁纸或 Wallpaper Engine。
-
-- 在「设置 → 灵动岛 → 消息与互联」打开消息中心、手机互联、天气、新闻和日历。读取 Windows 通知需要系统授权。清除消息只影响启格内的状态。Android 设备需要开启调试并授权，可使用 USB、局域网或蓝牙网络。投屏组件在使用时按需释放到预览版目录。
-- 在「灵动岛 → 桌宠」选用内置形象、导入 GIF 或开启可拖动桌宠。在「Dock → 动画效果」调整悬停和窗口过渡。在「鼠标美化」中预览、应用及恢复指针方案。
-- 在「面板与启动」开启顶栏分区后，Dock 固定项只在右侧显示，左侧显示其余运行软件。双击图标打开或切换窗口，中键或 Shift + 单击请求新开窗口，Ctrl + 单击轮换窗口。右键可定位程序文件或管理窗口。收到消息后，对应图标会显示红点并闪动。关闭分区可恢复之前的排列。
-- 在「关于」选择预览版更新源。可自动检查、自动下载并分段校验，点击「保存并重启安装」才会替换 `Qige-Rust.exe`。独立更新使用两端 `qige-updates` 分支的 `Qige-Rust.txt` 和对应分段，与正式版清单分开。
-
-预览版可同时显示最多三个窗口过渡，并限制总像素数。Windows 原有动效可能同时出现，缺少系统事件的窗口可能没有启动动画。网络连接使用 Windows 的可用网络面板。多屏任务栏接管、不同微信版本的会话定位与哲风登录后的原图下载仍需真机验证，正式版继续保留。
-
-在 Windows x64 上准备 Rust 1.85.1 的 `x86_64-pc-windows-gnu` 目标和 LLVM-MinGW 的 `x86_64-w64-mingw32-clang.exe`、`x86_64-w64-mingw32-windres.exe`。脚本优先使用本地编译器缓存，也可从 PATH 查找。在仓库根目录执行 `src\build-native.cmd`，即可生成独立文件 `Qige-Rust.exe`。首次构建会从 [scrcpy 的官方发行页](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) 下载并校验 Windows x64 投屏包。离线构建可提前把 `scrcpy-win64-v5.0.1.zip` 放入 `%LOCALAPPDATA%\QigeBuildCache\scrcpy`。
-
-构建脚本还会从官方 NuGet 包中提取并校验 WebView2 的 x64 原生加载器与许可文件，无需安装托管 SDK。离线构建时将 WebView2Loader.x64.dll 和 WebView2.LICENSE.txt 放入 %LOCALAPPDATA%\QigeBuildCache\webview\1.0.2903.40。
-
-可用 `src\build-native.cmd tests\verify\native test` 编译测试程序，再运行 `tests\verify\native\NativeTest.exe`。测试在独立桌面使用临时收纳库，不注册全局快捷键。测试版使用模拟任务栏、微信会话和下载数据。
-
-## 正式版
-
-Windows 软件收纳与快捷启动器。默认按 **Ctrl + Alt + 空格** 呼出，单击图标启动软件，直接打字即可搜索。支持文件夹扫描、分组标签和 Everything 全盘检索。启动面板采用浅色磨砂、大图标与底部分组栏，右键图标可加入分组，也支持批量移动分组。在「设置 → 外观」点选壁纸缩略图，即可预览纸灯、听雨、月门、疏梅等 9 张内置壁纸。软件图标可以从 12 款内置样式中选择，也可以使用自己的图片。
-
-[**GitHub 下载最新版（推荐）**](https://github.com/ViolentDragon/startGeek/releases/latest/download/Qige.exe) · [Gitee 发行版](https://gitee.com/silencedragon/start-geek/releases) · [所有版本](https://github.com/ViolentDragon/startGeek/releases) · [使用说明](src/README.md)
-
-「设置 → 关于 → 更新源」默认使用「自动选择」，优先从 GitHub 下载，速度持续偏低或下载失败时依次尝试国内镜像和 Gitee。也可以手动指定更新源。首次安装请下载发行版附件 `Qige.exe`，已有用户可直接在软件内更新。
-
-已安装启格的用户可在「设置 → 关于」点击「立即更新」。启格会自动打开内置升级助手，原位安装并重启，保留原文件名和收纳库。无需另外下载助手。
-
-如果遇到“访问被拒绝”，请先确认程序所在文件夹可写。原程序为只读时，可在文件属性中取消只读后重试。仍无法安装时，保存设置，打开 [更新助手](https://raw.githubusercontent.com/ViolentDragon/startGeek/qige-updates/Qige-Upgrade.exe)，核对原程序路径并点击「立即更新」。
-
-助手未找到启格时，点击「选择程序」选中原来的启格。如果助手提示启格仍在运行，请右键托盘图标选择「退出」，安装会自动继续。程序所在的文件夹需要可写。
-
-![启格启动面板](界面预览.png)
-
-## 运行
-
-在「设置 → 软件管理 → 管理分组」中可以新增空组。从桌面或资源管理器把软件拖到主面板、分组标签或「软件管理」页即可收纳，原文件保留在原位置。
-
-在「设置 → Dock」按 **Ctrl + F** 搜索已收纳的软件。单击图标可固定到末尾，也可以把图标拖到上方预览区的指定位置。直接拖动固定图标排序，拖回软件库取消固定。点「保存设置」保留更改。
-
-双击下载的 `Qige.exe`，按 **F5** 或点击右下角齿轮打开设置，再选择「扫描文件夹」或「从开始菜单添加」。在「面板与启动」可隐藏齿轮，隐藏后仍可右键软件图标或启格托盘图标选择「设置」。点击主面板右上角的「×」可最小化到托盘。要退出启格，右键托盘图标选择「退出」。适用于装有 .NET Framework 4.8 的 Windows 10 / 11。全盘检索需要运行 Everything，收纳库可独立使用。
+在「设置 → 关于」检查更新、选择下载源或查看历史版本说明。下载后会校验每个分段以及完整程序，确认安装后原位更新并重启。请保留文件名 `Qige.exe`。手动更新时先退出启格，再覆盖该文件。若旧程序无法启动，可以从 [更新分支下载升级助手](https://raw.githubusercontent.com/ViolentDragon/startGeek/qige-updates/Qige-Upgrade.exe)。
 
 ## 从源码构建
 
-在 Windows PowerShell 中从项目根目录运行：
+在 Windows x64 上准备 Rust 1.85.1 的 `x86_64-pc-windows-gnu` 目标和 LLVM-MinGW 的 `x86_64-w64-mingw32-clang.exe`、`x86_64-w64-mingw32-windres.exe`。脚本优先使用本地编译器缓存，也可从 PATH 查找。在仓库根目录执行 `src\build-native.cmd`，即可生成独立文件 `Qige.exe`。首次构建会从 [scrcpy 的官方发行页](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) 下载并校验 Windows x64 投屏包。离线构建可提前把 `scrcpy-win64-v5.0.1.zip` 放入 `%LOCALAPPDATA%\QigeBuildCache\scrcpy`。
 
-```powershell
-.\src\build.ps1
+构建脚本还会从官方 NuGet 包中提取并校验 WebView2 的 x64 原生加载器与许可文件，无需安装托管 SDK。离线构建时将 WebView2Loader.x64.dll 和 WebView2.LICENSE.txt 放入 %LOCALAPPDATA%\QigeBuildCache\webview\1.0.2903.40。
+
+在仓库根目录执行以下命令。后两项分别编译升级助手和隔离测试程序。
+
+```cmd
+src\build-native.cmd
+src\build-native.cmd tests\verify\native assistant
+src\build-native.cmd tests\verify\native test
+tests\verify\native\NativeTest.exe
 ```
 
-生成的 `Qige.exe` 位于项目根目录。使用 `-OutDir` 可以指定其他构建目录。
+测试使用独立桌面和临时数据，模拟多屏任务栏、微信会话、移动设备及升级下载。设置环境变量 `QIGE_NATIVE_SOAK=1` 可执行重复开关窗口和大型收纳库滚动测试。
 
-## 发布与自动上传
+## 发布
 
-在 Windows 中双击项目根目录的 **`publish.cmd`** 即可发布。它会设置程序版本、构建 `Qige.exe`、提交代码，将 `main` 和版本标签推送到 GitHub，再上传 Release 附件并下载核对 SHA-256。首次使用需要安装 Git，并登录有权写入此仓库的 GitHub 账号。脚本使用 Git Credential Manager，也可从 `GH_TOKEN` 或 `GITHUB_TOKEN` 读取 API 令牌。Git 推送使用 Git 自己的凭证配置。
-
-发布沿用三段式版本号，每次在最新正式标签上将末位加一，例如 **v3.2.3 → v3.2.4 → v3.2.5**。每次手动发布都会创建一版，即使源码没有变化。若发布中断，重新运行会先补完上次发布。如果此时还有新的改动，会再发布下一版。
-
-从 3.2.176 起，GitHub 和 Gitee 发行页仅提供主程序 `Qige.exe` 和平台生成的源码包。更新清单、独立修复助手和可用的增量包保存在各自的 `qige-updates` 分支。发布脚本会从两端回读文件，核对 SHA-256，并使用旧版主程序与增量包还原新版。
-
-正式发布时，脚本还会用启格的更新逻辑分别从 GitHub 和 Gitee 下载新版完整包。两边都验证通过后，自动删除 Gitee 紧邻上一版的所有上传附件，不另做备份。保留 GitHub 全部附件、两端发行记录、标签和源码。若上一版不存在或已清空，不会继续向前清理。下载校验失败会保留旧附件，清理中断后重新运行可续传并处理剩余附件。
-
-根目录的 [publish.config.json](publish.config.json) 用 `deltaVersions` 控制增量包覆盖的历史版本数。当前设为 `0`，发布时跳过增量包生成，客户端直接下载完整包。以后改为 `3` 即可为同一主次版本下的前三个版本生成增量包。脚本只使用本地已校验的旧包，主程序校验完成后合计最多再等 5 秒，可用 `-DeltaWaitSeconds` 调整。只有比完整包小且能正确还原新版的增量包才会列入清单。
-
-在「设置 → 关于」刷新后，点击「更新日志」可查看从 v3.2.178 起的新增功能、体验优化和问题修复。日志默认收起，展开后按版本从新到旧显示，升级后仍能查看全部历史。
-
-发布时用 `-ReleaseNotes` 描述用户能感知的变化，每个功能点单独写一句。脚本会将说明和正式版本标签关联，后续版本会自动保留这些说明。`-Message` 用于提交记录。仅改动更新日志本身、发布、构建或内部实现时省略 `-ReleaseNotes`，日志会直接跳过该版本。可在 [publish.config.json](publish.config.json) 的 `releaseNotes` 中按版本补录或修订说明。
-
-```powershell
-# 修改完成后，提交、推送并发布一次
-.\publish.ps1 -Message "调整面板搜索逻辑" -ReleaseNotes "优化软件搜索，支持按修改后的名称查找应用。"
-
-# 持续监听，每次文件停止变化 30 秒后自动发布，Ctrl+C 结束
-.\publish.ps1 -Watch
-```
-
-监听模式在项目内容变化后发布。监听范围由 `.gitignore` 和发布脚本中的项目路径确定。本机的收纳数据、构建缓存、生成的测试文件均不参与发布。
-
+运行 `.\publish.ps1 -Message "提交说明" -ReleaseNotes "用户可见的变化"`，纯内部改动可省略 `-ReleaseNotes`。GitHub 和 Gitee 同步同一提交与标签。发行页仅上传 `Qige.exe`，平台另提供源码。更新清单、分段与助手保存在 `qige-updates` 分支。Gitee 上一版的上传附件在新版校验通过后清理，源码与 Git 历史保留。

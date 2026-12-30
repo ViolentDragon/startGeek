@@ -98,14 +98,12 @@ try {
     }
     $config=Join-Path $root 'publish.config.json'
     [IO.File]::WriteAllText($config,'{"deltaVersions":3}')
-    # Build the real managed launcher without regenerating large embedded third-party archives for each tag.
-    foreach ($resource in @('phone-resources.ps1','genie-resources.ps1','rust-resources.ps1')) {
-        [IO.File]::WriteAllText((Join-Path $root "src\$resource"),'# No native resources in publisher fixture')
+    # Exercise resource versions, native toolchain, packaging and retry logic
+    # without rebuilding the UI for each synthetic historical version.
+    foreach ($entry in 'main.rs','assistant.rs') {
+        [IO.File]::WriteAllText((Join-Path $root "src\native\$entry"),'#[no_mangle] pub extern "C" fn main() -> i32 { 0 }')
     }
-    # Static artwork doesn't affect the release protocol. Shrink only the isolated copies.
-    foreach ($picture in (Get-ChildItem -Path (Join-Path $root 'src') -File | Where-Object { $_.Name -match '^(CursorThemes\.zip|Wallpaper.*\.(png|jpg))$' })) {
-        [IO.File]::WriteAllText($picture.FullName,'release test')
-    }
+    [IO.File]::WriteAllLines((Join-Path $root 'src\native\notes.rs'),[string[]]@('const NOTES: &[(&str, &str)] = &[','];'))
     Invoke-Git add -A
     Invoke-Git commit -m 'Fixture with historical tags'
     Invoke-Git tag v3.2.3
@@ -184,20 +182,27 @@ try {
 
     $tool=Join-Path $cache 'download-v3.2.10-Qige-Upgrade.exe'
     Assert-PackageVersion $tool 'v3.2.10'
-    Assert-That ((Get-Item -LiteralPath $tool).VersionInfo.ProductName -eq '启格升级助手' -and
+    Assert-That ((Get-Item -LiteralPath $tool).VersionInfo.OriginalFilename -ceq 'Qige-Upgrade.exe' -and
         $state.Releases['v3.2.10'].body.Contains('立即更新') -and
         $state.Releases['v3.2.10'].body.Contains('/archive/refs/tags/v3.2.10.zip') -and
         !$state.Releases['v3.2.10'].body.Contains('Qige-Upgrade.exe')) 'release notes only link the launcher and source'
     Assert-That ((Get-Sha256 $tool) -eq (Get-Sha256 (Join-Path $cache "$(Invoke-Git rev-parse 'HEAD^{tree}')/bin/Qige-Upgrade.exe"))) 'downloaded assistant matches the build'
 
     # Simulate an expensive native call only in the isolated publisher copy.
-    $worker=Join-Path $root 'src\build-deltas.ps1'
-    $original=[IO.File]::ReadAllBytes($worker)
-    [IO.File]::WriteAllText($worker,@'
+    $slowFixture=Join-Path $fixture 'slow-worker.ps1'
+    $startWorker = ${function:Start-DeltaBuild}
+    [IO.File]::WriteAllText($slowFixture,@'
 param($target,$cache,$tag)
 [IO.File]::WriteAllText((Join-Path $cache "$tag-$PID.delta.part"),'incomplete')
 Start-Sleep -Seconds 60
 '@)
+    function Start-DeltaBuild($tag,$exe,$bases) {
+        $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+        $info.UseShellExecute=$false
+        $info.CreateNoWindow=$true
+        $info.Arguments='-NoProfile -NonInteractive -File "'+$slowFixture+'" "'+$exe+'" "'+$cache+'" '+$tag
+        [Diagnostics.Process]::Start($info)
+    }
     $stopWorker = ${function:Stop-DeltaBuild}
     function Stop-DeltaBuild($worker,$seconds,$tag) {
         if ($worker) {
@@ -217,7 +222,7 @@ Start-Sleep -Seconds 60
         !(Get-ChildItem -LiteralPath $cache -Filter '*.delta.part')) 'one shared timeout stops the worker and cleans up partial output'
     $full=Get-Content -Raw -LiteralPath (Join-Path $cache 'v3.2.11-Qige-update.json') | ConvertFrom-Json
     Assert-That ($full.assets.Count -eq 1 -and $full.assets[0].name -ceq 'Qige.exe') 'slow patches fall back to the verified full package'
-    [IO.File]::WriteAllBytes($worker,$original)
+    Set-Item -Path Function:Start-DeltaBuild -Value $startWorker
     $DeltaWaitSeconds=60
     $state.FailFeed=$false
     Publish-Changes
@@ -240,6 +245,8 @@ Start-Sleep -Seconds 60
     $logOnly=Get-Content -Raw -LiteralPath (Join-Path $cache 'download-v3.2.13-Qige-update.json') | ConvertFrom-Json
     Assert-That ($logOnly.tag_name -ceq 'v3.2.13' -and ($logOnly.changes.tag_name -join ',') -ceq 'v3.2.12,v3.2.4,v3.2.3' -and
         !$state.Releases['v3.2.13'].body.Contains($ReleaseNotes)) 'a changelog-only release adds no placeholder or release entry'
+    $localNotes=Get-Content -LiteralPath (Join-Path $root 'src\native\notes.rs') -Raw
+    Assert-That ($localNotes.Contains('优化顶栏图标') -and !$localNotes.Contains('v3.2.13')) 'the offline history also skips changelog-only notes'
 } finally {
     Pop-Location
     $resolved = (Resolve-Path -LiteralPath $fixture).Path

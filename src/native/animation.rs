@@ -149,7 +149,7 @@ fn ease(t: f32) -> f32 {
 // DWM supplies live projections without copying other applications' pixels
 // into the process. A transition creates one input-transparent overlay and
 // releases all of its projections when the effect ends.
-#[repr(C)]
+#[repr(C, packed)]
 struct Projection {
     flags: u32,
     dest: Rect,
@@ -158,6 +158,7 @@ struct Projection {
     visible: i32,
     client_only: i32,
 }
+const _: () = assert!(std::mem::size_of::<Projection>() == 45);
 extern "system" {
     fn DwmRegisterThumbnail(dst: H, src: H, id: &mut H) -> i32;
     fn DwmQueryThumbnailSourceSize(id: H, size: &mut Point) -> i32;
@@ -837,7 +838,12 @@ impl App {
             })
             .or(more)?;
         let a = bounds(h);
-        let b = slot.inset(if i == DOCK { 6 } else { 4 }).scaled(self.dpi);
+        let b = if i == DOCK {
+            slot.inset(6)
+        } else {
+            rect(slot.x + slot.w() / 2 - 11, slot.y + slot.h() / 2 - 11, 22, 22)
+        }
+        .scaled(self.dpi);
         Some(rect(a.x + b.x, a.y + b.y, b.w(), b.h()))
     }
     fn project(&mut self, event: global::Event, source: global::Source, slot: Option<Rect>) {

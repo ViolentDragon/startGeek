@@ -1,5 +1,4 @@
-//! Standalone Win32 process. All modules are linked statically. The preview
-//! has its own wake event, taskbar icon and writable settings directory.
+//! Standalone Win32 launcher and taskbar recovery process.
 #![allow(clashing_extern_declarations)]
 #[path = "../automation.rs"]
 mod automation;

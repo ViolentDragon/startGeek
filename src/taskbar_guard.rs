@@ -193,13 +193,14 @@ impl Saved {
 
 #[derive(Default)]
 struct Mask {
-    path: PathBuf, saved: Vec<Saved>, bars: Vec<Window>, restore_auto_hide: bool, initialized: bool,
+    path: PathBuf, saved: Vec<Saved>, bars: Vec<Window>, restore_auto_hide: bool, undo_auto_hide: bool,
+    initialized: bool,
     areas: Vec<WorkArea>, rejected: Vec<WorkArea>,
 }
 
 impl Mask {
     fn persist(&self) -> io::Result<()> {
-        if self.saved.is_empty() && !self.restore_auto_hide && self.areas.is_empty() {
+        if self.saved.is_empty() && !self.restore_auto_hide && !self.undo_auto_hide && self.areas.is_empty() {
             return match fs::remove_file(&self.path) {
                 Err(e) if e.kind()==io::ErrorKind::NotFound => Ok(()), other=>other,
             };
@@ -209,7 +210,8 @@ impl Mask {
         let mut file=File::create(&temp)?;
         #[cfg(native_desktop)]
         let mut file=recovery::new_temp(&temp)?;
-        write!(file,r#"{{"UndoAutoHide":false,"RestoreAutoHide":{},"WorkAreas":["#,self.restore_auto_hide)?;
+        write!(file,r#"{{"UndoAutoHide":{},"RestoreAutoHide":{},"WorkAreas":["#,
+            self.undo_auto_hide,self.restore_auto_hide)?;
         for (index,a) in self.areas.iter().enumerate() {
             if index!=0 { file.write_all(b",")?; }
             let [left,top,right,bottom]=a.screen;
@@ -308,11 +310,17 @@ impl Mask {
 
     fn restore(&mut self, shell: impl Fn(Window,Option<u32>)->u32) -> io::Result<()> {
         self.areas.retain(|a| !a.restore());
-        if self.restore_auto_hide && !self.bars.is_empty() {
+        if (self.restore_auto_hide || self.undo_auto_hide) && !self.bars.is_empty() {
             let w=self.bars[0];
             let state=shell(w,None);
-            if state&1==0 { shell(w,Some(state|1)); }
-            self.restore_auto_hide=shell(w,None)&1==0;
+            // Older guards enabled auto-hide. Preserve unrelated shell bits
+            // and keep the outstanding request until Explorer confirms it.
+            let original=if self.restore_auto_hide { state|1 } else { state&!1 };
+            if original!=state { shell(w,Some(original)); }
+            if shell(w,None)&1==original&1 {
+                self.restore_auto_hide=false;
+                self.undo_auto_hide=false;
+            }
         }
         self.saved.retain(|s| !s.restore());
         self.persist()

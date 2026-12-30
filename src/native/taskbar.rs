@@ -98,7 +98,7 @@ pub(super) struct Taskbar {
 impl Taskbar {
     pub(super) fn note(&self, alongside: bool) -> &'static str {
         if alongside {
-            "正式版正在运行。退出正式版后，预览版可接管任务栏。"
+            "检测到独立预览版。请先退出预览版，以免重复接管。"
         } else if self.retry.is_some() {
             "暂时无法接管或恢复，请检查资源管理器。稍后会自动重试。"
         } else if self.lease.as_ref().is_some_and(|s| s.armed && s.stop.is_some()) {
@@ -172,7 +172,7 @@ impl App {
         // A draft can turn Dock off immediately. Never hide the shell until
         // an explicit preference has been committed and Dock is visible.
         let cfg = self.backup.as_ref().unwrap_or(&self.root).cfg();
-        let want = cfg.flag("RustHideTaskbar") && !cfg.flag("HideDock") && visible(self.windows[DOCK]);
+        let want = cfg.flag("HideWindowsTaskbar") && !cfg.flag("HideDock") && visible(self.windows[DOCK]);
         let changed = self.taskbar.tick(self.store.directory(), want, self.alongside);
         if changed && self.page == 3 {
             redraw(self.windows[PREFS]);

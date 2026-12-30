@@ -66,8 +66,21 @@ impl App {
         self.wall.paint(c, index, custom, theme.num("Fit", 0), bg, opacity);
         c.box_at(rect(16, 8, 316, 34), 17, 0xffffff, 0xe1e8f5);
         c.glyph(rect(20, 8, 34, 34), 0xe721, 15, 0x637998);
+        let active = self.full_search() && self.group == 0 && self.letter == 0;
+        let switch = rect(344, 8, 190, 34);
+        c.tint(switch, 16, 0xffffff, 218);
+        for (j, text) in ["仅已收纳", "全盘搜索"].into_iter().enumerate() {
+            let b = rect(347 + j as i32 * 92, 11, 92, 28);
+            let a = A::SearchScope(j == 1);
+            let on = active == (j == 1);
+            if on || self.hover[PANEL] == a {
+                c.fill(b, 14, if on { accent } else { 0xe1eaf8 });
+            }
+            c.center(b, text, 13, if on { 0xffffff } else { 0x354961 });
+            hits.push((b, a));
+        }
         if !self.index.note.is_empty() {
-            c.text(rect(348, 8, 405, 34), self.index.note, 13, label);
+            c.text(rect(548, 8, (c.w - 610).max(0), 34), self.index.note, 13, label);
         }
         if !self.query.is_empty() {
             let b = rect(310, 10, 21, 29);
@@ -202,8 +215,7 @@ impl App {
         self.root.pins().iter().any(|p| p.string().eq_ignore_ascii_case(path))
     }
     pub(super) fn pitch(&self) -> i32 {
-        let scale = self.root.cfg().get("Dock").num("Scale", 100);
-        52 * (if scale == 0 { 100 } else { scale.clamp(70, 140) }) / 100
+        52 * self.dock_scale() / 100
     }
     pub(super) fn dock_actions(&self) -> Vec<Action> {
         let mut items = vec![A::Panel];
@@ -223,6 +235,13 @@ impl App {
                     .map(|(i, _)| A::Task(i)),
             );
         }
+        let d = self.root.cfg().get("Dock");
+        if !d.flag("HideSystemTray") {
+            items.push(A::DockTray);
+        }
+        if !d.flag("HideQuickSettings") {
+            items.push(A::DockQuick);
+        }
         items.push(A::Settings);
         items
     }
@@ -235,10 +254,15 @@ impl App {
         let mut items = self.dock_actions();
         let count = ((c.w - 15) / pitch) as usize;
         if items.len() > count {
-            items.truncate(count.saturating_sub(2));
-            items.extend([A::More, A::Settings]);
+            let end = items
+                .iter()
+                .position(|a| matches!(a, A::DockTray | A::DockQuick | A::Settings))
+                .unwrap_or(items.len());
+            let keep = (items.len() - end).min(count.saturating_sub(2));
+            let start = count.saturating_sub(keep + 1);
+            items.splice(start..items.len() - keep, [A::More]);
         }
-        c.box_at(rect(0, 0, c.w, c.h), 19, 0xe1eaf7, 0xffffff);
+        self.dock_plate(c);
         self.animation.dock_backdrop(c, pitch);
         let mut badges = 0u128;
         let on_bar = self.on_bar();
@@ -250,8 +274,16 @@ impl App {
             self.animation.decoration(c, b, hover);
             match action {
                 A::Panel => animation::rotate(c, r, angle, || c.icon(r, self.logo)),
-                A::Settings => animation::rotate(c, r, angle, || c.glyph(r, 0xe713, r.w() * 4 / 5, 0x405674)),
-                A::More => animation::rotate(c, r, angle, || c.glyph(r, 0xe712, r.w() / 2, 0x405674)),
+                A::DockTray | A::DockQuick => animation::rotate(c, r, angle, || {
+                    let tray = action == A::DockTray;
+                    c.fill(r, (r.w() / 4).max(3), if tray { 0x376fbd } else { 0x425b82 });
+                    c.glyph(r, if tray { 0xe70e } else { 0xe9e9 }, r.w() * 3 / 5, 0xffffff);
+                }),
+                A::Settings | A::More => animation::rotate(c, r, angle, || {
+                    let gear = action == A::Settings;
+                    c.tint(r, (r.w() / 4).max(3), 0x263954, 193);
+                    c.glyph(r, if gear { 0xe713 } else { 0xe712 }, r.w() * 2 / 3, 0xffffff);
+                }),
                 A::Pin(_) | A::Task(_) => {
                     let target = match action {
                         A::Pin(i) => self.root.pins()[i].string(),
@@ -288,49 +320,13 @@ impl App {
         self.mark_cues(DOCK, badges);
     }
     pub(super) fn ordering(&self) -> [Vec<String>; 2] {
-        let mut sides: [Vec<String>; 2] = Default::default();
-        let order = self.root.cfg().get("TopBarOrder");
-        for (i, key) in ["Left", "Right"].iter().enumerate() {
-            for path in order.get(key).array() {
-                if !sides.iter().flatten().any(|p| p.eq_ignore_ascii_case(path.string())) {
-                    sides[i].push(path.string().to_owned());
-                }
-            }
-        }
-        for task in &self.tasks {
-            if !sides.iter().flatten().any(|p| p.eq_ignore_ascii_case(&task.path)) {
-                sides[0].push(task.path.clone());
-            }
-        }
-        sides
+        bar_layout::saved_order(&self.tasks, self.root.cfg().get("TopBarOrder"))
     }
     pub(super) fn split_bar(&self) -> bool {
         self.on_bar() && self.root.cfg().flag("TopBarSplitApps")
     }
     pub(super) fn bar_items(&self) -> [Vec<Action>; 2] {
-        if !self.on_bar() {
-            return Default::default();
-        }
-        let [mut left, right] = self.ordering().map(|paths| {
-            paths
-                .iter()
-                .filter_map(|p| self.tasks.iter().position(|v| v.path.eq_ignore_ascii_case(p)).map(A::Task))
-                .collect::<Vec<_>>()
-        });
-        if self.split_bar() {
-            left.extend(right);
-            left.retain(|a| match a {
-                A::Task(i) => !self
-                    .root
-                    .pins()
-                    .iter()
-                    .any(|p| self.worker.target(p.string()).eq_ignore_ascii_case(&self.tasks[*i].path)),
-                _ => true,
-            });
-            [left, (0..self.root.pins().len()).map(A::Pin).collect()]
-        } else {
-            [left, right]
-        }
+        bar_layout::active_order(self)
     }
     pub(super) fn bar_flags(&self) -> i32 {
         let cfg = self.root.cfg();
@@ -338,169 +334,6 @@ impl App {
         cfg.num("TopBarItems", defaults) & 0xf7f
     }
     pub(super) fn bar(&mut self, c: &Canvas, hits: &mut Hits) {
-        let mut badges = 0u128;
-        c.fill(rect(0, 0, c.w, c.h), 0, 0x455872);
-        let flags = self.bar_flags();
-        let t = time();
-        let sides = self.bar_items();
-        let count = (sides[0].len() + sides[1].len()) as i32;
-        let mut begin = 8;
-        if flags & 1 != 0 {
-            let launcher = rect(5, 1, 82, 32);
-            if self.hover[BAR] == A::Panel {
-                c.fill(launcher, 8, 0x687b94);
-            }
-            c.glyph(rect(9, 0, 26, 34), 0xe80a, 15, 0xffffff);
-            c.text(rect(39, 0, 48, 34), "应用", 14, 0xffffff);
-            hits.push((launcher, A::Panel));
-            begin = 90;
-        }
-        let time_width = if flags & 4 != 0 { 64 } else { 0 };
-        let date_width = if flags & 2 != 0 { 148 } else { 0 };
-        let widgets = if flags & 1024 != 0 { 120 } else { 0 } + if flags & 2048 != 0 { 80 } else { 0 };
-        let normal_width =
-            begin + widgets + date_width + time_width + self.indicator_width(flags, false) + 16;
-        let crowded = normal_width + if date_width != 0 { 114 } else { 0 } + count * 34 > c.w;
-        let compact = normal_width - widgets + 34 * (flags & 3072).count_ones() as i32 + count * 32 > c.w;
-        let mut end = self.indicators(c, hits, flags, c.w - 10, compact);
-        for (bit, action, glyph, width) in
-            [(1024, A::Widget(0), 0xe753, 120), (2048, A::Widget(1), 0xe900, 80)]
-        {
-            if flags & bit == 0 {
-                continue;
-            }
-            let b = rect(begin, 0, if crowded { 34 } else { width }, 34);
-            if self.hover[BAR] == action {
-                c.fill(b.inset(1), 8, 0x687b94);
-            }
-            widget_icon(c, rect(begin, 0, 34, 34), glyph, 16, 0xffffff);
-            if !crowded {
-                let text = if bit == 1024 { self.weather_label() } else { "新闻".into() };
-                c.text(rect(begin + 32, 0, width - 35, 34), &text, 14, 0xffffff);
-            }
-            hits.push((b, action));
-            begin += b.w();
-        }
-        let mut date = String::new();
-        let mut width = 0;
-        if date_width != 0 {
-            if compact {
-                date = format!("{}/{}", t.month, t.day);
-                width = 54;
-            } else {
-                date = format!("{}年{}月{}日", t.year, t.month, t.day);
-                width = date_width;
-                if !crowded {
-                    let lunar = self.lunar_label();
-                    if !lunar.is_empty() {
-                        date.push_str(&format!(" （{lunar}）"));
-                        width += 114;
-                    }
-                }
-            }
-        }
-        if time_width != 0 {
-            if width != 0 {
-                date.push_str(if compact { "  " } else { "     " });
-            }
-            date.push_str(&format!("{:02}:{:02}", t.hour, t.minute));
-            width += time_width;
-        }
-        let pitch = if compact && count > 0 { ((end - begin - width) / count).clamp(26, 34) } else { 34 };
-        let center = (c.w - width) / 2;
-        let pos = self.root.cfg().num("TopBarClock", 0);
-        let fits_center = center >= begin + sides[0].len() as i32 * pitch
-            && center + width <= end - sides[1].len() as i32 * pitch;
-        // Keep separate ends as long as both fit. Under pressure move the
-        // clock next to the indicators and let the two groups share a row.
-        let joined = count * pitch > end - begin - width || pos == 0 && width > 0 && !fits_center;
-        if width > 0 {
-            let x = if pos == 1 {
-                let x = begin;
-                begin += width;
-                x
-            } else if pos == 2 || !fits_center {
-                end -= width;
-                end
-            } else {
-                center
-            };
-            let date_box = rect(x, 0, width, 34);
-            if self.hover[BAR] == A::Widget(2) {
-                c.fill(date_box.inset(1), 8, 0x687b94);
-            }
-            c.center(date_box, &date, 14, 0xffffff);
-            hits.push((date_box, A::Widget(2)));
-        }
-        if !self.on_bar() {
-            self.mark_cues(BAR, 0);
-            return;
-        }
-        let max = ((end - begin) / pitch).max(0) as usize;
-        let more = max < count as usize;
-        let split = self.split_bar();
-        let foreground = if split { unsafe { GetForegroundWindow() } } else { 0 };
-        let mut remaining = max.saturating_sub(more as usize);
-        let reserved = if more && self.split_bar() { sides[1].len().min(remaining / 2) } else { 0 };
-        for (j, side) in sides.iter().enumerate() {
-            if !joined && j == 1 {
-                begin = end - side.len() as i32 * pitch;
-            }
-            for &action in side {
-                if remaining == 0 || j == 0 && remaining <= reserved {
-                    break;
-                }
-                let b = rect(begin, 0, pitch, 34);
-                let (path, task) = match action {
-                    A::Task(i) => (self.tasks[i].path.as_str(), Some(i)),
-                    A::Pin(i) => {
-                        let path = self.root.pins()[i].string();
-                        (
-                            path,
-                            self.tasks
-                                .iter()
-                                .position(|a| a.path.eq_ignore_ascii_case(self.worker.target(path))),
-                        )
-                    }
-                    _ => continue,
-                };
-                let unread = task.is_some_and(|i| self.task_unread(i));
-                let active = foreground != 0
-                    && task.is_some_and(|i| {
-                        self.tasks[i].windows.contains(&foreground) && unsafe { IsIconic(foreground) == 0 }
-                    });
-                let background = match (self.hover[BAR] == action, active) {
-                    (true, _) => 0x687b94,
-                    (_, true) => 0x596f8b,
-                    _ => 0x455872,
-                };
-                if active || self.hover[BAR] == action {
-                    c.fill(b.inset(1), 8, background);
-                }
-                let image = rect(begin + (pitch - 24) / 2, 5, 24, 24);
-                icon(c, &mut self.worker, image, path, None);
-                if unread {
-                    badges |= 1u128 << task.unwrap_or_default().min(127);
-                    let alpha = self.effects.dim();
-                    if alpha > 0 {
-                        c.tint(image, 0, background, alpha);
-                    }
-                    c.fill(rect(b.right - 10, b.y + 2, 9, 9), 5, 0xf24962);
-                }
-                if task.is_some_and(|i| split || self.tasks[i].windows.len() > 1) {
-                    let (width, color) = if active { (16, 0x87dcff) } else { (10, 0xffffff) };
-                    c.fill(rect(b.x + (pitch - width) / 2, 30, width, 2), 1, color);
-                }
-                hits.push((b, action));
-                remaining -= 1;
-                begin += pitch;
-            }
-        }
-        if more {
-            let b = rect(begin, 0, pitch, 34);
-            c.glyph(b, 0xe712, 17, 0xffffff);
-            hits.push((b, A::More));
-        }
-        self.mark_cues(BAR, badges);
+        self.draw_bar(c, hits, widget_icon);
     }
 }

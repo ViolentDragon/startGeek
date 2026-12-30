@@ -85,7 +85,7 @@ impl App {
             self.activate_task_window(i, window, single || !split);
         }
     }
-    fn activate_task_window(&mut self, i: usize, window: H, toggle: bool) {
+    pub(super) fn activate_task_window(&mut self, i: usize, window: H, toggle: bool) {
         if self.testing {
             return;
         }
@@ -164,10 +164,22 @@ impl App {
     fn submit(&mut self) {
         let s = title(self.controls[3]);
         let text = s.trim();
-        if text.is_empty() {
+        if text.is_empty() && self.prompt != A::Instance {
             return;
         }
         match self.prompt {
+            A::Instance => {
+                if text.chars().count() > 64 || text.chars().any(char::is_control) {
+                    self.status = "实例名不能超过 64 个字符。".into();
+                    redraw(self.windows[PREFS]);
+                    return;
+                }
+                self.root.options().set("EverythingInstance", text);
+                self.prompt = A::None;
+                self.inputs();
+                redraw(self.windows[PREFS]);
+                return;
+            }
             A::Pet(id @ 20..=22) => {
                 if !self.submit_motion(id, text) {
                     return;
@@ -179,8 +191,13 @@ impl App {
                 }
             }
             A::EditGroup => {
-                if !self.groups.iter().any(|g| g == text) {
-                    self.root.field("CategoryOrder").edit().push(text.into());
+                if !self.library_submit(0, text) {
+                    return;
+                }
+            }
+            A::Library(id) => {
+                if !self.library_submit(id, text) {
+                    return;
                 }
             }
             A::NewTodo => {
@@ -220,7 +237,7 @@ impl App {
         let msg = format!("从收纳库移出「{}」？磁盘上的文件会保留。", self.root.apps()[id].text("Name"));
         if !self.testing
             && unsafe {
-                MessageBoxW(self.windows[i], wide(&msg).as_ptr(), wide("启格 · Rust 预览版").as_ptr(), 0x124)
+                MessageBoxW(self.windows[i], wide(&msg).as_ptr(), wide("启格 · 软件收纳").as_ptr(), 0x124)
             } == 6
         {
             let item = self.root.entries().remove(id);
@@ -240,8 +257,45 @@ impl App {
         {
             return;
         }
+        if i == PREFS && a != A::CaptureShortcut {
+            self.launch.listening = false;
+        }
+        if i == DOCK && !matches!(a, A::DockQuick | A::DockTray) && visible(self.windows[TOOLS]) {
+            self.tools_close();
+        }
         match a {
             A::None => {}
+            A::Close if i == WIFI_LIST => self.network_close(),
+            A::Close if i == PREVIEW => self.preview_close(),
+            A::Network(id) => self.network_action(id),
+            A::Preview(id) => self.preview_action(id),
+            A::Login => self.change_login(),
+            A::SearchResult(id) => self.finder_action(id),
+            A::History(id) => self.history_action(id),
+            A::CaptureShortcut => {
+                self.launch.listening = !self.launch.listening;
+                if !self.testing {
+                    unsafe {
+                        SetFocus(self.windows[PREFS]);
+                    }
+                }
+                redraw(self.windows[PREFS]);
+            }
+            A::Instance => self.prompt(A::Instance, &self.root.cfg().text("EverythingInstance").to_owned()),
+            A::StartIndex => self.open_index(),
+            A::SearchScope(full) => {
+                self.scope = Some(full);
+                if full {
+                    self.group = 0;
+                    self.letter = 0;
+                }
+                self.filter();
+                if !self.testing {
+                    unsafe {
+                        SetFocus(self.controls[0]);
+                    }
+                }
+            }
             A::Close if i == PHONE => {
                 self.phone_close();
                 hide(self.windows[PHONE]);
@@ -286,6 +340,7 @@ impl App {
                 self.island_tab = tab;
                 redraw(self.windows[PREFS]);
             }
+            A::Close if i == TOOLS => self.tools_close(),
             A::Close | A::Hide => {
                 if i == PREFS {
                     self.finish(false);
@@ -296,6 +351,20 @@ impl App {
             A::Quit => self.running = false,
             A::Panel => self.toggle_panel(),
             A::Settings => self.settings(0),
+            A::DockTray | A::DockQuick => self.toggle_tools(a),
+            A::DockTool(id) => self.quick_action(id),
+            A::TrayItem(id) => self.tray_item(id),
+            A::DockEditor(id) => self.dock_editor_action(id),
+            A::Library(id) => self.library_action(id),
+            A::Appearance(id) => self.appearance_action(id),
+            A::DefaultGroup => {
+                if let Some(label) = self.group.checked_sub(1).and_then(|i| self.groups.get(i)) {
+                    self.root.options().set("DisplayCategory", label.as_str());
+                } else {
+                    self.root.options().remove_key("DisplayCategory");
+                }
+                redraw(self.windows[PREFS]);
+            }
             A::Page(page) => {
                 if i == INBOX {
                     hide(self.windows[INBOX]);
@@ -322,11 +391,11 @@ impl App {
                     option(self.root.cfg(), key).flag(key)
                 };
                 change(&mut self.root, key).set(key, !value);
-                if key == "RustHideTaskbar" && !value {
+                if key == "HideWindowsTaskbar" && !value {
                     self.root.options().set("HideDock", false);
                 }
                 if key == "HideDock" && !value {
-                    self.root.options().set("RustHideTaskbar", false);
+                    self.root.options().set("HideWindowsTaskbar", false);
                     self.taskbar.release();
                 }
                 if key == "TopBarSplitApps" && !value {
@@ -353,17 +422,15 @@ impl App {
                     self.updates.reset();
                 }
                 change(&mut self.root, key).set(key, value);
+                if matches!(key, "Opacity" | "Fit") {
+                    self.wall.clear();
+                }
                 self.layout();
             }
-            A::Wallpaper(index) => {
-                self.root.options().field("Appearance").set("WallpaperId", WALLS[index].1);
-                self.wall.clear();
-                redraw(self.windows[PREFS]);
-            }
+            A::Wallpaper(index) => self.appearance_preset(index),
             A::Entry(id) if id < self.root.apps().len() => {
                 if i == PREFS {
-                    self.selected = Some(id);
-                    redraw(self.windows[i]);
+                    self.library_select(id);
                 } else {
                     self.open_file(self.root.apps()[id].text("Target").to_owned());
                 }
@@ -404,11 +471,7 @@ impl App {
                 }
             }
             A::EditGroup => self.prompt(A::EditGroup, ""),
-            A::EditGroupMove => {
-                if let Some(id) = self.selected {
-                    self.groups_menu(i, Some(id));
-                }
-            }
+            A::EditGroupMove => self.library_move_menu(),
             A::Remove => {
                 if let Some(id) = self.selected {
                     self.delete(i, id);
@@ -424,6 +487,7 @@ impl App {
                     }
                 }
             }
+            A::Pin(_) | A::Task(_) if matches!(i, DOCK | BAR) && self.preview_group(i, a) => {}
             A::Pin(index) if index < self.root.pins().len() => {
                 let path = self.root.pins()[index].string().to_owned();
                 if let Some(j) =
@@ -436,11 +500,7 @@ impl App {
             }
             A::Task(j) => self.task(j, false, i == BAR && self.split_bar()),
             A::More if !self.testing => {
-                let items = if i == DOCK {
-                    self.dock_actions()
-                } else {
-                    self.bar_items().into_iter().flatten().collect()
-                };
+                let items = if i == DOCK { self.dock_actions() } else { self.bar_overflow() };
                 let opts: Vec<_> = items
                     .iter()
                     .enumerate()
@@ -505,6 +565,8 @@ impl App {
                         (2, pin.into()),
                         (3, "移动到分组".into()),
                         (4, "编辑名称".into()),
+                        (6, "更换图标".into()),
+                        (7, "恢复原图标".into()),
                         (0, String::new()),
                         (5, "移出收纳库".into()),
                     ],
@@ -521,6 +583,7 @@ impl App {
                         self.action(PREFS, A::EditName);
                     }
                     5 => self.delete(i, id),
+                    n @ (6 | 7) => self.library_icon(i, id, n == 7),
                     _ => {}
                 }
             }
@@ -561,7 +624,7 @@ impl App {
                 4 => self.media_action(0),
                 _ => {}
             },
-            _ => match menu(h, &[(1, "显示面板".into()), (2, "启格设置".into()), (3, "退出预览版".into())])
+            _ => match menu(h, &[(1, "显示面板".into()), (2, "启格设置".into()), (3, "退出启格".into())])
             {
                 1 => self.show_panel(),
                 2 => self.settings(0),
@@ -600,30 +663,9 @@ impl App {
                 let v = pins.remove(a);
                 pins.insert(b, v);
             }
-            (BAR, A::Task(a), _) if a < self.tasks.len() && !self.split_bar() => {
-                let mut order = self.ordering();
-                let key = &self.tasks[a].path;
-                for side in &mut order {
-                    side.retain(|v| !v.eq_ignore_ascii_case(key));
-                }
-                let before = match to {
-                    A::Task(j) => self.tasks.get(j).map(|v| &v.path),
-                    _ => None,
-                };
-                let right = before
-                    .map(|path| order[1].iter().any(|p| p.eq_ignore_ascii_case(path)))
-                    .unwrap_or(p.x > scale(client(self.windows[BAR]).w(), 1. / self.dpi) / 2);
-                let side = &mut order[right as usize];
-                let index = side
-                    .iter()
-                    .position(|v| before.is_some_and(|p| v.eq_ignore_ascii_case(p)))
-                    .unwrap_or(side.len());
-                side.insert(index, key.clone());
-                for (k, items) in ["Left", "Right"].into_iter().zip(order) {
-                    self.root
-                        .options()
-                        .field("TopBarOrder")
-                        .set(k, Value::list(items.into_iter().map(Value::from).collect()));
+            (BAR, _, _) => {
+                if !self.bar_reorder(from, to, p) {
+                    return;
                 }
             }
             _ => return,
@@ -673,6 +715,15 @@ impl App {
         if !visible(h) {
             return false;
         }
+        if i == PREFS && self.dock_editor_key(key) {
+            return true;
+        }
+        if i == PREFS && self.finder_key(key) {
+            return true;
+        }
+        if self.library_key(i, key) {
+            return true;
+        }
         if key == 27 {
             let a = if self.prompt != A::None {
                 A::Cancel
@@ -696,6 +747,10 @@ impl App {
                 return true;
             }
             return false;
+        }
+        if i == PANEL && key == 116 {
+            self.settings(0);
+            return true;
         }
         if key == 13 {
             if let Some(&id) = self.view.get(self.focus) {

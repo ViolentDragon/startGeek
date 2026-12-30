@@ -5,7 +5,10 @@ use std::{
     env, fs,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc, Weak,
+    },
     thread,
 };
 
@@ -19,7 +22,7 @@ impl Drop for Icon {
     }
 }
 pub enum ResultItem {
-    Loaded(String, Icon, Option<String>),
+    Loaded(Arc<str>, Icon, Option<String>),
     Scanned(u64, Vec<Value>),
     Failed(String),
     Running(Vec<Task>),
@@ -75,9 +78,9 @@ impl WindowKey {
 pub struct Worker {
     pub rx: Receiver<ResultItem>,
     tx: Sender<ResultItem>,
-    request: Sender<String>,
+    request: Sender<Weak<str>>,
     panel: H,
-    pending: HashSet<String>,
+    pending: HashSet<Arc<str>>,
     cache: VecDeque<(String, Icon)>,
     images: VecDeque<(String, Option<Picture>)>,
     links: HashMap<String, String>,
@@ -92,11 +95,17 @@ fn deliver(panel: H, tx: &Sender<ResultItem>, result: ResultItem) {
 impl Worker {
     pub fn new(panel: H) -> Self {
         let (tx, rx) = mpsc::channel();
-        let (request, requests) = mpsc::channel::<String>();
+        let (request, requests) = mpsc::channel::<Weak<str>>();
         let sender = tx.clone();
         thread::spawn(move || unsafe {
+            background_priority();
             let init = CoInitializeEx(0, 2) >= 0;
-            for path in requests {
+            // A hidden panel drops pending keys. Skip the obsolete backlog
+            // before entering Shell, especially for unavailable network paths.
+            for job in requests {
+                let Some(path) = job.upgrade() else {
+                    continue;
+                };
                 let name = wide(&path);
                 let mut link = None;
                 if path.to_ascii_lowercase().ends_with(".lnk") {
@@ -115,7 +124,10 @@ impl Worker {
                 if icon == 0 {
                     icon = icons::qige_icon_read(name.as_ptr(), 0, 2);
                 }
-                deliver(panel, &sender, ResultItem::Loaded(path, Icon(icon as H), link));
+                let icon = Icon(icon as H);
+                if Arc::strong_count(&path) > 1 {
+                    deliver(panel, &sender, ResultItem::Loaded(path, icon, link));
+                }
             }
             if init {
                 CoUninitialize();
@@ -132,8 +144,12 @@ impl Worker {
             links: HashMap::new(),
         }
     }
-    pub fn accept(&mut self, path: String, icon: Icon, link: Option<String>) {
+    pub fn accept(&mut self, path: Arc<str>, icon: Icon, link: Option<String>) -> bool {
+        if !self.pending.get(&path).is_some_and(|current| Arc::ptr_eq(current, &path)) {
+            return false;
+        }
         self.pending.remove(&path);
+        let path = path.to_string();
         if self.cache.len() >= 128 {
             if let Some((old, _)) = self.cache.pop_front() {
                 self.links.remove(&old);
@@ -143,6 +159,12 @@ impl Worker {
             self.links.insert(path.clone(), link);
         }
         self.cache.push_back((path, icon));
+        true
+    }
+    pub fn retain_icons(&mut self, keep: impl Fn(&str) -> bool) {
+        self.pending.retain(|path| keep(path));
+        self.cache.retain(|(path, _)| keep(path));
+        self.links.retain(|path, _| keep(path));
     }
     pub fn target<'a>(&'a self, path: &'a str) -> &'a str {
         self.links.get(path).map(String::as_str).unwrap_or(path)
@@ -154,11 +176,11 @@ impl Worker {
             self.cache.push_back(item);
             return h;
         }
-        if self.pending.len() < 96
-            && !self.pending.contains(path)
-            && self.request.send(path.to_owned()).is_ok()
-        {
-            self.pending.insert(path.to_owned());
+        if self.pending.len() < 96 && !self.pending.contains(path) {
+            let key: Arc<str> = Arc::from(path);
+            if self.request.send(Arc::downgrade(&key)).is_ok() {
+                self.pending.insert(key);
+            }
         }
         0
     }
@@ -173,6 +195,10 @@ impl Worker {
             self.images.push_back((path.to_owned(), Picture::tile(bytes)));
         }
         self.images.back()?.1.as_ref()
+    }
+    #[cfg(native_test)]
+    pub fn cached(&self) -> (usize, usize, usize) {
+        (self.pending.len(), self.cache.len(), self.images.len())
     }
     pub fn clear_images(&mut self) {
         self.images.clear();

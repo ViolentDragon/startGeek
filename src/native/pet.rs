@@ -1164,7 +1164,7 @@ fn change_wallpaper(folder: String, choice: usize, cancel: &std::sync::atomic::A
         photos[choice % photos.len()].clone()
     } else {
         let Some(local) = std::env::var_os("LOCALAPPDATA") else { return "无法读取本地目录" };
-        let out = PathBuf::from(local).join("QigeLauncher-Rust").join("PetWallpapers");
+        let out = PathBuf::from(local).join("QigeLauncher").join("PetWallpapers");
         if fs::create_dir_all(&out).is_err() {
             return "无法创建壁纸目录";
         }
@@ -1338,8 +1338,8 @@ impl App {
         // The legacy profile represents a GIF as a Base64 string. Keep
         // its original wire format with the profile writer's binary field
         // and share the bytes between live settings and the Cancel draft.
-        if let Value::Text(encoded) = self.root.cfg().get("IslandMascotGif") {
-            if let Some(bytes) = decode(encoded) {
+        if let encoded @ (Value::Text(_) | Value::Short(..)) = self.root.cfg().get("IslandMascotGif") {
+            if let Some(bytes) = decode(encoded.string()) {
                 self.root.options().set("IslandMascotGif", Value::Image(bytes.into()));
             }
         }

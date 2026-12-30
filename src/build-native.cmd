@@ -29,15 +29,27 @@ set "work=%dest%\qige-build-%RANDOM%-%RANDOM%"
 mkdir "%work%" || exit /b 1
 pushd "%~dp0" || exit /b 1
 set "flags=-mwindows"
-set "exe=Qige-Rust.exe"
+set "exe=Qige.exe"
+set "entry=native\main.rs"
+set "QIGE_VERSION="
+set /p QIGE_VERSION=<native\version.rs
+if not defined QIGE_VERSION goto failed
+set "QIGE_VERSION=%QIGE_VERSION:"=%"
+set "resource=--define=QIGE_VERSION=%QIGE_VERSION% --define=QIGE_FILEVERSION=%QIGE_VERSION%.0 --define=QIGE_TUPLE=%QIGE_VERSION:.=,%"
 set "checks=--cfg native_desktop"
+if /i "%~2"=="assistant" (
+  set "entry=native\assistant.rs"
+  set "exe=Qige-Upgrade.exe"
+  set "resource=%resource% --define=QIGE_HELPER=1"
+  set "checks=--cfg native_assistant -A dead-code"
+)
 if /i "%~2"=="test" (
   set "flags=-mconsole"
   set "exe=NativeTest.exe"
   set "checks=--cfg native_desktop --cfg native_test --cfg guard_fixture"
 )
-"%cc%-windres.exe" --codepage=65001 -i native\app.rc -O coff -o "%work%\app.res" || goto failed
-"%rc%" native\main.rs --crate-name qige_native --edition=2021 --target x86_64-pc-windows-gnu --crate-type=staticlib %checks% -C opt-level=3 -C panic=abort -C lto=fat -C codegen-units=1 -o "%work%\native.a" || goto failed
+"%cc%-windres.exe" --codepage=65001 %resource% -i native\app.rc -O coff -o "%work%\app.res" || goto failed
+"%rc%" "%entry%" --crate-name qige_native --edition=2021 --target x86_64-pc-windows-gnu --crate-type=staticlib %checks% -C opt-level=3 -C panic=abort -C lto=fat -C codegen-units=1 -o "%work%\native.a" || goto failed
 rem The shell guard and ordinary launches need no network or device stack.
 set "delay=-Wl,--delayload=WINHTTP.dll,--delayload=IPHLPAPI.DLL,--delayload=CFGMGR32.dll,--delayload=VERSION.dll,--delayload=WindowsCodecs.dll"
 "%cc%-clang.exe" %flags% %delay% -static -Wl,--no-insert-timestamp,--gc-sections -s "%work%\app.res" "%work%\native.a" -luser32 -lgdi32 -lgdiplus -ldwmapi -lmsimg32 -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -lole32 -loleaut32 -lpowrprof -ladvapi32 -lbcrypt -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -lruntimeobject -liphlpapi -lcfgmgr32 -lwinhttp -lversion -lwindowscodecs -lshcore -lwintrust -lcrypt32 -ldelayimp -o "%dest%\%exe%" || goto failed

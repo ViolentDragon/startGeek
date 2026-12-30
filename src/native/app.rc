@@ -1,9 +1,11 @@
 #pragma code_page(65001)
+#define STR0(n) #n
+#define STR(n) STR0(n)
 32512 ICON "Qige.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
- FILEVERSION 0,4,0,0
- PRODUCTVERSION 0,4,0,0
+ FILEVERSION QIGE_TUPLE,0
+ PRODUCTVERSION QIGE_TUPLE,0
  FILEOS 0x40004
  FILETYPE 1
 BEGIN
@@ -11,11 +13,16 @@ BEGIN
  BEGIN
   BLOCK "080404b0"
   BEGIN
-   VALUE "FileDescription", "启格 · Rust 预览版"
-   VALUE "FileVersion", "0.4.0.0"
-   VALUE "OriginalFilename", "Qige-Rust.exe"
-   VALUE "ProductName", "启格 Rust"
-   VALUE "ProductVersion", "0.4.0"
+#ifdef QIGE_HELPER
+   VALUE "FileDescription", "启格 · 升级助手"
+   VALUE "OriginalFilename", "Qige-Upgrade.exe"
+#else
+   VALUE "FileDescription", "启格 · 软件收纳"
+   VALUE "OriginalFilename", "Qige.exe"
+#endif
+   VALUE "FileVersion", STR(QIGE_FILEVERSION)
+   VALUE "ProductName", "启格"
+   VALUE "ProductVersion", STR(QIGE_VERSION)
   END
  END
  BLOCK "VarFileInfo"

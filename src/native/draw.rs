@@ -197,6 +197,10 @@ impl RenderJob {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
         let worker = std::thread::spawn(move || {
+            background_priority();
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
             let result = if unsafe { CoInitializeEx(0, 0) } >= 0 {
                 let result = draw(&stop);
                 unsafe {
@@ -256,6 +260,9 @@ impl Backdrop {
         if let Some(job) = &self.job {
             job.cancelled.store(true, Ordering::Release);
         }
+        // A finished render may still be queued while the window is hidden.
+        // Reclaim it now, without waiting for a running decoder on the UI thread.
+        let _ = RenderJob::take(&mut self.job);
         self.frame = None;
         self.stale = true;
     }
@@ -304,8 +311,17 @@ impl Backdrop {
 pub struct Gallery {
     next: Option<RenderJob>,
     photos: Vec<Option<Vec<u8>>>,
+    discarded: bool,
 }
 impl Gallery {
+    pub fn clear(&mut self) {
+        self.photos.clear();
+        if let Some(job) = &self.next {
+            job.cancelled.store(true, Ordering::Release);
+        }
+        self.discarded = true;
+        let _ = RenderJob::take(&mut self.next);
+    }
     #[cfg(native_test)]
     pub fn loaded(&self) -> usize {
         self.photos.iter().filter(|p| p.is_some()).count()
@@ -314,7 +330,9 @@ impl Gallery {
         let Some(photo) = RenderJob::take(&mut self.next) else {
             return false;
         };
-        self.photos.push(photo);
+        if !self.discarded {
+            self.photos.push(photo);
+        }
         true
     }
     pub fn prepare(&mut self, window: H) {
@@ -323,6 +341,7 @@ impl Gallery {
             return;
         }
         let i = self.photos.len();
+        self.discarded = false;
         self.next = Some(RenderJob::start(window, move |stop| {
             backdrop::render(WALLS[i].2, 116, 68, 0, 0, 100, stop)
         }));
@@ -526,12 +545,63 @@ impl<'a> Canvas<'a> {
     pub fn fill(&self, r: Rect, radius: i32, rgb: u32) {
         self.tint(r, radius, rgb, 255)
     }
+    // Rasterize the long, opaque runs directly into the shared DIB. Only the
+    // two corner pixels bordering each span need fractional coverage.
+    fn solid(&self, b: Rect, d: i32, rgb: u32) {
+        unsafe {
+            GdiFlush();
+        }
+        let stride = self.width as usize;
+        let pixels = unsafe {
+            std::slice::from_raw_parts_mut(self.pixels.cast::<u32>(), stride * self.height as usize)
+        };
+        let radius = d.max(0) as f32 * 0.5;
+        let fg = rgb & 0xffffff;
+        for y in b.y..b.bottom {
+            let start = y as usize * stride + b.x as usize;
+            let row = &mut pixels[start..start + b.w() as usize];
+            let dy = radius - (y - b.y).min(b.bottom - 1 - y) as f32 - 0.5;
+            if dy <= 0. {
+                row.fill(fg);
+                continue;
+            }
+            let edge = radius - (radius * radius - dy * dy).max(0.).sqrt();
+            let x = edge as usize;
+            let end = row.len() - x;
+            let frac = ((edge - x as f32) * 256.) as u32;
+            if frac == 0 {
+                row[x..end].fill(fg);
+                continue;
+            }
+            let blend = |bg: u32| {
+                let mix = |mask| (((bg & mask) * frac + (fg & mask) * (256 - frac)) >> 8) & mask;
+                mix(0xff00ff) | mix(0xff00)
+            };
+            row[x] = blend(row[x]);
+            if end > x + 1 {
+                row[end - 1] = blend(row[end - 1]);
+                row[x + 1..end - 1].fill(fg);
+            }
+        }
+    }
     pub fn tint(&self, r: Rect, radius: i32, rgb: u32, alpha: u32) {
         if r.w() <= 0 || r.h() <= 0 {
             return;
         }
         let b = r.scaled(self.dpi);
         let d = scale(radius * 2, self.dpi).min(b.w()).min(b.h());
+        if !self.transparent
+            && alpha == 255
+            && b.w() > 0
+            && b.h() > 0
+            && b.x >= 0
+            && b.y >= 0
+            && b.right <= self.width
+            && b.bottom <= self.height
+        {
+            self.solid(b, d, rgb);
+            return;
+        }
         unsafe {
             GdiFlush();
             let mut brush = 0;

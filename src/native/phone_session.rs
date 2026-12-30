@@ -509,7 +509,7 @@ impl Job {
         let thread = thread::spawn(move || {
             let result = (|| {
                 let base = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(TOOL_ERROR)?)
-                    .join("QigeLauncher-Rust")
+                    .join("QigeLauncher")
                     .join("PhoneTools");
                 let package = tools::Package::prepare(&base, &signal)?;
                 Session { package, cancel: signal.clone(), tx: tx.clone() }.run(request)

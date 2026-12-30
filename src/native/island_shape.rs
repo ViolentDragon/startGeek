@@ -528,9 +528,7 @@ impl App {
     fn island_area(&self, primary: Rect, monitor: Option<&Display>) -> Rect {
         let mut area = monitor.map_or(primary, |d| d.work);
         if monitor.is_none_or(|d| d.flags & 1 != 0) {
-            let reserved = (if self.root.cfg().flag("ShowTopBar") { 34 } else { 0 })
-                + if self.alongside { 48 } else { 0 };
-            area.y = primary.y + scale(reserved, self.dpi);
+            area = self.bar_avoid(primary);
         }
         area
     }

@@ -1,5 +1,5 @@
-//! The original profile is a read-only import source. Keep fields which this
-//! preview cannot edit. A settings draft shares unmodified arrays and pictures.
+//! Read the installed library in place. Preserve extension fields, and share
+//! untouched arrays and pictures with the cancellable settings draft.
 use crate::profile;
 use std::{
     borrow::Cow,
@@ -13,7 +13,12 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Default, Debug, PartialEq)]
+// The profile reader assigns the same small IDs to the eight frequent fields.
+// Store them in source order, four bits per key, without per-entry key strings.
+const KEYS: [&str; 8] =
+    ["Target", "Name", "Category", "IconPng", "KeepOnPanel", "IsNew", "AllOnly", "LastOpenedUtcTicks"];
+const SHORT: usize = 30;
+#[derive(Clone, Default, Debug)]
 pub enum Value {
     #[default]
     Nil,
@@ -21,11 +26,41 @@ pub enum Value {
     Int(i64),
     Real(String),
     Text(String),
+    Short(u8, [u8; SHORT]),
+    Record(u32, Arc<[Value]>),
     Image(Arc<[u8]>),
     Obj(Vec<(Cow<'static, str>, Value)>),
     Array(Arc<Vec<Value>>),
 }
 static NONE: Value = Value::Nil;
+fn unpack(mut keys: u32, values: &[Value]) -> impl Iterator<Item = (&'static str, &Value)> {
+    values.iter().map(move |v| {
+        let key = KEYS[((keys & 15) - 1) as usize];
+        keys >>= 4;
+        (key, v)
+    })
+}
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        use Value::*;
+        match (self, other) {
+            (Nil, Nil) => true,
+            (Int(a), Int(b)) => a == b,
+            (Real(a), Real(b)) => a == b,
+            (Flag(a), Flag(b)) => a == b,
+            (Text(_) | Short(..), Text(_) | Short(..)) => self.string() == other.string(),
+            (Array(a), Array(b)) => a == b,
+            (Obj(a), Obj(b)) => a == b,
+            (Image(a), Image(b)) => a == b,
+            (Record(k, a), Record(l, b)) => k == l && a == b,
+            (Record(k, a), Obj(b)) | (Obj(b), Record(k, a)) => {
+                a.len() == b.len()
+                    && unpack(*k, a).zip(b).all(|((key, a), (name, b))| key == name.as_ref() && a == b)
+            }
+            _ => false,
+        }
+    }
+}
 impl From<bool> for Value {
     fn from(x: bool) -> Self {
         Self::Flag(x)
@@ -38,19 +73,74 @@ impl From<i32> for Value {
 }
 impl From<String> for Value {
     fn from(x: String) -> Self {
-        Self::Text(x)
+        if x.len() <= SHORT {
+            x.as_str().into()
+        } else {
+            Self::Text(x)
+        }
     }
 }
 impl From<&str> for Value {
     fn from(x: &str) -> Self {
-        Self::Text(x.to_owned())
+        if x.len() > SHORT {
+            return Self::Text(x.to_owned());
+        }
+        let mut bytes = [0; SHORT];
+        bytes[..x.len()].copy_from_slice(x.as_bytes());
+        Self::Short(x.len() as u8, bytes)
     }
 }
 impl Value {
+    fn from_utf16(units: &[u16]) -> Self {
+        if units.len() <= SHORT {
+            let mut buf = [0; SHORT];
+            let mut offset = 0;
+            for item in char::decode_utf16(units.iter().copied()) {
+                let ch = item.unwrap_or(char::REPLACEMENT_CHARACTER);
+                if offset + ch.len_utf8() > SHORT {
+                    return Self::Text(String::from_utf16_lossy(units));
+                }
+                offset += ch.encode_utf8(&mut buf[offset..]).len();
+            }
+            return Self::Short(offset as u8, buf);
+        }
+        Self::Text(String::from_utf16_lossy(units))
+    }
+    fn compact(&mut self) {
+        let Self::Obj(fields) = self else { return };
+        if (1..=KEYS.len()).contains(&fields.len()) {
+            let mut keys = 0;
+            for (i, (name, _)) in fields.iter().enumerate() {
+                let Some(id) = KEYS.iter().position(|k| k == name) else {
+                    fields.shrink_to_fit();
+                    return;
+                };
+                keys |= ((id + 1) as u32) << (4 * i);
+            }
+            *self = Self::Record(keys, fields.drain(..).map(|(_, v)| v).collect());
+        } else {
+            fields.shrink_to_fit();
+        }
+    }
+    fn unpack_for_edit(&mut self) {
+        if let Self::Record(keys, values) = self {
+            *self = Self::Obj(unpack(*keys, values).map(|(k, v)| (Cow::Borrowed(k), v.clone())).collect());
+        }
+    }
+    pub fn remove_key(&mut self, k: &str) -> bool {
+        self.unpack_for_edit();
+        let Self::Obj(fields) = self else { return false };
+        let n = fields.len();
+        fields.retain(|(name, _)| name != k);
+        n != fields.len()
+    }
     pub fn list(v: Vec<Self>) -> Self {
         Self::Array(Arc::new(v))
     }
     pub fn get(&self, k: &str) -> &Self {
+        if let Self::Record(keys, values) = self {
+            return unpack(*keys, values).find(|(name, _)| *name == k).map_or(&NONE, |(_, v)| v);
+        }
         if let Self::Obj(fields) = self {
             if let Some((_, v)) = fields.iter().find(|(n, _)| n == k) {
                 return v;
@@ -59,6 +149,7 @@ impl Value {
         &NONE
     }
     pub fn field(&mut self, k: &str) -> &mut Self {
+        self.unpack_for_edit();
         if !matches!(self, Self::Obj(_)) {
             *self = Self::Obj(vec![]);
         }
@@ -88,6 +179,7 @@ impl Value {
     pub fn string(&self) -> &str {
         match self {
             Self::Text(s) => s,
+            Self::Short(n, b) => std::str::from_utf8(&b[..*n as usize]).unwrap(),
             _ => "",
         }
     }
@@ -128,14 +220,24 @@ impl Value {
     }
     pub fn groups(&self) -> Vec<String> {
         let mut seen = HashSet::new();
+        let mut labels = HashSet::new();
         self.get("CategoryOrder")
             .array()
             .iter()
             .map(Value::string)
             .chain(self.apps().iter().filter(|a| !a.flag("AllOnly")).map(|a| a.text("Category")))
             .filter(|s| seen.insert(*s))
+            .filter(|s| labels.insert(s.to_lowercase()))
             .map(str::to_owned)
             .collect()
+    }
+    pub fn default_group(&self, groups: &[String]) -> usize {
+        let key = self.cfg().get("DisplayCategory");
+        if matches!(key, Self::Text(_) | Self::Short(..)) {
+            groups.iter().position(|g| same_group(key.string(), g)).map_or(0, |i| i + 1)
+        } else {
+            0
+        }
     }
     pub fn add(&mut self, items: Vec<Self>) -> usize {
         let mut keys: HashSet<_> = self.apps().iter().map(|a| a.text("Target").to_lowercase()).collect();
@@ -163,15 +265,26 @@ impl Value {
         let all = group.is_none() && letter <= 0;
         let candidates = apps.iter().enumerate().filter(|(i, a)| {
             (letter <= 0 || initials.get(*i).copied() == Some(letter as u8))
-                && group.is_none_or(|g| !a.flag("AllOnly") && a.text("Category") == g)
+                && group.is_none_or(|g| !a.flag("AllOnly") && same_group(a.text("Category"), g))
         });
         if query.is_empty() {
             let mut list: Vec<usize> =
                 if all { (0..apps.len()).collect() } else { candidates.map(|(i, _)| i).collect() };
             if !self.cfg().flag("CustomTileOrder") {
-                list.sort_by_cached_key(|&i| {
-                    (initials.get(i).copied().unwrap_or(27), apps[i].text("Name").to_lowercase())
+                let mut names = String::new();
+                let mut keys = Vec::with_capacity(list.len());
+                for &i in &list {
+                    let start = names.len();
+                    append_lower(&mut names, apps[i].text("Name"));
+                    keys.push((initials.get(i).copied().unwrap_or(27), start..names.len(), i));
+                }
+                let names = names.as_bytes();
+                keys.sort_unstable_by(|(a, x, i), (b, y, j)| {
+                    a.cmp(b).then_with(|| names[x.clone()].cmp(&names[y.clone()])).then_with(|| i.cmp(j))
                 });
+                for (i, (_, _, idx)) in list.iter_mut().zip(keys) {
+                    *i = idx;
+                }
             }
             return list;
         }
@@ -216,11 +329,15 @@ impl Value {
         let mut text = Vec::new();
         let (kind, n) = match self {
             Nil => (6, 0),
-            Obj(_) => (1, 0),
+            Obj(_) | Record(..) => (1, 0),
             Array(_) => (2, 0),
             Flag(t) => (5, *t as i64),
             Int(n) => (4, *n),
             Image(_) => (8, 0),
+            Short(..) => {
+                text.extend(self.string().encode_utf16());
+                (3, 0)
+            }
             Text(s) | Real(s) => {
                 text.extend(s.encode_utf16());
                 (if matches!(self, Text(_)) { 3 } else { 7 }, 0)
@@ -236,6 +353,11 @@ impl Value {
             return false;
         }
         match self {
+            Record(keys, values) => {
+                if !unpack(*keys, values).all(|(key, v)| v.write(key, w)) {
+                    return false;
+                }
+            }
             Obj(fields) => {
                 for (key, v) in fields {
                     if !v.write(key, w) {
@@ -254,6 +376,11 @@ impl Value {
         }
         unsafe { profile::qige_json_value(w, std::ptr::null(), 0, 0, std::ptr::null(), 0, 0) != 0 }
     }
+}
+pub fn same_group(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+        || ((!a.is_ascii() || !b.is_ascii())
+            && a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase)))
 }
 fn append_lower(out: &mut String, text: &str) {
     if text.is_ascii() {
@@ -345,6 +472,40 @@ pub fn check_search() {
     draft.entries().push(Value::Int(10));
     assert_eq!(root.apps().len(), 9);
     assert_eq!(draft.apps().len(), 10);
+    for s in ["", "工具📍", "𐐀".repeat(8).as_str(), "a".repeat(30).as_str(), "𐐀".repeat(20).as_str()]
+    {
+        assert_eq!(Value::from_utf16(&s.encode_utf16().collect::<Vec<_>>()).string(), s);
+    }
+    let mut row = Value::app("工具", "C:\\apps\\工具.exe", "测试");
+    row.set("IsNew", true);
+    row.set("AllOnly", false);
+    row.set("LastOpenedUtcTicks", 123);
+    row.set("IconPng", Value::Image(Arc::from([1, 2, 3])));
+    let original = row.clone();
+    row.compact();
+    assert_eq!(row, original);
+    let draft = row.clone();
+    assert!(row.remove_key("IsNew"));
+    row.set("CustomField", "✨");
+    assert!(draft.flag("IsNew") && !row.flag("IsNew"));
+    assert_eq!(row.text("CustomField"), "✨");
+    assert_eq!(row.get("IconPng"), original.get("IconPng"));
+    assert_eq!(row.text("Target"), original.text("Target"));
+    let mut library = Value::Nil;
+    library.set(
+        "Entries",
+        Value::list(vec![Value::app("1", "a", "dev"), Value::app("2", "b", "DEV"), Value::app("3", "c", "")]),
+    );
+    library.set("CategoryOrder", Value::list(vec!["Dev".into()]));
+    library.options().set("DisplayCategory", "dEv");
+    let groups = library.groups();
+    assert_eq!(groups, ["Dev", ""]);
+    assert_eq!(library.default_group(&groups), 1);
+    assert_eq!(library.matches("", Some("Dev"), 0, &[]), [0, 1]);
+    library.options().set("DisplayCategory", "");
+    assert_eq!(library.default_group(&groups), 2);
+    library.options().remove_key("DisplayCategory");
+    assert_eq!(library.default_group(&groups), 0);
 }
 pub fn initial(name: &str) -> i32 {
     let Some(ch) = name.trim().chars().next() else { return 27 };
@@ -387,7 +548,7 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             // Parsed entries are read-mostly. Release the unused growth
             // capacity of each object instead of retaining it for the session.
             match &mut x.1 {
-                Value::Obj(fields) => fields.shrink_to_fit(),
+                Value::Obj(_) => x.1.compact(),
                 Value::Array(items) => {
                     if let Some(items) = Arc::get_mut(items) {
                         items.shrink_to_fit();
@@ -400,9 +561,7 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             let value = match kind {
                 1 => Value::Obj(Vec::new()),
                 2 => Value::list(vec![]),
-                3 => Value::Text(String::from_utf16_lossy(unsafe {
-                    slice::from_raw_parts(p.cast(), len as usize)
-                })),
+                3 => Value::from_utf16(unsafe { slice::from_raw_parts(p.cast(), len as usize) }),
                 4 => Value::Int(num),
                 5 => Value::Flag(num != 0),
                 6 => Value::Nil,
@@ -447,7 +606,11 @@ pub fn read(path: &Path) -> io::Result<Value> {
 fn read_library(file: &File) -> io::Result<Value> {
     let size = file.metadata()?.len();
     STACK.with(|s| s.borrow_mut().clear());
-    let ok = unsafe { profile::qige_json_read(file.as_raw_handle() as usize, size as i64, read_token) };
+    if size > profile::MAX_PROFILE {
+        return Err(io::Error::other("收纳库超过 256 MiB，已保留原文件。"));
+    }
+    let ok = unsafe { profile::read_profile(file.as_raw_handle() as usize, size, read_token) }
+        .ok_or_else(|| io::Error::other("读取收纳库失败，请重试。"))?;
     let parsed = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()).pop());
     if ok == 1 {
         if let Some((_, v)) = parsed {
@@ -467,7 +630,7 @@ pub struct Store {
 impl Store {
     fn import_calendar(&self, base: &Path) {
         let dest = self.directory().join("calendar.json");
-        let source = base.join("QigeLauncher").join("calendar.json");
+        let source = base.join("QigeLauncher-Rust").join("calendar.json");
         if !matches!(dest.try_exists(), Ok(false))
             || !fs::metadata(&source).is_ok_and(|m| m.len() <= 8 * 1024 * 1024)
         {
@@ -481,16 +644,21 @@ impl Store {
         self.path.parent().unwrap()
     }
     pub fn open(base: &Path) -> io::Result<(Store, Value)> {
-        let store = Store { path: base.join("QigeLauncher-Rust").join("library.json") };
-        if store.path.try_exists()? {
-            let data = read(&store.path)?;
-            store.import_calendar(base);
+        let store = Store { path: base.join("QigeLauncher").join("library.json") };
+        let backup = store.path.with_file_name("library.json.bak");
+        if store.path.try_exists()? || backup.try_exists()? {
+            // Legacy installations can have a recoverable library even when
+            // library.json is missing. Do not replace either file on open.
+            let data = read(&store.path).or_else(|original| match original.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData => read(&backup).map_err(|_| original),
+                _ => Err(original),
+            })?;
             return Ok((store, data));
         }
-        let old = base.join("QigeLauncher").join("library.json");
+        let old = base.join("QigeLauncher-Rust").join("library.json");
         let data = if old.try_exists()? {
             // Import the exact bytes just validated. Holding this read handle
-            // allows an atomic replacement by the official launcher while
+            // allows an atomic replacement by the old preview while
             // keeping the original snapshot stable. Avoid serializing every icon.
             let mut source = File::options().read(true).share_mode(1 | 4).open(&old)?;
             let value = read_library(&source)?;
@@ -530,7 +698,7 @@ impl Store {
         let file = File::create_new(&tmp)?;
         let result = (|| {
             write(&file)?;
-            if file.metadata()?.len() > 64 * 1024 * 1024 {
+            if file.metadata()?.len() > profile::MAX_PROFILE {
                 return Err(io::Error::other("收纳库超出容量限制。"));
             }
             file.sync_all()?;

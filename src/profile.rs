@@ -213,11 +213,19 @@ fn number(s:&[u8])->Option<(usize,bool)> {
 #[no_mangle]
 pub unsafe extern "system" fn qige_json_read(file:Handle,len:i64,visit:Visit)->i32 {
     if !(1..=64*1024*1024).contains(&len) {return 0;}
-    let Some(input)=Buffer::alloc(len as usize) else {return 0;};
+    read_profile(file,len as u64,visit).unwrap_or(0)
+}
+
+// Read failures are transient. Only malformed files warrant trying a backup.
+pub const MAX_PROFILE:u64=256*1024*1024;
+pub(crate) unsafe fn read_profile(file:Handle,len:u64,visit:Visit)->Option<i32> {
+    if len==0 {return Some(0);}
+    if len>MAX_PROFILE {return None;}
+    let input=Buffer::alloc(len as usize)?;
     let mut read=0;
-    if ReadFile(file,input.0,len as u32,&mut read,0)==0 || read!=len as u32 {return 0;}
+    if ReadFile(file,input.0,len as u32,&mut read,0)==0 || read!=len as u32 {return None;}
     let bytes=slice::from_raw_parts_mut(input.0,len as usize);
-    parse_in_place(bytes,visit)
+    Some(parse_in_place(bytes,visit))
 }
 
 pub(crate) fn parse_in_place(bytes:&mut [u8],visit:Visit)->i32 {

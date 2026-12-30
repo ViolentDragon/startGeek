@@ -252,7 +252,8 @@ impl App {
             }
         }
         // A settings draft does not opt the user into automatic device access.
-        let enabled = self.backup.as_ref().unwrap_or(&self.root).cfg().flag("RustAutoUsb");
+        let enabled =
+            !self.alongside && !self.backup.as_ref().unwrap_or(&self.root).cfg().flag("DisableAutoUsbMirror");
         changed |= self.phone.usb(self.windows[PANEL], enabled);
         if changed && visible(h) {
             self.phone.layout(h, self.dpi, &self.fonts);
@@ -368,7 +369,8 @@ impl App {
                 }
             }
         }
-        let auto = self.backup.as_ref().unwrap_or(&self.root).cfg().flag("RustAutoUsb");
+        let auto =
+            !self.alongside && !self.backup.as_ref().unwrap_or(&self.root).cfg().flag("DisableAutoUsbMirror");
         let p = &mut self.phone;
         if p.zoom != self.dpi {
             p.layout(self.windows[PHONE], self.dpi, &self.fonts);

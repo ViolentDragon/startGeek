@@ -1235,7 +1235,7 @@ impl Widgets {
 fn city_setting(cfg: &Value) -> String {
     clean(
         match cfg.get("TopBarCity") {
-            Value::Text(s) => s,
+            s @ (Value::Text(_) | Value::Short(..)) => s.string(),
             _ => cfg.text("IslandCity"),
         },
         60,

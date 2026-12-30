@@ -1,6 +1,17 @@
 //! Win32 ABI for the UI thread. Handles are pointer-sized even on 64-bit Windows.
 use std::{mem, ptr};
 pub type H = isize;
+// Keep expensive decoding and Shell extraction behind interactive UI work.
+// Only call from the dedicated workers, never the owning window thread.
+pub fn background_priority() {
+    extern "system" {
+        fn GetCurrentThread() -> H;
+        fn SetThreadPriority(thread: H, priority: i32) -> i32;
+    }
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), -1);
+    }
+}
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -213,8 +224,8 @@ extern "system" {
     fn CoTaskMemFree(id: H);
 }
 pub fn alongside() -> bool {
-    // Query the original launcher's event without signalling it.
-    let event = unsafe { OpenEventW(0x100000, 0, wide("Local\\Qige.Launcher.Show.15B62A").as_ptr()) };
+    // Query the parallel launcher's event without signalling it.
+    let event = unsafe { OpenEventW(0x100000, 0, wide("Local\\Qige.Rust.Preview.v1").as_ptr()) };
     if event == 0 {
         return false;
     }
@@ -321,7 +332,7 @@ pub fn position(h: H, b: Rect, radius: i32, top: bool) {
 }
 pub fn tip(h: H, s: &str) {
     unsafe {
-        MessageBoxW(h, wide(s).as_ptr(), wide("启格 · Rust 预览版").as_ptr(), 0x30);
+        MessageBoxW(h, wide(s).as_ptr(), wide("启格 · 软件收纳").as_ptr(), 0x30);
     }
 }
 pub fn menu(h: H, items: &[(u32, String)]) -> u32 {
@@ -353,7 +364,7 @@ pub fn select_gif(owner: H) -> Option<String> {
 pub fn select_player(owner: H) -> Option<String> {
     pick(owner, "音乐播放器\0*.exe;*.lnk\0", false).into_iter().next()
 }
-fn pick(owner: H, filters: &str, multi: bool) -> Vec<String> {
+pub(crate) fn pick(owner: H, filters: &str, multi: bool) -> Vec<String> {
     let mut names = vec![0u16; 65536];
     let filter = wide(filters);
     let mut ofn: OpenFile = unsafe { mem::zeroed() };

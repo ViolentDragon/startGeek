@@ -1,0 +1,167 @@
+//! Pure fixture data. The app test harness owns the private desktop and draft.
+//! No file chooser, shell operation, message box or settings save is involved.
+use super::*;
+use crate::app::check::capture;
+
+impl App {
+    pub(crate) fn library_editor_check(&mut self, base: &Path) {
+        assert!(self.testing && self.backup.is_some());
+        icons::check(base);
+        let original = self.root.clone();
+        let (page, query, group, letter, status) =
+            (self.page, self.query.clone(), self.group, self.letter, self.status.clone());
+        self.settings(0);
+        self.root = Value::Nil;
+        self.root.set("Settings", original.cfg().clone());
+        self.root.options().set("CustomTileOrder", true);
+        self.root.options().set("DockPins", Value::list(Vec::new()));
+        self.root.options().set("DisplayCategory", "OFFICE");
+        assert!(same_group("项目 Alpha", "项目 ALPHA") && same_group("École", "école"));
+        let names = ["终端", "代码编辑器", "浏览器", "文件管理", "项目笔记", "画板", "相机", "音乐播放器"];
+        for (i, label) in names.iter().enumerate() {
+            let mut item =
+                Value::app(label, &format!("pid:fixture-{i}"), if i < 3 { "Office" } else { "工具" });
+            item.set("IconPng", Value::Image(Arc::from(icons::preset(i).unwrap())));
+            self.root.entries().push(item);
+        }
+        self.root.entries()[2].set("AllOnly", true);
+        self.order_groups(&[
+            "Office".into(),
+            "工具".into(),
+            "备用".into(),
+            "开发".into(),
+            "设计".into(),
+            "娱乐".into(),
+        ]);
+        self.query.clear();
+        self.group = 0;
+        self.letter = 0;
+        self.rebuild();
+        self.paint(PREFS);
+        assert!(self.hits[PREFS].iter().any(|(_, a)| *a == A::Library(MANAGE)));
+        self.library_select(1);
+        self.select_with(4, false, true);
+        assert_eq!(self.chosen_ids(), vec![1, 2, 3, 4]);
+        self.library_action(ITEM + 2);
+        assert_eq!(self.chosen_ids(), vec![1, 3, 4]);
+        self.select_with(6, true, true);
+        assert_eq!(self.chosen_ids(), vec![1, 2, 3, 4, 5, 6]);
+        self.library_action(CLEAR);
+        self.library_select(1);
+        self.library_action(ITEM + 3);
+        self.library_action(PIN);
+        self.library_action(PIN);
+        assert_eq!(self.root.pins().len(), 2);
+        capture(self, base, PREFS, "library-multi");
+        self.library_action(UNPIN);
+        assert!(self.root.pins().is_empty());
+        assert!(self.library_submit(MOVE_NEW, "协作"));
+        self.changed();
+        assert_eq!(self.chosen_ids(), vec![1, 3]);
+        assert_eq!(self.root.apps()[1].text("Category"), "协作");
+        assert_eq!(self.root.apps()[3].text("Category"), "协作");
+        self.group = 1;
+        self.filter();
+        self.library_action(ALL);
+        assert_eq!(self.chosen_ids(), vec![0]);
+        self.library_action(MANAGE);
+        assert!(!self.library_submit(RENAME, "未分类"));
+        assert!(!self.library_submit(RENAME, "全部收纳"));
+        assert!(!self.library_submit(RENAME, "工具"));
+        assert!(!self.library_submit(CREATE, "office"));
+        assert!(!self.library_submit(CREATE, &"a".repeat(41)));
+        assert!(self.library_submit(RENAME, "常用"));
+        self.changed();
+        assert_eq!(self.root.apps()[0].text("Category"), "常用");
+        assert_eq!(self.root.apps()[2].text("Category"), "Office");
+        assert_eq!(self.root.cfg().text("DisplayCategory"), "常用");
+        self.library_action(DOWN);
+        assert_eq!(self.group, 2);
+        assert_eq!(self.groups[1], "常用");
+        self.library_action(UP);
+        assert_eq!(self.group, 1);
+        self.library_scroll(99);
+        assert_eq!(self.editor.scroll, self.groups.len() - ROWS);
+        self.library_scroll(-99);
+        assert_eq!(self.editor.scroll, 0);
+        capture(self, base, PREFS, "library-groups");
+        assert!(self.edit_group(None));
+        self.changed();
+        assert_eq!(self.root.apps().len(), 8);
+        assert_eq!(self.root.apps()[0].text("Category"), "");
+        assert!(matches!(self.root.cfg().get("DisplayCategory"), Value::Nil));
+        assert!(self.groups.iter().any(String::is_empty));
+        self.editor.group = self.groups.iter().position(String::is_empty).unwrap();
+        assert!(!self.edit_group(None));
+        self.library_action(BACK);
+        self.library_select(3);
+        self.library_action(ICON);
+        capture(self, base, PREFS, "library-palette");
+        assert_eq!(self.editor.previews.len(), icons::COUNT);
+        let expected = icons::preset(11).unwrap();
+        self.library_action(PRESET + 11);
+        assert!(matches!(self.root.apps()[3].get("IconPng"),Value::Image(v) if v.as_ref()==expected));
+        assert!(self.editor.previews.is_empty());
+        self.library_icon(PREFS, 3, true);
+        assert!(matches!(self.root.apps()[3].get("IconPng"), Value::Nil));
+        // A late decoder result must never overwrite a different record.
+        for (target, data) in [("pid:other", Some(expected.clone())), ("pid:fixture-3", None)] {
+            self.editor.pending =
+                Some(Pending { item: 3, target: target.into(), worker: thread::spawn(move || data) });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while self.library_busy() && std::time::Instant::now() < deadline {
+                self.library_tick();
+                thread::yield_now();
+            }
+            assert!(!self.library_busy());
+            assert!(matches!(self.root.apps()[3].get("IconPng"), Value::Nil));
+        }
+        self.editor.pending = Some(Pending {
+            item: 3,
+            target: "pid:fixture-3".into(),
+            worker: thread::spawn(move || Some(expected)),
+        });
+        self.library_action(BACK);
+        self.library_tick();
+        assert!(!self.library_busy());
+        assert!(matches!(self.root.apps()[3].get("IconPng"), Value::Nil));
+        self.library_action(ALL);
+        assert_eq!(self.chosen_len(), 8);
+        assert!(self.library_key(PREFS, 27));
+        assert_eq!(self.chosen_len(), 0);
+        self.library_select(0);
+        self.library_action(ITEM + 1);
+        self.library_action(PIN);
+        self.remove_selected(&[0, 1]);
+        assert!(self.root.pins().is_empty());
+        assert_eq!(self.root.apps().len(), 6);
+        assert_eq!(self.root.apps()[0].text("Target"), "pid:fixture-2");
+        self.library_action(ALL);
+        assert!(self.move_selected(None));
+        self.changed();
+        assert!(self.root.apps().iter().all(|v| v.flag("AllOnly")));
+        self.library_action(ALL);
+        assert!(self.move_selected(Some("")));
+        self.changed();
+        assert!(self.root.apps().iter().all(|v| !v.flag("AllOnly")));
+        self.root.remove_key("CategoryOrder");
+        self.root.entries()[0].set("Category", "临时组");
+        self.rebuild();
+        self.group = self.groups.iter().position(|g| g == "临时组").unwrap() + 1;
+        self.filter();
+        self.library_action(ALL);
+        assert!(self.move_selected(Some("")));
+        self.changed();
+        assert_eq!(self.groups[self.group - 1], "临时组");
+        assert!(self.view.is_empty() && self.selected.is_none());
+        self.worker.clear_images();
+        self.root = original;
+        self.query = query;
+        self.group = group;
+        self.letter = letter;
+        self.status = status;
+        self.rebuild();
+        self.settings(page);
+        self.layout();
+    }
+}

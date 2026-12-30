@@ -126,7 +126,7 @@ unsafe fn suite(base: &Path, total: usize) {
     };
     log("desktop verified");
     search::test_decode();
-    let old = base.join("QigeLauncher/library.json");
+    let old = base.join("QigeLauncher-Rust/library.json");
     fs::create_dir(old.parent().unwrap()).unwrap();
     let windows = env::var("SystemRoot").unwrap().replace('\\', "\\\\");
     let mut json = format!(
@@ -145,7 +145,7 @@ unsafe fn suite(base: &Path, total: usize) {
     }
     json.push_str("]}");
     fs::write(&old, &json).unwrap();
-    let original_calendar = base.join("QigeLauncher/calendar.json");
+    let original_calendar = base.join("QigeLauncher-Rust/calendar.json");
     fs::write(&original_calendar, b"[]").unwrap();
     let then = Instant::now();
     SetProcessDpiAwarenessContext(-4);
@@ -228,20 +228,73 @@ unsafe fn suite(base: &Path, total: usize) {
         }
         app.hide_panel();
         log(&format!("large library after scroll + hide {}", memory()));
+        let (pending, cached, tiles) = app.worker.cached();
+        assert!(pending + cached <= app.root.pins().len() + app.tasks.len());
+        assert_eq!(tiles, 0);
+        let order = app.view.clone();
+        app.query = "测试软件 9".into();
+        app.filter();
+        assert!(app.view.len() < total);
+        app.action(DOCK, A::Settings);
+        assert_eq!(app.view, order);
+        assert!(app.all_apps.is_none());
+        app.finish(false);
+        if env::var_os("QIGE_NATIVE_SOAK").is_some() {
+            for cycle in 1..=20 {
+                app.show_panel();
+                app.offset = cycle * 400;
+                app.paint(PANEL);
+                app.hide_panel();
+                flush(&mut app);
+                assert!(!app.wall.ready());
+                if cycle % 5 == 0 {
+                    log(&format!("hidden cycle={cycle} {}", memory()));
+                }
+            }
+            // Fast hide can precede the last cooperative WIC cancellation.
+            // Measure again with the same message pump after the worker settles.
+            for _ in 0..50 {
+                thread::sleep(Duration::from_millis(10));
+                flush(&mut app);
+            }
+            assert!(!app.wall.ready() && !visible(app.windows[PANEL]));
+            let (pending, cached, tiles) = app.worker.cached();
+            assert_eq!(tiles, 0);
+            assert!(pending + cached <= app.root.pins().len() + app.tasks.len());
+            log(&format!("hidden idle {}", memory()));
+        }
     } else {
         capture(&mut app, base, PREFS, "library");
+        app.library_editor_check(base);
+        app.appearance_check(base);
+        app.launch_check();
+        app.finder_check(base);
+        app.history_check(base);
+        app.preview_check(base);
+        log("PASS appearance, input, login preferences, settings search and thumbnail fixtures");
+        app.settings(0);
+        app.action(PREFS, A::Group(1));
+        click(&mut app, PREFS, A::DefaultGroup);
+        assert_eq!(app.root.default_group(&app.groups), 1);
+        app.action(PREFS, A::Group(0));
+        click(&mut app, PREFS, A::DefaultGroup);
+        assert_eq!(app.root.default_group(&app.groups), 0);
+        app.dock_editor_check(base);
+        app.tray_check(base);
+        app.quick_check(base);
+        log("PASS library editing, groups, icon round trips, Dock pins, quick settings and tray");
         crate::taskbar_guard::recovery::check(base);
         taskbar::check();
         app.settings(3);
         app.paint(PREFS);
-        click(&mut app, PREFS, A::Toggle("RustHideTaskbar"));
-        assert!(app.root.cfg().flag("RustHideTaskbar") && !app.root.cfg().flag("HideDock"));
+        click(&mut app, PREFS, A::Toggle("HideWindowsTaskbar"));
+        assert!(app.root.cfg().flag("HideWindowsTaskbar") && !app.root.cfg().flag("HideDock"));
         click(&mut app, PREFS, A::Toggle("HideDock"));
-        assert!(!app.root.cfg().flag("RustHideTaskbar") && app.root.cfg().flag("HideDock"));
-        click(&mut app, PREFS, A::Toggle("RustHideTaskbar"));
+        assert!(!app.root.cfg().flag("HideWindowsTaskbar") && app.root.cfg().flag("HideDock"));
+        click(&mut app, PREFS, A::Toggle("HideWindowsTaskbar"));
         assert!(visible(app.windows[DOCK]));
         app.finish(false);
-        assert!(!app.root.cfg().flag("RustHideTaskbar"));
+        assert!(!app.root.cfg().flag("HideWindowsTaskbar"));
         assert!(!app.root.cfg().flag("HideDock"));
         app.settings(0);
         log("PASS simulated dual-monitor taskbar, recovery, malformed journal and cancelled draft");
@@ -300,6 +353,10 @@ unsafe fn suite(base: &Path, total: usize) {
         assert!(app.index.note.is_empty());
         app.key(39);
         assert_eq!(app.focus, 1);
+        click(&mut app, PANEL, A::SearchScope(true));
+        assert!(app.full_search());
+        click(&mut app, PANEL, A::SearchScope(false));
+        assert!(!app.full_search());
         click(&mut app, PANEL, A::Settings);
         for page in 1..7 {
             click(&mut app, PREFS, A::Page(page));
@@ -328,6 +385,9 @@ unsafe fn suite(base: &Path, total: usize) {
         capture(&mut app, base, BAR, "bar");
         click(&mut app, PREFS, A::Page(7));
         app.indicator_check();
+        app.network_check(base);
+        app.bar_layout_check(base);
+        log("PASS four bar edges, vertical drag, overflow and reservation lifecycle");
         let orig = app.bar_flags();
         for flag in [256, 512, 1024, 2048] {
             click(&mut app, PREFS, A::BarItem(flag));
@@ -469,7 +529,7 @@ unsafe fn suite(base: &Path, total: usize) {
         // Dispatch a normal close through the real message pump and then exit.
         assert_ne!(PostMessageW(app.windows[PANEL], 0x10, 0, 0), 0);
         assert_ne!(PostMessageW(0, 0x12, 0, 0), 0);
-        app.pump();
+        app.pump(false);
         assert!(!visible(app.windows[PANEL]));
     }
     for dll in [
@@ -490,10 +550,25 @@ unsafe fn suite(base: &Path, total: usize) {
         let imported = crate::data::read(Path::new(&path)).unwrap();
         log(&format!("read-only import: {} items, {} pins", imported.apps().len(), imported.pins().len()));
     }
-    let bad = base.join("QigeLauncher-Rust/library.json");
+    let bad = base.join("QigeLauncher/library.json");
     fs::write(&bad, "{").unwrap();
     assert!(Store::open(base).is_err());
     assert_eq!(fs::read_to_string(&bad).unwrap(), "{");
+    let backup = bad.with_file_name("library.json.bak");
+    fs::write(&backup, br#"{"Entries":[{"Name":"B","Target":"b.exe"}]}"#).unwrap();
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _locked = fs::OpenOptions::new().read(true).share_mode(0).open(&bad).unwrap();
+        assert!(Store::open(base).is_err(), "locked library must not revert to an older backup");
+    }
+    assert_eq!(Store::open(base).unwrap().1.apps()[0].text("Target"), "b.exe");
+    assert_eq!(fs::read_to_string(&bad).unwrap(), "{");
+    fs::remove_file(&bad).unwrap();
+    assert_eq!(Store::open(base).unwrap().1.apps().len(), 1);
+    assert!(!bad.exists());
+    fs::write(&bad, br#"{"Entries":[{"Name":"A","Target":"a.exe"}]}"#).unwrap();
+    assert_eq!(Store::open(base).unwrap().1.apps()[0].text("Target"), "a.exe");
+    log("PASS installed profile precedence, existing backup recovery, non-destructive open");
     assert_eq!(fs::read_to_string(&old).unwrap(), json);
     log("PASS isolated Rust UI and data");
 }

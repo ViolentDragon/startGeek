@@ -18,6 +18,8 @@ use std::{
 mod actions;
 #[path = "animation.rs"]
 mod animation;
+#[path = "bar_layout.rs"]
+mod bar_layout;
 #[cfg(native_test)]
 #[path = "../../tests/native_test.rs"]
 pub mod check;
@@ -25,12 +27,21 @@ pub mod check;
 mod cursors;
 #[path = "deflate.rs"]
 mod deflate;
+#[path = "dock_tools.rs"]
+mod dock_tools;
 #[path = "effects.rs"]
 mod effects;
 #[path = "inbox.rs"]
 mod inbox;
 #[path = "indicators.rs"]
 mod indicators;
+#[path = "launch_options.rs"]
+mod launch_options;
+#[path = "setting_search.rs"]
+mod setting_search;
+#[path = "window_preview.rs"]
+mod window_preview;
+use indicators::dock_quick;
 #[path = "island.rs"]
 mod island;
 #[path = "media.rs"]
@@ -62,10 +73,13 @@ const PHONE: usize = 6;
 const PET: usize = 7;
 const WIDGETS: usize = 8;
 const STATUS: usize = 9;
-const WINDOW_COUNT: usize = 10;
+const TOOLS: usize = 10;
+const PREVIEW: usize = 11;
+const WIFI_LIST: usize = 12;
+const WINDOW_COUNT: usize = 13;
 const TITLES: [&str; WINDOW_COUNT] = [
-    "启格 · Rust 预览版",
-    "启格设置 · Rust 预览版",
+    "启格 · 软件收纳",
+    "启格设置",
     "启格 Dock",
     "启格灵动岛",
     "启格顶栏",
@@ -74,6 +88,9 @@ const TITLES: [&str; WINDOW_COUNT] = [
     "启格桌宠",
     "启格 · 天气、新闻与日历",
     "启格 · 系统状态",
+    "启格 · Dock 工具",
+    "启格 · 窗口预览",
+    "可用网络",
 ];
 const PAGES: [(&str, u32); 8] = [
     ("软件管理", 0xe71d),
@@ -93,6 +110,23 @@ pub(crate) enum Action {
     Close,
     Panel,
     Settings,
+    DockTray,
+    DockQuick,
+    TrayItem(usize),
+    DockTool(usize),
+    DefaultGroup,
+    Login,
+    CaptureShortcut,
+    StartIndex,
+    Instance,
+    SearchScope(bool),
+    SearchResult(usize),
+    History(usize),
+    Preview(usize),
+    Network(usize),
+    Appearance(usize),
+    DockEditor(usize),
+    Library(usize),
     Quit,
     Save,
     Hide,
@@ -168,6 +202,7 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
         | 0x7e
         | 0x111
         | 0x113
+        | 0x80af
         | 0x200
         | 0x201
         | 0x202
@@ -247,6 +282,19 @@ pub(crate) struct App {
     letter: i32,
     query: String,
     view: Vec<usize>,
+    all_apps: Option<Vec<usize>>,
+    unfiltered: bool,
+    editor: preferences::library_editor::Editor,
+    dock_editor: preferences::dock_editor::Editor,
+    bar_layout: bar_layout::BarLayout,
+    tools: dock_tools::Tools,
+    quick: dock_quick::Quick,
+    appearance: preferences::appearance::Appearance,
+    launch: launch_options::State,
+    finder: setting_search::Finder,
+    history: preferences::history::History,
+    preview: window_preview::Preview,
+    scope: Option<bool>,
     offset: usize,
     focus: usize,
     page: usize,
@@ -302,7 +350,7 @@ impl App {
         unsafe {
             let module = GetModuleHandleW(std::ptr::null());
             logo = LoadIconW(module, 32512);
-            let class = wide("Qige.Rust.Preview");
+            let class = wide("Qige.Rust.Desktop");
             let def = Class {
                 style: 8, // CS_DBLCLKS, using Windows' configured click timing and distance.
                 proc: procedure,
@@ -319,11 +367,17 @@ impl App {
                 return Err("无法注册窗口类".into());
             }
             for (i, title) in TITLES.iter().enumerate() {
-                if matches!(i, PHONE | INBOX | WIDGETS | BAR | PET | STATUS) {
+                if matches!(i, PHONE | INBOX | WIDGETS | BAR | PET | STATUS | TOOLS | PREVIEW | WIFI_LIST) {
                     continue;
                 }
                 windows[i] = CreateWindowExW(
-                    if matches!(i, DOCK | ISLAND | BAR | PET) { 0x08000088 } else { 0x40000 },
+                    if i == DOCK {
+                        0x08080088
+                    } else if i == ISLAND {
+                        0x08000088
+                    } else {
+                        0x40000
+                    },
                     class.as_ptr(),
                     wide(title).as_ptr(),
                     0x82000000,
@@ -415,6 +469,19 @@ impl App {
             letter: 0,
             query: String::new(),
             view: vec![],
+            all_apps: None,
+            unfiltered: false,
+            editor: Default::default(),
+            dock_editor: Default::default(),
+            bar_layout: Default::default(),
+            tools: Default::default(),
+            quick: Default::default(),
+            appearance: Default::default(),
+            launch: Default::default(),
+            finder: Default::default(),
+            history: Default::default(),
+            preview: Default::default(),
+            scope: None,
             offset: 0,
             focus: 0,
             page: 0,
@@ -435,6 +502,11 @@ impl App {
             index: Default::default(),
         };
         app.rebuild();
+        let default_group = app.root.default_group(&app.groups);
+        if default_group != 0 {
+            app.group = default_group;
+            app.filter();
+        }
         app.layout();
         if !testing {
             unsafe {
@@ -448,11 +520,12 @@ impl App {
                     return Err("无法启动窗口计时器".into());
                 }
             }
+            app.repair_login_on_startup();
         }
         Ok(app)
     }
     fn hotkey(&mut self) -> bool {
-        let key = self.root.cfg().num("RustHotkey", 81);
+        let key = launch_options::shortcut(self.root.cfg());
         if self.testing || self.hot == key {
             return true;
         }
@@ -460,11 +533,18 @@ impl App {
             if self.hot != 0 {
                 UnregisterHotKey(self.windows[PANEL], 1);
             }
-            if (65..=90).contains(&key) && RegisterHotKey(self.windows[PANEL], 1, 0x4003, key as u32) != 0 {
+            if RegisterHotKey(self.windows[PANEL], 1, 0x4000 | (key >> 8) as u32, (key & 255) as u32) != 0 {
                 self.hot = key;
                 return true;
             }
-            if self.hot != 0 && RegisterHotKey(self.windows[PANEL], 1, 0x4003, self.hot as u32) == 0 {
+            if self.hot != 0
+                && RegisterHotKey(
+                    self.windows[PANEL],
+                    1,
+                    0x4000 | (self.hot >> 8) as u32,
+                    (self.hot & 255) as u32,
+                ) == 0
+            {
                 self.hot = 0;
             }
             false
@@ -488,7 +568,15 @@ impl App {
     }
     fn hide_panel(&mut self) {
         self.dismiss_panel();
+        self.release_list_icons();
+    }
+    fn release_list_icons(&mut self) {
         self.worker.clear_images();
+        let pins = self.root.pins();
+        let tasks = &self.tasks;
+        self.worker.retain_icons(|path| {
+            pins.iter().any(|p| p.string() == path) || tasks.iter().any(|t| t.path == path)
+        });
     }
     fn dismiss_panel(&mut self) {
         hide(self.windows[PANEL]);
@@ -508,17 +596,19 @@ impl App {
     }
     fn settings(&mut self, page: usize) {
         if self.backup.is_none() {
+            // Clear the panel filter once, before building the settings view.
+            let reset = self.group != 0 || self.letter != 0;
+            let searching = !self.query.is_empty();
+            self.group = 0;
+            self.letter = 0;
             self.dismiss_panel();
             self.backup = Some(self.root.clone());
-            if self.group != 0 || self.letter != 0 {
-                self.group = 0;
-                self.letter = 0;
+            if reset && !searching {
                 self.filter();
-            } else {
-                self.offset = 0;
-                self.focus = 0;
-                self.selected = None;
             }
+            self.offset = 0;
+            self.focus = 0;
+            self.selected = None;
             self.status.clear();
             // Keep only the rows that are also visible in the default
             // settings page. Avoid decoding these icons twice on transition.
@@ -530,32 +620,56 @@ impl App {
         if self.page == 5 && page != 5 {
             self.cursor_close();
         }
+        if self.page == 3 && page != 3 {
+            self.dock_editor_leave();
+        }
+        self.launch.listening = false;
+        self.history = Default::default();
         self.page = page;
+        if page == 1 {
+            self.read_login();
+        }
+        if page == 3 {
+            self.dock_editor_enter();
+        }
         self.prompt = A::None;
         self.inputs();
         show(self.windows[PREFS], !self.testing);
     }
     fn finish(&mut self, save: bool) {
+        if save && (self.library_busy() || self.appearance_busy()) {
+            self.status = "正在处理图片，请稍后保存。".into();
+            redraw(self.windows[PREFS]);
+            return;
+        }
         let refresh_order = self
             .backup
             .as_ref()
             .is_some_and(|b| b.cfg().flag("CustomTileOrder") != self.root.cfg().flag("CustomTileOrder"));
         if save {
-            if self
-                .backup
-                .as_ref()
-                .is_some_and(|b| b.cfg().num("RustHotkey", 81) != self.root.cfg().num("RustHotkey", 81))
-                && !self.hotkey()
+            if self.backup.as_ref().is_some_and(|b| {
+                launch_options::shortcut(b.cfg()) != launch_options::shortcut(self.root.cfg())
+            }) && !self.hotkey()
             {
                 self.status = "快捷键已被占用，请在「面板与启动」中更换。".into();
                 redraw(self.windows[PREFS]);
                 return;
             }
+            if !self.apply_login(false) {
+                return;
+            }
             if !self.persist() {
+                self.apply_login(true);
                 return;
             }
         }
+        self.launch = Default::default();
+        self.scope = None;
+        self.finder_clear();
+        self.history = Default::default();
         self.reset_widget();
+        self.appearance_reset();
+        self.gallery.clear();
         let mut rebuild = false;
         if let Some(backup) = self.backup.take() {
             let same = |key: &str| match (backup.get(key), self.root.get(key)) {
@@ -571,6 +685,10 @@ impl App {
             }
         }
         self.generation += 1;
+        if self.page == 3 {
+            self.dock_editor_leave();
+        }
+        self.library_reset();
         self.scanning = false;
         self.hotkey();
         hide(self.windows[PREFS]);
@@ -586,20 +704,28 @@ impl App {
         if rebuild {
             self.rebuild();
         } else if filtered || refresh_order {
+            if refresh_order {
+                self.all_apps = None;
+            }
             self.filter();
         } else {
             self.focus = 0;
             self.offset = 0;
         }
 
+        let default_group = self.root.default_group(&self.groups);
+        if default_group != 0 {
+            self.group = default_group;
+            self.filter();
+        }
         self.layout();
         self.taskbar_tick();
-        self.worker.clear_images();
+        self.release_list_icons();
     }
     fn persist(&self) -> bool {
         if let Err(e) = self.store.save(&self.root) {
             if !self.testing {
-                tip(self.windows[self.backup.is_some() as usize], &format!("无法保存预览版收纳库\n{e}"));
+                tip(self.windows[self.backup.is_some() as usize], &format!("无法保存收纳库\n{e}"));
             }
             return false;
         }
@@ -612,30 +738,54 @@ impl App {
             self.persist();
         }
     }
+    fn full_search(&self) -> bool {
+        self.scope.unwrap_or_else(|| self.root.cfg().flag("SearchEntireIndex"))
+    }
     fn filter(&mut self) {
         self.index.reset(
             self.backup.is_none()
-                && self.root.cfg().flag("SearchEntireIndex")
+                && self.full_search()
                 && self.group == 0
                 && self.letter == 0
                 && !self.query.trim().is_empty(),
         );
         let group = if self.group == 0 { None } else { self.groups.get(self.group - 1).map(String::as_str) };
-        self.view = self.root.matches(&self.query, group, self.letter, &self.initials);
+        let all = group.is_none() && self.letter == 0 && self.query.trim().is_empty();
+        if all {
+            self.view =
+                self.all_apps.take().unwrap_or_else(|| self.root.matches("", None, 0, &self.initials));
+        } else {
+            if self.all_apps.is_none() && self.unfiltered {
+                self.all_apps = Some(std::mem::take(&mut self.view));
+            }
+            self.view = self.root.matches(&self.query, group, self.letter, &self.initials);
+        }
+        self.unfiltered = all;
         self.offset = 0;
         self.focus = 0;
         self.selected = None;
+        self.library_reset();
         redraw(self.windows[self.backup.is_some() as usize]);
     }
     fn rebuild(&mut self) {
+        self.unfiltered = false;
+        self.all_apps = None;
+        self.view.clear();
         self.effects.reset_icons();
         // A redraw must not walk the entire library or call WideCharToMultiByte
         // for every title. Keep one initial per entry and a constant-size mask.
         self.alphabet.fill(false);
         self.initials.clear();
         self.initials.reserve(self.root.apps().len());
+        let mut previous = None;
         for app in self.root.apps() {
-            let letter = crate::data::initial(app.text("Name")) as u8;
+            let name = app.text("Name");
+            let first = name.trim().chars().next();
+            let letter = match previous {
+                Some((ch, b)) if ch == first => b,
+                _ => crate::data::initial(name) as u8,
+            };
+            previous = Some((first, letter));
             self.initials.push(letter);
             self.alphabet[letter as usize] = true;
         }
@@ -654,7 +804,9 @@ impl App {
         }
         let zoom = self.dpi;
         let resized = self.input_scale.replace(zoom) != zoom;
-        let visible = 3 | if self.page == 0 { 4 } else { 0 } | if self.prompt != A::None { 8 } else { 0 };
+        let visible = 3
+            | if self.page == 0 || self.dock_editor_search() { 4 } else { 0 }
+            | if self.prompt != A::None { 8 } else { 0 };
         let changed = self.input_visible.replace(visible) ^ visible;
         if !resized && changed == 0 {
             return;
@@ -679,14 +831,16 @@ impl App {
         if self.windows[i] == 0 {
             self.windows[i] = unsafe {
                 CreateWindowExW(
-                    if matches!(i, BAR | PET) {
+                    if i == BAR {
+                        0x08080088
+                    } else if matches!(i, PET | TOOLS | PREVIEW) {
                         0x08000088
-                    } else if i == STATUS {
+                    } else if matches!(i, STATUS | WIFI_LIST) {
                         0x88
                     } else {
                         0x40000
                     },
-                    wide("Qige.Rust.Preview").as_ptr(),
+                    wide("Qige.Rust.Desktop").as_ptr(),
                     wide(TITLES[i]).as_ptr(),
                     0x82000000,
                     0,
@@ -722,20 +876,14 @@ impl App {
         true
     }
     fn place_status(&self) {
-        let bar = bounds(self.windows[BAR]);
-        let px = |x| scale(x, self.dpi);
-        let from = self.hits[BAR]
-            .iter()
-            .find(|(_, a)| *a == self.hover[BAR])
-            .map(|(b, _)| bar.x + px(b.x + b.w() / 2))
-            .unwrap_or(bar.right);
-        let x = (from - px(165)).clamp(bar.x, (bar.right - px(330)).max(bar.x));
-        position(self.windows[STATUS], rect(x, bar.bottom + px(6), px(330), px(156)), px(16), true);
+        position(self.windows[STATUS], self.bar_status_bounds(), scale(16, self.dpi), true);
     }
     fn layout(&mut self) {
+        self.network_close();
         if self.root.cfg().flag("ShowTopBar") {
             self.ensure_window(BAR);
         }
+        self.bar_reserve();
         if self.root.cfg().flag("RustPet") {
             self.ensure_window(PET);
         }
@@ -755,18 +903,16 @@ impl App {
         position(self.windows[PHONE], center(620, 586), px(16), false);
         position(self.windows[INBOX], center(490, 608), px(20), false);
         position(self.windows[WIDGETS], center(540, 590), px(20), false);
-        let cfg = self.root.cfg();
-        let dock_width = self.dock_width(width);
+        let mut dock_area = self.dock_workarea(area);
+        if dock_area == area {
+            dock_area = self.bar_avoid(dock_area);
+        }
+        let dock_width = self.dock_width(scale(dock_area.w(), 1. / zoom));
         let dock_height = self.pitch() + 22;
-        let dock = rect(
-            area.x + (area.w() - px(dock_width)) / 2,
-            area.bottom - px(dock_height + if self.alongside { 94 } else { 6 }),
-            px(dock_width),
-            px(dock_height),
-        );
+        let dock = self.dock_bounds(dock_area, px(dock_width), px(dock_height));
+        let cfg = self.root.cfg();
         let top = cfg.flag("ShowTopBar");
-        let top_y = area.y + px(if self.alongside { 48 } else { 0 });
-        let bar = rect(area.x, top_y, area.w(), px(34));
+        let bar = self.bar_bounds(area);
         for (index, b, r, on) in [(DOCK, dock, 19, !cfg.flag("HideDock")), (BAR, bar, 15, top)] {
             let h = self.windows[index];
             if on {
@@ -780,6 +926,8 @@ impl App {
                 hide(h);
             }
         }
+        self.sync_dock_plate();
+        self.place_tools();
         if visible(self.windows[STATUS]) {
             if top {
                 self.place_status();
@@ -808,7 +956,9 @@ impl App {
             return;
         }
         let fonts = self.fonts.clone();
-        let Some(c) = Canvas::create(h, self.dpi, &fonts, matches!(i, PET | ISLAND)) else { return };
+        let Some(c) = Canvas::create(h, self.dpi, &fonts, matches!(i, PET | ISLAND | BAR | DOCK)) else {
+            return;
+        };
         let mut hits = std::mem::take(&mut self.hits[i]);
         hits.clear();
         match i {
@@ -818,6 +968,9 @@ impl App {
             ISLAND => self.island(&c, &mut hits),
             BAR => self.bar(&c, &mut hits),
             STATUS => self.status_view(&c, &mut hits),
+            PREVIEW => self.preview_view(&c, &mut hits),
+            WIFI_LIST => self.network_view(&c, &mut hits),
+            TOOLS => self.tools_view(&c, &mut hits),
             INBOX => self.inbox_view(&c, &mut hits),
             PHONE => self.phone_view(&c, &mut hits),
             WIDGETS => self.widget_view(&c, &mut hits),
@@ -827,6 +980,7 @@ impl App {
         self.hits[i] = hits;
     }
     fn results(&mut self) {
+        self.tools_tick();
         if self.gallery.collect() {
             redraw(self.windows[PREFS]);
         }
@@ -847,9 +1001,11 @@ impl App {
                             .iter()
                             .skip(self.offset)
                             .take(5)
-                            .any(|&i| apps.get(i).is_some_and(|a| a.text("Target") == path));
+                            .any(|&i| apps.get(i).is_some_and(|a| a.text("Target") == path.as_ref()));
                     }
-                    self.worker.accept(path, icon, link);
+                    if !self.worker.accept(path, icon, link) {
+                        continue;
+                    }
                     icons = true;
                     pins_changed |= pinned;
                 }
@@ -885,13 +1041,13 @@ impl App {
         if icons {
             // E.g. an icon from the previously visible panel should not
             // repaint a preferences form or restart the island renderer.
-            for index in [DOCK, BAR, INBOX, PANEL] {
+            for index in [DOCK, BAR, INBOX, PANEL, PREVIEW] {
                 let h = self.windows[index];
                 if visible(h) {
                     redraw(h);
                 }
             }
-            if list_icons {
+            if list_icons || (self.backup.is_some() && self.page == 3) {
                 redraw(self.windows[PREFS]);
             }
         }
@@ -940,14 +1096,25 @@ impl App {
             return;
         }
         if self.updates.ready() {
-            if self.phone_active() || self.scanning || self.drive_pending() || self.island_editing() {
+            if self.phone_active()
+                || self.scanning
+                || self.drive_pending()
+                || self.island_editing()
+                || self.library_busy()
+                || self.appearance_busy()
+            {
                 self.status = "请先结束投屏、扫描、文件传输或待办编辑，再安装更新。".into();
                 redraw(self.windows[PREFS]);
                 return;
             }
-            if !self.persist() {
+            if !self.hotkey() || !self.apply_login(false) {
                 return;
             }
+            if !self.persist() {
+                self.apply_login(true);
+                return;
+            }
+            self.launch = Default::default();
             self.backup = Some(self.root.clone());
         }
         self.status.clear();
@@ -955,6 +1122,12 @@ impl App {
         redraw(self.windows[PREFS]);
     }
     fn timer(&mut self) {
+        self.library_tick();
+        self.appearance_tick();
+        self.finder_tick();
+        self.preview_tick();
+        self.bar_drag_tick();
+        self.tools_tick();
         self.phone_tick();
         self.media_tick();
         self.indicator_tick();
@@ -1047,13 +1220,34 @@ impl App {
         if i == STATUS && self.status_pointer(i, m.id, p) {
             return;
         }
+        if !self.updates.installing() {
+            if self.preview_pointer(i, &m, p) {
+                return;
+            }
+            if i == WIFI_LIST && self.network_pointer(&m, p) {
+                return;
+            }
+            if i == BAR && self.bar_pointer(m.id, p) {
+                return;
+            }
+        }
         if self.animate_event(i, &m, p) {
             return;
         }
         if self.updates.installing() && !matches!(m.id, 0x0f | 0x113 | work::READY) {
             return;
         }
+        if i == PREFS && self.dock_editor_event(&m, p) {
+            return;
+        }
+        if i == TOOLS && self.tools_pointer(&m, p) {
+            return;
+        }
+        if m.id == 0x201 && i != TOOLS && i != DOCK && visible(self.windows[TOOLS]) {
+            self.tools_close();
+        }
         match m.id {
+            0x80af if i == BAR && m.w == 1 => self.layout(),
             0x0f => self.paint(i),
             code if search::message(code) => self.index_reply(code, m.w as u32),
             id if id >= 0xc000 && id == SHELL.get() => {
@@ -1082,6 +1276,7 @@ impl App {
             0x10 => self.action(i, A::Close),
             0x7e => self.layout(),
             0x113 if i == PANEL && m.w == 1 => self.timer(),
+            0x113 if i == TOOLS && m.w == 1 => self.tools_tick(),
             0x219 if i == PANEL => {
                 self.phone_device_change(m.w);
                 self.drive_changed();
@@ -1097,37 +1292,7 @@ impl App {
             work::READY => self.results(),
             0x111 if m.w >> 16 == 0x300 => {
                 if m.l == self.controls[1] && self.backup.is_some() {
-                    let q = title(m.l).to_lowercase();
-                    if !q.is_empty() {
-                        for (page, terms) in [
-                            "软件管理分组添加扫描",
-                            "面板与启动快捷键分区固定项",
-                            "灵动岛待办消息中心通知微信会话定位桌宠手机互联usb投屏天气城市日历新闻音乐播放器停靠边缘布局与内容默认内容贴边隐藏u盘移动硬盘",
-                            "dock固定运行软件接管系统任务栏全局窗口动画神灯悬停放大",
-                            "外观壁纸颜色透明度在线壁纸哲风",
-                            "鼠标美化",
-                            "关于版本自动升级更新下载",
-                            "顶栏显示时钟位置输入法网络音量声音电量电池cpu处理器内存性能日期时间",
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            if terms.contains(&q) {
-                                if page == 2 {
-                                    self.island_tab = if "待办".contains(&q) {
-                                        1
-                                    } else if "停靠边缘布局与内容默认内容".contains(&q) {3
-                                    } else if "桌宠".contains(&q) {
-                                        2
-                                    } else {
-                                        0
-                                    };
-                                }
-                                self.settings(page);
-                                break;
-                            }
-                        }
-                    }
+                    self.find_setting(&title(m.l));
                 } else if (m.l == self.controls[0] && self.backup.is_none())
                     || (m.l == self.controls[2] && self.backup.is_some())
                 {
@@ -1211,6 +1376,9 @@ impl App {
             0x20a if i == ISLAND => self.island_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == INBOX => self.inbox_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == WIDGETS => self.widget_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
+            0x20a if i == PREFS && self.page == 6 => {
+                self.history_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 });
+            }
             0x20a if i == PREFS && self.page == 5 => {
                 self.cursor_action(if (m.w >> 16) as i16 > 0 { 1 } else { 2 })
             }
@@ -1222,6 +1390,9 @@ impl App {
             }
             0x20a if i <= PREFS => {
                 let direction = if (m.w >> 16) as i16 > 0 { -1 } else { 1 };
+                if i == PREFS && self.page == 0 && self.library_scroll(direction) {
+                    return;
+                }
                 self.scroll(i, direction);
             }
             _ => {}
@@ -1232,12 +1403,21 @@ impl App {
             self.dispatch(m);
         }
     }
-    fn pump(&mut self) {
-        self.show_panel();
+    fn pump(&mut self, startup: bool) {
+        if !startup {
+            self.show_panel();
+        }
         let mut m = Msg::default();
         while self.running && unsafe { GetMessageW(&mut m, 0, 0, 0) } > 0 {
             if m.id == 0x100 && m.w == 27 && m.hwnd == self.windows[STATUS] && m.hwnd != 0 {
                 hide(m.hwnd);
+                continue;
+            }
+            if m.id == 0x100 && m.w == 27 && m.hwnd != 0 && m.hwnd == self.windows[WIFI_LIST] {
+                self.network_escape();
+                continue;
+            }
+            if matches!(m.id, 0x100 | 0x104) && self.launch.listening && self.launch_key(m.w as i32) {
                 continue;
             }
             if self.island_key(&m) {
@@ -1260,6 +1440,10 @@ impl Drop for App {
     fn drop(&mut self) {
         self.cancel_island_editor();
         self.stop_animation();
+        self.preview_close();
+        self.network_close();
+        self.tools_close();
+        self.bar_release();
         self.taskbar.release();
         unsafe {
             if SHELL.replace(0) != 0 {
@@ -1286,7 +1470,12 @@ pub(crate) fn run() -> i32 {
     let mut wake = std::ptr::null_mut();
     unsafe {
         SetProcessDpiAwarenessContext(-4);
-        match launcher::qige_start(wide("Local\\Qige.Rust.Preview.v1").as_ptr(), 0, &mut wake) {
+        let startup = std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--startup"));
+        match launcher::qige_start(
+            wide("Local\\Qige.Launcher.Show.15B62A").as_ptr(),
+            startup as i32,
+            &mut wake,
+        ) {
             0 => return 0,
             1 => {}
             _ => return 1,
@@ -1296,7 +1485,7 @@ pub(crate) fn run() -> i32 {
             let base = std::env::var_os("LOCALAPPDATA").ok_or("缺少本地应用数据目录")?;
             let _graphics = Engine::new().ok_or("无法初始化绘图引擎")?;
             let mut app = App::open(Path::new(&base), wake as H, false)?;
-            app.pump();
+            app.pump(startup);
             Ok::<(), String>(())
         })();
         if let Err(e) = &result {

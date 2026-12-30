@@ -1,6 +1,9 @@
-//! The preview has its own protocol. No URL, executable name, command or
+//! Windows x64 segmented updates. No URL, executable name, command or
 //! destination comes from a manifest. An official WPF package is never eligible.
 use crate::{upgrade, win::*};
+#[cfg(not(native_assistant))]
+#[path = "legacy_install.rs"]
+mod legacy_install;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
@@ -14,8 +17,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-pub const VERSION: &str = "0.4.0";
-const NAME: &str = "Qige-Rust.exe";
+pub const VERSION: &str = include!("version.rs");
+const NAME: &str = "Qige.exe";
 const PART: u64 = 4 * 1024 * 1024;
 const MAX: u64 = 100 * 1024 * 1024;
 const SITES: [(&str, &str); 2] = [
@@ -25,9 +28,9 @@ const SITES: [(&str, &str); 2] = [
 type Result<T> = std::result::Result<T, &'static str>;
 const IO: &str = "无法写入更新文件，请检查安装目录和可用空间";
 const NETWORK: &str = "更新源暂时不可用，请稍后重试";
-const INVALID: &str = "预览版更新包校验失败，已保留当前版本";
+const INVALID: &str = "更新包校验失败，已保留当前版本";
 const STOP: &str = "已取消更新";
-const META: &str = "预览版更新清单无效";
+const META: &str = "更新清单无效";
 fn path16(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
@@ -222,7 +225,7 @@ impl Http {
 }
 fn session() -> Result<Http> {
     unsafe {
-        let h = Http::open(WinHttpOpen(wide("Qige-Rust/0.2").as_ptr(), 4, 0, 0, 0))?;
+        let h = Http::open(WinHttpOpen(wide("Qige/3").as_ptr(), 4, 0, 0, 0))?;
         if WinHttpSetTimeouts(h.0, 5000, 6000, 8000, 20000) == 0 {
             return Err(NETWORK);
         }
@@ -293,7 +296,7 @@ fn check(src: &impl Source, mode: i32, progress: &Progress) -> Result<Option<Rel
         progress.check()?;
         let mut bytes = Vec::new();
         match src
-            .read(site, "Qige-Rust.txt", 4096, progress, &mut |b| {
+            .read(site, "Qige-Native.txt", 4096, progress, &mut |b| {
                 bytes.extend_from_slice(b);
                 Ok(())
             })
@@ -327,6 +330,9 @@ fn preview_identity(path: &Path) -> Result<String> {
     {
         return Err(INVALID);
     }
+    version_info(path)
+}
+fn version_info(path: &Path) -> Result<String> {
     let name = path16(path);
     unsafe {
         let len = GetFileVersionInfoSizeW(name.as_ptr(), &mut 0);
@@ -338,15 +344,20 @@ fn preview_identity(path: &Path) -> Result<String> {
             return Err(INVALID);
         }
         let attr = |key: &str| -> Result<String> {
-            let key = wide(&format!(r"\StringFileInfo\080404b0\{key}"));
-            let mut n = 0;
-            let mut p = ptr::null();
-            if VerQueryValueW(data.as_ptr(), key.as_ptr(), &mut p, &mut n) == 0 || p.is_null() || n > 256 {
-                return Err(INVALID);
+            for language in ["080404b0", "000004b0", "040904b0"] {
+                let key = wide(&format!(r"\StringFileInfo\{language}\{key}"));
+                let mut n = 0;
+                let mut p = ptr::null();
+                if VerQueryValueW(data.as_ptr(), key.as_ptr(), &mut p, &mut n) != 0
+                    && !p.is_null()
+                    && n <= 256
+                {
+                    return Ok(string(std::slice::from_raw_parts(p, n as usize)));
+                }
             }
-            Ok(string(std::slice::from_raw_parts(p, n as usize)))
+            Err(INVALID)
         };
-        if attr("OriginalFilename")? != NAME || attr("ProductName")? != "启格 Rust" {
+        if attr("OriginalFilename")? != NAME || attr("ProductName")? != "启格" {
             return Err(INVALID);
         }
         let tag = format!("v{}", attr("ProductVersion")?);
@@ -406,7 +417,7 @@ fn fetch(src: &impl Source, r: &Release, dir: &Path, auto: bool, progress: &Prog
                 let mut done = 0;
                 let res = src.read(
                     (r.source + k) % 2,
-                    &format!("Qige-Rust-{i:02}.bin"),
+                    &format!("Qige-Native-{i:02}.bin"),
                     len as usize,
                     progress,
                     &mut |buf| {
@@ -465,14 +476,12 @@ mod install {
         wide(&format!("Local\\Qige.Rust.Update.{pid}"))
     }
     fn cache() -> Result<PathBuf> {
-        Ok(PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(IO)?)
-            .join("QigeLauncher-Rust")
-            .join("updates"))
+        Ok(PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(IO)?).join("QigeLauncher").join("updates"))
     }
     pub(super) fn launch(stage: &Path, r: &Release) -> Result<()> {
         let current = std::env::current_exe().map_err(|_| IO)?;
         if current.file_name().and_then(|n| n.to_str()) != Some(NAME) {
-            return Err("请将预览版文件名恢复为 Qige-Rust.exe 后再安装");
+            return Err("请将主程序文件名恢复为 Qige.exe 后再安装");
         }
         let _guard = checked(stage, r)?;
         if stage != cache()?.join(format!("{}.exe", r.hash))
@@ -486,7 +495,7 @@ mod install {
             return Err(IO);
         }
         let mut child =
-            Command::new(stage).args(["--install-preview", &pid.to_string()]).spawn().map_err(|_| IO)?;
+            Command::new(stage).args(["--install-native", &pid.to_string()]).spawn().map_err(|_| IO)?;
         if unsafe { WaitForSingleObject(ready.0, 12000) } != 0 {
             let _ = child.kill();
             let _ = child.wait();
@@ -510,7 +519,7 @@ mod install {
         {
             return Err(INVALID);
         }
-        // No target argument is accepted. Only update the parent preview.
+        // No target argument is accepted. Only update the parent application.
         let target = PathBuf::from(String::from_utf16(&path[..n as usize]).map_err(|_| IO)?);
         let old = preview_identity(&target)?;
         if target.file_name().and_then(|n| n.to_str()) != Some(NAME)
@@ -520,7 +529,7 @@ mod install {
             return Err(INVALID);
         }
         let old_digest = digest(&target)?;
-        let (package, mut file) = fresh(target.with_file_name(format!(".Qige-Rust-{pid}.new")))?;
+        let (package, mut file) = fresh(target.with_file_name(format!(".Qige-Native-{pid}.new")))?;
         let mut src = locked(&me)?;
         std::io::copy(&mut src, &mut file).map_err(|_| IO)?;
         file.sync_all().map_err(|_| IO)?;
@@ -538,13 +547,13 @@ mod install {
             let _ = Command::new(&target).spawn();
             return Err(IO);
         }
-        Command::new(&target).args(["--updated-preview", &hash]).spawn().map_err(|_| IO)?;
+        Command::new(&target).args(["--updated-native", &hash]).spawn().map_err(|_| IO)?;
         Ok(())
     }
     pub(super) fn command() -> Option<i32> {
         let mut a = std::env::args_os().skip(1);
         let mode = a.next()?;
-        if mode == "--install-preview" {
+        if mode == "--install-native" {
             let pid = a.next().and_then(|n| n.to_str()?.parse().ok());
             let result = pid.ok_or(INVALID).and_then(apply);
             if let Err(msg) = result {
@@ -553,7 +562,7 @@ mod install {
             }
             return Some(0);
         }
-        if mode == "--updated-preview" {
+        if mode == "--updated-native" {
             let hash = a.next()?.into_string().ok()?;
             if hex(&hash) {
                 thread::spawn(move || {
@@ -573,9 +582,9 @@ mod install {
         None
     }
 }
-#[cfg(not(native_test))]
+#[cfg(not(any(native_test, native_assistant)))]
 pub fn installer() -> Option<i32> {
-    install::command()
+    legacy_install::command().or_else(install::command)
 }
 
 fn commit(package: &Path, target: &Path) -> Result<()> {
@@ -647,12 +656,12 @@ impl Service {
             return msg.into();
         }
         match &self.state {
-            State::Idle => "仅接收独立 Rust 预览版，不影响正式版。".into(),
-            State::Checking => "正在检查预览版更新…".into(),
-            State::Current => "当前已是最新预览版".into(),
+            State::Idle => "可从 GitHub 或 Gitee 获取启格更新。".into(),
+            State::Checking => "正在检查更新…".into(),
+            State::Current => "当前已是最新版本".into(),
             State::Available(r) => format!("发现 {}  ·  {:.1} MiB", r.tag, r.size as f64 / 1048576.),
             State::Downloading(r) => format!("正在下载 {}  ·  {}%", r.tag, self.percent().unwrap_or(0)),
-            State::Ready(r, _) => format!("{} 已校验，点击安装后仅重启预览版。", r.tag),
+            State::Ready(r, _) => format!("{} 已校验，点击安装后将重启启格。", r.tag),
             State::Installing => "正在校验并准备重启，请稍候…".into(),
         }
     }
@@ -770,7 +779,70 @@ impl Service {
     }
 }
 
-#[cfg(native_test)]
+#[cfg(native_assistant)]
+pub fn assistant() -> Result<()> {
+    let mut choice = pick(0, "启格主程序\0Qige.exe\0", false);
+    let Some(file) = choice.pop() else { return Ok(()) };
+    let target = PathBuf::from(file);
+    if target.file_name().and_then(|n| n.to_str()) != Some(NAME)
+        || !target.is_absolute()
+        || !fs::symlink_metadata(&target).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    {
+        return Err("请选择已安装的启格主程序 Qige.exe。");
+    }
+    let original = digest(&target)?;
+    let old = version(&version_info(&target)?)?;
+    let p = Progress::default();
+    let src = session()?;
+    let mut found = None;
+    for site in 0..SITES.len() {
+        let mut body = Vec::new();
+        if src
+            .read(site, "Qige-Native.txt", 4096, &p, &mut |b| {
+                body.extend_from_slice(b);
+                Ok(())
+            })
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(release) = Release::parse(&body, site) else { continue };
+        if found.as_ref().is_none_or(|(v, _)| version(&release.tag).is_ok_and(|n| n > *v)) {
+            found = Some((version(&release.tag)?, release));
+        }
+    }
+    let (latest, r) = found.ok_or(NETWORK)?;
+    if latest <= old {
+        tip(0, "当前已是最新版本。");
+        return Ok(());
+    }
+    let question = format!(
+        "将以下主程序升级到 {}？\n{}\n\n请先退出启格。收纳库和个人设置将保留。",
+        r.tag,
+        target.display()
+    );
+    if unsafe { MessageBoxW(0, wide(&question).as_ptr(), wide("启格升级助手").as_ptr(), 0x124) } != 6 {
+        return Ok(());
+    }
+    let folder = std::env::current_exe().map_err(|_| IO)?.parent().ok_or(IO)?.to_path_buf();
+    let package = fetch(&src, &r, &folder.join("updates"), true, &p)?;
+    let mut src = checked(&package, &r)?;
+    let (tmp, mut out) = fresh(target.with_file_name(format!(".Qige-{}.new", std::process::id())))?;
+    std::io::copy(&mut src, &mut out).map_err(|_| IO)?;
+    out.sync_all().map_err(|_| IO)?;
+    drop(out);
+    drop(checked(&tmp.0, &r)?);
+    if digest(&target)? != original {
+        return Err("程序文件已更改，请重新选择。");
+    }
+    commit(&tmp.0, &target)?;
+    drop(src);
+    let _ = fs::remove_file(package);
+    std::process::Command::new(&target).spawn().map_err(|_| IO)?;
+    Ok(())
+}
+
+#[cfg(any(native_test, native_assistant))]
 pub fn verify_published(base: &Path, preview: &Path) -> Result<()> {
     let src = session()?;
     let expected = digest(preview)?;
@@ -780,7 +852,7 @@ pub fn verify_published(base: &Path, preview: &Path) -> Result<()> {
         let p = Progress::default();
         let dir = base.join(format!("verify-source-{}-{}", std::process::id(), site));
         println!("Fetching from {}", SITES[site].0);
-        src.read(site, "Qige-Rust.txt", 4096, &p, &mut |b| {
+        src.read(site, "Qige-Native.txt", 4096, &p, &mut |b| {
             bytes.extend_from_slice(b);
             Ok(())
         })?;
@@ -800,6 +872,7 @@ pub fn verify_published(base: &Path, preview: &Path) -> Result<()> {
 
 #[cfg(native_test)]
 pub fn test(base: &Path, preview: &Path) {
+    legacy_install::check(base, preview);
     use std::cell::Cell;
     struct Fixture<'a> {
         payload: &'a [u8],
@@ -820,10 +893,10 @@ pub fn test(base: &Path, preview: &Path) {
             if site == 0 {
                 return Err(NETWORK);
             }
-            if name == "Qige-Rust.txt" {
+            if name == "Qige-Native.txt" {
                 return emit(&self.meta);
             }
-            let i: usize = name.trim_start_matches("Qige-Rust-").trim_end_matches(".bin").parse().unwrap();
+            let i: usize = name.trim_start_matches("Qige-Native-").trim_end_matches(".bin").parse().unwrap();
             self.reads.set(self.reads.get() + 1);
             if i == 1 && self.bad {
                 return emit(&[1, 2, 3]);

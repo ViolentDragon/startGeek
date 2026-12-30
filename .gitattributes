@@ -1,9 +1,18 @@
 * text=auto
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
-*.cs text
+*.cs text export-ignore
 *.rs text eol=lf
-*.xaml text
+*.xaml text export-ignore
+*.csproj export-ignore
+src/*-resources.ps1 export-ignore
+src/genie-*.ps1 export-ignore
+src/build-logo.ps1 export-ignore
+tests/prepare-test.ps1 export-ignore
+tests/run-test.ps1 export-ignore
+tests/verify-genie*.ps1 export-ignore
+tests/test-android-phone.ps1 export-ignore
+tests/test-cursors.ps1 export-ignore
 *.md text eol=lf
 *.png binary
 *.ico binary

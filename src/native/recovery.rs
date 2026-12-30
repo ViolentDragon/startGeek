@@ -70,6 +70,12 @@ fn flag(value: &Value, name: &str) -> io::Result<bool> {
     let Value::Flag(b) = value.get(name) else { return Err(InvalidData.into()) };
     Ok(*b)
 }
+fn optional_flag(value: &Value, name: &str) -> io::Result<bool> {
+    match value.get(name) {
+        Value::Nil => Ok(false),
+        _ => flag(value, name),
+    }
+}
 fn list<'a>(value: &'a Value, name: &str) -> io::Result<&'a [Value]> {
     match value.get(name) {
         Value::Array(a) if a.len() <= 256 => Ok(a),
@@ -84,13 +90,11 @@ fn recover(mask: &mut Mask) -> io::Result<()> {
         return Err(InvalidData.into());
     }
     let record = parse(&bytes)?;
-    if flag(&record, "UndoAutoHide")? {
-        return Err(InvalidData.into());
-    }
     let mut restore = Mask {
         path: mask.path.clone(),
         bars: mask.bars.clone(),
-        restore_auto_hide: flag(&record, "RestoreAutoHide")?,
+        restore_auto_hide: optional_flag(&record, "RestoreAutoHide")?,
+        undo_auto_hide: optional_flag(&record, "UndoAutoHide")?,
         ..Mask::default()
     };
     for entry in list(&record, "Windows")? {
@@ -114,7 +118,11 @@ fn recover(mask: &mut Mask) -> io::Result<()> {
             restore.saved.push(saved);
         }
     }
-    for entry in list(&record, "WorkAreas")? {
+    let areas = match record.get("WorkAreas") {
+        Value::Nil => &[][..], // Journals predating work-area management.
+        _ => list(&record, "WorkAreas")?,
+    };
+    for entry in areas {
         let monitor = number(entry, "Handle")?;
         let screen = [
             number(entry, "Left")?,
@@ -164,13 +172,9 @@ fn recover(mask: &mut Mask) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(guard_fixture))]
-pub(super) fn session(base: PathBuf, session: u32) -> io::Result<()> {
+fn resume(base: &Path, session: u32) -> io::Result<Mask> {
     let file = format!("taskbar-restore-{session}.json");
-    if crate::win::alongside() || base.join("QigeLauncher").join(&file).try_exists()? {
-        return Err(WouldBlock.into());
-    }
-    let dir = base.join("QigeLauncher-Rust");
+    let dir = base.join("QigeLauncher");
     fs::create_dir_all(&dir)?;
     let mut mask = Mask { path: dir.join(file), ..Mask::default() };
     enumerate(&mut mask.bars);
@@ -180,6 +184,17 @@ pub(super) fn session(base: PathBuf, session: u32) -> io::Result<()> {
     if mask.path.try_exists()? {
         recover(&mut mask)?;
     }
+    Ok(mask)
+}
+
+#[cfg(not(guard_fixture))]
+pub(super) fn session(base: PathBuf, session: u32) -> io::Result<()> {
+    if crate::win::alongside() {
+        return Err(WouldBlock.into());
+    }
+    // The current session owns the original launcher's journal under
+    // the same guard mutex. Its existence is a recovery request.
+    let mut mask = resume(&base, session)?;
     if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("recover")) {
         return Ok(());
     }
@@ -197,9 +212,10 @@ pub(super) fn session(base: PathBuf, session: u32) -> io::Result<()> {
 
 #[cfg(all(guard_fixture, native_test))]
 pub(crate) fn check(dir: &Path) {
-    let path = dir.join("guard-test.json");
-    let mut mask = Mask { path: path.clone(), ..Mask::default() };
-    enumerate(&mut mask.bars);
+    let base = dir.join("guard-fixture");
+    let mut mask = resume(&base, 17).unwrap();
+    let path = base.join("QigeLauncher").join("taskbar-restore-17.json");
+    assert_eq!(mask.path, path);
     assert_eq!(mask.bars.len(), 2);
     mask.cover().unwrap();
     mask.policy(appbar).unwrap();
@@ -219,16 +235,38 @@ pub(crate) fn check(dir: &Path) {
     fs::write(&path, saved).unwrap();
     AREAS.lock().unwrap()[0][1] = 61;
     AREAS.lock().unwrap()[1][2] = -100;
+    // Simulate a new guard process enumerating the same Explorer handles.
     recover(&mut restarted).unwrap();
     assert!(!path.exists());
     assert_eq!(appbar(0, None), 3);
     assert_eq!(*AREAS.lock().unwrap(), [[0, 61, 2560, 1380], [-1280, 0, -100, 1024]]);
+    mask.saved.clear();
+    mask.areas.clear();
+    mask.restore_auto_hide = false;
+    mask.cover().unwrap();
+    let raw = fs::read_to_string(&path).unwrap();
+    let windows = raw.split_once("\"Windows\":").unwrap().1;
+    // The older helper saved only the Windows list and UndoAutoHide.
+    fs::write(&path, format!("{{\"UndoAutoHide\":true,\"Windows\":{windows}")).unwrap();
+    recover(&mut restarted).unwrap();
+    assert_eq!(appbar(0, None), 2);
+    assert!(!path.exists() && mask.bars.iter().all(|&w| !transparent(w)));
+    // Failure to change the shell policy keeps just its outstanding request.
+    let mut retry =
+        Mask { path: path.clone(), bars: mask.bars.clone(), undo_auto_hide: true, ..Mask::default() };
+    retry.restore(|_, _| 3).unwrap();
+    assert!(fs::read_to_string(&path).unwrap().contains("\"UndoAutoHide\":true"));
+    appbar(0, Some(3));
+    let resumed = resume(&base, 17).unwrap();
+    assert!(!path.exists());
+    assert_eq!(appbar(0, None), 2);
+    appbar(0, Some(3));
     unsafe {
         let (mut key, mut alpha, mut flags) = (0, 0, 0);
         assert_eq!(GetWindowLongW(mask.bars[0], STYLE) & LAYERED, 0);
         assert_ne!(GetLayeredWindowAttributes(mask.bars[1], &mut key, &mut alpha, &mut flags), 0);
         assert_eq!((alpha, flags), (190, ALPHA));
-        for h in mask.bars {
+        for h in mask.bars.into_iter().chain(resumed.bars) {
             crate::win::DestroyWindow(h);
         }
     }

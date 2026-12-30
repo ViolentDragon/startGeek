@@ -1,6 +1,10 @@
 //! Top-bar device and performance status. Nothing on the paint path opens
 //! a device or enters COM. A single worker exists only for a visible bar.
 use super::*;
+#[path = "dock_quick.rs"]
+pub(super) mod dock_quick;
+#[path = "wifi_list.rs"]
+mod wifi_list;
 use crate::com::*;
 use std::{net::Ipv4Addr, sync::mpsc, thread, time::Duration};
 
@@ -335,6 +339,7 @@ impl Reader {
 }
 #[derive(Default)]
 pub(super) struct Indicators {
+    wifi: Option<Box<wifi_list::List>>,
     reader: Option<Reader>,
     state: State,
     popup: i32,
@@ -426,6 +431,7 @@ impl App {
         }
         let flags = self.bar_flags() & ALL;
         let shown = visible(self.windows[BAR]);
+        self.network_tick(shown && flags & NETWORK != 0);
         let popup = self.windows[STATUS];
         if self.indicators.popup != 0
             && (!shown
@@ -474,6 +480,12 @@ impl App {
     pub(super) fn indicator_width(&self, flags: i32, compact: bool) -> i32 {
         self.indicators.items(flags, compact).map(|(_, w)| w).sum()
     }
+    pub(super) fn rail_count(&self, flags: i32) -> i32 {
+        self.indicators.items(flags, false).count() as i32
+    }
+    pub(super) fn status_anchor(&self) -> Action {
+        A::Indicator(self.indicators.popup)
+    }
     pub(super) fn indicators(
         &self,
         c: &Canvas,
@@ -481,35 +493,56 @@ impl App {
         flags: i32,
         mut end: i32,
         compact: bool,
+        rail_step: i32,
     ) -> i32 {
         let state = &self.indicators.state;
         const FG: u32 = 0xffffff;
         const DIM: u32 = 0xc1d0e0;
+        let clear = self.root.cfg().flag("ClearTopBar");
+        let shadow = |b: Rect| rect(b.x + 1, b.y + 1, b.w(), b.h());
+        let label = |b: Rect, s: &str, size: i32, color: u32| {
+            if clear {
+                c.center(shadow(b), s, size, 0x1e2c40);
+            }
+            c.center(b, s, size, color);
+        };
+        let symbol = |b: Rect, icon: u32, size: i32, color: u32| {
+            if clear {
+                c.glyph(shadow(b), icon, size, 0x1e2c40);
+            }
+            c.glyph(b, icon, size, color);
+        };
+        let side = rail_step > 0;
+        let compact = compact && !side;
         for (id, width) in self.indicators.items(flags, compact) {
-            end -= width;
-            let b = rect(end, 0, width, 34);
+            end -= if side { rail_step } else { width };
+            let b = if side { rect(0, end, c.w, rail_step) } else { rect(end, 0, width, c.h) };
+            let x = b.x + (b.w() - width) / 2;
             let a = A::Indicator(id);
-            if self.hover[BAR] == a || id == self.indicators.popup {
-                c.fill(b.inset(1), 8, 0x687b94);
+            if self.hover[BAR] == a
+                || id == self.indicators.popup
+                || id == NETWORK && self.indicators.wifi.is_some()
+            {
+                c.tint(b.inset(1), 8, 0xffffff, 48);
             }
             hits.push((b, a));
             match id {
                 INPUT => {
                     if compact {
-                        c.center(b, &state.language, 13, FG)
+                        label(b, &state.language, 13, FG)
                     } else {
-                        c.glyph(rect(end + 2, 0, 25, 34), 0xe765, 16, FG);
-                        c.center(rect(end + 25, 0, width - 25, 34), &state.language, 13, FG);
+                        symbol(rect(x + 2, b.y, 25, b.h()), 0xe765, 16, FG);
+                        label(rect(x + 25, b.y, width - 25, b.h()), &state.language, 13, FG);
                     }
                 }
                 NETWORK => {
                     let n = &state.network;
-                    c.glyph(b, if n.wifi { 0xe701 } else { 0xe774 }, 17, if n.connected { FG } else { DIM });
+                    symbol(b, if n.wifi { 0xe701 } else { 0xe774 }, 17, if n.connected { FG } else { DIM });
                     if !n.connected {
-                        c.glyph(b, 0xe711, 14, FG);
+                        symbol(b, 0xe711, 14, FG);
                     }
                 }
-                VOLUME => c.glyph(
+                VOLUME => symbol(
                     b,
                     glyph(self.indicators.sound()),
                     17,
@@ -519,20 +552,20 @@ impl App {
                     let (n, charging) = state.battery.unwrap_or_default();
                     let text = percent(n as i32);
                     if compact {
-                        c.glyph(rect(end, 0, width, 17), cell(n, charging), 15, FG);
-                        c.center(rect(end, 15, width, 18), &text, 11, FG);
+                        symbol(rect(end, 0, width, 17), cell(n, charging), 15, FG);
+                        label(rect(end, 15, width, 18), &text, 11, FG);
                     } else {
-                        c.glyph(rect(end, 0, 26, 34), cell(n, charging), 17, FG);
-                        c.center(rect(end + 25, 0, width - 25, 34), &text, 13, FG);
+                        symbol(rect(x, b.y, 26, b.h()), cell(n, charging), 17, FG);
+                        label(rect(x + 25, b.y, width - 25, b.h()), &text, 13, FG);
                     }
                 }
                 _ => {
                     let (name, value) = if id == CPU { ("CPU", state.cpu) } else { ("内存", state.memory) };
                     if compact {
-                        c.center(rect(end, 0, width, 17), name, 11, DIM);
-                        c.center(rect(end, 15, width, 18), &percent(value), 11, FG);
+                        label(rect(end, 0, width, 17), name, 11, DIM);
+                        label(rect(end, 15, width, 18), &percent(value), 11, FG);
                     } else {
-                        c.center(b, &format!("{name}  {}", percent(value)), 13, FG);
+                        label(b, &format!("{name}  {}", percent(value)), 13, FG);
                     }
                 }
             }
@@ -617,6 +650,7 @@ impl App {
         }
         match (kind, id) {
             (_, DISMISS) => self.close_status(),
+            (NETWORK, AVAILABLE) if !self.testing => self.network_open(),
             (VOLUME, MUTE) => {
                 if let Some(s) = self.indicators.sound() {
                     self.adjust_sound(Command::Mute(!s.muted));
@@ -759,6 +793,7 @@ impl App {
         if self.testing || !ORDER.contains(&id) || self.bar_flags() & id == 0 {
             return;
         }
+        self.network_close();
         if id != INPUT {
             self.show_status(id);
             return;

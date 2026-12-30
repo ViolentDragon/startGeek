@@ -1,24 +1,25 @@
 # Run the update client from the release snapshot without starting or installing the launcher.
 function Confirm-UpdateDownloads([string]$build,[string]$previous,[string]$tag,[string]$hash) {
-    $framework=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-    if(!(Test-Path $framework)){ $framework=Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
-    $probe=Join-Path $build 'VerifyRelease.exe'
-    $source=Join-Path $build 'source\src'
-    $core=@(& (Join-Path $source 'rust-resources.ps1') -CoreOnly)
-    $refs=foreach($ref in 'WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Runtime.Serialization.dll','System.Net.Http.dll'){
-        '/reference:'+(Join-Path $framework $ref)
+    $probe=Join-Path $build 'bin\Qige-Upgrade.exe'
+    $binary=Join-Path $build 'bin\Qige.exe'
+    if ((Get-FileHash -LiteralPath $binary).Hash -ine $hash -or
+        ('v'+(Get-Item -LiteralPath $binary).VersionInfo.ProductVersion) -cne $tag -or
+        (Get-Item -LiteralPath $probe).VersionInfo.OriginalFilename -cne 'Qige-Upgrade.exe') {
+        throw 'Invalid native update verification snapshot.'
     }
-    & (Join-Path $framework 'csc.exe') /nologo /target:exe /codepage:65001 "/out:$probe" @refs `
-        @core "$source\NativeCore.cs" "$source\UpdateEngine.cs" "$source\AppUpdate.cs" "$source\UpdateDelta.cs" "$source\ReleaseVersion.cs" "$build\source\tests\VerifyRelease.cs"
-    if($LASTEXITCODE){throw 'Update verification could not be compiled.'}
-    foreach($site in 'GitHub','Gitee'){
-        # Allow time for public metadata caches to catch up, never switch to another host.
-        for($attempt=1;$attempt -le 4;$attempt++){
-            & $probe $site $previous $tag $hash
-            if($LASTEXITCODE -eq 0){break}
-            if($attempt -eq 4){throw "Public update verification failed on $site. Previous attachments preserved."}
-            Start-Sleep -Seconds (10*$attempt)
+    for($attempt=1;$attempt -le 4;$attempt++){
+        $manifest=Join-Path (Split-Path $build -Parent) "download-$tag-Qige-update.json"
+        foreach($endpoint in 'https://raw.githubusercontent.com/ViolentDragon/startGeek/qige-updates','https://raw.giteeusercontent.com/silencedragon/start-geek/raw/qige-updates'){
+            $check=Join-Path $build 'branch-manifest.json'
+            Receive-UpdateFile "$endpoint/Qige-update.json?verify=$tag" $manifest $check
         }
+        $process=Start-Process -FilePath $probe -ArgumentList @('--verify-published',('"'+$binary+'"')) -WindowStyle Hidden -PassThru -Wait
+        if($process.ExitCode -eq 0){
+            Write-Host "Verified public GitHub and Gitee native update downloads for $tag"
+            return
+        }
+        if($attempt -eq 4){throw "Public update verification failed. Previous attachments preserved."}
+        Start-Sleep -Seconds (10*$attempt)
     }
 }
 

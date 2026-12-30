@@ -2,8 +2,8 @@
 32512 ICON "Qige.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
- FILEVERSION 0,2,0,0
- PRODUCTVERSION 0,2,0,0
+ FILEVERSION 0,2,1,0
+ PRODUCTVERSION 0,2,1,0
  FILEOS 0x40004
  FILETYPE 1
 BEGIN
@@ -12,10 +12,10 @@ BEGIN
   BLOCK "080404b0"
   BEGIN
    VALUE "FileDescription", "启格 · Rust 预览版"
-   VALUE "FileVersion", "0.2.0.0"
+   VALUE "FileVersion", "0.2.1.0"
    VALUE "OriginalFilename", "Qige-Rust.exe"
    VALUE "ProductName", "启格 Rust"
-   VALUE "ProductVersion", "0.2.0"
+   VALUE "ProductVersion", "0.2.1"
   END
  END
  BLOCK "VarFileInfo"

@@ -175,17 +175,25 @@ fn weather(
 #[derive(Debug, PartialEq)]
 struct Headline {
     title: String,
+    volume: u16,
     section: u32,
     article: u16,
 }
 impl Headline {
     fn new(title: &str, link: &str) -> Option<Self> {
-        // Do not pass remote URLs to the shell. Only the two numeric IT Home
+        // Do not pass remote URLs to the shell. Only the three numeric IT Home
         // article components survive, with no query string, scheme, host or path.
         let path = link
-            .strip_prefix("https://www.ithome.com/0/")
-            .or_else(|| link.strip_prefix("http://www.ithome.com/0/"))?
+            .strip_prefix("https://www.ithome.com/")
+            .or_else(|| link.strip_prefix("http://www.ithome.com/"))?
             .strip_suffix(".htm")?;
+        let (volume, path) = path.split_once('/')?;
+        if !(1..=4).contains(&volume.len())
+            || !volume.bytes().all(|b| b.is_ascii_digit())
+            || volume.len() > 1 && volume.starts_with('0')
+        {
+            return None;
+        }
         let (section, article) = path.split_once('/')?;
         if !(3..=6).contains(&section.len())
             || article.len() != 3
@@ -197,10 +205,15 @@ impl Headline {
         if title.is_empty() {
             return None;
         }
-        Some(Self { title, section: section.parse().ok()?, article: article.parse().ok()? })
+        Some(Self {
+            title,
+            volume: volume.parse().ok()?,
+            section: section.parse().ok()?,
+            article: article.parse().ok()?,
+        })
     }
     fn url(&self) -> String {
-        format!("https://www.ithome.com/0/{:03}/{:03}.htm", self.section, self.article)
+        format!("https://www.ithome.com/{}/{:03}/{:03}.htm", self.volume, self.section, self.article)
     }
 }
 fn xml_text(tag: &str, item: &str) -> Option<String> {
@@ -251,13 +264,19 @@ fn headlines(xml: &str) -> Result<Vec<Headline>, &'static str> {
         let Some((item, _)) = s.split_once("</item>") else { continue };
         let (Some(title), Some(link)) = (xml_text("title", item), xml_text("link", item)) else { continue };
         if let Some(line) = Headline::new(&title, &link) {
-            if !list.iter().any(|e| e.section == line.section && e.article == line.article) {
+            if !list
+                .iter()
+                .any(|e| e.volume == line.volume && e.section == line.section && e.article == line.article)
+            {
                 list.push(line);
             }
         }
         if list.len() == 4 {
             break;
         }
+    }
+    if list.is_empty() && channel.contains("<item") {
+        return Err(INVALID);
     }
     Ok(list)
 }
@@ -997,6 +1016,11 @@ fn widget_models() -> (Forecast, Vec<Headline>) {
     let news = headlines(rss).unwrap();
     assert_eq!(news.len(), 4);
     assert_eq!(news[0].url(), "https://www.ithome.com/0/123/002.htm");
+    let newer=headlines("<rss><channel><item><title>A</title><link>https://www.ithome.com/1/049/984.htm</link></item><item><title>B</title><link>http://www.ithome.com/0/049/984.htm</link></item></channel></rss>").unwrap();
+    assert_eq!(newer.len(), 2);
+    assert_eq!(newer[0].url(), "https://www.ithome.com/1/049/984.htm");
+    assert!(headlines("<rss><channel><item><title>A</title><link>https://example.com/1/049/984.htm</link></item></channel></rss>").is_err());
+    assert!(Headline::new("x", "https://www.ithome.com/../049/984.htm").is_none());
     assert!(news[1].title.contains('&'));
     assert!(news[2].title.ends_with('。'));
     assert!(Headline::new("x", "https://www.ithome.com/0/123/456.htm?x").is_none());

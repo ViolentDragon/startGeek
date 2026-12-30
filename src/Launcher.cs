@@ -1882,7 +1882,7 @@ namespace Qige
             if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true),move:MoveTopBar,schedules:schedules,
                 dock:()=>dock,reorder:ReorderTopBar,launchPin:entry=>OpenDockApp(entry,null),
                 revealFile:entry=>RevealFile(entry,true),launchNew:entry=>LaunchApp(entry,true),
-                setPinned:SetTopBarPin,properties:ShowFileProperties,runAsAdmin:RunAsAdmin,reorderPins:ReorderDock);
+                properties:ShowFileProperties,runAsAdmin:RunAsAdmin,reorderPins:ReorderDock);
             topBar.Apply(settings,preview);
             UpdateTopBarLibrary(settings);
             topBar.ObserveIsland(island==null ? null : island.HostWindow);
@@ -2008,19 +2008,7 @@ namespace Qige
             PinDockAt(app,int.MaxValue);
         }
 
-        private void SetTopBarPin(AppEntry entry,bool pinned)
-        {
-            if(disposed || exiting || entry==null) return;
-            if(pinned) AddDockPin(entry,int.MaxValue,false);
-            else EditDockPin(entry.Target,0);
-        }
-
         private void PinDockAt(AppEntry app,int index)
-        {
-            AddDockPin(app,index,true);
-        }
-
-        private void AddDockPin(AppEntry app,int index,bool showDock)
         {
             if(activeDockEditor==null && completeSettings!=null) completeSettings();
             var paths=StringComparer.OrdinalIgnoreCase;
@@ -2053,7 +2041,7 @@ namespace Qige
             }
             prefs.DockPins=new List<string>(prefs.DockPins ?? Enumerable.Empty<string>());
             if (!prefs.DockPins.Contains(existing.Target,paths)) prefs.DockPins.Insert(Math.Min(index,prefs.DockPins.Count),existing.Target);
-            if(showDock) prefs.HideDock=false;
+            prefs.HideDock=false;
             if (SaveLibrary(entries,prefs,data.CategoryOrder,entries==data.Entries ? group : null) && main != null) QueueSearch();
         }
 

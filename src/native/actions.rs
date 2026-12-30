@@ -8,6 +8,17 @@ pub(super) fn next_window(windows: &[H], foreground: H) -> Option<H> {
     windows.iter().copied().filter(|&h| h > foreground).min().or_else(|| windows.iter().copied().min())
 }
 
+pub(super) fn bar_launch_items(path: &str, target: &str) -> Vec<(u32, String)> {
+    if path.starts_with("pid:") {
+        return Vec::new();
+    }
+    let mut items = vec![(1, "打开新窗口".into())];
+    if Path::new(target).is_absolute() {
+        items.push((2, "打开文件所在位置".into()));
+    }
+    items
+}
+
 impl App {
     pub(super) fn scan(&mut self, paths: Vec<PathBuf>, start: bool) {
         if self.scanning || paths.is_empty() && !start {
@@ -97,15 +108,7 @@ impl App {
         let Some((path, running)) = self.bar_app(a) else { return };
         let target = self.worker.target(path);
         let handles = running.map_or(&[][..], |i| self.tasks[i].windows.as_slice());
-        let mut items = Vec::new();
-        if !path.starts_with("pid:") {
-            items.push((1, "打开新窗口".into()));
-            let label = if matches!(a, A::Pin(_)) { "从 Dock 取消固定" } else { "固定到 Dock" };
-            items.push((2, label.into()));
-            if Path::new(target).is_absolute() {
-                items.push((3, "打开文件所在位置".into()));
-            }
-        }
+        let mut items = bar_launch_items(path, target);
         if !items.is_empty() && !handles.is_empty() {
             items.push((0, String::new()));
         }
@@ -119,25 +122,20 @@ impl App {
         if current.is_some() {
             items.push((0, String::new()));
             let label = if handles.len() > 1 { "关闭当前窗口" } else { "关闭窗口" };
-            items.push((4, label.into()));
+            items.push((3, label.into()));
             if verified.len() > 1 && verified.len() == handles.len() {
-                items.push((5, "关闭所有窗口".into()));
+                items.push((4, "关闭所有窗口".into()));
             }
         }
         match menu(self.windows[BAR], &items) {
             1 => self.open_file(path.to_owned()),
-            2 => {
-                let path = path.to_owned();
-                self.root.toggle_pin(&path);
-                self.changed();
-            }
-            3 => self.worker.reveal(target),
-            4 => {
+            2 => self.worker.reveal(target),
+            3 => {
                 if let Some(key) = current {
                     key.request_close(target);
                 }
             }
-            5 => {
+            4 => {
                 for key in verified {
                     key.request_close(target);
                 }
@@ -459,7 +457,7 @@ impl App {
             A::Pet(_) => self.pet_action(1),
             A::Task(_) | A::Pin(_) if i == BAR && self.split_bar() => self.split_context(a),
             A::Task(j) => self.task(j, true, false),
-            A::Pin(j) if j < self.root.pins().len() => {
+            A::Pin(j) if i == DOCK && j < self.root.pins().len() => {
                 let path = self.root.pins()[j].string().to_owned();
                 match menu(h, &[(1, "打开新窗口".into()), (2, "从 Dock 取消固定".into())]) {
                     1 => self.open_file(path),

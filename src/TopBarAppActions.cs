@@ -12,7 +12,6 @@ namespace Qige
     internal sealed partial class TopBarRunningApps
     {
         internal Action<AppEntry> LaunchNew,RunAsAdmin,Properties;
-        internal Action<AppEntry,bool> SetPinned;
         internal Action<List<string>> ReorderPins;
         private IntPtr foreground;
         private Dictionary<string,DateTimeOffset> alerts;
@@ -178,12 +177,6 @@ namespace Qige
                             items.Add(ActionItem("以管理员身份运行","\uE7EF",()=>RunAsAdmin(file)));
                         if(RevealFile!=null) items.Add(ActionItem("打开文件所在位置","\uE838",()=>RevealFile(file)));
                         if(Properties!=null) items.Add(ActionItem("属性","\uE946",()=>Properties(file)));
-                    }
-                    if(SetPinned!=null)
-                    {
-                        var pin=tile.Pin ?? (app==null ? null : pins.FirstOrDefault(p=>app.Matches(p.DockTarget)));
-                        items.Add(pin==null ? ActionItem("固定到 Dock","\uE718",()=>SetPinned(entry,true)) :
-                            ActionItem("从 Dock 取消固定","\uE77A",()=>SetPinned(pin,false)));
                     }
                 }
             }

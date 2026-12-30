@@ -4594,8 +4594,7 @@ class Test
                 "a running split pin has exactly one live preview anchor on the right");
             AppEntry revealed=null;
             apps.RevealFile=file=>revealed=file;
-            AppEntry pinned=null,opened=null,elevated=null;
-            apps.SetPinned=(file,state)=>{if(!state) pinned=file;};
+            AppEntry opened=null,elevated=null;
             apps.LaunchNew=file=>opened=file;
             apps.RunAsAdmin=file=>elevated=file;
             apps.Properties=file=>{};
@@ -4628,13 +4627,21 @@ class Test
             var fileItem=dockButton.ContextMenu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"打开文件所在位置"));
             Assert(dockButton.ContextMenu.IsOpen && apps.Preview==null,"right-click on a pin replaces the preview with file actions");
             var labels=dockButton.ContextMenu.Items.OfType<MenuItem>().Select(i=>i.Header as string).ToList();
-            Assert(new[]{"最近和常用","打开新窗口","属性","还原","最大化","关闭窗口","从 Dock 取消固定"}.All(labels.Contains),
-                "taskbar menu includes window, file and pin actions");
-            dockButton.ContextMenu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"从 Dock 取消固定"))
-                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(new[]{"最近和常用","打开新窗口","属性","还原","最大化","关闭窗口"}.All(labels.Contains) &&
+                !labels.Any(label=>label.Contains("固定")),
+                "the right-side menu keeps window and file commands without changing Dock pins");
             fileItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             dockButton.ContextMenu.IsOpen=false;
-            Assert(revealed==running.Entry && pinned==running.Entry,"file location and unpin target the selected application");
+            Assert(revealed==running.Entry,"file location targets the selected application");
+            apps.SetPins(new AppEntry[0]);
+            bar.UpdateLayout();
+            var leftButton=apps.Strip.Children.OfType<Button>().Single();
+            OpenContextMenuAt(bar,leftButton.TranslatePoint(new Point(12,12),bar));
+            labels=leftButton.ContextMenu.Items.OfType<MenuItem>().Select(i=>i.Header as string).ToList();
+            Assert(leftButton.ContextMenu.IsOpen && labels.Contains("打开文件所在位置") &&
+                labels.Contains("关闭窗口") && !labels.Any(label=>label.Contains("固定")),
+                "the left-side menu also omits Dock pin commands");
+            leftButton.ContextMenu.IsOpen=false;
             apps.LaunchNew=null;
             var chat=RunningSample(0);
             var unread=new MessageHint("微信",new IslandNotice { Source="微信",Created=DateTimeOffset.Now },m=>{});

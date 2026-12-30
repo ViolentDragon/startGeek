@@ -270,6 +270,14 @@ unsafe fn suite(base: &Path, total: usize) {
         assert_eq!(app.bar_items(), [running, pins]);
         assert_eq!(app.bar_app(A::Pin(0)).unwrap().1, Some(6));
         assert_eq!(app.bar_app(A::Pin(1)).unwrap().1, None);
+        for action in [A::Pin(0), A::Pin(1), A::Task(6)] {
+            let (path, _) = app.bar_app(action).unwrap();
+            assert_eq!(
+                actions::bar_launch_items(path, app.worker.target(path)),
+                vec![(1, "打开新窗口".into()), (2, "打开文件所在位置".into())]
+            );
+        }
+        assert!(actions::bar_launch_items("pid:0", "pid:0").is_empty());
         app.tasks.pop();
         assert_eq!(app.bar_app(A::Pin(0)).unwrap().1, None);
         assert_eq!(actions::next_window(&[35, 20, 10], 20), Some(35));

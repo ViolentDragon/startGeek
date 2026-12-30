@@ -57,7 +57,7 @@ namespace Qige
         internal DesktopTopBar(Action toggleLauncher,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
             AppBarSpace space=null,Action<AppBarEdge> move=null,CalendarSchedules schedules=null,
             Func<DesktopDock> dock=null,Action<TopBarAppOrder> reorder=null,Action<AppEntry> launchPin=null,
-            Action<AppEntry> revealFile=null,Action<AppEntry> launchNew=null,Action<AppEntry,bool> setPinned=null,
+            Action<AppEntry> revealFile=null,Action<AppEntry> launchNew=null,
             Action<AppEntry> properties=null,Action<AppEntry> runAsAdmin=null,Action<List<string>> reorderPins=null)
         {
             this.dock=dock ?? (()=>null);
@@ -65,7 +65,6 @@ namespace Qige
             bar.Running.ReorderPins=reorderPins;
             bar.Running.RevealFile=revealFile;
             bar.Running.LaunchNew=launchNew;
-            bar.Running.SetPinned=setPinned;
             bar.Running.Properties=properties;
             bar.Running.RunAsAdmin=runAsAdmin;
             bar.Running.Activate=ActivateApp;

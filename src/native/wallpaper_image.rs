@@ -86,8 +86,10 @@ pub(super) fn validate(
     size: Size,
     cancel: &AtomicBool,
 ) -> Result<&'static str> {
+    running(cancel)?;
     let meta = file.symlink_metadata().map_err(|_| INVALID)?;
-    if !meta.is_file() {
+    use std::os::windows::fs::MetadataExt;
+    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
         return Err(INVALID);
     }
     let mut lock = File::options().read(true).share_mode(1).open(file).map_err(|_| INVALID)?;
@@ -154,14 +156,18 @@ pub(super) fn check(base: &Path) {
     assert!(validate(&photo, &out, (1, 1), &AtomicBool::new(false)).is_err());
     fs::write(&photo, &jpg[..jpg.len() - 2]).unwrap();
     assert!(format(&mut File::open(&photo).unwrap(), jpg.len() as u64 - 2).is_none());
-    let factory = Com::out(|out| unsafe { CoCreateInstance(&FACTORY, 0, 1, &INTERFACE, out) }).unwrap();
-    let writer = Png::open(&factory, &out, (2, 1)).unwrap();
-    let pixels = [240, 100, 10, 255, 140, 184, 18, 255u8];
-    assert!(method!(writer.frame.0,10,i32=>1,u32=>8,u32=>8,*const u8=>pixels.as_ptr()) >= 0);
-    assert!(method!(writer.frame.0, 12) >= 0 && method!(writer.encoder.0, 11) >= 0);
-    drop(writer);
+    synthetic_png(&out);
     assert_eq!(validate(&out, &photo, (2, 1), &AtomicBool::new(false)), Ok("png"));
     assert_eq!(validate(&out, &photo, (2, 1), &AtomicBool::new(true)), Err(STOP));
     fs::remove_file(out).unwrap();
     fs::remove_file(photo).unwrap();
+}
+#[cfg(native_test)]
+pub(super) fn synthetic_png(out: &Path) {
+    let factory = Com::out(|out| unsafe { CoCreateInstance(&FACTORY, 0, 1, &INTERFACE, out) }).unwrap();
+    let writer = Png::open(&factory, out, (2, 1)).unwrap();
+    let pixels = [240, 100, 10, 255, 140, 184, 18, 255u8];
+    assert!(method!(writer.frame.0,10,i32=>1,u32=>8,u32=>8,*const u8=>pixels.as_ptr()) >= 0);
+    assert!(method!(writer.frame.0, 12) >= 0 && method!(writer.encoder.0, 11) >= 0);
+    drop(writer);
 }

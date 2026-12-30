@@ -155,7 +155,9 @@ impl Com {
     }
 }
 
-fn rows(win: &Window, start: Instant) -> Option<Vec<(Session, Com)>> {
+// Keep discovery separate from reading names. The opt-in compatibility
+// probe ends at this boundary and requests only boolean pattern flags.
+fn cells(win: &Window, start: Instant) -> Option<Vec<Com>> {
     unsafe {
         let client = Com::out(|out| CoCreateInstance(&CLSID, ptr::null_mut(), 1, &AUTOMATION, out))?;
         let from_handle: unsafe extern "system" fn(Raw, isize, &mut Raw) -> i32 =
@@ -196,23 +198,188 @@ fn rows(win: &Window, start: Instant) -> Option<Vec<(Session, Com)>> {
             if cells.is_empty() {
                 continue;
             }
-            let mut result = Vec::new();
-            for child in cells {
-                if start.elapsed() > Duration::from_millis(1500) || !child.belongs(win) {
-                    return None;
-                }
-                let label = child.text(23)?;
-                if let Some((name, badge)) = super::parse_label(&label) {
-                    let session = Session { name: name.to_owned(), badge: badge.to_owned(), id: child.id()? };
-                    result.push((session, child));
-                }
-            }
-            return Some(result);
+            return Some(cells);
         }
     }
-    None
+    Some(Vec::new())
 }
 
+fn rows(win: &Window, start: Instant) -> Option<Vec<(Session, Com)>> {
+    let mut result = Vec::new();
+    for child in cells(win, start)? {
+        if start.elapsed() > Duration::from_millis(1500) || !child.belongs(win) {
+            return None;
+        }
+        let label = unsafe { child.text(23)? };
+        if let Some((name, badge)) = super::parse_label(&label) {
+            result.push((Session { name: name.to_owned(), badge: badge.to_owned(), id: child.id()? }, child));
+        }
+    }
+    Some(result)
+}
+
+#[cfg(native_test)]
+pub(super) fn counts(win: &Window) -> Option<[usize; 3]> {
+    // GetCurrentPropertyValue(Is*PatternAvailable) is deliberately narrower
+    // than obtaining the pattern. Never ask for Name, Value or runtime IDs.
+    fn supported(cell: &Com, property: i32) -> bool {
+        extern "system" {
+            fn VariantClear(value: &mut [u64; 3]) -> i32;
+        }
+        unsafe {
+            let read: unsafe extern "system" fn(Raw, i32, &mut [u64; 3]) -> i32 =
+                mem::transmute(cell.slot(10));
+            let mut v = [0u64; 3];
+            let ok = read(cell.0, property, &mut v) >= 0 && v[0] as u16 == 11 && v[1] as u16 != 0;
+            VariantClear(&mut v);
+            ok
+        }
+    }
+    if unsafe { crate::win::CoInitializeEx(0, 0) } < 0 {
+        return None;
+    }
+    let _apartment = Apartment;
+    let start = Instant::now();
+    let mut counts = [0usize; 3];
+    for cell in cells(win, start)? {
+        if start.elapsed() > Duration::from_millis(1500) || !cell.belongs(win) {
+            return None;
+        }
+        counts[0] += 1;
+        counts[1] += supported(&cell, 30036) as usize;
+        counts[2] += supported(&cell, 30031) as usize;
+    }
+    Some(counts)
+}
+
+// The only real-client selection available to native_test. Let UIA apply
+// exact-property predicates, without returning names or preview text to us.
+#[cfg(native_test)]
+pub(super) fn transfer(
+    win: &Window,
+    prior: Option<&[i32]>,
+    live: impl Fn() -> bool,
+    activate: bool,
+) -> Result<(Vec<i32>, bool), u8> {
+    if activate && prior.is_none() {
+        return Err(9);
+    }
+    #[repr(C)]
+    struct Variant {
+        kind: u16,
+        pad: [u16; 3],
+        data: usize,
+        extra: usize,
+    }
+    extern "system" {
+        fn SysAllocStringLen(data: *const u16, len: u32) -> *mut u16;
+    }
+    fn condition(client: &Com, property: i32, text: &str) -> Option<Com> {
+        let data: Vec<_> = text.encode_utf16().collect();
+        unsafe {
+            let s = SysAllocStringLen(data.as_ptr(), data.len() as u32);
+            if s.is_null() {
+                return None;
+            }
+            let v = Variant { kind: 8, pad: [0; 3], data: s as usize, extra: 0 };
+            let create: unsafe extern "system" fn(Raw, i32, Variant, &mut Raw) -> i32 =
+                mem::transmute(client.slot(23));
+            let answer = Com::out(|out| create(client.0, property, v, out));
+            SysFreeString(s);
+            answer
+        }
+    }
+    fn matches(row: &Com, conditions: &[Com]) -> Result<bool, u8> {
+        unsafe {
+            let find: unsafe extern "system" fn(Raw, i32, Raw, &mut Raw) -> i32 = mem::transmute(row.slot(5));
+            for filter in conditions {
+                let mut result = ptr::null_mut();
+                if find(row.0, 1, filter.0, &mut result) < 0 {
+                    return Err(7);
+                }
+                if !result.is_null() {
+                    drop(Com(result));
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+    if !live() || unsafe { crate::win::CoInitializeEx(0, 0) } < 0 {
+        return Err(6);
+    }
+    let _apt = Apartment;
+    let client = Com::out(|out| unsafe { CoCreateInstance(&CLSID, ptr::null_mut(), 1, &AUTOMATION, out) })
+        .ok_or(7u8)?;
+    let conditions = [
+        condition(&client, 30005, "文件传输助手").ok_or(7u8)?,
+        condition(&client, 30011, "filehelper").ok_or(7u8)?,
+        condition(&client, 30011, "session_item_filehelper").ok_or(7u8)?,
+    ];
+    let mut found = None;
+    for row in cells(win, Instant::now()).ok_or(7u8)? {
+        if !live() || !row.belongs(win) {
+            return Err(6);
+        }
+        if matches(&row, &conditions)? {
+            if found.is_some() {
+                return Err(9);
+            }
+            found = Some(row);
+        }
+    }
+    let row = found.ok_or(8u8)?;
+    let id = row.id().ok_or(7u8)?;
+    if prior.is_some_and(|v| v != id) {
+        return Err(9);
+    }
+    let same = || {
+        row.belongs(win)
+            && row.id().as_ref() == Some(&id)
+            && unsafe {
+                row.text(30).as_deref() == Some(ROW_CLASS)
+                    && row.get(28, 0i32) == Some(1)
+                    && row.get(38, 1i32) == Some(0)
+            }
+            && matches(&row, &conditions) == Ok(true)
+            && live()
+    };
+    let pattern = row.pattern(10010, &SELECTION).ok().flatten().ok_or(10u8)?;
+    let selected = || unsafe { pattern.get(6, 0i32).map(|v| v != 0).ok_or(10u8) };
+    if !same() {
+        return Err(6);
+    }
+    let already = selected()?;
+    if !activate {
+        return Ok((id, already));
+    }
+    if !already {
+        if !same() {
+            return Err(6);
+        }
+        // SelectionItem only. No Invoke, focus setting, keyboard, mouse,
+        // search field, scrolling, clipboard or protocol fallback.
+        unsafe {
+            let select: unsafe extern "system" fn(Raw) -> i32 = mem::transmute(pattern.slot(3));
+            if select(pattern.0) < 0 {
+                return Err(11);
+            }
+        }
+    }
+    let deadline = Instant::now() + Duration::from_millis(450);
+    loop {
+        if !live() {
+            return Err(6);
+        }
+        if selected()? && same() {
+            return Ok((id, !already));
+        }
+        if Instant::now() >= deadline {
+            return Err(12);
+        }
+        std::thread::sleep(Duration::from_millis(24));
+    }
+}
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {

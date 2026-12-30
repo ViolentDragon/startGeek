@@ -66,11 +66,14 @@ impl Form<'_, '_> {
         self.hits.push((b, a));
     }
     fn toggle(&mut self, x: i32, y: i32, key: &'static str, state: bool) {
+        self.switch(x, y, A::Toggle(key), state);
+    }
+    fn switch(&mut self, x: i32, y: i32, action: Action, state: bool) {
         let b = rect(x, y, 40, 22);
         let s = &self.s;
         self.c.fill(b, 11, if state { s.accent } else { 0x778aa4 });
         self.c.fill(rect(x + if state { 21 } else { 3 }, y + 3, 16, 16), 8, 0xffffff);
-        self.hits.push((b.inset(-6), A::Toggle(key)));
+        self.hits.push((b.inset(-6), action));
     }
     fn row(&mut self, y: i32, key: &'static str, title: &str, note: &str, on: bool) {
         let s = &self.s;
@@ -109,7 +112,7 @@ impl App {
     pub(super) fn preferences(&mut self, c: &Canvas, hits: &mut Hits) {
         let s = Style::new(self.dark_mode());
         let cfg = self.root.cfg();
-        c.fill(rect(0, 0, c.w, c.h), 0, s.bg);
+        c.background(None, s.bg);
         c.fill(rect(193, 0, 2, c.h), 0, s.stroke);
         c.icon(rect(16, 12, 35, 35), self.logo);
         c.bold(rect(61, 12, 119, 35), "启格设置", 18, s.text);
@@ -119,14 +122,15 @@ impl App {
             PAGES.iter().chain([("隐藏面板", 0xe890), ("退出启格", 0xe7e8)].iter()).enumerate()
         {
             let a = match i {
-                7 => A::Hide,
-                8 => A::Quit,
+                8 => A::Hide,
+                9 => A::Quit,
                 _ => A::Page(i),
             };
             let y = match i {
-                6 => 383,
-                7 => 595,
-                8 => 632,
+                6 => 427,
+                7 => 371,
+                8 => 595,
+                9 => 632,
                 _ => 107 + i as i32 * 44,
             };
             let r = rect(13, y, 168, 39);
@@ -139,7 +143,7 @@ impl App {
             c.text(rect(50, y, 126, 39), text, 14, fg);
             hits.push((r, a));
         }
-        c.fill(rect(18, 374, 158, 1), 0, s.stroke);
+        c.fill(rect(18, 418, 158, 1), 0, s.stroke);
         c.bold(rect(217, 8, 365, 44), PAGES[self.page].0, 22, s.text);
         c.fill(rect(194, 613, 780, 1), 0, s.stroke);
         let status = if self.scanning {
@@ -183,6 +187,7 @@ impl App {
                     "在屏幕顶部显示应用入口和日期时间。",
                     cfg.flag("ShowTopBar"),
                 );
+                f.button(rect(721, 261, 134, 37), A::Page(7), "自定义顶栏", false);
                 c.box_at(rect(217, 331, 735, 78), 14, f.s.card, f.s.stroke);
                 c.bold(rect(237, 341, 260, 28), "在顶栏显示运行软件", 15, f.s.text);
                 c.text(
@@ -224,7 +229,8 @@ impl App {
                 );
             }
             2 => {
-                for (id, label) in ["消息与互联", "待办事项", "桌宠"].iter().enumerate() {
+                for (id, label) in ["消息与互联", "待办事项", "桌宠", "布局与内容"].iter().enumerate()
+                {
                     f.button(
                         rect(217 + id as i32 * 147, 68, 139, 38),
                         A::IslandTab(id),
@@ -237,7 +243,7 @@ impl App {
                         120,
                         "HideIsland",
                         "显示灵动岛",
-                        "贴近屏幕上沿时展开，打开设置时仍可使用。",
+                        "鼠标移到停靠边缘时展开，打开设置时仍可使用。",
                         !cfg.flag("HideIsland"),
                     );
                     f.row(
@@ -271,6 +277,39 @@ impl App {
                     f.button(rect(580, 478, 122, 38), A::Widget(0), "天气城市", false);
                     f.button(rect(714, 478, 106, 38), A::Widget(1), "新闻", false);
                     f.button(rect(832, 478, 120, 38), A::Widget(2), "日历日程", false);
+                    self.media_preferences(c, f.hits);
+                } else if self.island_tab == 3 {
+                    f.choice_row(
+                        120,
+                        "IslandSide",
+                        "停靠边缘",
+                        self.island_side(),
+                        &[("自动", -1), ("上沿", 1), ("下沿", 3), ("左侧", 0), ("右侧", 2)],
+                    );
+                    f.choice_row(
+                        206,
+                        "IslandWidgetMode",
+                        "默认内容",
+                        self.default_widget(),
+                        &[("天气", 0), ("待办", 1), ("新闻", 2), ("关闭", 3)],
+                    );
+                    c.box_at(rect(217, 292, 735, 130), 14, f.s.card, f.s.stroke);
+                    c.bold(rect(237, 302, 396, 38), "拖动灵动岛", 16, f.s.text);
+                    c.text(
+                        rect(237, 342, 685, 28),
+                        "拖动时钟或空白处可沿屏幕边缘调整位置，也可拖到其他显示器。",
+                        14,
+                        f.s.muted,
+                    );
+                    c.text(
+                        rect(237, 372, 685, 28),
+                        "右键选择「重置停靠位置」可回到主屏。拖动桌宠可切换常驻和贴边隐藏。",
+                        14,
+                        f.s.muted,
+                    );
+                    for (j, label) in ["天气城市", "新闻", "日历日程"].iter().enumerate() {
+                        f.button(rect(217 + j as i32 * 184, 438, 170, 39), A::Widget(j), label, false);
+                    }
                 } else if self.island_tab == 2 {
                     f.row(
                         120,
@@ -463,6 +502,51 @@ impl App {
             }
             5 => {
                 self.cursor_page(c, f.hits);
+            }
+            7 => {
+                f.row(
+                    69,
+                    "ShowTopBar",
+                    "顶部信息栏",
+                    "使用下方开关选择显示内容。运行软件和固定项在「面板与启动」中配置。",
+                    cfg.flag("ShowTopBar"),
+                );
+                f.choice_row(
+                    158,
+                    "TopBarClock",
+                    "日期与时间位置",
+                    cfg.num("TopBarClock", 0),
+                    &[("居中", 0), ("靠左", 1), ("靠右", 2)],
+                );
+                let flags = self.bar_flags();
+                for (i, (bit, label)) in [
+                    (1, "应用入口"),
+                    (2, "日期"),
+                    (4, "时间"),
+                    (1024, "天气"),
+                    (2048, "新闻"),
+                    (8, "输入法"),
+                    (16, "网络"),
+                    (32, "音量"),
+                    (64, "电量"),
+                    (256, "CPU 占用"),
+                    (512, "内存占用"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let x = 217 + (i % 3) as i32 * 248;
+                    let y = 242 + (i / 3) as i32 * 70;
+                    let r = rect(x, y, 239, 60);
+                    let action = A::BarItem(bit);
+                    c.box_at(r, 13, f.s.card, if f.hot == action { f.s.highlight } else { f.s.stroke });
+                    c.bold(rect(x + 18, y, 136, 60), label, 15, f.s.text);
+                    f.switch(x + 181, y + 19, action, flags & bit != 0);
+                    f.hits.push((r, action));
+                }
+                f.button(rect(713, 452, 239, 60), A::Widget(0), "设置天气城市", false);
+                f.button(rect(217, 539, 230, 42), A::Page(1), "管理运行软件与固定项", false);
+                c.text(rect(465, 539, 484, 42), "顶栏空间不足时，左右两侧的图标会自动连排。", 13, f.s.muted);
             }
             _ => {
                 c.box_at(rect(217, 69, 735, 174), 15, f.s.card, f.s.stroke);

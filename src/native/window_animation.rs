@@ -118,11 +118,25 @@ impl Event {
     }
 }
 
+// Keep a bounded, allocation-free inbox. Replace a previous signal from
+// the same HWND and retain the most recent distinct windows in a burst.
+#[derive(Clone, Copy, Default)]
+struct Batch([Option<Event>; MAX_WINDOWS]);
+impl Batch {
+    fn push(&mut self, event: Event) {
+        let index = self.0.iter().position(|v| v.is_some_and(|e| e.window == event.window)).unwrap_or(0);
+        self.0[index..].rotate_left(1);
+        self.0[MAX_WINDOWS - 1] = Some(event);
+    }
+    fn last(self, h: H) -> Option<Event> {
+        self.0.into_iter().flatten().find(|e| e.window == h)
+    }
+}
 #[derive(Clone, Copy)]
 struct Subscription {
     hook: H,
     receiver: H,
-    pending: Option<Event>,
+    pending: Batch,
 }
 thread_local! { static LISTENER:Cell<Option<Subscription>>=const{Cell::new(None)}; }
 
@@ -142,12 +156,10 @@ unsafe extern "system" fn receive(
         let Some(mut sub) = slot.get().filter(|s| s.hook == hook) else {
             return;
         };
-        // The renderer owns one overlay. A Show Desktop burst can replace
-        // queued work but never opens one window per application.
-        if sub.pending.is_none() && PostMessageW(sub.receiver, NOTIFY, 0, 0) == 0 {
+        if sub.pending.0[MAX_WINDOWS - 1].is_none() && PostMessageW(sub.receiver, NOTIFY, 0, 0) == 0 {
             return;
         }
-        sub.pending = Some(event);
+        sub.pending.push(event);
         slot.set(Some(sub));
     });
 }
@@ -156,9 +168,12 @@ unsafe extern "system" fn receive(
 pub(super) struct Listener {
     hook: H,
     failed: Option<Instant>,
-    last: Option<Event>,
+    last: Batch,
 }
 impl Listener {
+    pub(super) fn subscribed(&self) -> bool {
+        self.hook != 0
+    }
     pub(super) fn enable(&mut self, receiver: H, enabled: bool) {
         if !enabled || cfg!(native_test) {
             self.stop();
@@ -176,7 +191,7 @@ impl Listener {
         }
         self.hook = hook;
         self.failed = None;
-        LISTENER.with(|slot| slot.set(Some(Subscription { hook, receiver, pending: None })));
+        LISTENER.with(|slot| slot.set(Some(Subscription { hook, receiver, pending: Batch::default() })));
     }
     pub(super) fn stop(&mut self) {
         if self.hook != 0 {
@@ -186,23 +201,30 @@ impl Listener {
             }
             self.hook = 0;
         }
-        self.last = None;
+        self.last = Batch::default();
         self.failed = None;
     }
-    pub(super) fn take(&self) -> Option<Event> {
-        if self.hook == 0 {
-            return None;
-        }
-        let event = LISTENER.with(|slot| {
-            let mut s = slot.get().filter(|s| s.hook == self.hook)?;
-            let event = s.pending.take();
-            slot.set(Some(s));
-            event
-        })?;
-        event.fresh(self.last, unsafe { GetTickCount() }).then_some(event)
+    pub(super) fn take(&self) -> impl Iterator<Item = Event> {
+        let pending = LISTENER
+            .with(|slot| {
+                if self.hook == 0 {
+                    return None;
+                }
+                let mut s = slot.get().filter(|s| s.hook == self.hook)?;
+                let pending = std::mem::take(&mut s.pending);
+                slot.set(Some(s));
+                Some(pending)
+            })
+            .unwrap_or_default();
+        let last = self.last;
+        pending
+            .0
+            .into_iter()
+            .flatten()
+            .filter(move |event| event.fresh(last.last(event.window), unsafe { GetTickCount() }))
     }
     pub(super) fn remember(&mut self, event: Event) {
-        self.last = Some(event);
+        self.last.push(event);
     }
 }
 impl Drop for Listener {
@@ -503,7 +525,7 @@ pub(super) fn check(owner: H) {
     let mut listener = Listener::default();
     listener.enable(owner, true);
     assert_eq!(listener.hook, 0);
-    assert!(listener.take().is_none());
+    assert!(listener.take().next().is_none());
     assert!(source_bounds(owner).is_none());
     let mut dock = Value::Nil;
     assert!(permits(&dock, true, true) && permits(&dock, false, false));
@@ -534,13 +556,24 @@ pub(super) fn check(owner: H) {
     // A pending slot means this exercise performs no OS calls.
     LISTENER.with(|slot| {
         assert!(slot.get().is_none());
-        slot.set(Some(Subscription { hook: 9, receiver: owner, pending: Some(first) }));
+        let mut pending = Batch::default();
+        pending.push(first);
+        slot.set(Some(Subscription { hook: 9, receiver: owner, pending }));
         unsafe {
             receive(8, RESTORE, 5, 0, 0, 0, 1400);
-            assert_eq!(slot.get().unwrap().pending, Some(first));
+            assert_eq!(slot.get().unwrap().pending.last(5), Some(first));
             receive(9, RESTORE, 5, 0, 0, 0, 1400);
         }
-        assert_eq!(slot.get().unwrap().pending, Some(restored));
+        assert_eq!(slot.get().unwrap().pending.last(5), Some(restored));
+        unsafe {
+            for h in [6, 7, 8, 6] {
+                receive(9, MINIMIZE, h, 0, 0, 0, 1500);
+            }
+        }
+        let pending = slot.get().unwrap().pending;
+        assert_eq!(pending.0.map(|e| e.unwrap().window), [7, 8, 6]);
+        assert!(pending.last(5).is_none());
+        assert!(pending.last(6).is_some());
         slot.set(None);
     });
 

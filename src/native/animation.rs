@@ -4,6 +4,8 @@ use super::*;
 use crate::motion::{qige_hover, qige_step, Spring, Target};
 #[path = "window_animation.rs"]
 mod global;
+#[path = "island_shape.rs"]
+mod island_shape;
 
 const STYLES: [&str; 10] = [
     "平滑波浪",
@@ -141,28 +143,8 @@ impl SpringPose {
         qige_step(&mut self.zoom, &mut self.x, &mut self.y, &mut self.angle, &self.target, dt) != 0
     }
 }
-struct Reveal {
-    from: Rect,
-    to: Rect,
-    now: Rect,
-    start: Instant,
-}
 fn ease(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
-}
-impl Reveal {
-    fn at(&mut self, time: Instant) -> bool {
-        let t = time.saturating_duration_since(self.start).as_secs_f32() / 0.19;
-        let interpolate = |a, b| a + scale(b - a, ease(t));
-        let (a, b) = (self.from, self.to);
-        self.now = rect(
-            interpolate(a.x, b.x),
-            interpolate(a.y, b.y),
-            interpolate(a.w(), b.w()),
-            interpolate(a.h(), b.h()),
-        );
-        t < 1.
-    }
 }
 // DWM supplies live projections without copying other applications' pixels
 // into the process. A transition creates one input-transparent overlay and
@@ -184,6 +166,10 @@ extern "system" {
     fn ExtCreateRegion(transform: H, size: u32, data: &ClipRegion) -> H;
 }
 const BANDS: i32 = 14;
+const MAX_WINDOWS: usize = 3;
+// Includes the gap between the source and its destination. Two 4K surfaces
+// or three smaller windows fit without allowing an unbounded desktop burst.
+const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_RADIUS: i32 = 16;
 #[repr(C)]
 struct ClipRegion {
@@ -323,6 +309,91 @@ struct Transition {
     start: Instant,
     seconds: f32,
 }
+fn footprint(window: Rect, icon: Rect) -> Option<u64> {
+    let w = window.right.max(icon.right).checked_sub(window.x.min(icon.x))?;
+    let h = window.bottom.max(icon.bottom).checked_sub(window.y.min(icon.y))?;
+    if !(90..=16384).contains(&w) || !(90..=16384).contains(&h) {
+        return None;
+    }
+    let pixels = w as u64 * h as u64;
+    (pixels <= MAX_PIXELS).then_some(pixels)
+}
+#[derive(Default)]
+struct Projections(Vec<Transition>);
+impl Projections {
+    fn prepare(&mut self, source: H, pixels: u64) {
+        // Drop old DWM handles before allocating replacements, including
+        // a rapid minimize/restore on the same window.
+        self.0.retain(|t| t.source != source);
+        let mut total = pixels + self.0.iter().map(|t| t.pixels()).sum::<u64>();
+        while !self.0.is_empty() && (self.0.len() >= MAX_WINDOWS || total > MAX_PIXELS) {
+            total -= self.0.remove(0).pixels();
+        }
+    }
+    fn start(&mut self, event: global::Event, window: Rect, icon: Rect, ms: i32, zoomed: bool) -> bool {
+        let Some(cost) = footprint(window, icon) else { return false };
+        self.prepare(event.window, cost);
+        let Some(t) = Transition::begin(event.window, window, icon, event.restore, ms, zoomed) else {
+            return false;
+        };
+        if self.0.capacity() == 0 {
+            self.0.reserve_exact(MAX_WINDOWS);
+        }
+        self.0.push(t);
+        true
+    }
+    fn active(&self) -> bool {
+        !self.0.is_empty()
+    }
+    fn clear(&mut self) {
+        self.0 = Vec::new();
+    }
+    fn tick(&mut self, now: Instant) {
+        if !self.active() {
+            return;
+        }
+        self.0.retain(|t| t.render(now));
+        if !self.active() {
+            self.clear();
+        }
+    }
+    #[cfg(native_test)]
+    fn check() {
+        // Synthetic entries own no handles. Test peak budget and admission
+        // order independently of compositor availability on a test desktop.
+        let mut set = Self::default();
+        let mut insert = |source: H, side: i32| {
+            let window = rect(0, 0, side, side);
+            let icon = rect(0, 0, 40, 40);
+            let cost = footprint(window, icon).unwrap();
+            set.prepare(source, cost);
+            set.0.push(Transition {
+                source,
+                overlay: 0,
+                images: [0; BANDS as usize],
+                extent: Point::default(),
+                window,
+                icon,
+                restore: false,
+                zoomed: false,
+                start: Instant::now(),
+                seconds: 0.4,
+            });
+            assert!(set.0.len() <= MAX_WINDOWS);
+            assert!(set.0.iter().map(|t| t.pixels()).sum::<u64>() <= MAX_PIXELS);
+            set.0.iter().map(|t| t.source).collect::<Vec<_>>()
+        };
+        insert(1, 1024);
+        insert(2, 1024);
+        assert_eq!(insert(3, 1024), [1, 2, 3]);
+        assert_eq!(insert(2, 1024), [1, 3, 2]);
+        assert_eq!(insert(4, 1024), [3, 2, 4]);
+        assert_eq!(insert(5, 4096), [5]);
+        assert!(footprint(rect(-4096, 0, 4096, 4096), rect(1, 5, 40, 40)).is_none());
+        set.clear();
+        assert!(!set.active() && set.0.capacity() == 0);
+    }
+}
 impl Drop for Transition {
     fn drop(&mut self) {
         unsafe {
@@ -338,7 +409,12 @@ impl Drop for Transition {
     }
 }
 impl Transition {
+    fn pixels(&self) -> u64 {
+        // `window` and `icon` are translated to the overlay origin in begin.
+        self.window.right.max(self.icon.right) as u64 * self.window.bottom.max(self.icon.bottom) as u64
+    }
     fn begin(source: H, window: Rect, icon: Rect, restore: bool, ms: i32, zoomed: bool) -> Option<Self> {
+        footprint(window, icon)?;
         if window.w() < 90 || window.h() < 90 || window.w() > 16384 || window.h() > 16384 || icon.h() < BANDS
         {
             return None;
@@ -407,7 +483,7 @@ impl Transition {
     }
     fn render(&self, now: Instant) -> bool {
         let t = now.saturating_duration_since(self.start).as_secs_f32() / self.seconds;
-        if t >= 1. || unsafe { IsWindow(self.source) } == 0 {
+        if t >= 1. || !visible(self.source) {
             return false;
         }
         let phase = if self.restore { 1. - t } else { t };
@@ -635,7 +711,7 @@ pub(super) struct Animation {
     focus: f32,
     spin: f32,
     tail: Spring,
-    transition: Option<Transition>,
+    transitions: Projections,
     listener: global::Listener,
     openings: global::Openings,
     os_windows: bool,
@@ -648,8 +724,7 @@ pub(super) struct Animation {
     pointer: Option<i32>,
     tracking: bool,
     style: usize,
-    island: Option<Rect>,
-    reveal: Option<Reveal>,
+    island: island_shape::Island,
     panel: Option<Instant>,
     timer: u32,
 }
@@ -700,17 +775,17 @@ impl Animation {
     }
     fn active(&self) -> bool {
         self.pending.is_some()
-            || self.reveal.is_some()
+            || self.island.active()
             || self.panel.is_some()
             || self.bounce.is_some()
-            || self.transition.is_some()
+            || self.transitions.active()
     }
 }
 impl App {
     pub(super) fn stop_animation(&mut self) {
         self.animation.listener.stop();
         self.animation.openings = global::Openings::default();
-        self.animation.transition = None;
+        self.animation.transitions.clear();
         if self.animation.timer != 0 {
             unsafe {
                 KillTimer(self.windows[PANEL], FRAME);
@@ -769,7 +844,7 @@ impl App {
         // The stable launcher can start between the normal coexistence polls.
         if alongside() {
             self.animation.listener.stop();
-            self.animation.transition = None;
+            self.animation.transitions.clear();
             self.schedule();
             return;
         }
@@ -777,11 +852,8 @@ impl App {
             return;
         };
         let ms = duration(self.root.cfg().get("Dock"));
-        self.animation.transition = None;
-        if let Some(t) = Transition::begin(event.window, source.frame, icon, event.restore, ms, source.zoomed)
-        {
+        if self.animation.transitions.start(event, source.frame, icon, ms, source.zoomed) {
             self.animation.listener.remember(event);
-            self.animation.transition = Some(t);
         }
         self.schedule();
     }
@@ -799,17 +871,17 @@ impl App {
     pub(super) fn animate_task(&mut self, index: usize, window: H, restore: bool) {
         if self.window_motion(false, restore) {
             self.project_task(Some(index), global::Event::local(window, restore));
+        } else {
+            self.animation.transitions.0.retain(|t| t.source != window);
         }
     }
     fn system_animation(&mut self) {
-        let Some(event) = self.animation.listener.take() else {
-            return;
-        };
-        if !self.window_motion(true, event.restore) {
-            return;
+        for event in self.animation.listener.take() {
+            if self.window_motion(true, event.restore) {
+                let index = self.tasks.iter().position(|t| t.windows.contains(&event.window));
+                self.project_task(index, event);
+            }
         }
-        let index = self.tasks.iter().position(|t| t.windows.contains(&event.window));
-        self.project_task(index, event);
     }
     fn first_window(&mut self, activated: H) {
         let Some(window) = self.animation.openings.next(activated) else {
@@ -935,8 +1007,15 @@ impl App {
         }
         self.layout();
     }
+    pub(super) fn update_frame_timer(&mut self) {
+        self.schedule();
+    }
     fn schedule(&mut self) {
-        let interval = if self.animation.active() { 16 } else { self.pet.interval().unwrap_or(0) };
+        let interval = if self.animation.active() || self.prompt_animating() || self.effect_animating() {
+            16
+        } else {
+            self.pet.interval().unwrap_or(0)
+        };
         if self.testing || interval == self.animation.timer {
             return;
         }
@@ -949,13 +1028,11 @@ impl App {
                 // main panel on the desktop. Snap to the final frame.
                 let a = &mut self.animation;
                 a.timer = 0;
-                a.transition = None;
+                a.transitions.clear();
                 a.pending = None;
                 a.bounce = None;
                 a.poses.clear();
-                if let Some(reveal) = a.reveal.take() {
-                    position(self.windows[ISLAND], reveal.to, scale(18, self.dpi), true);
-                }
+                a.island.snap(self.windows[ISLAND]);
                 if a.panel.take().is_some() {
                     let h = self.windows[PANEL];
                     SetWindowLongW(h, -20, GetWindowLongW(h, -20) & !WS_EX_LAYERED);
@@ -1022,11 +1099,12 @@ impl App {
         self.schedule();
     }
     fn frame(&mut self) {
+        self.prompt_frame();
+        self.effect_frame();
         let now = Instant::now();
+        let was_parked = self.island_parked();
         let anim = &mut self.animation;
-        if anim.transition.as_ref().is_some_and(|t| !t.render(now)) {
-            anim.transition = None;
-        }
+        anim.transitions.tick(now);
         if let Some(start) = anim.panel {
             let t = now.saturating_duration_since(start).as_secs_f32() / 0.14;
             let h = self.windows[PANEL];
@@ -1041,14 +1119,7 @@ impl App {
                 }
             }
         }
-        if let Some(tween) = &mut anim.reveal {
-            let more = tween.at(now);
-            position(self.windows[ISLAND], tween.now, scale(18, self.dpi), true);
-            redraw(self.windows[ISLAND]);
-            if !more {
-                anim.reveal = None;
-            }
-        }
+        anim.island.tick(self.windows[ISLAND], now);
         if let Some((_, from)) = anim.bounce {
             if now.saturating_duration_since(from).as_millis() >= 500 {
                 anim.bounce = None;
@@ -1067,6 +1138,9 @@ impl App {
             }
             anim.pending = active.then_some(now);
             redraw(self.windows[DOCK]);
+        }
+        if !was_parked && self.island_parked() && !self.root.cfg().flag("RustPet") {
+            self.pet_sync(!self.animation.reduced);
         }
         if self.pet.tick(now) {
             let h = self.windows[if self.root.cfg().flag("RustPet") { PET } else { ISLAND }];
@@ -1089,36 +1163,22 @@ impl App {
         let surface = if self.on_bar() { BAR } else { DOCK };
         let on_screen = visible(self.windows[surface]);
         let subscribe = on_screen && self.window_motion(true, false);
+        if !subscribe && self.animation.listener.subscribed() {
+            self.animation.transitions.clear();
+        }
         self.animation.listener.enable(self.windows[PANEL], subscribe);
         if !on_screen || !self.window_motion(false, false) {
-            self.animation.transition = None;
+            self.animation.transitions.clear();
+        } else if !self.window_motion(false, true) {
+            self.animation.transitions.0.retain(|t| !t.restore);
         }
         if !on_screen || !self.window_motion(false, true) {
             self.animation.openings = global::Openings::default();
         }
-        self.pet_sync(!reduced);
-        let h = self.windows[ISLAND];
-        if visible(h) {
-            let target = bounds(h);
-            let previous = self.animation.island.replace(target);
-            if reduced || self.pet.pressed() {
-                self.animation.reveal = None;
-            } else if let Some(from) = previous {
-                if (from.w(), from.h()) != (target.w(), target.h()) {
-                    let start = self.animation.reveal.as_ref().map_or(from, |t| t.now);
-                    self.animation.reveal =
-                        Some(Reveal { from: start, to: target, now: start, start: Instant::now() });
-                } else if from != target {
-                    self.animation.reveal = None;
-                }
-                if let Some(reveal) = &self.animation.reveal {
-                    position(h, reveal.now, scale(18, self.dpi), true);
-                }
-            }
-        } else {
-            self.animation.island = None;
-            self.animation.reveal = None;
+        if reduced && self.animation.island.active() {
+            self.animation.island.snap(self.windows[ISLAND]);
         }
+        self.pet_sync(!reduced);
         if !visible(self.windows[DOCK]) {
             self.animation.pending = None;
             self.animation.pointer = None;
@@ -1176,8 +1236,11 @@ impl App {
                 _ => {}
             }
         }
-        if self.animation.transition.is_some() && matches!(m.id, 0x201 | 0x205 | 0x312 | 0x8119) {
-            self.animation.transition = None;
+        if self.animation.transitions.active()
+            && matches!(m.id, 0x201 | 0x205 | 0x312 | 0x8119)
+            && !matches!(i, DOCK | BAR)
+        {
+            self.animation.transitions.clear();
             self.schedule();
         }
         if m.id == 0x113 && i == PANEL {
@@ -1185,7 +1248,7 @@ impl App {
                 self.frame();
                 return true;
             }
-            if self.pet.pressed() {
+            if self.pet.pressed() || self.animation.island.dragging() {
                 self.last_inside = Instant::now();
             }
         }
@@ -1227,6 +1290,13 @@ impl App {
                 _ => {}
             }
         } else if matches!(m.id, 0x200 | 0x201 | 0x202 | 0x215 | 0x2a3) {
+            if i == ISLAND && matches!(m.id, 0x200 | 0x201 | 0x202) {
+                self.pet.retain_hit(&mut self.hits[i], p);
+            }
+            if i == ISLAND && self.island_pointer(m.id, p) {
+                self.schedule();
+                return true;
+            }
             self.pet_event(i, m.id, p);
             if m.id == 0x2a3 {
                 self.hover[i] = A::None;
@@ -1240,6 +1310,7 @@ impl App {
     pub(super) fn test_animation(&mut self, base: &Path) {
         assert!(self.testing);
         global::check(self.windows[PANEL]);
+        Projections::check();
         if let Some(canvas) = Canvas::create(self.windows[DOCK], self.dpi, &self.fonts, false) {
             for style in [2, 4, 5, 6, 7, 8, 9] {
                 artwork::draw(&canvas, style, 70., 52, 0.9, 12., 25.);
@@ -1270,14 +1341,7 @@ impl App {
             assert_eq!((p.zoom.value, p.angle.value, p.x.value, p.y.value), (1., 0., 0., 0.));
         }
         use std::time::Duration;
-        let start = Instant::now();
-        let from = rect(204, 0, 152, 12);
-        let to = rect(90, 0, 380, 222);
-        let mut reveal = Reveal { from, to, now: from, start };
-        assert!(reveal.at(start + Duration::from_millis(70)));
-        assert!(reveal.now.w() > 152 && reveal.now.w() < 380 && reveal.now.y == 0);
-        assert!(!reveal.at(start + Duration::from_millis(200)));
-        assert_eq!(reveal.now, to);
+        island_shape::check();
         let window = rect(-900, -60, 1024, 839);
         for icon in [rect(-12, 950, 34, 34), rect(-1083, -170, 32, 25)] {
             for pct in 0..=100 {
@@ -1327,13 +1391,16 @@ impl App {
             }
             assert!(!transition.render(transition.start + Duration::from_millis(401)));
             let h = transition.overlay;
-            drop(transition);
+            let mut concurrent = Projections(vec![transition]);
+            assert!(concurrent.start(global::Event::local(source, true), area, target, 400, false));
+            assert_eq!(concurrent.0.len(), 1);
             assert_eq!(unsafe { IsWindow(h) }, 0);
-            let restored = Transition::begin(source, area, target, true, 400, false).unwrap();
+            let restored = &concurrent.0[0];
             assert!(restored.render(restored.start + Duration::from_millis(200)));
             assert!(!restored.render(restored.start + Duration::from_millis(410)));
             let h = restored.overlay;
-            drop(restored);
+            concurrent.tick(restored.start + Duration::from_millis(411));
+            assert!(!concurrent.active());
             assert_eq!(unsafe { IsWindow(h) }, 0);
             "PASS DWM projection, minimize/restore curved bands and overlay teardown on private desktop"
         } else {
@@ -1341,6 +1408,9 @@ impl App {
         };
         let report=format!(
             "PASS ten Dock effects, island, bounded GIF, desktop pet drag, 202 transition positions\n\
+             PASS island edge geometry, monitor offsets, reversal, reduced motion, hover and shoulders at 5 scales\n\
+             PASS pet sticky target, drag track, parked GIF frame resume and vector playback pause\n\
+             PASS three concurrent projection slots, per-source replacement, pixel quota and burst coalescing\n\
              PASS synthetic WinEvent filters, controls, deduplication, timestamp rollover, minimized placement\n\
              PASS new process selection, per-monitor fallback, rounded handoff and parameter ranges\n\
              {result}\n"

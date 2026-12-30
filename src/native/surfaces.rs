@@ -240,6 +240,8 @@ impl App {
         }
         c.box_at(rect(0, 0, c.w, c.h), 19, 0xe1eaf7, 0xffffff);
         self.animation.dock_backdrop(c, pitch);
+        let mut badges = 0u128;
+        let on_bar = self.on_bar();
         for (j, action) in items.into_iter().enumerate() {
             let b = rect(8 + j as i32 * pitch, 5, pitch, c.h - 10);
             let hover = self.hover[DOCK] == action;
@@ -256,20 +258,23 @@ impl App {
                         A::Task(i) => &self.tasks[i].path,
                         _ => "",
                     };
-                    let app = self.root.apps().iter().find(|a| a.text("Target") == target);
+                    let resolved = self.worker.target(target);
+                    let task = self.tasks.iter().position(|t| t.path.eq_ignore_ascii_case(resolved));
+                    let unread = !on_bar && task.is_some_and(|idx| self.task_unread(idx));
+                    let mut r = r;
+                    if unread {
+                        badges |= 1u128 << j.min(127);
+                        let lift = self.effects.lift().min((r.y - 2).max(0));
+                        r.y -= lift;
+                        r.bottom -= lift;
+                    }
+                    let app = self.effects.icon(self.root.apps(), target);
                     animation::rotate(c, r, angle, || icon(c, &mut self.worker, r, target, app));
                     animation::reflection(c, r, settings);
-                    let target = self.worker.target(target);
-                    if !self.on_bar()
-                        && self
-                            .tasks
-                            .iter()
-                            .enumerate()
-                            .any(|(idx, t)| t.path.eq_ignore_ascii_case(target) && self.task_unread(idx))
-                    {
+                    if unread {
                         c.fill(rect(r.right - 8, r.y, 10, 10), 5, 0xf24962);
                     }
-                    if self.tasks.iter().any(|t| t.path.eq_ignore_ascii_case(target)) {
+                    if task.is_some() {
                         c.fill(rect(b.x + pitch / 2 - 3, c.h - 9, 6, 4), 2, 0x2464c4);
                     }
                 }
@@ -280,102 +285,7 @@ impl App {
             }
             hits.push((b, action));
         }
-    }
-    pub(super) fn island(&self, c: &Canvas, hits: &mut Hits) {
-        c.fill(rect(0, 0, c.w, c.h), 0, 0x07090e);
-        let unread = self.unread();
-        if c.h < 27 || c.w < 185 {
-            c.fill(rect(c.w / 2 - 18, c.h / 2 - 1, 36, 2), 1, 0x63738a);
-            if unread > 0 {
-                c.fill(rect(c.w - 17, c.h / 2 - 3, 6, 6), 3, 0xf24962);
-            }
-            hits.push((rect(0, 0, c.w, c.h), A::Panel));
-            return;
-        }
-        let cfg = self.root.cfg();
-        let detached = cfg.flag("RustPet");
-        let pinned = cfg.flag("IslandAlwaysVisible");
-        let start = if pinned && !detached { 70 } else { 14 };
-        let end = if !pinned && !detached { c.w - 70 } else { c.w - 9 };
-        let expanded = self.expanded && c.w >= 360;
-        if !expanded {
-            hits.push((rect(0, 0, c.w, c.h), A::Panel));
-        }
-        let busy = self.pet.header(c, hits, pinned, expanded, detached);
-        if !busy {
-            let t = time();
-            c.bold(rect(start, 0, 56, 36), &format!("{:02}:{:02}", t.hour, t.minute), 16, 0xf0f4ff);
-            if expanded || unread == 0 {
-                c.text(rect(start + 56, 0, 74, 36), &format!("{}月{}日", t.month, t.day), 13, 0xbccbe6);
-            } else {
-                let b = rect(end - 46, 7, 42, 21);
-                c.fill(b, 10, 0xe04e68);
-                c.center(b, &if unread > 99 { "99+".to_string() } else { unread.to_string() }, 12, 0xffffff);
-                hits.push((b, A::Inbox(0)));
-            }
-            if expanded {
-                for (idx, (action, glyph)) in [
-                    (A::Inbox(0), 0xe715),
-                    (A::Phone(0), 0xe8ea),
-                    (A::Panel, 0xe71d),
-                    (A::NewTodo, 0xe710),
-                    (A::Page(2), 0xe713),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let b = rect(end - 165 + idx as i32 * 33, 2, 32, 32);
-                    if self.hover[ISLAND] == action {
-                        c.fill(b, 10, 0x1e2a3d);
-                    }
-                    c.glyph(b, glyph, 16, 0xe1ebff);
-                    if idx == 0 && unread > 0 {
-                        c.fill(rect(b.right - 10, 4, 8, 8), 4, 0xf24962);
-                    }
-                    hits.push((b, action));
-                }
-            }
-        }
-        if !expanded {
-            return;
-        }
-        let todos = cfg.get("IslandTodos").array();
-        let left = todos.iter().filter(|v| !v.flag("Done")).count();
-        c.bold(rect(18, 42, 195, 32), &format!("待办事项  ·  {left}"), 15, 0xf3f7ff);
-        for (idx, (glyph, label)) in
-            [(0xe753, self.weather_label()), (0xe900, "新闻".into()), (0xe787, "日历".into())]
-                .into_iter()
-                .enumerate()
-        {
-            let w = if idx == 0 { 106 } else { 60 };
-            let x = c.w - 14 - [226, 120, 60][idx];
-            let b = rect(x, 43, w, 30);
-            let action = A::Widget(idx);
-            if self.hover[ISLAND] == action {
-                c.fill(b, 8, 0x192235);
-            }
-            widget_icon(c, rect(x, 43, 24, 30), glyph, 14, 0xbccbe6);
-            c.text(rect(x + 24, 43, w - 27, 30), &label, 12, 0xbccbe6);
-            hits.push((b, action));
-        }
-        if todos.is_empty() {
-            c.center(rect(0, 90, c.w, 54), "点击右上角 ＋ 添加待办", 14, 0x9ba9c2);
-        }
-        for (i, item) in todos.iter().take(4).enumerate() {
-            let b = rect(14, 77 + i as i32 * 33, c.w - 28, 30);
-            if self.hover[ISLAND] == A::Todo(i) {
-                c.fill(b, 7, 0x192235);
-            }
-            let done = item.flag("Done");
-            c.glyph(rect(b.x, b.y, 28, 30), if done { 0xe73d } else { 0xecca }, 15, 0x69d8c2);
-            c.text(
-                rect(48, b.y, c.w - 64, 30),
-                item.text("Text"),
-                14,
-                if done { 0x78849c } else { 0xf3f7ff },
-            );
-            hits.push((b, A::Todo(i)));
-        }
+        self.mark_cues(DOCK, badges);
     }
     pub(super) fn ordering(&self) -> [Vec<String>; 2] {
         let mut sides: [Vec<String>; 2] = Default::default();
@@ -422,60 +332,108 @@ impl App {
             [left, right]
         }
     }
+    pub(super) fn bar_flags(&self) -> i32 {
+        let cfg = self.root.cfg();
+        let defaults = if cfg.text("TopBarCity").is_empty() { 127 } else { 127 | 1024 };
+        cfg.num("TopBarItems", defaults) & 0xf7f
+    }
     pub(super) fn bar(&mut self, c: &Canvas, hits: &mut Hits) {
-        self.bar_pulsing = false;
+        let mut badges = 0u128;
         c.fill(rect(0, 0, c.w, c.h), 0, 0x455872);
-        let launcher = rect(5, 1, 82, 32);
-        c.glyph(rect(9, 0, 26, 34), 0xe80a, 15, 0xffffff);
-        c.text(rect(39, 0, 48, 34), "应用", 14, 0xffffff);
-        hits.push((launcher, A::Panel));
+        let flags = self.bar_flags();
         let t = time();
         let sides = self.bar_items();
         let count = (sides[0].len() + sides[1].len()) as i32;
-        let crowded = 90 + 200 + 326 + count * 34 > c.w - 14;
-        let compact = 90 + 68 + 212 + count * 32 > c.w - 14;
-        let mut begin = 90;
-        let mut end = c.w - 14;
-        for (action, glyph, text, width) in
-            [(A::Widget(0), 0xe753, self.weather_label(), 120), (A::Widget(1), 0xe900, "新闻".into(), 80)]
+        let mut begin = 8;
+        if flags & 1 != 0 {
+            let launcher = rect(5, 1, 82, 32);
+            if self.hover[BAR] == A::Panel {
+                c.fill(launcher, 8, 0x687b94);
+            }
+            c.glyph(rect(9, 0, 26, 34), 0xe80a, 15, 0xffffff);
+            c.text(rect(39, 0, 48, 34), "应用", 14, 0xffffff);
+            hits.push((launcher, A::Panel));
+            begin = 90;
+        }
+        let time_width = if flags & 4 != 0 { 64 } else { 0 };
+        let date_width = if flags & 2 != 0 { 148 } else { 0 };
+        let widgets = if flags & 1024 != 0 { 120 } else { 0 } + if flags & 2048 != 0 { 80 } else { 0 };
+        let normal_width =
+            begin + widgets + date_width + time_width + self.indicator_width(flags, false) + 16;
+        let crowded = normal_width + if date_width != 0 { 114 } else { 0 } + count * 34 > c.w;
+        let compact = normal_width - widgets + 34 * (flags & 3072).count_ones() as i32 + count * 32 > c.w;
+        let mut end = self.indicators(c, hits, flags, c.w - 10, compact);
+        for (bit, action, glyph, width) in
+            [(1024, A::Widget(0), 0xe753, 120), (2048, A::Widget(1), 0xe900, 80)]
         {
+            if flags & bit == 0 {
+                continue;
+            }
             let b = rect(begin, 0, if crowded { 34 } else { width }, 34);
             if self.hover[BAR] == action {
                 c.fill(b.inset(1), 8, 0x687b94);
             }
             widget_icon(c, rect(begin, 0, 34, 34), glyph, 16, 0xffffff);
             if !crowded {
+                let text = if bit == 1024 { self.weather_label() } else { "新闻".into() };
                 c.text(rect(begin + 32, 0, width - 35, 34), &text, 14, 0xffffff);
             }
             hits.push((b, action));
             begin += b.w();
         }
-        let clock = format!("{:02}:{:02}", t.hour, t.minute);
-        let (date, width) = if compact {
-            (clock, 64)
-        } else {
-            let lunar = if crowded { String::new() } else { self.lunar_label() };
-            let (suffix, width) =
-                if lunar.is_empty() { (String::new(), 212) } else { (format!(" （{lunar}）"), 326) };
-            (format!("{}年{}月{}日{suffix}     {clock}", t.year, t.month, t.day), width)
-        };
-        let pitch = if compact && count > 0 { ((end - begin - width) / count).clamp(26, 34) } else { 34 };
-        let joined = self.on_bar()
-            && (sides[0].len() as i32 * pitch > c.w / 2 - width / 2 - begin
-                || sides[1].len() as i32 * pitch > end - c.w / 2 - width / 2);
-        let x = if joined {
-            end -= width;
-            end
-        } else {
-            (c.w - width) / 2
-        };
-        let date_box = rect(x, 0, width, 34);
-        if self.hover[BAR] == A::Widget(2) {
-            c.fill(date_box.inset(1), 8, 0x687b94);
+        let mut date = String::new();
+        let mut width = 0;
+        if date_width != 0 {
+            if compact {
+                date = format!("{}/{}", t.month, t.day);
+                width = 54;
+            } else {
+                date = format!("{}年{}月{}日", t.year, t.month, t.day);
+                width = date_width;
+                if !crowded {
+                    let lunar = self.lunar_label();
+                    if !lunar.is_empty() {
+                        date.push_str(&format!(" （{lunar}）"));
+                        width += 114;
+                    }
+                }
+            }
         }
-        c.center(date_box, &date, 14, 0xffffff);
-        hits.push((date_box, A::Widget(2)));
+        if time_width != 0 {
+            if width != 0 {
+                date.push_str(if compact { "  " } else { "     " });
+            }
+            date.push_str(&format!("{:02}:{:02}", t.hour, t.minute));
+            width += time_width;
+        }
+        let pitch = if compact && count > 0 { ((end - begin - width) / count).clamp(26, 34) } else { 34 };
+        let center = (c.w - width) / 2;
+        let pos = self.root.cfg().num("TopBarClock", 0);
+        let fits_center = center >= begin + sides[0].len() as i32 * pitch
+            && center + width <= end - sides[1].len() as i32 * pitch;
+        // Keep separate ends as long as both fit. Under pressure move the
+        // clock next to the indicators and let the two groups share a row.
+        let joined = count * pitch > end - begin - width || pos == 0 && width > 0 && !fits_center;
+        if width > 0 {
+            let x = if pos == 1 {
+                let x = begin;
+                begin += width;
+                x
+            } else if pos == 2 || !fits_center {
+                end -= width;
+                end
+            } else {
+                center
+            };
+            let date_box = rect(x, 0, width, 34);
+            if self.hover[BAR] == A::Widget(2) {
+                c.fill(date_box.inset(1), 8, 0x687b94);
+            }
+            c.center(date_box, &date, 14, 0xffffff);
+            hits.push((date_box, A::Widget(2)));
+        }
         if !self.on_bar() {
+            self.mark_cues(BAR, 0);
             return;
         }
         let max = ((end - begin) / pitch).max(0) as usize;
@@ -521,12 +479,12 @@ impl App {
                 }
                 let image = rect(begin + (pitch - 24) / 2, 5, 24, 24);
                 icon(c, &mut self.worker, image, path, None);
-                if unread && !self.animation.reduced {
-                    self.bar_pulsing = true;
-                    let alpha = [0, 22, 74, 112, 74, 22][self.tick % 6];
-                    c.tint(image, 0, background, alpha);
-                }
                 if unread {
+                    badges |= 1u128 << task.unwrap_or_default().min(127);
+                    let alpha = self.effects.dim();
+                    if alpha > 0 {
+                        c.tint(image, 0, background, alpha);
+                    }
                     c.fill(rect(b.right - 10, b.y + 2, 9, 9), 5, 0xf24962);
                 }
                 if task.is_some_and(|i| split || self.tasks[i].windows.len() > 1) {
@@ -543,5 +501,6 @@ impl App {
             c.glyph(b, 0xe712, 17, 0xffffff);
             hits.push((b, A::More));
         }
+        self.mark_cues(BAR, badges);
     }
 }

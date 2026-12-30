@@ -40,7 +40,7 @@ if /i "%~2"=="test" (
 "%rc%" native\main.rs --crate-name qige_native --edition=2021 --target x86_64-pc-windows-gnu --crate-type=staticlib %checks% -C opt-level=3 -C panic=abort -C lto=fat -C codegen-units=1 -o "%work%\native.a" || goto failed
 rem The shell guard and ordinary launches need no network or device stack.
 set "delay=-Wl,--delayload=WINHTTP.dll,--delayload=IPHLPAPI.DLL,--delayload=CFGMGR32.dll,--delayload=VERSION.dll,--delayload=WindowsCodecs.dll"
-"%cc%-clang.exe" %flags% %delay% -static -Wl,--no-insert-timestamp,--gc-sections -s "%work%\app.res" "%work%\native.a" -luser32 -lgdi32 -lgdiplus -ldwmapi -lmsimg32 -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -lole32 -loleaut32 -lpowrprof -ladvapi32 -lbcrypt -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -lruntimeobject -liphlpapi -lcfgmgr32 -lwinhttp -lversion -lwindowscodecs -ldelayimp -o "%dest%\%exe%" || goto failed
+"%cc%-clang.exe" %flags% %delay% -static -Wl,--no-insert-timestamp,--gc-sections -s "%work%\app.res" "%work%\native.a" -luser32 -lgdi32 -lgdiplus -ldwmapi -lmsimg32 -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -lole32 -loleaut32 -lpowrprof -ladvapi32 -lbcrypt -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -lruntimeobject -liphlpapi -lcfgmgr32 -lwinhttp -lversion -lwindowscodecs -lshcore -lwintrust -lcrypt32 -ldelayimp -o "%dest%\%exe%" || goto failed
 del /q "%work%\native.a" "%work%\app.res"
 rmdir "%work%"
 popd

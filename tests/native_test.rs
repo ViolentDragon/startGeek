@@ -155,7 +155,7 @@ unsafe fn suite(base: &Path, total: usize) {
     assert_eq!(fs::read(app.store.directory().join("calendar.json")).unwrap(), b"[]");
     let open = then.elapsed();
     assert_eq!(app.root.apps().len(), total);
-    assert!([INBOX, PHONE, WIDGETS].iter().all(|&i| app.windows[i] == 0));
+    assert!([INBOX, PHONE, WIDGETS, BAR, PET].iter().all(|&i| app.windows[i] == 0));
     assert_eq!(app.initials.len(), total);
     assert!(app.alphabet[crate::data::initial("测试") as usize]);
     app.show_panel();
@@ -175,6 +175,50 @@ unsafe fn suite(base: &Path, total: usize) {
     app.dispatch(Msg { hwnd: app.windows[ISLAND], id: 0x200, ..Msg::default() });
     assert!(app.expanded && visible(app.windows[PREFS]));
     flush(&mut app);
+    if env::var_os("QIGE_NATIVE_SOAK").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        app.finish(false);
+        let mut warm = 0;
+        let mut settings = Vec::new();
+        for cycle in 1..=60 {
+            app.show_panel();
+            app.paint(PANEL);
+            if cycle % 10 == 0 {
+                wait_wall(&mut app);
+            }
+            app.paint(DOCK);
+            let start = Instant::now();
+            app.action(DOCK, A::Settings);
+            app.paint(PREFS);
+            settings.push(start.elapsed());
+            assert!(visible(app.windows[PREFS]));
+            app.expand(true);
+            app.paint(ISLAND);
+            app.action(ISLAND, A::NewTodo);
+            app.paint(ISLAND);
+            app.action(ISLAND, A::Island(8));
+            app.last_inside = Instant::now() - Duration::from_secs(1);
+            app.expand(false);
+            app.paint(ISLAND);
+            app.finish(false);
+            flush(&mut app);
+            if cycle % 10 == 0 {
+                assert!(!app.wall.ready() && !app.island_editing() && !app.expanded);
+                assert!(!visible(app.windows[PANEL]) && !visible(app.windows[PREFS]));
+                if cycle == 10 {
+                    warm = GetGuiResources(-1, 0);
+                }
+                log(&format!("soak count={total} cycle={cycle} {}", memory()));
+                assert!(GetGuiResources(-1, 0) <= warm + 10);
+            }
+        }
+        settings.sort();
+        log(&format!(
+            "PASS 60 panel, Dock, island and editor cycles. Settings median={:?}, p95={:?}",
+            settings[29], settings[56]
+        ));
+        app.settings(0);
+        app.expand(true);
+    }
     if total > 100 {
         app.finish(false);
         app.show_panel();
@@ -209,6 +253,13 @@ unsafe fn suite(base: &Path, total: usize) {
         app.test_animation(base);
         app.cursor_check();
         app.widget_check();
+        effects::check();
+        app.media_check();
+        app.island_check(base);
+        app.drive_check(base);
+
+        crate::data::check_search();
+        log("PASS island editor, removable volume transfer, controls, media selection and alert animation");
         for i in [INBOX, PHONE, WIDGETS] {
             assert_ne!(app.windows[i], 0);
         }
@@ -275,6 +326,35 @@ unsafe fn suite(base: &Path, total: usize) {
         app.reorder(BAR, A::Task(0), A::None, Point { x: 4000, y: 12 });
         assert_eq!(app.ordering()[1], vec!["pid:0"]);
         capture(&mut app, base, BAR, "bar");
+        click(&mut app, PREFS, A::Page(7));
+        app.indicator_check();
+        let orig = app.bar_flags();
+        for flag in [256, 512, 1024, 2048] {
+            click(&mut app, PREFS, A::BarItem(flag));
+        }
+        assert_eq!(app.bar_flags(), orig ^ 3840);
+        capture(&mut app, base, PREFS, "bar-options");
+        for clock in [1, 2, 0] {
+            click(&mut app, PREFS, A::Select("TopBarClock", clock));
+            app.paint(BAR);
+            let targets = &app.hits[BAR];
+            assert!(targets.iter().any(|(_, a)| *a == A::Indicator(256)));
+            assert!(targets.iter().any(|(_, a)| *a == A::Widget(1)));
+            assert!(targets.iter().all(|(_, a)| *a != A::Settings));
+            let mut boxes = targets.iter().map(|p| p.0).collect::<Vec<_>>();
+            boxes.sort_unstable_by_key(|b| b.x);
+            assert!(boxes.windows(2).all(|pair| pair[0].right <= pair[1].x));
+        }
+        capture(&mut app, base, BAR, "bar-all");
+        for flag in [1, 2, 4, 8, 16, 32, 64, 256, 512, 1024, 2048] {
+            if app.bar_flags() & flag != 0 {
+                click(&mut app, PREFS, A::BarItem(flag));
+            }
+        }
+        app.paint(BAR);
+        assert!(app.hits[BAR].iter().all(|(_, a)| matches!(a, A::Task(_))));
+        app.root.options().set("TopBarItems", orig);
+        click(&mut app, PREFS, A::Page(1));
         click(&mut app, PREFS, A::Toggle("TopBarSplitApps"));
         let [running, pins] = app.bar_items();
         assert_eq!(running.len(), 6);
@@ -333,6 +413,7 @@ unsafe fn suite(base: &Path, total: usize) {
         let boxes: Vec<_> = app.hits[BAR].iter().filter(|(_, a)| matches!(a, A::Task(_))).collect();
         assert!(boxes.len() >= 16);
         assert!(boxes.windows(2).all(|pair| pair[0].0.right <= pair[1].0.x));
+        capture(&mut app, base, BAR, "bar-crowded");
         app.reorder(DOCK, A::Pin(0), A::Pin(1), Point::default());
         assert!(app.root.pins()[0].string().ends_with("notepad.exe"));
         capture(&mut app, base, DOCK, "dock");
@@ -422,6 +503,12 @@ pub fn run() -> i32 {
         SetErrorMode(0x8003);
         let exe = env::current_exe().unwrap();
         let args: Vec<_> = env::args().collect();
+        if args.len() == 2 && args[1] == "--wechat-compat-counts" {
+            return App::wechat_probe();
+        }
+        if args.len() == 2 && args[1] == "--wechat-verify-transfer" {
+            return App::wechat_transfer_check();
+        }
         if args.len() == 3 && args[1] == "--verify-published" {
             return match crate::update::verify_published(exe.parent().unwrap(), Path::new(&args[2])) {
                 Ok(()) => 0,

@@ -188,6 +188,7 @@ impl App {
                 item.set("Text", text);
                 item.set("Done", false);
                 self.root.options().field("IslandTodos").edit().insert(0, item);
+                self.island_todos();
             }
             _ => return,
         }
@@ -245,7 +246,7 @@ impl App {
                 self.phone_close();
                 hide(self.windows[PHONE]);
             }
-            A::Close if i == INBOX => hide(self.windows[INBOX]),
+            A::Close if i == INBOX || i == STATUS => hide(self.windows[i]),
             A::Close if i == WIDGETS => hide(self.windows[WIDGETS]),
             A::Widget(id) => {
                 if id <= 2 && !self.open_auxiliary(WIDGETS) {
@@ -254,6 +255,17 @@ impl App {
                 self.widget_action(id);
             }
             A::Cursor(id) => self.cursor_action(id),
+            A::Indicator(id) => self.indicator_action(id),
+            A::BarItem(bit) if i == PREFS && bit > 0 && bit.count_ones() == 1 && bit & 0xf7f != 0 => {
+                let next = self.bar_flags() ^ bit;
+                self.root.options().set("TopBarItems", next);
+                redraw(self.windows[PREFS]);
+                redraw(self.windows[BAR]);
+            }
+            A::Media(id) => self.media_action(id),
+            A::Drive(id) => self.drive_action(id),
+            A::Island(id) => self.island_action(id),
+            A::Inbox(0) if i == ISLAND && !self.island.inbox => self.island_action(5),
             A::Inbox(id) => {
                 if id == 0 {
                     self.open_auxiliary(INBOX);
@@ -326,7 +338,14 @@ impl App {
                 }
                 self.layout();
             }
+            A::Select("IslandSide", value) => {
+                self.set_island_side(value);
+                redraw(self.windows[PREFS]);
+            }
             A::Select(key, value) => {
+                if key == "IslandWidgetMode" {
+                    self.reset_widget();
+                }
                 if key == "RustUpdateSource" {
                     if self.updates.busy() {
                         return;
@@ -439,16 +458,8 @@ impl App {
                     self.action(i, a);
                 }
             }
-            A::Todo(n) => {
-                if let Some(item) = self.root.options().field("IslandTodos").edit().get_mut(n) {
-                    item.set("Done", !item.flag("Done"));
-                    if self.backup.is_none() {
-                        self.persist();
-                    }
-                    redraw(self.windows[PREFS]);
-                    redraw(self.windows[ISLAND]);
-                }
-            }
+            A::Todo(n) => self.change_todo(n, false),
+            A::NewTodo if i == ISLAND => self.new_island_todo(),
             A::NewTodo => {
                 self.island_tab = 1;
                 self.todo_start = 0;
@@ -527,13 +538,29 @@ impl App {
             }
             A::Todo(j) => {
                 if menu(h, &[(1, "删除待办".into())]) == 1 {
-                    let list = self.root.options().field("IslandTodos").edit();
-                    if j < list.len() {
-                        list.remove(j);
-                        self.changed();
-                    }
+                    self.change_todo(j, true);
                 }
             }
+            _ if i == ISLAND => match menu(
+                h,
+                &[
+                    (1, "灵动岛设置".into()),
+                    (2, "重置停靠位置".into()),
+                    (3, "消息中心".into()),
+                    (4, "音乐播放器".into()),
+                ],
+            ) {
+                1 => {
+                    self.island_tab = 3;
+                    self.settings(2);
+                }
+                2 => self.reset_island_position(),
+                3 => {
+                    self.open_auxiliary(INBOX);
+                }
+                4 => self.media_action(0),
+                _ => {}
+            },
             _ => match menu(h, &[(1, "显示面板".into()), (2, "启格设置".into()), (3, "退出预览版".into())])
             {
                 1 => self.show_panel(),
@@ -601,7 +628,17 @@ impl App {
             }
             _ => return,
         }
-        self.changed();
+        if i == BAR || i == DOCK {
+            redraw(self.windows[i]);
+            if self.split_bar() {
+                redraw(self.windows[BAR]);
+            }
+            if self.backup.is_none() {
+                self.persist();
+            }
+        } else {
+            self.changed();
+        }
     }
     pub(super) fn scroll(&mut self, i: usize, direction: i32) {
         if i == PREFS && self.page != 0 {

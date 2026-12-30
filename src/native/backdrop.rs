@@ -28,7 +28,7 @@ pub(super) fn render(
     bg: u32,
     opacity: i32,
     stop: &AtomicBool,
-) -> Option<Vec<u32>> {
+) -> Option<Vec<u8>> {
     let stopped = || stop.load(Ordering::Acquire);
     if stopped()
         || w <= 0
@@ -69,45 +69,131 @@ pub(super) fn render(
     if stopped() {
         return None;
     }
-    let mut pixels = vec![bg; w as usize * h as usize];
+    // The composited frame is opaque. Store aligned BGR triples and keep
+    // alpha only in a small reusable WIC strip, never a second full frame.
+    let stride = (w as usize * 3 + 3) & !3;
+    let mut pixels = vec![0u8; stride * h as usize];
     let x = target.x.max(0);
     let span = target.right.min(w) - x;
+    let begin = target.y.max(0);
     let end = target.bottom.min(h);
+    if span <= 0 || begin >= end {
+        return None;
+    }
+    let lines = 32.min(end - begin);
+    let mut strip = vec![0u32; span as usize * lines as usize];
     let opacity = opacity.clamp(0, 100) as u32;
-    // Copy directly into the viewport. The last row must not include
-    // padding beyond the end of this allocation in "fit inside" mode.
-    for y in (target.y.max(0)..end).step_by(32) {
+    let bg_pixel = bg.to_le_bytes();
+    let fill = |data: &mut [u8]| {
+        for p in data.chunks_exact_mut(3) {
+            p.copy_from_slice(&bg_pixel[..3]);
+        }
+    };
+    if begin > 0 || end < h {
+        let (head, tail) = pixels.split_at_mut(end as usize * stride);
+        for row in head.chunks_exact_mut(stride).take(begin as usize).chain(tail.chunks_exact_mut(stride)) {
+            fill(&mut row[..w as usize * 3]);
+        }
+    }
+    for y in (begin..end).step_by(lines as usize) {
         if stopped() {
             return None;
         }
-        let rows = 32.min(end - y);
+        let rows = lines.min(end - y);
         let region = [x - target.x, y - target.y, span, rows];
-        let start = (y * w + x) as usize;
-        let len = ((rows - 1) * w + span) as usize;
-        let out = pixels.get_mut(start..start + len)?;
-        if method!(source.0,7,*const i32=>region.as_ptr(),i32=>4*w,u32=>4*len as u32,*mut u32=>out.as_mut_ptr())
+        let len = rows as usize * span as usize;
+        if method!(source.0,7,*const i32=>region.as_ptr(),i32=>4*span,u32=>4*len as u32,*mut u32=>strip.as_mut_ptr())
             < 0
         {
             return None;
         }
-        for row in out.chunks_mut(w as usize) {
-            for p in &mut row[..span as usize] {
-                *p = blend(*p, bg, opacity);
+        for (n, source) in strip[..len].chunks_exact(span as usize).enumerate() {
+            let first = (y as usize + n) * stride;
+            let row = &mut pixels[first..first + w as usize * 3];
+            let (margin, row) = row.split_at_mut(x as usize * 3);
+            let (image, tail) = row.split_at_mut(span as usize * 3);
+            fill(margin);
+            fill(tail);
+            for (dst, &p) in image.chunks_exact_mut(3).zip(source) {
+                dst.copy_from_slice(&blend(p, bg, opacity).to_le_bytes()[..3]);
             }
         }
     }
     Some(pixels)
 }
+// Expand the opaque wallpaper straight into the canvas DIB. GDI's
+// 24-bit SetDIBitsToDevice can allocate a second 32-bit conversion buffer
+// every time the pointer crosses a tile. The row stride includes padding.
+pub(super) fn paint(frame: &[u8], width: usize, dst: &mut [u32]) {
+    if is_x86_feature_detected!("ssse3") {
+        unsafe {
+            paint_fast(frame, width, dst);
+        }
+    } else {
+        for (row, out) in frame.chunks_exact((width * 3 + 3) & !3).zip(dst.chunks_exact_mut(width)) {
+            paint_tail(row, out);
+        }
+    }
+}
+fn paint_tail(row: &[u8], out: &mut [u32]) {
+    for (p, src) in out.iter_mut().zip(row.chunks_exact(3)) {
+        *p = u32::from_le_bytes([src[0], src[1], src[2], 0]);
+    }
+}
+#[target_feature(enable = "ssse3")]
+unsafe fn paint_fast(frame: &[u8], width: usize, dst: &mut [u32]) {
+    use std::arch::x86_64::*;
+    let expand = _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1);
+    for (row, out) in frame.chunks_exact((width * 3 + 3) & !3).zip(dst.chunks_exact_mut(width)) {
+        // Three unaligned loads cover exactly 16 triples. Never read into
+        // a following row or past the last byte of a tightly packed image.
+        let mut i = 0;
+        while i + 16 <= width {
+            let src = row.as_ptr().add(3 * i);
+            let ptr = out.as_mut_ptr().add(i).cast::<__m128i>();
+            let a = _mm_loadu_si128(src.cast());
+            let b = _mm_loadu_si128(src.add(16).cast());
+            let c = _mm_loadu_si128(src.add(32).cast());
+            _mm_storeu_si128(ptr, _mm_shuffle_epi8(a, expand));
+            _mm_storeu_si128(ptr.add(1), _mm_shuffle_epi8(_mm_alignr_epi8::<12>(b, a), expand));
+            _mm_storeu_si128(ptr.add(2), _mm_shuffle_epi8(_mm_alignr_epi8::<8>(c, b), expand));
+            _mm_storeu_si128(ptr.add(3), _mm_shuffle_epi8(_mm_srli_si128::<4>(c), expand));
+            i += 16;
+        }
+        paint_tail(&row[i * 3..], &mut out[i..]);
+    }
+}
 #[cfg(native_test)]
 pub(super) fn check() {
+    for width in 1..=129 {
+        let stride = (width * 3 + 3) & !3;
+        let data: Vec<u8> = (0..stride * 3).map(|i| (i * 71 + 13) as u8).collect();
+        let mut pixels = vec![0xffffffff; 3 * width + 2];
+        paint(&data, width, &mut pixels[1..3 * width + 1]);
+        for i in 0..3 * width {
+            let j = i / width * stride + i % width * 3;
+            assert_eq!(pixels[1 + i], u32::from_le_bytes([data[j], data[j + 1], data[j + 2], 0]));
+        }
+        assert_eq!(pixels[0], 0xffffffff);
+        assert_eq!(pixels[3 * width + 1], 0xffffffff);
+    }
     let stop = AtomicBool::new(false);
     assert_eq!(blend(0xff0000ff, 0x000000, 100), 255);
     assert_eq!(blend(0x80800000, 0, 100), 0x800000);
     assert_eq!(blend(0, 0xabcdef, 55), 0xabcdef);
     let frame = render(WALLS[0].2, 50, 120, 1, 0x123456, 100, &stop).unwrap();
-    assert_eq!(frame.len(), 50 * 120);
-    assert_eq!(frame[0], 0x123456);
-    assert_ne!(frame[60 * 50 + 25], 0x123456);
+    assert_eq!(frame.len(), 152 * 120);
+    assert_eq!(&frame[..3], &[0x56, 0x34, 0x12]);
+    let middle = 60 * 152 + 25 * 3;
+    assert_ne!(&frame[middle..middle + 3], &[0x56, 0x34, 0x12]);
+    for w in 73..=76 {
+        let frame = render(WALLS[0].2, w, 29, 1, 0x712032, 0, &stop).unwrap();
+        let stride = (w as usize * 3 + 3) & !3;
+        assert_eq!(frame.len(), stride * 29);
+        for row in frame.chunks_exact(stride) {
+            assert!(row[..w as usize * 3].chunks_exact(3).all(|p| p == [0x32, 0x20, 0x71]));
+        }
+    }
     assert!(render(b"bad", 32, 42, 0, 0, 100, &stop).is_none());
     stop.store(true, Ordering::Release);
     assert!(render(WALLS[1].2, 160, 90, 0, 0, 100, &stop).is_none());

@@ -25,14 +25,24 @@ pub mod check;
 mod cursors;
 #[path = "deflate.rs"]
 mod deflate;
+#[path = "effects.rs"]
+mod effects;
 #[path = "inbox.rs"]
 mod inbox;
+#[path = "indicators.rs"]
+mod indicators;
+#[path = "island.rs"]
+mod island;
+#[path = "media.rs"]
+mod media;
 #[path = "pet.rs"]
 mod pet;
 #[path = "phone.rs"]
 mod phone;
 #[path = "preferences.rs"]
 mod preferences;
+#[path = "removable.rs"]
+mod removable;
 #[path = "search.rs"]
 mod search;
 #[path = "surfaces.rs"]
@@ -51,7 +61,8 @@ const INBOX: usize = 5;
 const PHONE: usize = 6;
 const PET: usize = 7;
 const WIDGETS: usize = 8;
-const WINDOW_COUNT: usize = 9;
+const STATUS: usize = 9;
+const WINDOW_COUNT: usize = 10;
 const TITLES: [&str; WINDOW_COUNT] = [
     "启格 · Rust 预览版",
     "启格设置 · Rust 预览版",
@@ -62,8 +73,9 @@ const TITLES: [&str; WINDOW_COUNT] = [
     "启格 · 手机互联",
     "启格桌宠",
     "启格 · 天气、新闻与日历",
+    "启格 · 系统状态",
 ];
-const PAGES: [(&str, u32); 7] = [
+const PAGES: [(&str, u32); 8] = [
     ("软件管理", 0xe71d),
     ("面板与启动", 0xe8a9),
     ("灵动岛", 0xe7f4),
@@ -71,6 +83,7 @@ const PAGES: [(&str, u32); 7] = [
     ("外观", 0xe790),
     ("鼠标美化", 0xe962),
     ("关于", 0xe946),
+    ("顶栏显示", 0xe8c4),
 ];
 
 #[derive(Copy, Clone, PartialEq, Debug, Default)]
@@ -106,6 +119,11 @@ pub(crate) enum Action {
     Cancel,
     Todo(usize),
     NewTodo,
+    Island(usize),
+    Indicator(i32),
+    BarItem(i32),
+    Media(usize),
+    Drive(usize),
     Inbox(usize),
     Phone(usize),
     Pet(usize),
@@ -183,6 +201,11 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
 pub(crate) struct App {
     pub(crate) windows: [H; WINDOW_COUNT],
     inbox: inbox::Inbox,
+    island: island::Island,
+    indicators: indicators::Indicators,
+    media: media::Media,
+    effects: effects::Effects,
+    removable: removable::Drives,
     phone: phone::Phone,
     widgets: widgets::Widgets,
     cursors: cursors::Cursors,
@@ -216,7 +239,7 @@ pub(crate) struct App {
     drag: Option<(usize, Action, Point)>,
     bar_click: Option<(Action, String)>,
     bar_middle: Option<(Action, String)>,
-    bar_pulsing: bool,
+
     group: usize,
     groups: Vec<String>,
     initials: Vec<u8>,
@@ -296,7 +319,7 @@ impl App {
                 return Err("无法注册窗口类".into());
             }
             for (i, title) in TITLES.iter().enumerate() {
-                if matches!(i, PHONE | INBOX | WIDGETS) {
+                if matches!(i, PHONE | INBOX | WIDGETS | BAR | PET | STATUS) {
                     continue;
                 }
                 windows[i] = CreateWindowExW(
@@ -316,7 +339,7 @@ impl App {
                 if windows[i] == 0 {
                     return Err(format!("无法创建窗口 {title}"));
                 }
-                if i <= PREFS {
+                if i <= PREFS || i == ISLAND {
                     DragAcceptFiles(windows[i], 1);
                 }
             }
@@ -367,6 +390,11 @@ impl App {
             hits: Default::default(),
             hover: [A::None; WINDOW_COUNT],
             inbox: Default::default(),
+            island: Default::default(),
+            indicators: Default::default(),
+            media: Default::default(),
+            effects: Default::default(),
+            removable: Default::default(),
             phone: Default::default(),
             widgets: Default::default(),
             cursors: Default::default(),
@@ -379,7 +407,7 @@ impl App {
             drag: None,
             bar_click: None,
             bar_middle: None,
-            bar_pulsing: false,
+
             group: 0,
             groups: vec![],
             initials: Vec::new(),
@@ -508,6 +536,10 @@ impl App {
         show(self.windows[PREFS], !self.testing);
     }
     fn finish(&mut self, save: bool) {
+        let refresh_order = self
+            .backup
+            .as_ref()
+            .is_some_and(|b| b.cfg().flag("CustomTileOrder") != self.root.cfg().flag("CustomTileOrder"));
         if save {
             if self
                 .backup
@@ -523,7 +555,17 @@ impl App {
                 return;
             }
         }
+        self.reset_widget();
+        let mut rebuild = false;
         if let Some(backup) = self.backup.take() {
+            let same = |key: &str| match (backup.get(key), self.root.get(key)) {
+                (Value::Nil, Value::Nil) => true,
+                (Value::Array(a), Value::Array(b)) => std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            // Saved edits are already reflected in view. A cancelled rename,
+            // move or group edit restores a different shared library.
+            rebuild = !save && (!same("Entries") || !same("CategoryOrder"));
             if !save {
                 self.root = backup;
             }
@@ -533,12 +575,23 @@ impl App {
         self.hotkey();
         hide(self.windows[PREFS]);
         self.cursor_close();
+        let filtered = !self.query.is_empty() || self.group != 0 || self.letter != 0;
+        self.group = 0;
+        self.letter = 0;
         self.query.clear();
         self.selected = None;
         self.prompt = A::None;
         set_text(self.controls[1], "");
         set_text(self.controls[2], "");
-        self.rebuild();
+        if rebuild {
+            self.rebuild();
+        } else if filtered || refresh_order {
+            self.filter();
+        } else {
+            self.focus = 0;
+            self.offset = 0;
+        }
+
         self.layout();
         self.taskbar_tick();
         self.worker.clear_images();
@@ -575,6 +628,7 @@ impl App {
         redraw(self.windows[self.backup.is_some() as usize]);
     }
     fn rebuild(&mut self) {
+        self.effects.reset_icons();
         // A redraw must not walk the entire library or call WideCharToMultiByte
         // for every title. Keep one initial per entry and a constant-size mask.
         self.alphabet.fill(false);
@@ -621,11 +675,17 @@ impl App {
             }
         }
     }
-    fn open_auxiliary(&mut self, i: usize) -> bool {
+    fn ensure_window(&mut self, i: usize) -> bool {
         if self.windows[i] == 0 {
             self.windows[i] = unsafe {
                 CreateWindowExW(
-                    0x40000,
+                    if matches!(i, BAR | PET) {
+                        0x08000088
+                    } else if i == STATUS {
+                        0x88
+                    } else {
+                        0x40000
+                    },
                     wide("Qige.Rust.Preview").as_ptr(),
                     wide(TITLES[i]).as_ptr(),
                     0x82000000,
@@ -645,12 +705,40 @@ impl App {
                 }
                 return false;
             }
+        }
+        true
+    }
+    fn open_auxiliary(&mut self, i: usize) -> bool {
+        if self.windows[i] == 0 {
+            if !self.ensure_window(i) {
+                return false;
+            }
             self.layout();
+        }
+        if i == STATUS {
+            self.place_status();
         }
         show(self.windows[i], !self.testing);
         true
     }
+    fn place_status(&self) {
+        let bar = bounds(self.windows[BAR]);
+        let px = |x| scale(x, self.dpi);
+        let from = self.hits[BAR]
+            .iter()
+            .find(|(_, a)| *a == self.hover[BAR])
+            .map(|(b, _)| bar.x + px(b.x + b.w() / 2))
+            .unwrap_or(bar.right);
+        let x = (from - px(165)).clamp(bar.x, (bar.right - px(330)).max(bar.x));
+        position(self.windows[STATUS], rect(x, bar.bottom + px(6), px(330), px(156)), px(16), true);
+    }
     fn layout(&mut self) {
+        if self.root.cfg().flag("ShowTopBar") {
+            self.ensure_window(BAR);
+        }
+        if self.root.cfg().flag("RustPet") {
+            self.ensure_window(PET);
+        }
         let area = workarea();
         self.screen = area;
         self.dpi = (unsafe { GetDpiForSystem() } as f32 / 96.)
@@ -679,32 +767,7 @@ impl App {
         let top = cfg.flag("ShowTopBar");
         let top_y = area.y + px(if self.alongside { 48 } else { 0 });
         let bar = rect(area.x, top_y, area.w(), px(34));
-        let pinned = cfg.flag("IslandAlwaysVisible");
-        let (iw, ih) = if self.expanded {
-            (380, 222)
-        } else if pinned {
-            (208, 36)
-        } else {
-            (152, 12)
-        };
-        let island = rect(
-            area.x + (area.w() - px(iw)) / 2,
-            top_y
-                + px(if top {
-                    34
-                } else if pinned {
-                    8
-                } else {
-                    0
-                }),
-            px(iw),
-            px(ih),
-        );
-        for (index, b, r, on) in [
-            (DOCK, dock, 19, !cfg.flag("HideDock")),
-            (ISLAND, island, 18, !cfg.flag("HideIsland")),
-            (BAR, bar, 15, top),
-        ] {
+        for (index, b, r, on) in [(DOCK, dock, 19, !cfg.flag("HideDock")), (BAR, bar, 15, top)] {
             let h = self.windows[index];
             if on {
                 position(h, b, px(r), true);
@@ -717,7 +780,15 @@ impl App {
                 hide(h);
             }
         }
+        if visible(self.windows[STATUS]) {
+            if top {
+                self.place_status();
+            } else {
+                hide(self.windows[STATUS]);
+            }
+        }
         self.inputs();
+        self.arrange_island();
         self.sync_animation();
         for h in [
             self.windows[PANEL],
@@ -737,7 +808,7 @@ impl App {
             return;
         }
         let fonts = self.fonts.clone();
-        let Some(c) = Canvas::create(h, self.dpi, &fonts, i == PET) else { return };
+        let Some(c) = Canvas::create(h, self.dpi, &fonts, matches!(i, PET | ISLAND)) else { return };
         let mut hits = std::mem::take(&mut self.hits[i]);
         hits.clear();
         match i {
@@ -746,6 +817,7 @@ impl App {
             DOCK => self.dock(&c, &mut hits),
             ISLAND => self.island(&c, &mut hits),
             BAR => self.bar(&c, &mut hits),
+            STATUS => self.status_view(&c, &mut hits),
             INBOX => self.inbox_view(&c, &mut hits),
             PHONE => self.phone_view(&c, &mut hits),
             WIDGETS => self.widget_view(&c, &mut hits),
@@ -762,11 +834,21 @@ impl App {
             redraw(self.windows[PANEL]);
         }
         let mut icons = false;
+        let mut list_icons = false;
         let mut pins_changed = false;
         while let Ok(item) = self.worker.rx.try_recv() {
             match item {
                 ResultItem::Loaded(path, icon, link) => {
                     let pinned = link.is_some() && self.pin(&path);
+                    if !list_icons && self.backup.is_some() && self.page == 0 {
+                        let apps = self.root.apps();
+                        list_icons = self
+                            .view
+                            .iter()
+                            .skip(self.offset)
+                            .take(5)
+                            .any(|&i| apps.get(i).is_some_and(|a| a.text("Target") == path));
+                    }
                     self.worker.accept(path, icon, link);
                     icons = true;
                     pins_changed |= pinned;
@@ -801,21 +883,33 @@ impl App {
             self.layout();
         }
         if icons {
-            for &h in &self.windows {
+            // E.g. an icon from the previously visible panel should not
+            // repaint a preferences form or restart the island renderer.
+            for index in [DOCK, BAR, INBOX, PANEL] {
+                let h = self.windows[index];
                 if visible(h) {
                     redraw(h);
                 }
             }
+            if list_icons {
+                redraw(self.windows[PREFS]);
+            }
         }
     }
     fn expand(&mut self, inside: bool) {
+        let inside = inside || self.island_editing() || self.pet.pressed() || self.drive_pending();
         if inside {
             self.last_inside = Instant::now();
         }
         let target = inside || self.expanded && self.last_inside.elapsed().as_millis() < 340;
         if self.expanded != target {
+            if target && !self.island_editing() {
+                self.reset_widget();
+            }
             self.expanded = target;
-            self.layout();
+            self.arrange_island();
+            self.sync_animation();
+            redraw(self.windows[ISLAND]);
         }
     }
     fn update_tick(&mut self) {
@@ -846,8 +940,8 @@ impl App {
             return;
         }
         if self.updates.ready() {
-            if self.phone_active() || self.scanning {
-                self.status = "请先结束投屏或扫描，再安装更新。".into();
+            if self.phone_active() || self.scanning || self.drive_pending() || self.island_editing() {
+                self.status = "请先结束投屏、扫描、文件传输或待办编辑，再安装更新。".into();
                 redraw(self.windows[PREFS]);
                 return;
             }
@@ -862,6 +956,10 @@ impl App {
     }
     fn timer(&mut self) {
         self.phone_tick();
+        self.media_tick();
+        self.indicator_tick();
+
+        self.drive_tick();
         self.inbox_tick();
         self.widget_tick();
         self.update_tick();
@@ -883,11 +981,9 @@ impl App {
             }
         }
         let island = self.windows[ISLAND];
-        self.expand(visible(island) && bounds(island).inside(p));
+        self.expand(visible(island) && self.island_contains(p));
         let minute = time().minute;
-        if (self.bar_pulsing || self.split_bar() && SHELL.get() == 0 && self.tick % 5 == 0)
-            && visible(self.windows[BAR])
-        {
+        if self.split_bar() && SHELL.get() == 0 && self.tick % 5 == 0 && visible(self.windows[BAR]) {
             redraw(self.windows[BAR]);
         }
         if minute != self.minute {
@@ -945,6 +1041,12 @@ impl App {
             self.bar_click = None;
             self.bar_middle = None;
         }
+        if m.id == 0x201 && i != STATUS && i != BAR && visible(self.windows[STATUS]) {
+            hide(self.windows[STATUS]);
+        }
+        if i == STATUS && self.status_pointer(i, m.id, p) {
+            return;
+        }
         if self.animate_event(i, &m, p) {
             return;
         }
@@ -980,7 +1082,10 @@ impl App {
             0x10 => self.action(i, A::Close),
             0x7e => self.layout(),
             0x113 if i == PANEL && m.w == 1 => self.timer(),
-            0x219 if i == PANEL => self.phone_device_change(m.w),
+            0x219 if i == PANEL => {
+                self.phone_device_change(m.w);
+                self.drive_changed();
+            }
             0x312 => self.toggle_panel(),
             0x8119 if self.tray != 0 && self.tray == m.l => match m.w {
                 1 => self.show_panel(),
@@ -996,12 +1101,13 @@ impl App {
                     if !q.is_empty() {
                         for (page, terms) in [
                             "软件管理分组添加扫描",
-                            "面板与启动快捷键顶栏分区固定项",
-                            "灵动岛待办消息中心通知微信会话定位桌宠手机互联usb投屏天气城市日历新闻",
+                            "面板与启动快捷键分区固定项",
+                            "灵动岛待办消息中心通知微信会话定位桌宠手机互联usb投屏天气城市日历新闻音乐播放器停靠边缘布局与内容默认内容贴边隐藏u盘移动硬盘",
                             "dock固定运行软件接管系统任务栏全局窗口动画神灯悬停放大",
-                            "外观壁纸颜色透明度",
+                            "外观壁纸颜色透明度在线壁纸哲风",
                             "鼠标美化",
                             "关于版本自动升级更新下载",
+                            "顶栏显示时钟位置输入法网络音量声音电量电池cpu处理器内存性能日期时间",
                         ]
                         .iter()
                         .enumerate()
@@ -1010,6 +1116,7 @@ impl App {
                                 if page == 2 {
                                     self.island_tab = if "待办".contains(&q) {
                                         1
+                                    } else if "停靠边缘布局与内容默认内容".contains(&q) {3
                                     } else if "桌宠".contains(&q) {
                                         2
                                     } else {
@@ -1031,6 +1138,7 @@ impl App {
                     }
                 }
             }
+            0x233 if i == ISLAND => self.drive_drop(drop_paths(m.w as H)),
             0x233 => self.scan(drop_paths(m.w as H).into_iter().map(PathBuf::from).collect(), false),
             0x200 => {
                 let a = self.hit(i, p);
@@ -1100,6 +1208,7 @@ impl App {
                     self.bar_modified_click(hit, 4);
                 }
             }
+            0x20a if i == ISLAND => self.island_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == INBOX => self.inbox_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == WIDGETS => self.widget_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == PREFS && self.page == 5 => {
@@ -1127,6 +1236,14 @@ impl App {
         self.show_panel();
         let mut m = Msg::default();
         while self.running && unsafe { GetMessageW(&mut m, 0, 0, 0) } > 0 {
+            if m.id == 0x100 && m.w == 27 && m.hwnd == self.windows[STATUS] && m.hwnd != 0 {
+                hide(m.hwnd);
+                continue;
+            }
+            if self.island_key(&m) {
+                self.drain();
+                continue;
+            }
             if m.id == 0x100 && (self.updates.installing() || self.key(m.w as i32)) {
                 self.drain();
                 continue;
@@ -1141,6 +1258,7 @@ impl App {
 }
 impl Drop for App {
     fn drop(&mut self) {
+        self.cancel_island_editor();
         self.stop_animation();
         self.taskbar.release();
         unsafe {

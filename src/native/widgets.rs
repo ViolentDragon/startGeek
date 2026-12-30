@@ -1291,17 +1291,89 @@ impl App {
             self.inbox_calendar(items.into_iter());
         }
     }
+    pub(super) fn island_weather(&self, c: &Canvas, hits: &mut Hits, b: Rect) {
+        let w = &self.widgets;
+        c.fill(b, 14, if self.hover[ISLAND] == A::Widget(0) { 0x253c51 } else { PLATE });
+        if let Some(f) = &w.forecast {
+            c.center(rect(b.x + 4, b.y + 17, 159, 82), &format!("{}°C", f.temperature), 40, TEXT);
+            c.bold(rect(b.x + 168, b.y + 16, b.w() - 180, 34), &f.location, 17, TEXT);
+            c.text(rect(b.x + 168, b.y + 50, b.w() - 180, 30), f.summary, 15, ACCENT);
+            c.text(
+                rect(b.x + 168, b.y + 80, b.w() - 180, 26),
+                if w.weather.status.is_empty() { "点击更改城市" } else { w.weather.status },
+                12,
+                SUB,
+            );
+        } else {
+            c.glyph(rect(b.x + 16, b.y + 25, 84, 72), 0xe706, 34, ACCENT);
+            let city = if w.city.is_empty() { "设置天气城市" } else { w.city.as_str() };
+            c.bold(rect(b.x + 108, b.y + 22, b.w() - 122, 39), city, 18, TEXT);
+            c.text(
+                rect(b.x + 108, b.y + 61, b.w() - 122, 39),
+                if w.weather.status.is_empty() { "点击查看城市天气" } else { w.weather.status },
+                14,
+                SUB,
+            );
+        }
+        hits.push((b, A::Widget(0)));
+    }
+    pub(super) fn island_news(&self, c: &Canvas, hits: &mut Hits, b: Rect) {
+        let w = &self.widgets;
+        if w.feed.is_empty() {
+            c.fill(b, 14, PLATE);
+            c.center(b, if w.news.status.is_empty() { "查看最新科技新闻" } else { w.news.status }, 14, SUB);
+            hits.push((b, A::Widget(1)));
+            return;
+        }
+        for (i, item) in w.feed.iter().take(3).enumerate() {
+            let line = rect(b.x, b.y + i as i32 * 31, b.w(), 30);
+            let a = A::Island(20 + i);
+            if self.hover[ISLAND] == a {
+                c.fill(line, 8, PLATE);
+            }
+            c.fill(rect(line.x + 8, line.y + 13, 5, 5), 3, ACCENT);
+            c.text(rect(line.x + 22, line.y, line.w() - 30, 30), &item.title, 14, TEXT);
+            hits.push((line, a));
+        }
+        let more = rect(b.x, b.bottom - 30, b.w(), 30);
+        c.center(more, "更多新闻  ›", 13, ACCENT);
+        hits.push((more, A::Widget(1)));
+    }
+    pub(super) fn island_widget_action(&mut self, id: usize) {
+        let mode = self.island_mode();
+        if self.testing || self.island.inbox {
+            return;
+        }
+        let w = &mut self.widgets;
+        match (mode, id) {
+            (0, 6) if self.backup.is_none() => {
+                w.weather.next = None;
+                w.start(WEATHER);
+            }
+            (2, 6) => {
+                w.news.next = None;
+                w.start(NEWS);
+            }
+            (2, 20..=22) => {
+                if let Some(item) = w.feed.get(id - 20) {
+                    self.worker.launch(item.url());
+                }
+            }
+            _ => {}
+        }
+    }
     pub(super) fn widget_tick(&mut self) {
         if self.testing {
             return;
         }
         let open = visible(self.windows[WIDGETS]);
+        let island = self.expanded && !self.island.inbox && visible(self.windows[ISLAND]);
+        let mode = self.island_mode();
         if self.tick % 5 == 0 {
             self.calendar_tick();
             let cfg = self.root.cfg();
-            let defaults = if cfg.text("TopBarCity").is_empty() { 127 } else { 127 | 1024 };
-            let bar = cfg.flag("ShowTopBar") && cfg.num("TopBarItems", defaults) & 1024 != 0;
-            if bar || (open && self.widgets.mode == WEATHER) {
+            let bar = cfg.flag("ShowTopBar") && self.bar_flags() & 1024 != 0;
+            if bar || (open && self.widgets.mode == WEATHER) || (island && mode == 0) {
                 let city = city_setting(cfg);
                 let state = &mut self.widgets;
                 if city != state.city {
@@ -1314,10 +1386,10 @@ impl App {
                     state.start(WEATHER)
                 }
             }
+            if (open && self.widgets.mode == NEWS) || (island && mode == 2) {
+                self.widgets.start(NEWS);
+            }
             if open {
-                if self.widgets.mode == NEWS {
-                    self.widgets.start(NEWS)
-                }
                 if self.widgets.zoom != self.dpi {
                     self.widgets.layout(self.windows[WIDGETS], self.dpi, &self.fonts, false);
                 }
@@ -1326,6 +1398,9 @@ impl App {
         }
         let state = &mut self.widgets;
         if let Some(result) = state.weather.poll(900) {
+            if island && mode == 0 {
+                redraw(self.windows[ISLAND]);
+            }
             if state.city != state.pending_city {
                 state.weather.next = None;
                 state.weather.status = "";
@@ -1340,6 +1415,9 @@ impl App {
             }
         }
         if let Some(result) = state.news.poll(600) {
+            if island && mode == 2 {
+                redraw(self.windows[ISLAND]);
+            }
             if let Some(headlines) = result {
                 state.feed = headlines
             }

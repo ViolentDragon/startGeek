@@ -2,6 +2,9 @@
 //! site. The app never reads credentials, cookies, or preview image URLs.
 use super::com::*;
 use super::*;
+#[cfg(native_test)]
+#[path = "wallpaper_callback_test.rs"]
+mod callback_test;
 use std::{
     cell::{Cell, RefCell},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
@@ -291,6 +294,7 @@ impl Loop<'_> {
 struct State {
     started: Cell<bool>,
     failed: Cell<bool>,
+    cancelled: Cell<bool>,
     next: RefCell<Option<String>>,
     operation: RefCell<Option<Com>>,
 }
@@ -337,20 +341,37 @@ fn bind(web: &Com, detail: String, file: Vec<u16>) -> Result<Rc<State>> {
             }
         }
     })?;
-    let s = state.clone();
     let downloads = web.query(&INTERFACES[10]).ok_or(WEB)?;
-    listen(&downloads, 75, 7, move |_, e| {
+    let callback = download_handler(state.clone(), file);
+    ok(method!(downloads.0,75,H=>callback.0,*mut i64=>&mut 0))?;
+    Ok(state)
+}
+fn download_handler(s: Rc<State>, file: Vec<u16>) -> Com {
+    handler(7, move |_, e| {
+        if e == 0 {
+            s.failed.set(true);
+            return;
+        }
         let start = || -> Option<Com> {
-            if method!(e,9,i32=>1) < 0 || !s.started.get() || s.operation.borrow().is_some() {
+            if method!(e,9,i32=>1) < 0 || !s.started.get() || s.failed.get() || s.operation.borrow().is_some()
+            {
                 return None;
             }
             let op = Com::out(|p| method!(e,3,*mut H=>p))?;
-            if !trusted(&get(op.0, 9)?) || number(op.0, 12)? > LIMIT as i64 {
+            if !trusted(&get(op.0, 9)?) || !(-1..=LIMIT as i64).contains(&number(op.0, 12)?) {
                 return None;
             }
-            listen(&op, 3, 8, |sender, _| {
-                if !number(sender, 13).is_some_and(|n| (0..=LIMIT as i64).contains(&n)) {
-                    method!(sender, 18);
+            let current = Rc::downgrade(&s);
+            listen(&op, 3, 8, move |sender, _| {
+                let Some(state) = current.upgrade() else { return };
+                if !state.started.get() || state.cancelled.get() {
+                    return;
+                }
+                if sender == 0 || !number(sender, 13).is_some_and(|n| (0..=LIMIT as i64).contains(&n)) {
+                    state.failed.set(true);
+                    if sender != 0 && !state.cancelled.replace(true) {
+                        method!(sender, 18);
+                    }
                 }
             })
             .ok()?;
@@ -367,8 +388,60 @@ fn bind(web: &Com, detail: String, file: Vec<u16>) -> Result<Rc<State>> {
                 s.failed.set(true);
             }
         }
-    })?;
-    Ok(state)
+    })
+}
+fn finish(state: &State, cancel: bool) {
+    // Disable callbacks before cancelling a live operation. Cancellation can
+    // synchronously re-enter WebView2 and deliver another event.
+    state.started.set(false);
+    state.next.take();
+    if let Some(op) = state.operation.take() {
+        if cancel && !state.cancelled.replace(true) {
+            method!(op.0, 18);
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Progress {
+    Waiting,
+    Receiving,
+    Complete,
+}
+fn progress(state: &State, path: &Path, cancel: &AtomicBool) -> Result<Progress> {
+    running(cancel)?;
+    if state.failed.get() {
+        return Err(MISS);
+    }
+    let current = state.operation.borrow();
+    let Some(op) = current.as_ref() else { return Ok(Progress::Waiting) };
+    let mut status = 0;
+    ok(method!(op.0,16,*mut i32=>&mut status))?;
+    match status {
+        0 => return Ok(Progress::Receiving),
+        2 => {}
+        _ => return Err(MISS),
+    }
+    if !get(op.0, 9).is_some_and(|uri| trusted(&uri)) {
+        return Err(MISS);
+    }
+    let size = number(op.0, 13).filter(|n| (24..=LIMIT as i64).contains(n)).ok_or(INVALID)?;
+    let total = number(op.0, 12).ok_or(INVALID)?;
+    // Unknown Content-Length may be 0 or -1. A known size must be exact.
+    if total < -1 || total > 0 && total != size {
+        return Err(INVALID);
+    }
+    let actual = get(op.0, 15).ok_or(WRITE)?;
+    let normalize = |s: &str| s.strip_prefix(r"\\?\").unwrap_or(s).to_owned();
+    let expected = path.to_str().ok_or(WRITE)?;
+    if !path.is_absolute() || !normalize(&actual).eq_ignore_ascii_case(&normalize(expected)) {
+        return Err(WRITE);
+    }
+    let info = path.symlink_metadata().map_err(|_| WRITE)?;
+    if !info.is_file() || info.file_attributes() & 0x400 != 0 || info.len() != size as u64 {
+        return Err(INVALID);
+    }
+    running(cancel)?;
+    Ok(Progress::Complete)
 }
 fn clear(web: &Com, pump: &Loop) {
     let Some(web13) = web.query(&INTERFACES[11]) else { return };
@@ -391,7 +464,14 @@ fn navigate(web: &Com, url: &str) -> Result<()> {
     let value = wide(url);
     ok(method!(web.0,5,*const u16=>value.as_ptr()))
 }
-fn original(web: &Com, controller: &Controller, pump: &mut Loop, state: &State, link: &str) -> Result<()> {
+fn original(
+    web: &Com,
+    controller: &Controller,
+    pump: &mut Loop,
+    state: &State,
+    link: &str,
+    file: &Path,
+) -> Result<()> {
     navigate(web, link)?;
     let reply = Rc::new(Cell::new(None));
     let slot = reply.clone();
@@ -406,21 +486,10 @@ fn original(web: &Com, controller: &Controller, pump: &mut Loop, state: &State, 
     loop {
         pump.pump()?;
         pump.resize(controller)?;
-        if state.failed.get() {
-            return Err(MISS);
-        }
-        if let Some(op) = state.operation.borrow().as_ref() {
-            let mut status = 0;
-            ok(method!(op.0,16,*mut i32=>&mut status))?;
-            match status {
-                2 if get(op.0, 9).is_some_and(|url| trusted(&url))
-                    && number(op.0, 13).is_some_and(|n| (24..=LIMIT as i64).contains(&n)) =>
-                {
-                    return Ok(())
-                }
-                0 => continue,
-                _ => return Err(MISS),
-            }
+        match progress(state, file, pump.cancel)? {
+            Progress::Complete => return Ok(()),
+            Progress::Receiving => continue,
+            Progress::Waiting => {}
         }
         if let Some(next) = state.next.take() {
             navigate(web, &next)?;
@@ -475,6 +544,9 @@ fn original(web: &Com, controller: &Controller, pump: &mut Loop, state: &State, 
 }
 pub(super) fn download(cache: &Path, link: &str, file: &Path, cancel: &AtomicBool) -> Result<()> {
     running(cancel)?;
+    if !file.is_absolute() || file.try_exists().map_err(|_| WRITE)? {
+        return Err(WRITE);
+    }
     let ptr = loader(cache)?;
     let profile = cache.join("Site");
     directory(&profile)?;
@@ -513,18 +585,14 @@ pub(super) fn download(cache: &Path, link: &str, file: &Path, cancel: &AtomicBoo
     ok(method!(controller.0.0,4,i32=>1))?;
     let web = Com::out(|p| method!(controller.0.0,25,*mut H=>p)).ok_or(WEB)?;
     let state = bind(&web, link.into(), wide(file.to_str().ok_or(WRITE)?))?;
-    let result = original(&web, &controller, &mut pump, &state, link);
-    if let Some(op) = state.operation.take() {
-        if result.is_err() {
-            method!(op.0, 18);
-        }
-    }
-    state.started.set(false);
+    let result = original(&web, &controller, &mut pump, &state, link, file);
+    finish(&state, result.is_err());
     clear(&web, &pump);
     result
 }
 #[cfg(native_test)]
 pub(super) fn check(base: &Path) {
+    callback_test::run(base);
     let file = base.canonicalize().unwrap().join("hao-license-test.txt");
     assert!(!LICENSE.is_empty());
     drop(verified_resource(&file, LICENSE).unwrap());

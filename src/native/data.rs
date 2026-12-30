@@ -104,12 +104,12 @@ impl Value {
         }
     }
     pub fn app(name: &str, target: &str, category: &str) -> Self {
-        let mut app = Self::Nil;
-        app.set("Name", name);
-        app.set("Target", target);
-        app.set("Category", category);
-        app.set("KeepOnPanel", true);
-        app
+        Self::Obj(vec![
+            (Cow::Borrowed("Name"), name.into()),
+            (Cow::Borrowed("Target"), target.into()),
+            (Cow::Borrowed("Category"), category.into()),
+            (Cow::Borrowed("KeepOnPanel"), Self::Flag(true)),
+        ])
     }
     pub fn cfg(&self) -> &Self {
         self.get("Settings")
@@ -158,38 +158,57 @@ impl Value {
         }
     }
     pub fn matches(&self, q: &str, group: Option<&str>, letter: i32, initials: &[u8]) -> Vec<usize> {
+        let apps = self.apps();
         let query = q.trim().to_lowercase();
-        let terms: Vec<_> = query.split_whitespace().collect();
-        let mut list: Vec<_> = self
-            .apps()
-            .iter()
-            .enumerate()
-            .filter(|(i, a)| {
-                if let Some(g) = group {
-                    if a.flag("AllOnly") || a.text("Category") != g {
-                        return false;
-                    }
-                }
-                if letter > 0 && initials.get(*i).copied() != Some(letter as u8) {
-                    return false;
-                }
-                if terms.is_empty() {
-                    return true;
-                }
-                let n = a.text("Name").to_lowercase();
-                let path = a.text("Target").to_lowercase();
-                let group = a.text("Category").to_lowercase();
-                terms.iter().all(|t| n.contains(t) || path.contains(t) || group.contains(t))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if !self.cfg().flag("CustomTileOrder") || !terms.is_empty() {
-            list.sort_by_cached_key(|&i| {
-                let n = self.apps()[i].text("Name").to_lowercase();
-                (!n.starts_with(&query), initials.get(i).copied().unwrap_or(27), n)
-            });
+        let all = group.is_none() && letter <= 0;
+        let candidates = apps.iter().enumerate().filter(|(i, a)| {
+            (letter <= 0 || initials.get(*i).copied() == Some(letter as u8))
+                && group.is_none_or(|g| !a.flag("AllOnly") && a.text("Category") == g)
+        });
+        if query.is_empty() {
+            let mut list: Vec<usize> =
+                if all { (0..apps.len()).collect() } else { candidates.map(|(i, _)| i).collect() };
+            if !self.cfg().flag("CustomTileOrder") {
+                list.sort_by_cached_key(|&i| {
+                    (initials.get(i).copied().unwrap_or(27), apps[i].text("Name").to_lowercase())
+                });
+            }
+            return list;
         }
-        list
+
+        // Fold names into one temporary buffer, once per candidate. Paths
+        // and groups are needed only for terms the name did not match.
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let mut names = String::new();
+        let mut order = Vec::new();
+        let mut path = String::new();
+        let mut category = String::new();
+        for (i, app) in candidates {
+            let start = names.len();
+            append_lower(&mut names, app.text("Name"));
+            let name = &names[start..];
+            let mut path_ready = false;
+            let mut category_ready = false;
+            if !terms.iter().all(|term| {
+                name.contains(term)
+                    || field_contains(app, "Target", term, &mut path, &mut path_ready)
+                    || field_contains(app, "Category", term, &mut category, &mut category_ready)
+            }) {
+                names.truncate(start);
+                continue;
+            }
+            let priority = (!name.starts_with(&query), initials.get(i).copied().unwrap_or(27));
+            order.push((priority, start..names.len(), i));
+        }
+        // Comparing original indices last preserves stable ordering for
+        // equal lowercased names without another sorting allocation.
+        let names = names.as_bytes();
+        order.sort_unstable_by(|(a, x, i), (b, y, j)| {
+            a.cmp(b).then_with(|| names[x.clone()].cmp(&names[y.clone()])).then_with(|| i.cmp(j))
+        });
+        // Collect by reference: consuming the temporary records can reuse
+        // their much wider allocation for the persistent index list.
+        order.iter().map(|(_, _, i)| *i).collect()
     }
     fn write(&self, k: &str, w: &mut profile::Writer) -> bool {
         use Value::*;
@@ -236,6 +255,97 @@ impl Value {
         unsafe { profile::qige_json_value(w, std::ptr::null(), 0, 0, std::ptr::null(), 0, 0) != 0 }
     }
 }
+fn append_lower(out: &mut String, text: &str) {
+    if text.is_ascii() {
+        let start = out.len();
+        out.push_str(text);
+        out[start..].make_ascii_lowercase();
+    } else {
+        // Use the full string operation for contextual mappings (e.g. final
+        // sigma) and characters whose lowercase expands to multiple scalars.
+        out.push_str(&text.to_lowercase());
+    }
+}
+fn field_contains(app: &Value, key: &str, term: &str, buffer: &mut String, ready: &mut bool) -> bool {
+    if !*ready {
+        buffer.clear();
+        append_lower(buffer, app.text(key));
+        *ready = true;
+    }
+    buffer.contains(term)
+}
+#[cfg(native_test)]
+pub fn check_search() {
+    let mut root = Value::Nil;
+    let mut rows = vec![
+        Value::app("ALPHA", "C:\\Tools\\alpha.exe", "开发"),
+        Value::app("alpha", "D:\\GAME\\alpha.exe", "游戏"),
+        Value::app("启格 İ", "E:\\Tools\\İ.exe", "开发"),
+        Value::app("ΟΔΟΣ", "D:\\Δοκιμή", "Ελλάδα"),
+        Value::app("阿尔法 alpha", "C:\\GAME", "游戏"),
+        Value::app("𐐀工具 🚀", "C:\\α", "开发"),
+        Value::app("aLPHA", "D:\\other", "游戏"),
+    ];
+    rows[4].set("AllOnly", true);
+    root.set("Entries", Value::list(rows));
+    for custom in [true, false] {
+        root.options().set("CustomTileOrder", custom);
+        for q in [
+            "",
+            " \t ",
+            "alpha",
+            " ALPHA\t游戏 ",
+            "tools 开发",
+            "开发",
+            "İ",
+            "i\u{307}",
+            "οδος",
+            "οσ",
+            "𐐨",
+            "🚀",
+            "missing",
+        ] {
+            let query = q.trim().to_lowercase();
+            for group in [None, Some("开发"), Some("游戏")] {
+                for letter in [0, 1, 27] {
+                    for initials in [&[1u8, 1, 17, 27, 1, 27, 1][..], &[1, 1][..]] {
+                        let mut expected: Vec<_> = root
+                            .apps()
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, a)| {
+                                group.is_none_or(|g| !a.flag("AllOnly") && a.text("Category") == g)
+                                    && (letter == 0 || initials.get(*i).copied() == Some(letter as u8))
+                                    && query.split_whitespace().all(|t| {
+                                        ["Name", "Target", "Category"]
+                                            .iter()
+                                            .any(|k| a.text(k).to_lowercase().contains(t))
+                                    })
+                            })
+                            .map(|(i, _)| i)
+                            .collect();
+                        if !custom || !query.is_empty() {
+                            expected.sort_by_key(|&i| {
+                                let name = root.apps()[i].text("Name").to_lowercase();
+                                (!name.starts_with(&query), initials.get(i).copied().unwrap_or(27), name)
+                            });
+                        }
+                        assert_eq!(
+                            root.matches(q, group, letter, initials),
+                            expected,
+                            "{q:?} {custom} {group:?} {letter}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let root = parse(br#"{"Entries":[1,2,3,4,5,6,7,8,9]}"#).unwrap();
+    let mut draft = root.clone();
+    draft.entries().push(Value::Int(10));
+    assert_eq!(root.apps().len(), 9);
+    assert_eq!(draft.apps().len(), 10);
+}
 pub fn initial(name: &str) -> i32 {
     let Some(ch) = name.trim().chars().next() else { return 27 };
     if ch.is_ascii_alphabetic() {
@@ -276,8 +386,14 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             let Some(mut x) = stack.pop() else { return 0 };
             // Parsed entries are read-mostly. Release the unused growth
             // capacity of each object instead of retaining it for the session.
-            if let Value::Obj(fields) = &mut x.1 {
-                fields.shrink_to_fit();
+            match &mut x.1 {
+                Value::Obj(fields) => fields.shrink_to_fit(),
+                Value::Array(items) => {
+                    if let Some(items) = Arc::get_mut(items) {
+                        items.shrink_to_fit();
+                    }
+                }
+                _ => {}
             }
             x
         } else {

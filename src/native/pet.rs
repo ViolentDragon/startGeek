@@ -605,7 +605,10 @@ impl Gif {
         Some(Self { picture, delays, frame: 0 })
     }
     fn next(&mut self) {
-        self.frame = (self.frame + 1) % self.delays.len();
+        self.select((self.frame + 1) % self.delays.len());
+    }
+    fn select(&mut self, frame: usize) {
+        self.frame = frame.min(self.delays.len() - 1);
         if unsafe { GdipImageSelectActiveFrame(self.picture.image, &TIME, self.frame as u32) } != 0 {
             self.delays.truncate(1);
             self.frame = 0;
@@ -623,10 +626,15 @@ pub(super) struct Pet {
     gif: Option<Gif>,
     selected: Option<(usize, usize, usize)>,
     epoch: Option<Instant>,
+    elapsed: Duration,
+    saved_frame: usize,
+    remaining: Option<Duration>,
     next: Option<Instant>,
     dragging: Option<Drag>,
     shift: i32,
-    sticky: Option<Rect>,
+    travel: Cell<i32>,
+    sticky: Option<(H, Rect)>,
+    wallpaper_enabled: bool,
     hint_since: Option<Instant>,
     popup: Option<(&'static str, Instant)>,
     wallpaper: Option<std::sync::mpsc::Receiver<&'static str>>,
@@ -674,29 +682,55 @@ impl Pet {
             _ => &[],
         };
         let selection = (id, data.as_ptr() as usize, data.len());
+        self.wallpaper_enabled = !config.flag("DisablePetWallpaper");
+        let now = Instant::now();
+        if self.selected != Some(selection) {
+            self.selected = Some(selection);
+            self.gif = None;
+            self.art = None;
+            self.saved_frame = 0;
+            self.epoch = None;
+            self.elapsed = Duration::ZERO;
+            self.remaining = None;
+            self.next = None;
+        }
+        // A hidden island keeps just its timeline, not decoded GIFs, native
+        // paths or a running timer. Reduced motion also freezes the pose.
+        if !active || !animate {
+            if let Some(epoch) = self.epoch.take() {
+                self.elapsed += now.saturating_duration_since(epoch);
+            }
+            if let Some(next) = self.next.take() {
+                self.remaining = Some(next.saturating_duration_since(now));
+            }
+        }
         if !active {
             self.art = None;
-            self.gif = None;
-            self.selected = None;
-            self.next = None;
+            if let Some(gif) = self.gif.take() {
+                self.saved_frame = gif.frame;
+            }
             self.sticky = None;
             self.hint_since = None;
+            self.popup = None;
             self.dragging = None;
             self.shift = 0;
             return;
         }
-        if self.selected != Some(selection) {
-            self.selected = Some(selection);
+        if self.gif.is_none() && self.art.is_none() {
             self.gif = if id == 5 { Gif::load(data) } else { None };
+            if let Some(gif) = &mut self.gif {
+                if self.saved_frame != 0 {
+                    gif.select(self.saved_frame);
+                }
+            }
             self.art = if self.gif.is_none() { Some(Art::new(if id == 5 { 0 } else { id })) } else { None };
-            self.epoch = Some(Instant::now());
-            self.next = None;
         }
-        if !animate {
-            self.next = None;
-        } else if self.next.is_none() {
-            let delay = self.delay();
-            self.next = delay.map(|d| Instant::now() + d);
+        if animate && self.epoch.is_none() {
+            self.epoch = Some(now);
+            self.next = self.delay().map(|d| {
+                self.remaining = self.remaining.map(|remaining| remaining.min(d));
+                now + self.remaining.unwrap_or(d)
+            });
         }
     }
     fn delay(&self) -> Option<Duration> {
@@ -730,6 +764,7 @@ impl Pet {
             dirty = true;
         }
         if self.next.is_some_and(|next| now >= next) {
+            self.remaining = None;
             if let Some(gif) = self.gif.as_mut() {
                 gif.next();
             }
@@ -749,7 +784,7 @@ impl Pet {
         if self.popup.is_some() || self.wallpaper.is_some() || self.hint_since.is_some() {
             return Some(50);
         }
-        self.next.and_then(|_| self.delay()).map(|d| d.as_millis() as u32)
+        self.next.and_then(|_| self.remaining.or_else(|| self.delay())).map(|d| d.as_millis().max(10) as u32)
     }
     fn feedback(&mut self, s: &'static str) {
         self.popup = Some((s, Instant::now() + Duration::from_millis(1900)));
@@ -758,11 +793,31 @@ impl Pet {
         if let Some(gif) = &self.gif {
             c.picture(b, &gif.picture, 1);
         } else if let Some(art) = &self.art {
-            art.paint(c, b, self.epoch.map_or(0., |e| e.elapsed().as_secs_f32()));
+            let elapsed = self.elapsed + self.epoch.map_or(Duration::ZERO, |epoch| epoch.elapsed());
+            art.paint(c, b, elapsed.as_secs_f32());
         }
     }
     pub(super) fn pressed(&self) -> bool {
         self.dragging.is_some()
+    }
+    pub(super) fn retain_hit(&self, hits: &mut Hits, p: Point) {
+        // Other controls are drawn after the pet, so an old screen-space hit
+        // can temporarily overlap them during expansion. Keep that one hit on
+        // top only while the pointer remains over its original location.
+        if self.sticky.is_some() {
+            if let Some(index) = hits.iter().position(|(r, a)| *a == A::Pet(0) && r.inside(p)) {
+                hits[index..].rotate_left(1);
+            }
+        }
+    }
+    fn handle(header: Rect, left: bool, shift: i32) -> (Rect, Rect) {
+        let travel = (header.w() - 75).max(1);
+        let x = header.x + 8 + (if left { shift } else { travel + shift }).clamp(0, travel);
+        let y = header.y + header.h() / 2;
+        (rect(x, y - 16, 59, 32), rect(x, y - 20, 59, 40))
+    }
+    fn local_sticky(screen: Rect, host: Rect, dpi: f32) -> Rect {
+        rect(screen.x - host.x, screen.y - host.y, screen.w(), screen.h()).scaled(1. / dpi)
     }
     pub(super) fn header(
         &self,
@@ -771,39 +826,74 @@ impl Pet {
         left: bool,
         expanded: bool,
         detached: bool,
+        header: Rect,
     ) -> bool {
         if detached {
             return false;
         }
-        let start = if left { 8 } else { c.w - 66 };
-        let b = rect(start + self.shift, 3, 58, 30);
-        if self.dragging.as_ref().is_some_and(|d| d.moved && d.surface == ISLAND) {
-            let track = rect(12, 16, c.w - 24, 4);
-            c.fill(track, 2, 0x273447);
-            let done = self.shift.abs() >= (c.w - 74) / 2;
-            let delta = self.shift.abs();
-            c.fill(rect(if left { 12 } else { track.right - delta }, 16, delta, 4), 2, 0x69d8c2);
+        // Coordinates are the actual header bounds, excluding the shoulders.
+        // The header may sit at the bottom or move as the card height changes.
+        let travel = (header.w() - 75).max(1);
+        self.travel.set(travel);
+        let (b, hit) = Self::handle(header, left, self.shift);
+        let moving = self.dragging.as_ref().is_some_and(|d| d.moved && d.surface == ISLAND);
+        if moving {
+            let track = rect(header.x + 37, header.bottom - 6, travel, 2);
+            c.tint(track, 1, 0xffffff, 31);
+            let delta = self.shift.abs().min(travel);
+            let done = 2 * delta >= travel;
+            c.fill(rect(if left { track.x } else { track.right - delta }, track.y, delta, 2), 1, 0x84e9c2);
             let caption = match (left, done) {
                 (true, true) => "松开，贴边隐藏",
                 (false, true) => "松开，始终显示",
                 (true, false) => "向右拖动 →",
                 _ => "← 向左拖动",
             };
-            let x = if left == done { 12 } else { c.w - 144 };
-            c.fill(rect(x, 4, 132, 28), 12, 0x151e2d);
-            c.center(rect(x, 4, 132, 28), caption, 13, 0xdaecff);
+            let x = if left == done { header.x + 16 } else { header.right - 136 };
+            c.center(rect(x, header.y, 120, header.h()), caption, 13, 0x84e9c2);
         }
         self.draw(c, b);
-        if let Some(sticky) = self.sticky.filter(|_| expanded) {
-            hits.push((sticky, A::Pet(0)));
+        if let Some((h, screen)) = self.sticky.filter(|_| expanded && !moving) {
+            hits.push((Self::local_sticky(screen, bounds(h), c.dpi), A::Pet(0)));
         }
-        hits.push((b.inset(-3), A::Pet(0)));
+        hits.push((hit, A::Pet(0)));
         if let Some((text, _)) = self.popup {
-            let x = if left { 67 } else { 4 };
-            c.center(rect(x, 0, c.w - 71, 36), text, 12, 0xaad4fd);
+            let lines = if text == "左拖常驻，右拖贴边" {
+                if self.wallpaper_enabled {
+                    ("单击换桌面壁纸", text)
+                } else if left {
+                    ("把我拖到右边，我就贴边藏好", "拖回左边，我会一直显示")
+                } else {
+                    ("把我拖到左边，我会一直显示", "拖回右边，我就贴边藏好")
+                }
+            } else {
+                (text, "")
+            };
+            let x = if left { b.right + 5 } else { header.x + 6 };
+            let width = (header.w() - 78).max(1);
+            let desired = if lines.1.is_empty() {
+                (lines.0.chars().count() as i32 * 12 + 24).max(110)
+            } else if self.wallpaper_enabled {
+                146
+            } else {
+                182
+            };
+            let w = desired.min(width);
+            let h = if lines.1.is_empty() { 28 } else { 40 };
+            let bubble = rect(if left { x } else { b.x - w - 5 }, header.y + (header.h() - h) / 2, w, h);
+            c.fill(bubble, 12, 0xf9fafc);
+            let tip = if left { bubble.x - 3 } else { bubble.right - 3 };
+            c.fill(rect(tip, bubble.y + h / 2 - 3, 6, 6), 3, 0xf9fafc);
+            if lines.1.is_empty() {
+                c.center(bubble.inset(4), lines.0, 12, 0x1a2226);
+            } else {
+                for (line, y) in [(lines.0, bubble.y + 3), (lines.1, bubble.y + 19)] {
+                    c.center(rect(bubble.x, y, bubble.w(), 17), line, 12, 0x1a2226);
+                }
+            }
             return true;
         }
-        self.dragging.as_ref().is_some_and(|d| d.moved)
+        moving
     }
 }
 
@@ -1137,6 +1227,23 @@ impl App {
         pending.sync(&sample, false, false);
         assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
         let was_expanded = self.expanded;
+        for header in [rect(12, 0, 420, 48), rect(0, 171, 260, 48), rect(23, 190, 420, 48)] {
+            let travel = header.w() - 75;
+            let left = Pet::handle(header, true, 0);
+            let right = Pet::handle(header, false, 0);
+            assert_eq!(left.1.x, header.x + 8);
+            assert_eq!(right.1.right, header.right - 8);
+            assert_eq!(right.1.y, header.y + 4);
+            assert_eq!(Pet::handle(header, true, travel), right);
+            assert_eq!(Pet::handle(header, false, -travel), left);
+        }
+        let old_screen = rect(-1020, 550, 74, 50);
+        let local = Pet::local_sticky(old_screen, rect(-1150, 425, 555, 278), 1.25);
+        assert_eq!(local, rect(104, 100, 59, 40));
+        let mut hits = vec![(local, A::Pet(0)), (local, A::Widget(2))];
+        pending.sticky = Some((0, old_screen));
+        pending.retain_hit(&mut hits, Point { x: 114, y: 111 });
+        assert_eq!(hits.last().unwrap().1, A::Pet(0));
         self.expanded = true;
         self.root.options().set("RustPet", false);
         self.root.options().set("HideIsland", false);
@@ -1167,12 +1274,27 @@ impl App {
             } else {
                 assert_ne!(self.pet.art.as_ref().unwrap().matrix, 0);
             }
+            self.pet.epoch = Some(Instant::now() - Duration::from_millis(1250));
+            self.pet.sync(self.root.cfg(), false, true);
+            let played = self.pet.elapsed;
+            assert!(played >= Duration::from_millis(1250));
+            assert!(self.pet.interval().is_none() && self.pet.art.is_none() && self.pet.gif.is_none());
+            self.pet.sync(self.root.cfg(), true, false);
+            assert!(self.pet.interval().is_none() && self.pet.epoch.is_none());
+            assert_eq!(self.pet.elapsed, played);
+            self.pet.sync(self.root.cfg(), true, true);
+            assert!(self.pet.interval().is_some());
+            if id == 5 {
+                assert_eq!(self.pet.gif.as_ref().unwrap().frame, 1);
+            } else {
+                assert!(self.pet.art.is_some());
+            }
         }
         let b = self.hits[ISLAND].iter().find(|(_, a)| *a == A::Pet(0)).unwrap().0;
-        self.pet_event(ISLAND, 0x201, Point { x: b.x + 25, y: 16 });
-        self.pet_event(ISLAND, 0x200, Point { x: 25, y: 16 });
+        self.pet_event(ISLAND, 0x201, Point { x: b.x + 25, y: b.y + 16 });
+        self.pet_event(ISLAND, 0x200, Point { x: 25, y: b.y + 16 });
         assert!(self.pet.shift < 0);
-        self.pet_event(ISLAND, 0x202, Point { x: 25, y: 16 });
+        self.pet_event(ISLAND, 0x202, Point { x: 25, y: b.y + 16 });
         assert!(self.root.cfg().flag("IslandAlwaysVisible"));
         self.root.options().set("RustPet", true);
         self.layout();
@@ -1185,7 +1307,7 @@ impl App {
         self.layout();
     }
     pub(super) fn pet_preview(&self, c: &Canvas, b: Rect) {
-        if self.pet.selected.is_some() {
+        if self.pet.art.is_some() || self.pet.gif.is_some() {
             self.pet.draw(c, b);
         } else {
             // A collapsed island releases its paths and stops ticking. The
@@ -1246,8 +1368,7 @@ impl App {
         } else if visible(h) {
             hide(h);
         }
-        let active =
-            detached || !cfg.flag("HideIsland") && (self.expanded || cfg.flag("IslandAlwaysVisible"));
+        let active = detached || !self.island_parked();
         self.pet.sync(cfg, active, animate);
     }
     pub(super) fn pet_view(&mut self, c: &Canvas, hits: &mut Hits) {
@@ -1436,6 +1557,7 @@ impl App {
         if id == 0x215 {
             self.pet.dragging = None;
             self.pet.shift = 0;
+            self.pet.sticky = None;
             redraw(h);
             return;
         }
@@ -1448,11 +1570,22 @@ impl App {
         if id == 0x2a3 || (id == 0x200 && !pet) {
             self.pet.sticky = None;
             self.pet.hint_since = None;
+            if self.pet.popup.is_some_and(|(text, _)| text == "左拖常驻，右拖贴边") {
+                self.pet.popup = None;
+                redraw(h);
+            }
         }
         if id == 0x200 && pet && self.pet.dragging.is_none() {
             if !self.expanded && i == ISLAND {
+                // Preserve the original physical target under the pointer.
+                // It may move on both axes, especially on a vertical edge.
                 self.pet.sticky =
-                    Some(rect(p.x + (380 - scale(area.w(), 1. / self.dpi)) / 2 - 20, 0, 42, 36));
+                    self.hits[i].iter().rev().find(|(r, a)| *a == A::Pet(0) && r.inside(p)).map(|(r, _)| {
+                        let b = r.scaled(self.dpi);
+                        (h, rect(area.x + b.x, area.y + b.y, b.w(), b.h()))
+                    });
+            } else if self.pet.sticky.is_some_and(|(_, r)| !r.inside(point)) {
+                self.pet.sticky = None;
             }
             if i == ISLAND && self.hover[i] != A::Pet(0) {
                 self.pet.hint_since = Some(Instant::now());
@@ -1487,7 +1620,8 @@ impl App {
                     self.root.options().set("RustPetY", y);
                 }
             } else {
-                let range = (scale(area.w(), 1. / self.dpi) - 74).max(1);
+                let range = self.pet.travel.get().max(1);
+                self.pet.sticky = None;
                 let left = self.root.cfg().flag("IslandAlwaysVisible");
                 let sign = if left { 1 } else { -1 };
                 self.pet.shift = (scale(dx, 1. / self.dpi) * sign).clamp(0, range) * sign;
@@ -1503,7 +1637,7 @@ impl App {
             self.pet.dragging = None;
             if moved {
                 self.drag = None;
-                if self.backup.is_none() {
+                if self.backup.is_none() && !self.testing {
                     self.persist();
                 }
                 self.layout();

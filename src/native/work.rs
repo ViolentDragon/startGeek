@@ -154,8 +154,11 @@ impl Worker {
             self.cache.push_back(item);
             return h;
         }
-        if self.pending.len() < 96 && self.pending.insert(path.into()) {
-            let _ = self.request.send(path.into());
+        if self.pending.len() < 96
+            && !self.pending.contains(path)
+            && self.request.send(path.to_owned()).is_ok()
+        {
+            self.pending.insert(path.to_owned());
         }
         0
     }

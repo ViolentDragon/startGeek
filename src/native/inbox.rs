@@ -5,6 +5,8 @@ use crate::notice;
 use std::{fs, thread, time::Duration};
 #[path = "listener.rs"]
 mod listener;
+#[path = "notice_prompt.rs"]
+mod prompts;
 #[path = "wechat.rs"]
 mod wechat;
 
@@ -65,12 +67,15 @@ impl Stamp {
         }
         Some(Self { utc, day: day(&local), minute: local.hour * 60 + local.minute })
     }
-    fn now() -> Option<Self> {
+    fn utc_now() -> i64 {
         let mut file = 0;
         unsafe {
             GetSystemTimeAsFileTime(&mut file);
         }
-        Self::from_utc(file)
+        file
+    }
+    fn now() -> Option<Self> {
+        Self::from_utc(Self::utc_now())
     }
 }
 
@@ -83,7 +88,19 @@ fn basename(path: &str) -> &str {
     }
 }
 fn sender(name: &str) -> i32 {
-    let raw = wide(name.trim());
+    // Task badges run on the animation path. The usual short process names
+    // fit on the stack, even with non-ASCII display names.
+    let name = name.trim();
+    let mut short = [0u16; 64];
+    if name.len() <= short.len() {
+        let mut count = 0;
+        for code in name.encode_utf16() {
+            short[count] = code;
+            count += 1;
+        }
+        return unsafe { notice::qige_sender(short.as_ptr(), count as i32) };
+    }
+    let raw = wide(name);
     unsafe { notice::qige_sender(raw.as_ptr(), raw.len() as i32 - 1) }
 }
 fn known(name: &str) -> Option<&'static str> {
@@ -252,7 +269,9 @@ impl Entry {
         (mask | self.id as u64, self.stamp.utc)
     }
     fn matches(&self, path: &str) -> bool {
-        self.matches_alias(path, known(basename(path)))
+        let alias =
+            if self.window.is_some() || self.schedule.is_some() { None } else { known(basename(path)) };
+        self.matches_alias(path, alias)
     }
     fn matches_alias(&self, path: &str, alias: Option<&str>) -> bool {
         if self.schedule.is_some() {
@@ -321,6 +340,9 @@ impl Entry {
 
 #[derive(Default)]
 pub(super) struct Inbox {
+    banner: prompts::Banner,
+    inline_offset: usize,
+    seen: HashSet<prompts::Mark>,
     chats: wechat::Chats,
     entries: Vec<Entry>,
     history: HashSet<(u64, i64)>,
@@ -386,6 +408,7 @@ impl Inbox {
         result.is_some()
     }
     fn recalc(&mut self) {
+        self.prune_seen();
         self.generation = self.generation.wrapping_add(ACTION_MASK + 1);
         self.entries.sort_unstable_by_key(|v| std::cmp::Reverse(v.stamp.utc));
         self.categories.clear();
@@ -552,7 +575,10 @@ impl App {
         if self.inbox.entries.is_empty() || self.muted() {
             return 0;
         }
-        let notices = self.inbox.entries.iter().filter(|e| !e.done);
+        let mut notices = self.inbox.entries.iter().filter(|e| self.inbox.unseen(e)).peekable();
+        if notices.peek().is_none() {
+            return 0;
+        }
         if !self.on_bar() || self.tasks.is_empty() {
             return notices.count();
         }
@@ -601,7 +627,8 @@ impl App {
         if self.testing {
             return;
         }
-        let open = visible(self.windows[INBOX]);
+        let inline = self.island.inbox && self.island_open_body() && visible(self.windows[ISLAND]);
+        let open = visible(self.windows[INBOX]) || inline;
         let enabled =
             open || !self.root.cfg().flag("HideIsland") || !self.root.cfg().flag("DisableMessageReminders");
         let state = &mut self.inbox;
@@ -642,6 +669,7 @@ impl App {
                 state.recalc();
                 self.redraw_inbox();
             }
+            self.prompt_tick();
             return;
         }
         if self.tick % 5 == 0 {
@@ -672,6 +700,7 @@ impl App {
             }
         }
         dirty |= self.chat_tick();
+        self.prompt_tick();
         if dirty {
             self.redraw_inbox();
         }
@@ -721,6 +750,11 @@ impl App {
     }
     pub(super) fn inbox_action(&mut self, id: usize) {
         let kind = id & ACTION_MASK;
+        if kind == prompts::OPEN || kind == prompts::CLEAR_ALL || kind >= prompts::INLINE {
+            self.inbox.status = "";
+            self.prompt_action(id);
+            return;
+        }
         if kind >= CATEGORY && id & !ACTION_MASK != self.inbox.generation {
             return;
         }
@@ -784,6 +818,9 @@ impl App {
     // Island.xaml rhythm: 14/13 px heading/body, 14 px hover corners and
     // one-pixel inset dividers on midnight blue, with mint selection state.
     pub(super) fn inbox_view(&mut self, c: &Canvas, hits: &mut Hits) {
+        if self.inbox.seen_page() && visible(self.windows[ISLAND]) {
+            redraw(self.windows[ISLAND]);
+        }
         const TEXT: u32 = 0xf9fafc;
         const SIGNAL: u32 = 0x84e9c2;
         const MUTED: u32 = 0xbecadc;
@@ -952,6 +989,7 @@ impl App {
         let at = |delta: i64| Stamp { utc: now.utc + delta * 10_000_000, ..now };
         let exe = r"C:\Qige-Test\Weixin.exe";
         let mock = Window { hwnd: 100, pid: 124, birth: 23, path: exe.to_owned() };
+        prompts::check(&mock, now);
         let task = Task { path: exe.to_owned(), windows: vec![mock.hwnd] };
         self.tasks.push(task);
         self.inbox.rollover(now.day);

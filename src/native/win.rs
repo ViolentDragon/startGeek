@@ -350,6 +350,9 @@ pub fn select_files(owner: H) -> Vec<String> {
 pub fn select_gif(owner: H) -> Option<String> {
     pick(owner, "GIF 动画\0*.gif\0", false).into_iter().next()
 }
+pub fn select_player(owner: H) -> Option<String> {
+    pick(owner, "音乐播放器\0*.exe;*.lnk\0", false).into_iter().next()
+}
 fn pick(owner: H, filters: &str, multi: bool) -> Vec<String> {
     let mut names = vec![0u16; 65536];
     let filter = wide(filters);

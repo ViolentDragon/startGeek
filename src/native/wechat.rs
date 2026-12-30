@@ -10,6 +10,12 @@ use std::{
     process::{Child, Command, Stdio},
     ptr,
 };
+#[cfg(native_test)]
+#[path = "wechat_fixture.rs"]
+mod fixture;
+#[cfg(native_test)]
+#[path = "wechat_probe.rs"]
+mod probe;
 #[path = "wechat_uia.rs"]
 mod uia;
 const ARG: &str = "--qige-wechat-notice";
@@ -686,6 +692,7 @@ impl App {
 #[cfg(native_test)]
 pub(super) fn check(app: &mut App, window: &Window, stamp: Stamp) {
     assert!(app.testing);
+    fixture::check(app.windows[INBOX]);
     uia::check();
     let session = |name: &str, id| Session { name: name.into(), badge: "3".into(), id: vec![42, id] };
     assert_eq!(parse_label("设计组 已置顶 [99+条] 消息预览"), Some(("设计组", "99+")));

@@ -166,7 +166,14 @@ impl Drop for Temp {
         let _ = fs::remove_file(&self.0);
     }
 }
-fn install(root: &Path, download: &Path, size: Size, cancel: &AtomicBool) -> Result<()> {
+fn prepare(
+    root: &Path,
+    download: &Path,
+    size: Size,
+    cancel: &AtomicBool,
+    screen: impl FnOnce() -> Size,
+) -> Result<PathBuf> {
+    running(cancel)?;
     let a = root.join("A");
     let b = root.join("B");
     let recent = |dir: &Path| {
@@ -190,12 +197,20 @@ fn install(root: &Path, download: &Path, size: Size, cancel: &AtomicBool) -> Res
     let ready = if ext == "webp" { &generated.0 } else { download };
     let path = dir.join(file);
     running(cancel)?;
-    if !fits(size, required()) {
+    if !fits(size, screen()) {
         return Err(MISS);
     }
+    running(cancel)?;
     fs::rename(ready, &path).map_err(|_| WRITE)?;
     let other = if file == "desktop.jpg" { "desktop.png" } else { "desktop.jpg" };
     let _ = fs::remove_file(dir.join(other));
+    Ok(path)
+}
+fn install(root: &Path, download: &Path, size: Size, cancel: &AtomicBool) -> Result<()> {
+    let path = prepare(root, download, size, cancel, required)?;
+    running(cancel)?;
+    let dir = path.parent().ok_or(WRITE)?;
+    let file = path.file_name().and_then(|s| s.to_str()).ok_or(WRITE)?;
     let engine = super::engine::active();
     let project = dir.join("project.json");
     if engine.is_some() {

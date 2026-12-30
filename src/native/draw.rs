@@ -43,20 +43,6 @@ extern "system" {
         image: &mut H,
     ) -> i32;
     fn GdipGetImageGraphicsContext(image: H, g: &mut H) -> i32;
-    fn SetDIBitsToDevice(
-        dc: H,
-        x: i32,
-        y: i32,
-        w: u32,
-        h: u32,
-        sx: i32,
-        sy: i32,
-        start: u32,
-        lines: u32,
-        data: *const u32,
-        info: *const u32,
-        usage: u32,
-    ) -> i32;
     fn SHCreateMemStream(data: *const u8, size: u32) -> H;
     fn CreateCompatibleDC(dc: H) -> H;
     fn CreateDIBSection(dc: H, header: *const i32, usage: u32, bits: &mut *mut u8, file: H, offset: u32)
@@ -202,11 +188,11 @@ pub fn bgr(rgb: u32) -> u32 {
 // true. Send the result first so painting never waits for a polling interval.
 struct RenderJob {
     cancelled: Arc<AtomicBool>,
-    pixels: std::sync::mpsc::Receiver<Option<Vec<u32>>>,
+    pixels: std::sync::mpsc::Receiver<Option<Vec<u8>>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl RenderJob {
-    fn start(window: H, draw: impl FnOnce(&AtomicBool) -> Option<Vec<u32>> + Send + 'static) -> Self {
+    fn start(window: H, draw: impl FnOnce(&AtomicBool) -> Option<Vec<u8>> + Send + 'static) -> Self {
         let (tx, pixels) = std::sync::mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
@@ -228,7 +214,7 @@ impl RenderJob {
         });
         Self { pixels, worker: Some(worker), cancelled }
     }
-    fn take(slot: &mut Option<Self>) -> Option<Option<Vec<u32>>> {
+    fn take(slot: &mut Option<Self>) -> Option<Option<Vec<u8>>> {
         use std::sync::mpsc::TryRecvError;
         let job = slot.as_mut()?;
         let frame = match job.pixels.try_recv() {
@@ -256,7 +242,7 @@ impl Drop for RenderJob {
 /// threads. Retain only viewport pixels while the panel is visible.
 #[derive(Default)]
 pub struct Backdrop {
-    frame: Option<Vec<u32>>,
+    frame: Option<Vec<u8>>,
     job: Option<RenderJob>,
     size: (i32, i32),
     stale: bool,
@@ -298,26 +284,10 @@ impl Backdrop {
         }
         self.finished();
         if let Some(frame) = &self.frame {
-            let info = [40, w as u32, (-h) as u32, 0x200001, 0, 0, 0, 0, 0, 0];
-            unsafe {
-                SetDIBitsToDevice(
-                    c.dc,
-                    0,
-                    0,
-                    w as u32,
-                    h as u32,
-                    0,
-                    0,
-                    0,
-                    h as u32,
-                    frame.as_ptr(),
-                    info.as_ptr(),
-                    0,
-                );
-            }
+            c.background(Some(frame), bg);
             return;
         }
-        c.fill(rect(0, 0, c.w + 1, c.h + 1), 0, bg);
+        c.background(None, bg);
         if opacity == 0 || self.job.is_some() || !self.stale {
             return;
         }
@@ -333,7 +303,7 @@ impl Backdrop {
 #[derive(Default)]
 pub struct Gallery {
     next: Option<RenderJob>,
-    photos: Vec<Option<Vec<u32>>>,
+    photos: Vec<Option<Vec<u8>>>,
 }
 impl Gallery {
     #[cfg(native_test)]
@@ -360,7 +330,7 @@ impl Gallery {
     pub fn draw(&self, c: &Canvas, i: usize, b: Rect) {
         if let Some(Some(pic)) = self.photos.get(i) {
             let r = b.scaled(c.dpi);
-            let info = [40, 116, (-68i32) as u32, 0x200001, 0, 0, 0, 0, 0, 0];
+            let info = [40, 116, (-68i32) as u32, 0x180001, 0, 0, 0, 0, 0, 0];
             unsafe {
                 // The default BLACKONWHITE mode combines pixels with bitwise AND.
                 let prev = SetStretchBltMode(c.dc, 4);
@@ -398,7 +368,7 @@ extern "system" {
         sy: i32,
         sw: i32,
         sh: i32,
-        data: *const u32,
+        data: *const u8,
         info: *const u32,
         usage: u32,
         op: u32,
@@ -459,6 +429,7 @@ pub struct Canvas<'a> {
     pub(crate) g: H,
     alpha_image: H,
     pixels: *mut u8,
+    transparent: bool,
     screen: H,
     bmp: H,
     old: H,
@@ -526,7 +497,8 @@ impl<'a> Canvas<'a> {
                 dc,
                 g,
                 alpha_image,
-                pixels: if transparent { pixels } else { std::ptr::null_mut() },
+                pixels,
+                transparent,
                 screen,
                 bmp,
                 old,
@@ -537,6 +509,18 @@ impl<'a> Canvas<'a> {
                 dpi,
                 fonts,
             })
+        }
+    }
+    // Only used for the first opaque layer, before any GDI commands.
+    pub fn background(&self, frame: Option<&[u8]>, rgb: u32) {
+        debug_assert!(!self.transparent);
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.pixels.cast::<u32>(), w * h) };
+        if let Some(frame) = frame.filter(|v| v.len() == ((w * 3 + 3) & !3) * h) {
+            backdrop::paint(frame, w, dst);
+        } else {
+            dst.fill(rgb & 0xffffff);
         }
     }
     pub fn fill(&self, r: Rect, radius: i32, rgb: u32) {
@@ -625,7 +609,7 @@ impl Drop for Canvas<'_> {
         unsafe {
             GdipDeleteGraphics(self.g);
             GdipDisposeImage(self.alpha_image);
-            if !self.pixels.is_null() {
+            if self.transparent {
                 GdiFlush();
                 // DrawTextW clears alpha on GDI glyphs. A nonzero color
                 // with zero alpha is never a valid premultiplied pixel.

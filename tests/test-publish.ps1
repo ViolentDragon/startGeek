@@ -1,6 +1,7 @@
 ﻿# Exercise the publisher with real builds and Git pushes to a temporary local bare repository.
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
+& (Join-Path $PSScriptRoot 'test-publish-cleanup.ps1')
 . (Join-Path $project 'publish.ps1')
 $DeltaWaitSeconds=60 # Allow the small fixture patches to finish on slow runners.
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())

@@ -1,11 +1,12 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+$')][string]$Tag, [switch]$ArchiveOnly)
+param([Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+$')][string]$Tag, [switch]$ArchiveOnly, [switch]$CleanPrevious)
 
 # Use exactly the files verified by publish.ps1, never a rebuild or an arbitrary working copy.
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $root=Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'publish-feed.ps1')
+. (Join-Path $PSScriptRoot 'publish-cleanup.ps1')
 $cache=Join-Path $root '.publish'
 $url='https://gitee.com/silencedragon/start-geek'
 $env:GIT_TERMINAL_PROMPT='0'
@@ -82,7 +83,7 @@ function Send-GiteeRequest([string]$method,[string]$path,[hashtable]$fields,[str
             $part=[Net.Http.StreamContent]::new([IO.File]::OpenRead($files[$name]))
             $part.Headers.ContentType=[Net.Http.Headers.MediaTypeHeaderValue]::new('application/octet-stream')
             $form.Add($part,'"file"',('"'+$name+'"'))
-        } elseif($method -ne 'GET') {
+        } elseif($method -in 'POST','PATCH') {
             $params=New-Object 'System.Collections.Generic.Dictionary[string,string]'
             foreach($key in $fields.Keys){$params.Add($key,[string]$fields[$key])}
             $request.Content=[Net.Http.FormUrlEncodedContent]::new($params)
@@ -96,7 +97,9 @@ function Send-GiteeRequest([string]$method,[string]$path,[hashtable]$fields,[str
                 }
                 throw "Gitee $method $path returned HTTP $([int]$response.StatusCode).$hint"
             }
-            $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+            if($method -ne 'DELETE'){
+                $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+            }
         } finally {$response.Dispose()}
     } finally {$request.Dispose()}
 }
@@ -125,10 +128,13 @@ try {
     $attachments=@(Send-GiteeRequest GET "/$id/attach_files" | ForEach-Object { $_ })
     if($attachments.Count -ne 1 -or $attachments[0].name -cne 'Qige.exe'){throw 'Unexpected Gitee attachments. Existing files were preserved.'}
     Write-Host "Gitee Release: $url/releases/tag/$Tag"
-} finally {$client.Dispose()}
 
-$feed=Publish-UpdateFeed $root gitee $Tag $files "$url/raw" (Join-Path $cache "gitee-$Tag-")
-$refs=Invoke-MirrorGit ls-remote --refs gitee refs/heads/qige-updates refs/heads/main "refs/tags/$Tag"
-if($refs -cnotcontains "$feed`trefs/heads/qige-updates" -or $refs -cnotcontains "$commit`trefs/heads/main" -or
-   $refs -cnotcontains "$commit`trefs/tags/$Tag"){throw 'Gitee branch or tag verification failed'}
-Write-Host "Gitee feed: $url/tree/qige-updates"
+    $feed=Publish-UpdateFeed $root gitee $Tag $files "$url/raw" (Join-Path $cache "gitee-$Tag-")
+    $refs=Invoke-MirrorGit ls-remote --refs gitee refs/heads/qige-updates refs/heads/main "refs/tags/$Tag"
+    if($refs -cnotcontains "$feed`trefs/heads/qige-updates" -or $refs -cnotcontains "$commit`trefs/heads/main" -or
+       $refs -cnotcontains "$commit`trefs/tags/$Tag"){throw 'Gitee branch or tag verification failed'}
+    Write-Host "Gitee feed: $url/tree/qige-updates"
+    if($CleanPrevious){
+        Complete-GiteeCleanup $Tag $id (Join-Path $cache $tree) (Get-FileHash -LiteralPath $files['Qige.exe']).Hash
+    }
+} finally {$client.Dispose()}

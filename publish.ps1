@@ -139,7 +139,7 @@ function Test-GitAncestor([string]$older, [string]$newer) {
 }
 
 function Sync-GiteeRelease([string]$tag) {
-    & (Join-Path $root 'src\publish-gitee.ps1') -Tag $tag
+    & (Join-Path $root 'src\publish-gitee.ps1') -Tag $tag -CleanPrevious
 }
 
 function Complete-Mirror([string]$tag, [string]$commit) {

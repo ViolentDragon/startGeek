@@ -203,6 +203,83 @@ function Add-GenieLaunchRules([string]$Source) {
     [IO.File]::WriteAllText($Source,$text,[Text.UTF8Encoding]::new($false))
 }
 
+# TaskbarEdge mirrors the bottom rows in a separate DWM window. PrintWindow
+# captures only the application. Carry that edge in the outgoing mesh as well.
+function Add-GenieMinimizeEdge([string]$Source) {
+    $helper=@'
+// Qige, 2026-12-30. Match TaskbarEdge.Gap in physical monitor coordinates.
+LONG QigeEdgeRows(const MONITORINFO& info, RECT client, RECT frame, RECT bar, bool maximized, bool borderless) {
+    const RECT& screen=info.rcMonitor;
+    if (info.rcWork.bottom!=screen.bottom || bar.left>screen.left || bar.right<screen.right ||
+        bar.top<screen.top+(screen.bottom-screen.top)/2 || bar.top>screen.bottom || bar.bottom<screen.bottom ||
+        frame.left>client.left || frame.right<client.right || frame.top>client.top) return 0;
+    // The extended frame can end at either the client or the monitor edge.
+    client.bottom=std::min(client.bottom,frame.bottom);
+    const LONG rows=screen.bottom-client.bottom;
+    if ((rows!=1 && rows!=2) || client.bottom<=client.top) return 0;
+    client.bottom=screen.bottom;
+    return (maximized && EqualRect(&client,&info.rcWork)) || (borderless && EqualRect(&client,&screen)) ? rows : 0;
+}
+LONG QigeMinimizeEdge(HWND source, Packet& packet) {
+    if (packet.motion!=Motion::Minimize) return 0;
+    MONITORINFO info{sizeof(info)};
+    RECT client{},bar{};
+    if (!GetMonitorInfoW(MonitorFromRect(&packet.window,MONITOR_DEFAULTTONULL),&info) ||
+        !GetClientRect(source,&client)) return 0;
+    MapWindowPoints(source,nullptr,reinterpret_cast<POINT*>(&client),2);
+    const LONG gap=info.rcMonitor.bottom-std::min(client.bottom,packet.window.bottom);
+    if (gap!=1 && gap!=2) return 0;
+    const auto style=GetWindowLongPtrW(source,GWL_STYLE);
+    const bool borderless=!(style&WS_CAPTION) && ((style&WS_POPUP) || !(style&WS_THICKFRAME));
+    const bool maximized=IsZoomed(source);
+    HWND tray=FindWindowW(L"Shell_TrayWnd",nullptr), secondary=nullptr;
+    for (;;) {
+        BYTE alpha=255;
+        DWORD flags=0;
+        if (tray && GetWindowRect(tray,&bar) && GetLayeredWindowAttributes(tray,nullptr,&alpha,&flags) &&
+            (flags&LWA_ALPHA) && !alpha) {
+            const LONG rows=QigeEdgeRows(info,client,packet.window,bar,maximized,borderless);
+            if (rows) {
+                packet.window.bottom=info.rcMonitor.bottom;
+                return rows;
+            }
+        }
+        tray=secondary=FindWindowExW(nullptr,secondary,L"Shell_SecondaryTrayWnd",nullptr);
+        if (!tray) return 0;
+    }
+}
+'@
+    $sampling=@'
+    float2 sampleUV=v.uv;
+    if (edgeRows>0) {
+        // Preserve 1:1 texels on the first frame. Only repeat the last
+        // client rows, even if the texture includes a non-client border.
+        float y=v.uv.y*windowRect.w;
+        if (y>=windowRect.w-edgeRows) y-=edgeRows;
+        sampleUV.y=y/textureHeight;
+        radius*=ease(progress/.12);
+    }
+'@
+    $text=[IO.File]::ReadAllText($Source)
+    $edits=[ordered]@{
+        'struct Playback {'=$helper+[char]10+'struct Playback {'
+        '    float zoom;'='    float zoom, edgeRows, textureHeight;'
+        'zoom, pad[3];'='zoom, edgeRows, textureHeight, pad;'
+        '    float2 q=abs'=$sampling+[char]10+'    float2 q=abs'
+        'picture.Sample(linearClamp,v.uv)'='picture.Sample(linearClamp,sampleUV)'
+        # Validate the original packet and keep the original texture pitch/height.
+        '        RECT canvas{};'='        const LONG edgeRows=QigeMinimizeEdge(source,packet);'+[char]10+'        RECT canvas{};'
+        '        relative(packet.window,'='        a->constants.edgeRows=float(edgeRows); a->constants.textureHeight=float(h);'+[char]10+'        relative(packet.window,'
+        # Compose the visible first frame before allowing the application to hide.
+        '        a->start=Clock::now();'='        if (edgeRows) DwmFlush();'+[char]10+'        a->start=Clock::now();'
+    }
+    foreach ($anchor in $edits.Keys) {
+        if (!$text.Contains($anchor)) { throw "Unexpected Genie renderer interface: $anchor" }
+        $text=$text.Replace($anchor,$edits[$anchor])
+    }
+    [IO.File]::WriteAllText($Source,$text,[Text.UTF8Encoding]::new($false))
+}
+
 # A Windows desktop can reject a new animation module path with error 126
 # even though the file loaded correctly. Keep the normal player and renderer,
 # and retry only a byte-identical, previously working copy for this login.

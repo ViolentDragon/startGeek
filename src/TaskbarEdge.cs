@@ -36,6 +36,7 @@ namespace Qige
 
         [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr GetPropW(IntPtr window,string name);
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
         [DllImport("user32.dll")] private static extern bool GetMonitorInfoW(IntPtr monitor,ref MonitorInfo info);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window,out Rect rect);
@@ -50,6 +51,7 @@ namespace Qige
         [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr window,uint key,byte opacity,uint flags);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
         [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr window);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window,int attribute,out int value,int size);
         [DllImport("dwmapi.dll")] private static extern int DwmRegisterThumbnail(IntPtr destination,IntPtr source,out IntPtr thumbnail);
         [DllImport("dwmapi.dll")] private static extern int DwmQueryThumbnailSourceSize(IntPtr thumbnail,out Size size);
         [DllImport("dwmapi.dll")] private static extern int DwmUpdateThumbnailProperties(IntPtr thumbnail,ref Thumbnail properties);
@@ -94,6 +96,10 @@ namespace Qige
             {
                 try { previous=SetThreadDpiAwarenessContext(new IntPtr(-4)); }
                 catch(EntryPointNotFoundException) { } // Older Windows uses the manifest DPI mode.
+                // Focus can move before the player presents its first frame.
+                // Lume sets AnimationOwnerProperty before capturing the window.
+                if(source!=IntPtr.Zero && window!=source && (window==IntPtr.Zero ||
+                    GetPropW(source,"Lume.MinimizeAnimation.Active.v1")!=IntPtr.Zero) && Update(source,bars)) return;
                 if(!Update(window,bars)) Clear();
             }
             finally { if(previous!=IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
@@ -112,6 +118,9 @@ namespace Qige
             MapWindowPoints(window,IntPtr.Zero,ref client,2);
             int missing=info.Screen.Bottom-client.Bottom;
             if(missing<1 || missing>2 || !GetWindowRect(window,out outer) || !outer.Bounds.Contains(client.Bounds)) return false;
+            const int cloaked=14;
+            int hidden;
+            if(DwmGetWindowAttribute(window,cloaked,out hidden,sizeof(int))==0 && hidden!=0) return false;
             foreach(var bar in bars ?? TaskbarMask.Taskbars(TaskbarMask.Primary))
             {
                 Rect strip;

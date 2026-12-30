@@ -1292,45 +1292,42 @@ class Test
         var work=new System.Drawing.Rectangle(0,43,2560,1397);
         var bar=new System.Drawing.Rectangle(0,1438,2560,60);
         var client=new System.Drawing.Rectangle(0,43,2560,1395);
-        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==2,
-            "a maximized custom frame leaves two physical pixels below its client, preserving the top bar");
-        Assert(TaskbarEdge.VisibleClient(screen,work,client)==client &&
-            TaskbarEdge.VisibleClient(screen,client,work)==client &&
-            TaskbarEdge.VisibleClient(screen,client,client)==client,
-            "use the painted bottom edge when either the DWM frame or client ends above the transparent taskbar");
-        Assert(TaskbarEdge.VisibleClient(screen,work,System.Drawing.Rectangle.Empty)==work &&
-            TaskbarEdge.VisibleClient(screen,work,new System.Drawing.Rectangle(0,43,1280,1395))==work &&
-            TaskbarEdge.VisibleClient(screen,work,new System.Drawing.Rectangle(0,43,2560,1394))==work,
-            "unrelated or clipped DWM bounds cannot shorten a full client");
+        var target=TaskbarEdge.MaximizedBounds(screen,work,bar,client,work,true);
+        Assert(target.Left==work.Left && target.Top==43 && target.Width==2560 && target.Bottom==1442 &&
+            target.Bottom-(work.Bottom-client.Bottom)==screen.Bottom,
+            "a custom frame subtracting two pixels gets a real 1397px client below the top bar");
         var outer=System.Drawing.Rectangle.Inflate(work,9,9);
-        Assert(TaskbarEdge.SourceRows(client,outer,outer.Size,2)==new System.Drawing.Rectangle(9,1402,2560,2) &&
-            TaskbarEdge.SourceRows(client,work,client.Size,2)==new System.Drawing.Rectangle(0,1393,2560,2),
-            "only the bottom two client rows are mirrored, excluding any invisible frame");
-        Assert(TaskbarEdge.SourceRows(client,outer,new System.Drawing.Size(1280,720),2).IsEmpty,
-            "ignore mismatched thumbnail bounds");
-        Assert(TaskbarEdge.Gap(screen,work,bar,work,true,false)==0 &&
-            TaskbarEdge.Gap(screen,work,bar,screen,false,true)==0,"already filled windows need no correction");
-        Assert(TaskbarEdge.Gap(screen,work,bar,client,false,false)==0 &&
-            TaskbarEdge.Gap(screen,work,bar,client,false,true)==0,"normal windows do not count as full screen");
-        var fullscreen=new System.Drawing.Rectangle(0,0,2560,1439);
-        Assert(TaskbarEdge.Gap(screen,work,bar,fullscreen,false,true)==1,"borderless full screen can leave a single pixel");
-        Assert(TaskbarEdge.Gap(screen,client,bar,client,true,false)==0,
-            "never fill a deliberately reserved bottom work area");
+        var framed=TaskbarEdge.MaximizedBounds(screen,work,bar,client,outer,true);
+        Assert(framed.Location==outer.Location && framed.Width==outer.Width && framed.Height==outer.Height+2,
+            "keep invisible frame offsets and extend only the lower boundary");
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,work,target,true).IsEmpty,
+            "a client already reaching the bottom cannot grow again");
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,client,work,false).IsEmpty &&
+            TaskbarEdge.MaximizedBounds(screen,screen,bar,new System.Drawing.Rectangle(0,0,2560,1439),screen,false).IsEmpty,
+            "do not resize ordinary or borderless fullscreen windows");
+        Assert(TaskbarEdge.MaximizedBounds(screen,client,bar,client,work,true).IsEmpty,
+            "respect a deliberately reserved bottom work area");
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,client,System.Drawing.Rectangle.Empty,true).IsEmpty,
+            "reject inconsistent client and outer bounds during a resize");
         client.Width/=2;
-        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==0,"do not resize snapped windows");
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,client,work,true).IsEmpty,"do not resize snapped windows");
         client.Width*=2;
         client.Height-=1;
-        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==0,"larger gaps are not the auto-hide strip");
-        client.Height+=1;
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,client,work,true).IsEmpty,"never close a larger gap");
+        client.Height+=2;
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,client,work,true).Bottom==1441,
+            "resize by the measured single pixel only");
         screen.Offset(-2560,-300); work.Offset(-2560,-300); client.Offset(-2560,-300);
-        Assert(TaskbarEdge.VisibleClient(screen,work,client)==client,"frame clipping follows the monitor origin");
-        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==0,"do not use another monitor's taskbar");
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,client,work,true).IsEmpty,"ignore another monitor's taskbar");
         bar.Offset(-2560,-300);
-        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==2,"negative screen coordinates use physical pixels");
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,client,work,true).Bottom==screen.Bottom+1,
+            "use physical pixels at negative screen coordinates");
         bar.Offset(0,-58);
-        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==2,"a masked taskbar sliding up keeps the edge filled");
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,client,work,true).Bottom==screen.Bottom+1,
+            "a sliding transparent taskbar keeps the same work area");
         bar.Offset(0,-screen.Height+60);
-        Assert(TaskbarEdge.Gap(screen,work,bar,client,true,false)==0,"a top taskbar cannot trigger a bottom strip");
+        Assert(TaskbarEdge.MaximizedBounds(screen,work,bar,client,work,true).IsEmpty,
+            "a top taskbar cannot trigger a bottom resize");
     }
 
     static void CheckTaskbarMask()
@@ -1352,16 +1349,6 @@ class Test
             {
                 mask.Cover(bars);
                 Assert(bars.All(IsTransparent) && bars.All(IsWindowEnabled),"both taskbars are transparent and enabled");
-                // Exercise the same non-activating z-order repair on an invisible fixture.
-                var active=GetForegroundWindow();
-                const int topmost=8;
-                Assert(TaskbarEdge.EnsureVisible(primary.Handle) && (GetWindowLongW(primary.Handle,extended)&topmost)!=0,
-                    "the bottom strip stays above a normal foreground window");
-                Assert(SetWindowPos(primary.Handle,new IntPtr(-2),0,0,0,0,0x13) &&
-                    (GetWindowLongW(primary.Handle,extended)&topmost)==0 && TaskbarEdge.EnsureVisible(primary.Handle) &&
-                    (GetWindowLongW(primary.Handle,extended)&topmost)!=0 && GetForegroundWindow()==active,
-                    "a demoted strip recovers without activating or changing geometry");
-                SetWindowPos(primary.Handle,new IntPtr(-2),0,0,0,0,0x93);
                 Assert(GetWindowRgnBox(primary.Handle,out box)==0 && GetWindowRgnBox(secondary.Handle,out box)==2 &&
                     box.Width==190 && box.Height==35,"neither taskbar's native region is replaced while transparent");
                 SetWindowLongW(primary.Handle,extended,initial|toolWindow);

@@ -26,7 +26,7 @@ pub extern "system" fn qige_gap(screen:Rect,work:Rect,bar:Rect,mut client:Rect,f
     let gap=bottom-client.y-client.h;
     if !(1..=2).contains(&gap) || client.h<=0 { return 0; }
     client.h+=gap;
-    if flags&1!=0 && client==work || flags&2!=0 && client==screen { gap } else { 0 }
+    if flags&1!=0 && client==work { gap } else { 0 }
 }
 
 #[repr(C)]

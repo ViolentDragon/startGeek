@@ -12,42 +12,28 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory($Package,$Work)
 $code=Join-Path $Work 'source\native-rebuild'
 $module=Join-Path $code 'platform\windows\minimize_animation'
+$renderer=[IO.File]::ReadAllText((Join-Path $module 'dock_genie_renderer.cpp'))
+if ($renderer -match 'edgeRows|QigeMinimizeEdge|packet\.window\.bottom\s*=' -or
+    !$renderer.Contains('relative(packet.window,a->constants.window)')) {
+    throw 'The minimize animation must use the original window rectangle.'
+}
+if ($renderer -notmatch 'ShowWindow\(a->ghost,SW_SHOWNOACTIVATE\);\s*if \(packet.motion==Motion::Minimize\) DwmFlush\(\);\s*a->start=Clock::now\(\);') {
+    throw 'Minimize must present the visible first frame before starting the clock.'
+}
 $test=@'
 #include "dock_genie_renderer.cpp"
 #include <cstdio>
+#include <cstring>
 using namespace lume::platform::windows::dock_genie;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"Failed at line %d: %s\n",__LINE__,#x); return 1; } } while(0)
 int main() {
-    MONITORINFO info{sizeof(info),{0,0,2560,1440},{0,43,2560,1440}};
-    RECT client{0,43,2560,1438}, bar{0,1438,2560,1498};
-    CHECK(QigeEdgeRows(info,client,client,bar,true,false)==2);
-    CHECK(QigeEdgeRows(info,client,info.rcWork,bar,true,false)==2);
-    CHECK(!QigeEdgeRows(info,client,client,bar,false,true));
-    CHECK(!QigeEdgeRows(info,info.rcWork,info.rcWork,bar,true,false));
-    info.rcWork.bottom-=2;
-    CHECK(!QigeEdgeRows(info,client,client,bar,true,false));
-    info.rcWork.bottom+=2;
-    client.right/=2;
-    CHECK(!QigeEdgeRows(info,client,client,bar,true,false));
-    client.right*=2;
-    --client.bottom;
-    CHECK(!QigeEdgeRows(info,client,client,bar,true,false));
-    client=info.rcMonitor;
-    --client.bottom;
-    OffsetRect(&info.rcMonitor,-2560,-300);
-    OffsetRect(&info.rcWork,-2560,-300);
-    OffsetRect(&client,-2560,-300);
-    CHECK(!QigeEdgeRows(info,client,client,bar,false,true));
-    OffsetRect(&bar,-2560,-300);
-    CHECK(QigeEdgeRows(info,client,client,bar,false,true)==1);
-    for (auto motion:{Motion::Restore,Motion::Launch,Motion::Close,Motion::Zoom}) {
-        Packet packet{client,{},0,motion};
-        CHECK(!QigeMinimizeEdge(nullptr,packet) && EqualRect(&packet.window,&client));
-    }
+    static_assert(sizeof(Constants)==64,"Scene constant buffer size");
+    CHECK(std::strstr(Shader,"picture.Sample(linearClamp,v.uv)"));
+    CHECK(std::strstr(Shader,"if (squareStart>.5) radius*=ease(progress/.12);"));
     ComPtr<ID3DBlob> vs,ps;
     CHECK(SUCCEEDED(D3DCompile(Shader,sizeof(Shader),nullptr,nullptr,nullptr,"vs","vs_4_0",0,0,&vs,nullptr)));
     CHECK(SUCCEEDED(D3DCompile(Shader,sizeof(Shader),nullptr,nullptr,nullptr,"ps","ps_4_0",0,0,&ps,nullptr)));
-    std::puts("PASS Genie minimize edge geometry and vertex/pixel shaders");
+    std::puts("PASS Genie original snapshot, minimize handoff and vertex/pixel shaders");
 }
 '@
 $fixture=Join-Path $Work 'edge.cpp'

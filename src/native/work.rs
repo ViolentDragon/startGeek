@@ -29,6 +29,44 @@ pub struct Task {
     pub path: String,
     pub windows: Vec<H>,
 }
+extern "system" {
+    fn GetWindowThreadProcessId(hwnd: H, pid: *mut u32) -> u32;
+}
+
+// A menu can outlive its target. A reused handle or PID must never inherit
+// the close command for a window that disappeared while the menu was open.
+#[derive(PartialEq)]
+pub struct WindowKey {
+    pub hwnd: H,
+    pid: u32,
+    birth: i64,
+}
+impl WindowKey {
+    pub fn resolve(hwnd: H, path: &str) -> Option<Self> {
+        let mut pid = 0;
+        if hwnd == 0 || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
+            || pid == 0 || pid == std::process::id() || path.starts_with("pid:")
+        {
+            return None;
+        }
+        let mut buf = [0u16; 4096];
+        let (mut birth, mut pkg) = (0, 0);
+        let len = unsafe { windows::qige_identity(pid, 0, 0, &mut birth, buf.as_mut_ptr(), 4096, &mut pkg) };
+        let actual = if pkg > 0 {
+            format!("shell:AppsFolder\\{}", string(&buf[..pkg as usize]))
+        } else if len > 0 {
+            string(&buf[256..256 + len as usize])
+        } else {
+            return None;
+        };
+        (birth != 0 && path.eq_ignore_ascii_case(&actual)).then_some(Self { hwnd, pid, birth })
+    }
+    pub fn request_close(&self, path: &str) {
+        if Self::resolve(self.hwnd, path).as_ref() == Some(self) {
+            unsafe { PostMessageW(self.hwnd, 0x10, 0, 0); } // WM_CLOSE lets the application prompt to save.
+        }
+    }
+}
 pub struct Worker {
     pub rx: Receiver<ResultItem>,
     tx: Sender<ResultItem>,
@@ -148,7 +186,18 @@ impl Worker {
         let (panel, tx) = (self.panel, self.tx.clone());
         thread::spawn(move || deliver(panel, &tx, ResultItem::Running(snapshot())));
     }
+    pub fn reveal(&self, path: &str) {
+        if !Path::new(path).is_absolute() || path.contains('"') {
+            return;
+        }
+        let Some(root) = env::var_os("SystemRoot") else { return };
+        let explorer = Path::new(&root).join("explorer.exe");
+        self.execute(explorer.to_string_lossy().into_owned(), format!("/select,\"{path}\""));
+    }
     pub fn launch(&self, path: String) {
+        self.execute(path, String::new());
+    }
+    fn execute(&self, path: String, args: String) {
         let (panel, tx) = (self.panel, self.tx.clone());
         thread::spawn(move || {
             let (cmd, target) = match path.strip_prefix("shell:AppsFolder\\") {
@@ -160,7 +209,7 @@ impl Worker {
                 automation::qige_explorer(
                     cmd,
                     wide(target).as_ptr(),
-                    wide("").as_ptr(),
+                    wide(&args).as_ptr(),
                     wide(dir).as_ptr(),
                     1,
                 )

@@ -1,5 +1,13 @@
 use super::*;
 
+pub(super) fn next_window(windows: &[H], foreground: H) -> Option<H> {
+    if !windows.contains(&foreground) {
+        return windows.first().copied();
+    }
+    // Z order changes on every activation. Cycle in a stable order instead.
+    windows.iter().copied().filter(|&h| h > foreground).min().or_else(|| windows.iter().copied().min())
+}
+
 impl App {
     pub(super) fn scan(&mut self, paths: Vec<PathBuf>, start: bool) {
         if self.scanning || paths.is_empty() && !start {
@@ -20,15 +28,41 @@ impl App {
         }
         self.worker.launch(path);
     }
-    fn task(&mut self, i: usize, menu_only: bool) {
-        let Some(task) = self.tasks.get(i) else {
-            return;
-        };
+    pub(super) fn bar_app(&self, a: Action) -> Option<(&str, Option<usize>)> {
+        match a {
+            A::Pin(i) => {
+                let path = self.root.pins().get(i)?.string();
+                let target = self.worker.target(path);
+                Some((path, self.tasks.iter().position(|t| t.path.eq_ignore_ascii_case(target))))
+            }
+            A::Task(i) => Some((&self.tasks.get(i)?.path, Some(i))),
+            _ => None,
+        }
+    }
+    pub(super) fn bar_click_key(&self, a: Action) -> Option<(Action, String)> {
+        self.bar_app(a).map(|(path, _)| (a, path.to_owned()))
+    }
+    pub(super) fn bar_modified_click(&mut self, a: Action, flags: usize) {
+        let Some((path, running)) = self.bar_app(a) else { return };
+        if flags & 4 != 0 || running.is_none() {
+            if !path.starts_with("pid:") {
+                self.open_file(path.to_owned());
+            }
+        } else if let Some(i) = running {
+            let foreground = unsafe { GetForegroundWindow() };
+            if let Some(window) = next_window(&self.tasks[i].windows, foreground) {
+                self.activate_task_window(i, window, false);
+            }
+        }
+    }
+    fn task(&mut self, i: usize, menu_only: bool, split: bool) {
+        let Some(task) = self.tasks.get(i) else { return };
         if self.testing {
             return;
         }
         let handles = &task.windows;
-        let target = if handles.len() == 1 && !menu_only {
+        let single = handles.len() == 1 && !menu_only;
+        let target = if single {
             handles.first()
         } else {
             let list: Vec<_> = handles.iter().enumerate().map(|(i, &h)| ((i + 1) as u32, title(h))).collect();
@@ -36,21 +70,84 @@ impl App {
             handles.get(index.wrapping_sub(1) as usize)
         };
         if let Some(&window) = target {
-            unsafe {
-                if IsWindow(window) == 0 {
-                    return;
+            self.activate_task_window(i, window, single || !split);
+        }
+    }
+    fn activate_task_window(&mut self, i: usize, window: H, toggle: bool) {
+        if self.testing {
+            return;
+        }
+        unsafe {
+            if IsWindow(window) == 0 {
+                return;
+            }
+            if toggle && GetForegroundWindow() == window && IsIconic(window) == 0 {
+                self.animate_task(i, window, false);
+                ShowWindow(window, 6);
+            } else {
+                if IsIconic(window) != 0 {
+                    ShowWindow(window, 9);
+                    self.animate_task(i, window, true);
                 }
-                if GetForegroundWindow() == window && IsIconic(window) == 0 {
-                    self.animate_task(i, window, false);
-                    ShowWindow(window, 6);
-                } else {
-                    if IsIconic(window) != 0 {
-                        ShowWindow(window, 9);
-                        self.animate_task(i, window, true);
-                    }
-                    SetForegroundWindow(window);
+                SetForegroundWindow(window);
+            }
+        }
+    }
+    fn split_context(&mut self, a: Action) {
+        let Some((path, running)) = self.bar_app(a) else { return };
+        let target = self.worker.target(path);
+        let handles = running.map_or(&[][..], |i| self.tasks[i].windows.as_slice());
+        let mut items = Vec::new();
+        if !path.starts_with("pid:") {
+            items.push((1, "打开新窗口".into()));
+            let label = if matches!(a, A::Pin(_)) { "从 Dock 取消固定" } else { "固定到 Dock" };
+            items.push((2, label.into()));
+            if Path::new(target).is_absolute() {
+                items.push((3, "打开文件所在位置".into()));
+            }
+        }
+        if !items.is_empty() && !handles.is_empty() {
+            items.push((0, String::new()));
+        }
+        for (n, &window) in handles.iter().enumerate() {
+            items.push((10 + n as u32, title(window)));
+        }
+        let verified: Vec<_> = handles.iter().filter_map(|&h| work::WindowKey::resolve(h, target)).collect();
+        let foreground = unsafe { GetForegroundWindow() };
+        let first = handles.iter().find(|&&h| h == foreground).or_else(|| handles.first());
+        let current = verified.iter().find(|v| Some(&v.hwnd) == first);
+        if current.is_some() {
+            items.push((0, String::new()));
+            let label = if handles.len() > 1 { "关闭当前窗口" } else { "关闭窗口" };
+            items.push((4, label.into()));
+            if verified.len() > 1 && verified.len() == handles.len() {
+                items.push((5, "关闭所有窗口".into()));
+            }
+        }
+        match menu(self.windows[BAR], &items) {
+            1 => self.open_file(path.to_owned()),
+            2 => {
+                let path = path.to_owned();
+                self.root.toggle_pin(&path);
+                self.changed();
+            }
+            3 => self.worker.reveal(target),
+            4 => {
+                if let Some(key) = current {
+                    key.request_close(target);
                 }
             }
+            5 => {
+                for key in verified {
+                    key.request_close(target);
+                }
+            }
+            choice if choice >= 10 => {
+                if let (Some(i), Some(&window)) = (running, handles.get((choice - 10) as usize)) {
+                    self.activate_task_window(i, window, false);
+                }
+            }
+            _ => {}
         }
     }
     fn prompt(&mut self, action: Action, initial: &str) {
@@ -299,12 +396,12 @@ impl App {
                 if let Some(j) =
                     self.tasks.iter().position(|t| t.path.eq_ignore_ascii_case(self.worker.target(&path)))
                 {
-                    self.task(j, false);
+                    self.task(j, false, i == BAR && self.split_bar());
                 } else {
                     self.open_file(path);
                 }
             }
-            A::Task(j) => self.task(j, false),
+            A::Task(j) => self.task(j, false, i == BAR && self.split_bar()),
             A::More if !self.testing => {
                 let items = if i == DOCK {
                     self.dock_actions()
@@ -360,7 +457,8 @@ impl App {
         let h = self.windows[i];
         match a {
             A::Pet(_) => self.pet_action(1),
-            A::Task(j) => self.task(j, true),
+            A::Task(_) | A::Pin(_) if i == BAR && self.split_bar() => self.split_context(a),
+            A::Task(j) => self.task(j, true, false),
             A::Pin(j) if j < self.root.pins().len() => {
                 let path = self.root.pins()[j].string().to_owned();
                 match menu(h, &[(1, "打开新窗口".into()), (2, "从 Dock 取消固定".into())]) {

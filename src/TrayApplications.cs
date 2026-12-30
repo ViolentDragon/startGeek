@@ -24,10 +24,10 @@ namespace Qige
     {
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]
         private static extern int GetWindowText(IntPtr handle,StringBuilder text,int length);
-        [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr handle);
+        [DllImport("user32.dll")] internal static extern bool IsZoomed(IntPtr handle);
         [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr handle,uint message,IntPtr wParam,IntPtr lParam);
 
-        private static bool RunWindowCommand(IslandNotice target,TrayCommand command)
+        internal static bool RunWindowCommand(IslandNotice target,TrayCommand command)
         {
             var handle=target.TargetWindow;
             if(!IslandNoticeActions.OwnsWindow(target) || !IsIsolatedAppWindow(handle)) return false;

@@ -408,12 +408,19 @@ impl App {
         });
         if self.split_bar() {
             left.extend(right);
+            left.retain(|a| match a {
+                A::Task(i) => !self.root.pins().iter().any(|p| {
+                    self.worker.target(p.string()).eq_ignore_ascii_case(&self.tasks[*i].path)
+                }),
+                _ => true,
+            });
             [left, (0..self.root.pins().len()).map(A::Pin).collect()]
         } else {
             [left, right]
         }
     }
     pub(super) fn bar(&mut self, c: &Canvas, hits: &mut Hits) {
+        self.bar_pulsing = false;
         c.fill(rect(0, 0, c.w, c.h), 0, 0x455872);
         let launcher = rect(5, 1, 82, 32);
         c.glyph(rect(9, 0, 26, 34), 0xe80a, 15, 0xffffff);
@@ -470,6 +477,8 @@ impl App {
         }
         let max = ((end - begin) / pitch).max(0) as usize;
         let more = max < count as usize;
+        let split = self.split_bar();
+        let foreground = if split { unsafe { GetForegroundWindow() } } else { 0 };
         let mut remaining = max.saturating_sub(more as usize);
         let reserved = if more && self.split_bar() { sides[1].len().min(remaining / 2) } else { 0 };
         for (j, side) in sides.iter().enumerate() {
@@ -481,9 +490,6 @@ impl App {
                     break;
                 }
                 let b = rect(begin, 0, pitch, 34);
-                if self.hover[BAR] == action {
-                    c.fill(b.inset(1), 8, 0x687b94);
-                }
                 let (path, task) = match action {
                     A::Task(i) => (self.tasks[i].path.as_str(), Some(i)),
                     A::Pin(i) => {
@@ -497,12 +503,31 @@ impl App {
                     }
                     _ => continue,
                 };
-                icon(c, &mut self.worker, rect(begin + (pitch - 24) / 2, 5, 24, 24), path, None);
-                if task.is_some_and(|i| self.task_unread(i)) && matches!(action, A::Task(_)) {
+                let unread = task.is_some_and(|i| self.task_unread(i));
+                let active = foreground != 0 && task.is_some_and(|i| {
+                    self.tasks[i].windows.contains(&foreground) && unsafe { IsIconic(foreground) == 0 }
+                });
+                let background = match (self.hover[BAR] == action, active) {
+                    (true, _) => 0x687b94,
+                    (_, true) => 0x596f8b,
+                    _ => 0x455872,
+                };
+                if active || self.hover[BAR] == action {
+                    c.fill(b.inset(1), 8, background);
+                }
+                let image = rect(begin + (pitch - 24) / 2, 5, 24, 24);
+                icon(c, &mut self.worker, image, path, None);
+                if unread && !self.animation.reduced {
+                    self.bar_pulsing = true;
+                    let alpha = [0, 22, 74, 112, 74, 22][self.tick % 6];
+                    c.tint(image, 0, background, alpha);
+                }
+                if unread {
                     c.fill(rect(b.right - 10, b.y + 2, 9, 9), 5, 0xf24962);
                 }
-                if task.is_some_and(|i| matches!(action, A::Pin(_)) || self.tasks[i].windows.len() > 1) {
-                    c.fill(rect(b.x + (pitch - 10) / 2, 30, 10, 2), 1, 0xffffff);
+                if task.is_some_and(|i| split || self.tasks[i].windows.len() > 1) {
+                    let (width, color) = if active { (16, 0x87dcff) } else { (10, 0xffffff) };
+                    c.fill(rect(b.x + (pitch - width) / 2, 30, width, 2), 1, color);
                 }
                 hits.push((b, action));
                 remaining -= 1;

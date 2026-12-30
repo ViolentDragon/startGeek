@@ -147,7 +147,11 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
         | 0x200
         | 0x201
         | 0x202
+        | 0x203
         | 0x205
+        | 0x207
+        | 0x208
+        | 0x209
         | 0x215
         | 0x219
         | 0x2a3
@@ -201,6 +205,9 @@ pub(crate) struct App {
     pub(crate) hits: [Hits; WINDOW_COUNT],
     hover: [Action; WINDOW_COUNT],
     drag: Option<(usize, Action, Point)>,
+    bar_click: Option<(Action, String)>,
+    bar_middle: Option<(Action, String)>,
+    bar_pulsing: bool,
     group: usize,
     groups: Vec<String>,
     initials: Vec<u8>,
@@ -265,7 +272,7 @@ impl App {
             logo = LoadIconW(module, 32512);
             let class = wide("Qige.Rust.Preview");
             let def = Class {
-                style: 0,
+                style: 8, // CS_DBLCLKS, using Windows' configured click timing and distance.
                 proc: procedure,
                 class_bytes: 0,
                 window_bytes: 0,
@@ -358,6 +365,9 @@ impl App {
             island_tab: 0,
             todo_start: 0,
             drag: None,
+            bar_click: None,
+            bar_middle: None,
+            bar_pulsing: false,
             group: 0,
             groups: vec![],
             initials: Vec::new(),
@@ -844,6 +854,11 @@ impl App {
         let island = self.windows[ISLAND];
         self.expand(visible(island) && bounds(island).inside(p));
         let minute = time().minute;
+        if (self.bar_pulsing || self.split_bar() && SHELL.get() == 0 && self.tick % 5 == 0)
+            && visible(self.windows[BAR])
+        {
+            redraw(self.windows[BAR]);
+        }
         if minute != self.minute {
             self.minute = minute;
             redraw(island);
@@ -874,12 +889,28 @@ impl App {
     fn hit(&self, i: usize, p: Point) -> Action {
         self.hits[i].iter().rev().find(|(b, _)| b.inside(p)).map(|v| v.1).unwrap_or_default()
     }
-    fn dispatch(&mut self, m: Msg) {
+    fn dispatch(&mut self, mut m: Msg) {
         let Some(i) = self.windows.iter().position(|&h| h == m.hwnd) else { return };
         let p = Point {
             x: scale(m.l as i16 as i32, 1. / self.dpi),
             y: scale((m.l >> 16) as i16 as i32, 1. / self.dpi),
         };
+        if m.id == 0x203 {
+            let hit = self.hit(i, p);
+            if i == BAR && self.split_bar() && m.w & 12 == 0 && matches!(hit, A::Task(_) | A::Pin(_)) {
+                let first = self.bar_click.take();
+                if !self.updates.installing() && first.is_some() && first == self.bar_click_key(hit) {
+                    self.action(i, hit);
+                }
+                return;
+            }
+            // A double-click replaces the second button-down in the shared window class.
+            m.id = 0x201;
+        }
+        if matches!(m.id, 0x201 | 0x205 | 0x207 | 0x209) {
+            self.bar_click = None;
+            self.bar_middle = None;
+        }
         if self.animate_event(i, &m, p) {
             return;
         }
@@ -908,6 +939,8 @@ impl App {
                 if changed {
                     redraw(self.windows[BAR]);
                     redraw(self.windows[DOCK]);
+                } else if self.split_bar() && matches!(m.w, 4 | 0x8004) {
+                    redraw(self.windows[BAR]);
                 }
             }
             0x10 => self.action(i, A::Close),
@@ -1010,11 +1043,29 @@ impl App {
                     {
                         self.reorder(i, from, to, p);
                     } else if from == to {
-                        self.action(i, to);
+                        if i == BAR && self.split_bar() && matches!(to, A::Task(_) | A::Pin(_)) {
+                            if m.w & 12 != 0 {
+                                self.bar_modified_click(to, m.w);
+                            } else {
+                                self.bar_click = self.bar_click_key(to);
+                            }
+                        } else {
+                            self.action(i, to);
+                        }
                     }
                 }
             }
             0x205 => self.context(i, self.hit(i, p)),
+            0x207 | 0x209 if i == BAR && self.split_bar() => {
+                self.bar_middle = self.bar_click_key(self.hit(i, p));
+            }
+            0x208 if i == BAR && self.split_bar() => {
+                let hit = self.hit(i, p);
+                let down = self.bar_middle.take();
+                if down.is_some() && down == self.bar_click_key(hit) {
+                    self.bar_modified_click(hit, 4);
+                }
+            }
             0x20a if i == INBOX => self.inbox_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == WIDGETS => self.widget_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == PREFS && self.page == 5 => {

@@ -56,10 +56,18 @@ namespace Qige
 
         internal DesktopTopBar(Action toggleLauncher,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
             AppBarSpace space=null,Action<AppBarEdge> move=null,CalendarSchedules schedules=null,
-            Func<DesktopDock> dock=null,Action<TopBarAppOrder> reorder=null,Action<AppEntry> launchPin=null)
+            Func<DesktopDock> dock=null,Action<TopBarAppOrder> reorder=null,Action<AppEntry> launchPin=null,
+            Action<AppEntry> revealFile=null,Action<AppEntry> launchNew=null,Action<AppEntry,bool> setPinned=null,
+            Action<AppEntry> properties=null,Action<AppEntry> runAsAdmin=null,Action<List<string>> reorderPins=null)
         {
             this.dock=dock ?? (()=>null);
             bar.Running.Reorder=reorder;
+            bar.Running.ReorderPins=reorderPins;
+            bar.Running.RevealFile=revealFile;
+            bar.Running.LaunchNew=launchNew;
+            bar.Running.SetPinned=setPinned;
+            bar.Running.Properties=properties;
+            bar.Running.RunAsAdmin=runAsAdmin;
             bar.Running.Activate=ActivateApp;
             this.space=space ?? new AppBarSpace(AppBarEdge.Top);
             this.readStatus=readStatus ?? TopBarStatus.Read;
@@ -239,8 +247,13 @@ namespace Qige
         {
             if(disposed) return;
             DockWindows.KeepOnDesktop(handle,glass.Handle);
-            if(bar.Running.Enabled && !readingWindows)
-                window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(RefreshWindows));
+            var foreground=GetForegroundWindow();
+            if(bar.Running.Enabled)
+            {
+                bar.Running.SetForeground(foreground);
+                if(preview!=null) preview.Running.SetForeground(foreground);
+                if(!readingWindows) window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(RefreshWindows));
+            }
             var now=DateTime.Now;
             var items=settings.BarItems;
             if((items & (TopBarItem.Date|TopBarItem.Time))!=0 && minute!=now.Ticks/TimeSpan.TicksPerMinute)
@@ -251,7 +264,7 @@ namespace Qige
             }
             if((items & TopBarItem.Input)!=0)
             {
-                uint thread=GetWindowThreadProcessId(GetForegroundWindow(),IntPtr.Zero);
+                uint thread=GetWindowThreadProcessId(foreground,IntPtr.Zero);
                 int id=unchecked((ushort)GetKeyboardLayout(thread).ToInt64());
                 if(language!=id)
                 {

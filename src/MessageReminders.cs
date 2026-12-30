@@ -21,6 +21,7 @@ namespace Qige
         private readonly Func<IslandNotice,CancellationToken,Task<IslandNoticeOpen>> open;
         private readonly Dictionary<string,MessageHint> pending=new Dictionary<string,MessageHint>();
         private readonly Dictionary<string,DateTimeOffset> acknowledged=new Dictionary<string,DateTimeOffset>();
+        private Dictionary<string,DateTimeOffset> taskAlerts;
         private readonly DispatcherTimer pulse=new DispatcherTimer(DispatcherPriority.Background) { Interval=TimeSpan.FromMilliseconds(500) };
         private readonly StackPanel stack=new StackPanel { HorizontalAlignment=HorizontalAlignment.Right };
         private Window edge;
@@ -87,17 +88,29 @@ namespace Qige
             Monitor.Taskbar.RetainDay(today);
             var prefs=preferences();
             var live=new HashSet<string>();
+            Dictionary<string,DateTimeOffset> alerts=null;
             foreach(var item in Monitor.Snapshot())
             {
                 if(NoticeEngine.Filter(item,today,since.UtcDateTime.Ticks,prefs,Monitor.History)!=2) continue;
                 string app=item.Schedule!=null ? item.Source : AppName(item.TargetProcessName) ?? AppName(item.Source);
                 DateTimeOffset through;
-                if(app==null || (acknowledged.TryGetValue(app,out through) && item.Created<=through) || !live.Add(app)) continue;
+                if(app==null)
+                {
+                    // A taskbar flash can come from any program. Match only a real
+                    // executable or an explicit AppsFolder ID, never its caption.
+                    string target=item.IconTarget;
+                    if(String.IsNullOrEmpty(target)) continue;
+                    if(alerts==null) alerts=new Dictionary<string,DateTimeOffset>(TopBarAppOrder.Keys);
+                    if(!alerts.TryGetValue(target,out through) || through<item.Created) alerts[target]=item.Created;
+                    continue;
+                }
+                if((acknowledged.TryGetValue(app,out through) && item.Created<=through) || !live.Add(app)) continue;
                 MessageHint hint;
                 if(!pending.TryGetValue(app,out hint))
                     pending.Add(app,new MessageHint(app,item,Activate));
                 else hint.Receive(item);
             }
+            taskAlerts=alerts;
             foreach(string name in pending.Keys.Where(k=>!live.Contains(k)).ToList()) Remove(name);
             Refresh();
         }
@@ -141,7 +154,13 @@ namespace Qige
 
         internal void Refresh()
         {
-            if(pending.Count==0) { Sleep();return; }
+            if(pending.Count==0 && taskAlerts==null)
+            {
+                var host=bar();
+                if(host!=null) host.Running.SetAlerts(null);
+                Sleep();
+                return;
+            }
             var foreground=GetForegroundWindow();
             bool quiet=Quiet(foreground);
             if(!quiet && foreground!=lastWindow)
@@ -158,6 +177,7 @@ namespace Qige
         {
             if(foreground!=null && pending.ContainsKey(foreground)) Acknowledge(foreground,now);
             var host=bar();
+            if(host!=null) host.Running.SetAlerts(quiet ? null : taskAlerts);
             var desktop=dock();
             var day=now.LocalDateTime.Date;
             List<string> expired=null;
@@ -177,7 +197,7 @@ namespace Qige
             if(expired!=null) foreach(var name in expired) Remove(name);
             if(stack.Children.Count==0) CloseEdge();
             else ShowEdge();
-            if(pending.Count==0) Sleep();
+            if(pending.Count==0 && (taskAlerts==null || host==null || !host.Running.Enabled)) Sleep();
             else if(!pulse.IsEnabled) pulse.Start();
         }
 
@@ -241,6 +261,9 @@ namespace Qige
             if(opening!=null) opening.Cancel();
             foreach(var hint in pending.Values) hint.Hide();
             pending.Clear();
+            taskAlerts=null;
+            var host=bar();
+            if(host!=null) host.Running.SetAlerts(null);
             acknowledged.Clear();
             Sleep();
         }

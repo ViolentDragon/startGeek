@@ -97,8 +97,8 @@ namespace Qige
         {
             changingLabels=true;
             bool vertical=TopBarPlacement.IsSide(edges[edge.SelectedIndex]);
-            splitHint.Text=(vertical ? "上方显示所有运行中的软件，下方" : "左侧显示所有运行中的软件，右侧") +
-                "按 Dock 顺序显示固定软件。已启动的固定软件会出现在两端。";
+            splitHint.Text=(vertical ? "上方显示未固定的运行软件，下方" : "左侧显示未固定的运行软件，右侧") +
+                "与 Dock 固定项同步。双击打开或切换窗口，右键管理软件，分区内可拖动排序。有新消息时图标闪动。";
             clockPosition.ItemsSource=vertical ?
                 new[]{"上方","居中","下方"} : new[]{"左侧","居中","右侧"};
             clockPosition.SelectedIndex=selected<0 ? 1 : selected;

@@ -14,7 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-pub const VERSION: &str = "0.2.1";
+pub const VERSION: &str = "0.2.2";
 const NAME: &str = "Qige-Rust.exe";
 const PART: u64 = 4 * 1024 * 1024;
 const MAX: u64 = 100 * 1024 * 1024;

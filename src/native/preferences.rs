@@ -188,7 +188,7 @@ impl App {
                 c.text(
                     rect(237, 371, 270, 23),
                     if cfg.flag("TopBarSplitApps") {
-                        "左侧显示运行软件。"
+                        "左侧显示未固定的运行软件，右侧为固定项。"
                     } else {
                         "拖动图标可调整左右位置和顺序。"
                     },
@@ -201,7 +201,7 @@ impl App {
                 c.text(
                     rect(608, 371, 255, 23),
                     if cfg.flag("TopBarSplitApps") {
-                        "右侧按 Dock 顺序显示固定项。"
+                        "双击切换窗口，右键管理应用。"
                     } else {
                         "开启分区后自动启用顶栏。"
                     },

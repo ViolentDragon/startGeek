@@ -15,7 +15,7 @@ namespace Qige
 {
     // Two edge groups share one icon layer. Window snapshots and unread
     // messages can change independently, including while the user is dragging.
-    internal sealed class TopBarRunningApps
+    internal sealed partial class TopBarRunningApps
     {
         private const double Slot=32;
         private const double IconSize=20;
@@ -28,6 +28,7 @@ namespace Qige
         internal Action<TopBarAppOrder> Reorder;
         internal Action<DockApplication> Activate;
         internal Action<AppEntry> OpenPin;
+        internal Action<AppEntry> RevealFile;
         internal Action<string,IslandNotice> SelectWindow;
         internal DockWindowPreview Preview { get; private set; }
         private ContextMenu openMenu;
@@ -59,6 +60,7 @@ namespace Qige
             internal Button Button;
             internal Image Icon;
             internal Ellipse Badge;
+            internal Border Running;
         }
 
         internal TopBarRunningApps(Canvas root,Action layout)
@@ -77,7 +79,7 @@ namespace Qige
             ClosePreview();
             Cancel();
             split=separated;
-            if(!split) pins.Clear();
+            if(!enabled) pins.Clear();
             edge=placement;
             vertical=TopBarPlacement.IsSide(edge);
             saved=prefs.TopBarOrder;
@@ -94,6 +96,8 @@ namespace Qige
                 {
                     root.Children.Remove(Strip);
                     unread.Clear();
+                    alerts=null;
+                    viewed.Clear();
                     windows=new List<DockApplication>();
                     tiles.Clear();
                     left.Clear();
@@ -110,9 +114,10 @@ namespace Qige
 
         internal void SetPins(IList<AppEntry> entries)
         {
-            if(!split || pins.SequenceEqual(entries)) return;
-            ClosePreview();
+            if(!Enabled || pins.SequenceEqual(entries)) return;
             pins=entries.ToList();
+            if(!split) return;
+            ClosePreview();
             Refresh();
         }
 
@@ -120,6 +125,20 @@ namespace Qige
         {
             string target=pin.DockTarget;
             return windows.FirstOrDefault(app=>app.Matches(target));
+        }
+
+        private string PinReminder(AppEntry pin)
+        {
+            // A chat alert can arrive before the first process snapshot or stay
+            // after a window disappears. Never guess from the user-edited name.
+            if(unread.Count==0) return null;
+            string target=pin.DockTarget;
+            foreach(var pair in unread)
+                if(Keys.Equals(pair.Value.Notice.IconTarget,target)) return pair.Key;
+            var chat=MessageReminders.AppName(target);
+            if(chat==null) return null;
+            var key="chat:"+chat;
+            return windows.Any(app=>Keys.Equals(TopBarAppOrder.Key(app),key)) ? null : key;
         }
 
         internal void SetWindows(List<DockApplication> apps)
@@ -139,9 +158,9 @@ namespace Qige
                 foreach(var app in apps)
                 {
                     Tile tile;
-                    if(tiles.TryGetValue(TopBarAppOrder.Key(app),out tile)) tile.App=app;
+                    if(tiles.TryGetValue(TopBarAppOrder.Key(app),out tile)) UpdateRunning(tile,app);
                 }
-                if(split) foreach(var tile in right) tile.App=RunningPin(tile.Pin);
+                if(split) foreach(var tile in right) UpdateRunning(tile,RunningPin(tile.Pin));
             }
         }
 
@@ -166,30 +185,35 @@ namespace Qige
             if(pressed!=null) { pending=true;return; }
             var active=new List<string>();
             var seen=new HashSet<string>(Keys);
+            var pinned=new HashSet<string>(Keys);
+            var dock=new List<Tile>();
+            // Give pins first claim on their running instance and unread badge.
+            // Leave the saved manual groups intact for when split mode is off.
+            if(split) foreach(var pin in pins)
+            {
+                string key="pin:"+pin.Target;
+                if(!seen.Add(key)) continue;
+                var app=RunningPin(pin);
+                string owner=app!=null ? TopBarAppOrder.Key(app) : PinReminder(pin);
+                Bind(key,app,pin,owner!=null && pinned.Add(owner) ? owner : null);
+                dock.Add(tiles[key]);
+            }
             foreach(var app in windows)
             {
                 var key=TopBarAppOrder.Key(app);
-                if(!seen.Add(key)) continue;
+                if(pinned.Contains(key) || !seen.Add(key)) continue;
                 active.Add(key);
                 Bind(key,app);
             }
             foreach(var key in unread.Keys)
-                if(seen.Add(key)) { active.Add(key);Bind(key,null); }
+                if(!pinned.Contains(key) && seen.Add(key)) { active.Add(key);Bind(key,null); }
             order=TopBarAppOrder.Resolve(saved,active);
             left=order.Left.Where(seen.Contains).Select(k=>tiles[k]).ToList();
             right=order.Right.Where(seen.Contains).Select(k=>tiles[k]).ToList();
             if(split)
             {
-                // The two roles use distinct buttons. Never write Dock order into the user's manual order.
                 left.AddRange(right);
-                right.Clear();
-                foreach(var pin in pins)
-                {
-                    string key="pin:"+pin.Target;
-                    if(!seen.Add(key)) continue;
-                    Bind(key,RunningPin(pin),pin);
-                    right.Add(tiles[key]);
-                }
+                right=dock;
             }
             foreach(var key in tiles.Keys.Where(k=>!seen.Contains(k)).ToList()) tiles.Remove(key);
             sequence=left.Concat(right).ToList();
@@ -197,10 +221,10 @@ namespace Qige
             layout();
         }
 
-        private void Bind(string key,DockApplication app,AppEntry pin=null)
+        private void Bind(string key,DockApplication app,AppEntry pin=null,string reminderKey=null)
         {
             MessageHint hint;
-            unread.TryGetValue(key,out hint);
+            unread.TryGetValue(reminderKey ?? key,out hint);
             string name=pin!=null ? pin.Name : key.StartsWith("chat:",StringComparison.Ordinal) ? key.Substring(5) : app.Entry.Name;
             string target=pin!=null ? pin.Target : app!=null ? app.Entry.Target : hint.Notice.IconTarget;
             string shell=pin!=null || app==null ? null : app.ShellTarget;
@@ -213,29 +237,32 @@ namespace Qige
                     HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
                 var icon=new Image { Width=IconSize,Height=IconSize,Stretch=Stretch.Uniform,SnapsToDevicePixels=true };
                 RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
-                var dot=Badge();
+                var dot=Badge(art);
                 art.Children.Add(text);
                 art.Children.Add(icon);
                 art.Children.Add(dot);
                 var button=new Button { Content=art,Padding=new Thickness(0),ContextMenu=new ContextMenu() };
                 tile=new Tile { Key=key,Name=name,Target=target,ShellTarget=shell,Button=button,Icon=icon,Badge=dot };
+                tile.Running=new Border { Height=3,Margin=new Thickness(0,0,0,-5),CornerRadius=new CornerRadius(1.5),
+                    VerticalAlignment=VerticalAlignment.Bottom,IsHitTestVisible=false };
+                art.Children.Add(tile.Running);
                 tiles[key]=tile;
                 button.Tag=tile;
                 button.MouseEnter+=(s,e)=>{ if(Preview!=null && !Preview.IsAnchoredTo(button)) ClosePreview(); };
                 button.ToolTipOpening+=(s,e)=>{ if(MenuActive || ShowPreview(button)) e.Handled=true; };
                 button.ContextMenu.Opened+=(s,e)=>{ ClosePreview();openMenu=button.ContextMenu; };
                 button.ContextMenu.Closed+=(s,e)=>{ if(openMenu==button.ContextMenu) openMenu=null; };
-                button.Click+=(s,e)=>{e.Handled=true;Open(tile);};
+                // Only arm the button on the second mouse press. Leave release,
+                // drag cancellation, keyboard and accessibility clicks to WPF.
+                AttachActions(tile);
                 button.ContextMenuOpening+=(s,e)=>PopulateOptions(tile);
                 LoadOriginal(tile,text);
             }
-            tile.App=app;
             tile.Pin=pin;
             tile.Hint=hint;
-            tile.Badge.Visibility=hint!=null ? Visibility.Visible : Visibility.Collapsed;
             SizeButton(tile.Button);
             AutomationProperties.SetName(tile.Button,Label(tile));
-            AutomationProperties.SetItemStatus(tile.Button,split ? (pin==null ? "运行中" : "Dock 固定软件") : "");
+            UpdateRunning(tile,app);
         }
 
         internal void ClosePreview()
@@ -243,7 +270,7 @@ namespace Qige
             if(Preview!=null) Preview.Close();
         }
 
-        private bool MenuActive { get { return openMenu!=null || Mouse.RightButton==MouseButtonState.Pressed; } }
+        private bool MenuActive { get { return (openMenu!=null && openMenu.IsOpen) || Mouse.RightButton==MouseButtonState.Pressed; } }
 
         internal bool ShowPreview(Button button)
         {
@@ -297,11 +324,18 @@ namespace Qige
             return trimmed;
         }
 
-        private static Ellipse Badge()
+        private static Ellipse Badge(Grid art)
         {
-            return new Ellipse { Width=8,Height=8,Fill=new SolidColorBrush(Color.FromRgb(255,54,79)),
+            var dot=new Ellipse { Width=8,Height=8,Fill=new SolidColorBrush(Color.FromRgb(255,54,79)),
                 Stroke=Brushes.White,StrokeThickness=1,HorizontalAlignment=HorizontalAlignment.Right,
                 VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,-2,-2,0),IsHitTestVisible=false };
+            // Keep the dot solid. Hidden overflow items and dismissed reminders
+            // must not keep a WPF animation clock running.
+            dot.IsVisibleChanged+=(s,e)=>{
+                foreach(UIElement child in art.Children)
+                    if(child is Image || child is TextBlock) MessageHint.Blink(child,dot.IsVisible);
+            };
+            return dot;
         }
 
         private void SizeButton(Button button)
@@ -317,9 +351,9 @@ namespace Qige
                 edge==AppBarEdge.Bottom ? PlacementMode.Top : PlacementMode.Bottom; }
         }
 
-        private static string Label(Tile tile)
+        private string Label(Tile tile)
         {
-            return tile.Name+(tile.Hint!=null ? " · 有新消息，点击查看" : "");
+            return tile.Name+(tile.Hint==null ? "" : split ? " · 有新消息，双击查看" : " · 有新消息，点击查看");
         }
 
         private void Open(Tile tile)
@@ -327,7 +361,11 @@ namespace Qige
             Tile current;
             if(!Enabled || !tiles.TryGetValue(tile.Key,out current) || current!=tile) return;
             if(tile.Hint!=null) tile.Hint.Open();
-            else if(tile.App!=null && Activate!=null) Activate(tile.App);
+            else if(tile.App!=null)
+            {
+                if(tile.App.Handles.Count>1 && ShowPreview(tile.Button)) return;
+                if(Activate!=null) Activate(tile.App);
+            }
             else if(tile.Pin!=null && OpenPin!=null) OpenPin(tile.Pin);
         }
 
@@ -358,22 +396,7 @@ namespace Qige
         {
             ClosePreview();
             var menu=ResetMenu(tile.Button);
-            if(split) menu.Items.Add(Command(tile.App==null ? "打开软件" : "切换到软件",()=>Open(tile)));
-            if(tile.App!=null && tile.App.Handles.Count>0)
-            {
-                var group=DockWindowPreview.Resolve(tile.App.Entry.Target,tile.App.Handles);
-                if(group.Count>1)
-                    foreach(var target in group) menu.Items.Add(Command(target.Title,()=>IslandNoticeActions.Open(target)));
-                if(group.Count>0)
-                {
-                    // The icon represents its frontmost window in the current Z-order snapshot.
-                    menu.Items.Add(CloseOthersItem(group,group[0]));
-                    if(!split) menu.Items.Add(new Separator());
-                }
-            }
-            if(split) return;
-            menu.Items.Add(Command(vertical ? "移到上端" : "移到左端",()=>Move(tile,false,FirstOther(left,tile))));
-            menu.Items.Add(Command(vertical ? "移到下端" : "移到右端",()=>Move(tile,true,null)));
+            FillActions(menu.Items,tile,menu);
         }
 
         private static string FirstOther(IEnumerable<Tile> group,Tile tile)
@@ -383,8 +406,24 @@ namespace Qige
 
         private void Move(Tile tile,bool toRight,string before)
         {
-            if(!Enabled || split || !tiles.ContainsKey(tile.Key) || Reorder==null) return;
-            Reorder(order.Move(tile.Key,toRight,before));
+            if(!Enabled || !tiles.ContainsKey(tile.Key)) return;
+            if(split && tile.Pin!=null)
+            {
+                if(!toRight || ReorderPins==null) return;
+                var next=right.Where(t=>t!=tile).ToList();
+                int index=next.FindIndex(t=>t.Key==before);
+                next.Insert(index<0 ? next.Count : index,tile);
+                if(!right.SequenceEqual(next)) ReorderPins(next.Select(t=>t.Pin.Target).ToList());
+                return;
+            }
+            if(split)
+            {
+                if(toRight) return;
+                // The running side concatenates the two saved manual groups.
+                // Insert beside the actual neighbour even if it used to be on the right.
+                toRight=before==null ? left.Any(t=>order.Right.Contains(t.Key,Keys)) : order.Right.Contains(before,Keys);
+            }
+            if(Reorder!=null) Reorder(order.Move(tile.Key,toRight,before));
         }
 
         internal struct Span
@@ -523,6 +562,8 @@ namespace Qige
                     AddGroup(left,a,"更多运行软件");
                     AddGroup(right,b,"更多 Dock 软件");
                 }
+                Strip.Children.Add(ghost);
+                Strip.Children.Add(marker);
             }
             int i=0;
             foreach(var gap in gaps)
@@ -563,7 +604,7 @@ namespace Qige
         {
             var art=new Grid { Width=20,Height=20 };
             art.Children.Add(new TextBlock { Text="•••",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center });
-            if(hidden.Any(t=>t.Hint!=null)) art.Children.Add(Badge());
+            if(hidden.Any(t=>t.Badge.Visibility==Visibility.Visible)) art.Children.Add(Badge(art));
             var more=new Button { Content=art,Padding=new Thickness(0) };
             SizeButton(more);
             AutomationProperties.SetName(more,title+" · "+hidden.Count);
@@ -576,13 +617,12 @@ namespace Qige
                     var image=new Image { Width=16,Height=16,Stretch=Stretch.Uniform };
                     image.SetBinding(Image.SourceProperty,new System.Windows.Data.Binding("Source"){Source=tile.Icon});
                     var row=new MenuItem { Header=Label(tile),Icon=image };
-                    if(split) row.Click+=(sender,args)=>Open(tile);
-                    else
-                    {
-                        row.Items.Add(Command("切换到软件",()=>Open(tile)));
-                        row.Items.Add(Command(vertical ? "移到上端" : "移到左端",()=>Move(tile,false,FirstOther(left,tile))));
-                        row.Items.Add(Command(vertical ? "移到下端" : "移到右端",()=>Move(tile,true,null)));
-                    }
+                    row.Items.Add(new MenuItem());
+                    row.SubmenuOpened+=(sender,args)=>{
+                        if(args.OriginalSource!=row) return;
+                        row.Items.Clear();
+                        FillActions(row.Items,tile,null);
+                    };
                     menu.Items.Add(row);
                 }
                 menu.IsOpen=true;
@@ -611,12 +651,13 @@ namespace Qige
         private string before;
         internal bool Track(Point point)
         {
-            if(pressed==null || split) return false;
+            if(pressed==null) return false;
             pressed.Button.Opacity=.5;
             double pos=vertical ? point.Y : point.X;
             double length=vertical ? root.ActualHeight : root.ActualWidth;
             double cross=vertical ? point.X : point.Y;
-            if(pos<0 || pos>length || cross< -12 || cross>(vertical ? root.ActualWidth : root.ActualHeight)+12)
+            if(pos<0 || pos>length || cross< -12 || cross>(vertical ? root.ActualWidth : root.ActualHeight)+12 ||
+                (split && (pressed.Pin!=null)!=(pos>=length/2)))
             {
                 ghost.Visibility=marker.Visibility=Visibility.Collapsed;
                 return false;
@@ -630,19 +671,19 @@ namespace Qige
             before=null;
             for(int i=0;i<visible;i++)
             {
-                if(!Packed && (i>=left.Count)!=toRight) continue;
+                if(split ? (i>=visibleLeft)!=toRight : !Packed && (i>=left.Count)!=toRight) continue;
                 var button=(Button)Strip.Children[i];
-                var tile=sequence[i];
+                var tile=split ? (toRight ? right[i-visibleLeft] : left[i]) : sequence[i];
                 gap=Offset(button);
                 if(tile!=pressed && (pos<gap+Slot/2 || button.Tag==null))
                 {
                     before=tile.Key;
-                    if(Packed) toRight=i>=left.Count && i>0;
+                    if(!split && Packed) toRight=i>=left.Count && i>0;
                     break;
                 }
                 gap+=Slot;
             }
-            if(Packed && before==null && right.Count>0) toRight=true;
+            if(!split && Packed && before==null && right.Count>0) toRight=true;
             marker.Width=vertical ? 26 : 3;
             marker.Height=vertical ? 3 : 26;
             Canvas.SetLeft(marker,vertical ? (root.Width-26)/2 : gap-1);

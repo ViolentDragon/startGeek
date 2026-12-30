@@ -350,7 +350,7 @@ pub(super) struct Animation {
     transition: Option<Transition>,
     checked: bool,
     os_reduced: bool,
-    reduced: bool,
+    pub(super) reduced: bool,
     poses: Vec<SpringPose>,
     pending: Option<Instant>,
     bounce: Option<(usize, Instant)>,

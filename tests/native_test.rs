@@ -265,6 +265,40 @@ unsafe fn suite(base: &Path, total: usize) {
         assert_eq!(running.len(), 6);
         assert_eq!(pins, vec![A::Pin(0), A::Pin(1)]);
         assert!(running.iter().all(|a| matches!(a, A::Task(_))));
+        let pin = app.root.pins()[0].string().to_uppercase();
+        app.tasks.push(Task { path: pin, windows: vec![0] });
+        assert_eq!(app.bar_items(), [running, pins]);
+        assert_eq!(app.bar_app(A::Pin(0)).unwrap().1, Some(6));
+        assert_eq!(app.bar_app(A::Pin(1)).unwrap().1, None);
+        app.tasks.pop();
+        assert_eq!(app.bar_app(A::Pin(0)).unwrap().1, None);
+        assert_eq!(actions::next_window(&[35, 20, 10], 20), Some(35));
+        assert_eq!(actions::next_window(&[35, 10, 20], 35), Some(10));
+        assert_eq!(actions::next_window(&[10, 35, 20], 10), Some(20));
+        assert_eq!(actions::next_window(&[20, 10], 0), Some(20));
+        assert_eq!(actions::next_window(&[], 0), None);
+        assert!(work::WindowKey::resolve(0, "pid:1").is_none());
+        assert!(work::WindowKey::resolve(app.windows[PANEL], app.root.pins()[0].string()).is_none());
+        for action in [A::Pin(0), A::Task(1)] {
+            click(&mut app, BAR, action);
+            assert_eq!(app.bar_click, app.bar_click_key(action));
+            let (b, _) = *app.hits[BAR].iter().find(|(_, a)| *a == action).unwrap();
+            let x = scale(b.x + b.w() / 2, app.dpi);
+            let y = scale(b.y + b.h() / 2, app.dpi);
+            let msg = Msg { hwnd: app.windows[BAR], l: (x | (y << 16)) as H, ..Msg::default() };
+            app.dispatch(Msg { id: 0x203, ..msg });
+            assert!(app.bar_click.is_none() && app.drag.is_none());
+            for w in [4, 8] {
+                app.dispatch(Msg { id: 0x201, w, ..msg });
+                app.dispatch(Msg { id: 0x202, w, ..msg });
+                assert!(app.bar_click.is_none());
+            }
+            app.dispatch(Msg { id: 0x207, ..msg });
+            assert_eq!(app.bar_middle, app.bar_click_key(action));
+            app.dispatch(Msg { id: 0x208, ..msg });
+            assert!(app.bar_middle.is_none());
+        }
+        log("PASS split bar deduplication, gestures, cycle and close safeguards");
         app.reorder(BAR, A::Task(1), A::None, Point { x: 4000, y: 12 });
         capture(&mut app, base, BAR, "split-bar");
         assert!(app.hits[BAR].iter().any(|(_, a)| *a == A::Pin(1)));

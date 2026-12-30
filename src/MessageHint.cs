@@ -186,11 +186,20 @@ namespace Qige
             indicator.Click+=(s,e)=>{ e.Handled=true;open(this); };
             host.Reminders.Children.Add(indicator);
             host.RefreshReminders();
-            if(!SystemParameters.ClientAreaAnimation) return;
+            Blink(indicator,true);
+        }
+
+        internal static void Blink(UIElement artwork,bool unread)
+        {
+            if(!unread || !SystemParameters.ClientAreaAnimation)
+            {
+                artwork.BeginAnimation(UIElement.OpacityProperty,null);
+                return;
+            }
             var blink=new DoubleAnimation(1,.30,TimeSpan.FromMilliseconds(650)){
                 AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever,EasingFunction=new SineEase { EasingMode=EasingMode.EaseInOut } };
             Timeline.SetDesiredFrameRate(blink,16);
-            indicator.BeginAnimation(UIElement.OpacityProperty,blink);
+            artwork.BeginAnimation(UIElement.OpacityProperty,blink);
         }
 
         private StackPanel label;

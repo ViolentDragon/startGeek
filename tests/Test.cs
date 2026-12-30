@@ -4602,11 +4602,77 @@ class Test
             view.Configure(new Preferences {ShowTopBar=true,TopBarRunningApps=true,TopBarSplitApps=true,TopBarItems=TopBarItem.None});
             apps.SetPins(new[]{running.Entry});
             bar.UpdateLayout();
-            var dockButton=apps.Strip.Children.OfType<Button>().Last();
-            Assert(dockButton!=anchor && apps.ShowPreview(dockButton) && apps.Preview.IsAnchoredTo(dockButton),
-                "split Dock pin offers the same live window preview on the opposite side");
+            var dockButton=apps.Strip.Children.OfType<Button>().Single();
+            Assert(Canvas.GetLeft(dockButton)>240 && apps.ShowPreview(dockButton) && apps.Preview.IsAnchoredTo(dockButton),
+                "a running split pin has exactly one live preview anchor on the right");
+            AppEntry revealed=null;
+            apps.RevealFile=file=>revealed=file;
+            AppEntry pinned=null,opened=null,elevated=null;
+            apps.SetPinned=(file,state)=>{if(!state) pinned=file;};
+            apps.LaunchNew=file=>opened=file;
+            apps.RunAsAdmin=file=>elevated=file;
+            apps.Properties=file=>{};
+            apps.SetForeground(running.Handles.Single());
+            Assert(AutomationProperties.GetItemStatus(dockButton)=="当前窗口","top bar marks the active task on its pin");
+            apps.SetForeground(IntPtr.Zero);
+            Assert(AutomationProperties.GetItemStatus(dockButton)=="运行中","a background pin keeps its running marker");
+            var signal=DateTimeOffset.UtcNow;
+            var mark=((Grid)dockButton.Content).Children.OfType<System.Windows.Shapes.Ellipse>().Single();
+            apps.SetAlerts(new Dictionary<string,DateTimeOffset>{{running.Entry.Target,signal}});
+            Assert(mark.IsVisible,"a non-chat program can flash its exact taskbar icon");
+            apps.SetForeground(running.Handles.Single());
+            apps.SetForeground(IntPtr.Zero);
+            apps.SetAlerts(new Dictionary<string,DateTimeOffset>{{running.Entry.Target,signal}});
+            Assert(!mark.IsVisible,"returning to the program acknowledges its taskbar alert");
+            apps.SetAlerts(new Dictionary<string,DateTimeOffset>{{running.Entry.Target,signal.AddSeconds(1)}});
+            Assert(mark.IsVisible,"a later notification lights the same icon again");
+            apps.SetAlerts(null);
+            apps.InvokeIcon(dockButton,ModifierKeys.Shift);
+            apps.InvokeIcon(dockButton,ModifierKeys.Shift|ModifierKeys.Control);
+            var info=Launcher.AdminStartInfo(running.Entry);
+            Assert(opened==running.Entry && elevated==running.Entry && info.Verb=="runas" && info.UseShellExecute &&
+                !Launcher.CanRunAsAdmin(new AppEntry{Target=AppEntry.ShellPrefix+"Test!App"}),
+                "new-window and elevation gestures select the program without invoking Explorer or UAC in tests");
+            selected=null;
+            apps.InvokeIcon(dockButton,ModifierKeys.Control);
+            Assert(selected!=null && selected.TargetWindow==running.Handles.Single(),"Ctrl+click selects a verified window");
+            Assert(apps.ShowPreview(dockButton),"split preview reopens after a keyboard modifier");
+            OpenContextMenuAt(bar,dockButton.TranslatePoint(new Point(12,12),bar));
+            var fileItem=dockButton.ContextMenu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"打开文件所在位置"));
+            Assert(dockButton.ContextMenu.IsOpen && apps.Preview==null,"right-click on a pin replaces the preview with file actions");
+            var labels=dockButton.ContextMenu.Items.OfType<MenuItem>().Select(i=>i.Header as string).ToList();
+            Assert(new[]{"最近和常用","打开新窗口","属性","还原","最大化","关闭窗口","从 Dock 取消固定"}.All(labels.Contains),
+                "taskbar menu includes window, file and pin actions");
+            dockButton.ContextMenu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"从 Dock 取消固定"))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            fileItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            dockButton.ContextMenu.IsOpen=false;
+            Assert(revealed==running.Entry && pinned==running.Entry,"file location and unpin target the selected application");
+            apps.LaunchNew=null;
+            var chat=RunningSample(0);
+            var unread=new MessageHint("微信",new IslandNotice { Source="微信",Created=DateTimeOffset.Now },m=>{});
+            apps.SetWindows(new List<DockApplication>{chat});
+            apps.SetPins(new[]{chat.Entry});
+            apps.SetMessage(unread,true);
+            bar.UpdateLayout();
+            var alert=apps.Strip.Children.OfType<Button>().Single();
+            var art=(Grid)alert.Content;
+            var image=art.Children.OfType<Image>().Single();
+            var dot=art.Children.OfType<System.Windows.Shapes.Ellipse>().Single();
+            Assert(Canvas.GetLeft(alert)>240 && dot.IsVisible && !dot.HasAnimatedProperties &&
+                image.HasAnimatedProperties==SystemParameters.ClientAreaAnimation,
+                "split unread alert blinks only the pinned artwork and respects reduced motion");
+            apps.SetWindows(new List<DockApplication>());
+            bar.UpdateLayout();
+            Assert(apps.Strip.Children.OfType<Button>().Single()==alert && dot.IsVisible,
+                "a tray-only alert stays on the pin without a duplicate on the left");
+            apps.SetMessage(unread,false);
+            bar.UpdateLayout();
+            Assert(!dot.IsVisible && !image.HasAnimatedProperties && image.Opacity==1,"reading a message stops the animation and clears the badge");
+            apps.SetWindows(new List<DockApplication>{running});
             view.Configure(new Preferences {ShowTopBar=true,TopBarRunningApps=true,TopBarItems=TopBarItem.None});
             bar.UpdateLayout();
+            anchor=apps.Strip.Children.OfType<Button>().Single();
             Assert(apps.ShowPreview(anchor),"top bar preview can reopen after selection");
             surface=apps.Preview.Surface;
             surface.UpdateLayout();
@@ -4715,11 +4781,64 @@ class Test
                 tile.Window.TargetProcessStarted=fixture.StartTime.AddSeconds(-1);
                 var changed=DockWindows.Read(list).First(a=>a.Window.TargetProcess==fixture.Id);
                 Assert(!Object.ReferenceEquals(tile.Entry,changed.Entry),"changed process lifetime rejects stale metadata");
+                await CheckTopBarGroup(fixture,changed.Entry);
             }
             finally
             {
                 if(!fixture.HasExited && (!fixture.CloseMainWindow() || !fixture.WaitForExit(1500))) fixture.Kill();
             }
+        }
+    }
+
+    static async Task CheckTopBarGroup(Process first,AppEntry entry)
+    {
+        var view=new TopBarView();
+        view.Configure(new Preferences { ShowTopBar=true,TopBarRunningApps=true,TopBarSplitApps=true,TopBarItems=TopBarItem.None });
+        var apps=view.Running;
+        var bar=new Window { Width=520,Height=34,Content=view.Root,WindowStyle=WindowStyle.None,ShowActivated=false,ShowInTaskbar=false };
+        using(var second=Process.Start(new ProcessStartInfo(typeof(Test).Assembly.Location,
+            "--dock-window "+Process.GetCurrentProcess().Id){UseShellExecute=false,CreateNoWindow=true}))
+        try
+        {
+            DockApplication task=null;
+            for(int i=0;i<80 && task==null;i++)
+            {
+                await Task.Delay(50);
+                task=DockWindows.Read().FirstOrDefault(a=>a.Matches(entry.Target) && a.Handles.Count==2);
+            }
+            Assert(task!=null,"grouped task has two test windows");
+            var group=DockWindowPreview.Resolve(entry.Target,task.Handles);
+            Assert(group.Count==2 && group.Any(t=>t.TargetProcess==first.Id && t.TargetProcessStarted==first.StartTime) &&
+                group.Any(t=>t.TargetProcess==second.Id && t.TargetProcessStarted==second.StartTime),"group contains only the two owned fixtures");
+            bar.Show();
+            apps.SetWindows(new List<DockApplication>{task});
+            apps.SetPins(new[]{entry});
+            bar.UpdateLayout();
+            var button=apps.Strip.Children.OfType<Button>().Single();
+            TopBarMousePress(button,1);
+            TopBarMousePress(button,2);
+            Assert(apps.Preview!=null && apps.Preview.Matches(new List<DockApplication>{task}),
+                "double-clicking a grouped task opens the live thumbnail picker");
+            IslandNotice chosen=null;
+            apps.SelectWindow=(path,item)=>chosen=item;
+            apps.SetForeground(group[0].TargetWindow);
+            apps.InvokeIcon(button,ModifierKeys.Control);
+            Assert(apps.Preview==null && chosen!=null && chosen.TargetWindow==group[1].TargetWindow,
+                "Ctrl+click advances to another window instead of minimizing");
+            OpenContextMenuAt(bar,button.TranslatePoint(new Point(12,12),bar));
+            var commands=button.ContextMenu.Items.OfType<MenuItem>().ToList();
+            Assert(commands.Any(c=>Equals(c.Header,"打开的窗口 (2)") && c.Items.Count==2) &&
+                commands.Any(c=>Equals(c.Header,"关闭其他全部窗口") && c.IsEnabled),"grouped menu lists individual windows and close-others");
+            var close=commands.Single(c=>Equals(c.Header,"关闭所有窗口"));
+            button.ContextMenu.IsOpen=false;
+            close.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert(first.WaitForExit(3000) && second.WaitForExit(3000),"close-all requests normal shutdown of both test windows");
+        }
+        finally
+        {
+            apps.ClosePreview();
+            bar.Close();
+            if(!second.HasExited) second.CloseMainWindow();
         }
     }
 
@@ -4881,6 +5000,16 @@ class Test
         }
     }
 
+    static void TopBarMousePress(Button button,int count)
+    {
+        // Exercise the button's WPF press filter without sending global input.
+        var press=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+            {RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent};
+        typeof(MouseButtonEventArgs).GetProperty("ClickCount").SetValue(press,count,null);
+        button.RaiseEvent(press);
+        if(!press.Handled) Click(button);
+    }
+
     static void CheckSplitSettings()
     {
         Window editor;
@@ -4940,8 +5069,10 @@ class Test
             bar.SetLibrary(entries,prefs,pins);
             Assert(names(live).SequenceEqual(new[]{"Sample17","Sample19","Sample18"}) && names(preview).SequenceEqual(names(live)),
                 "reordering the same Dock pins refreshes both split strips");
-            Click((Button)live.Children[1]);
-            Assert(launched==pins[0],"split pin launches with Dock disabled");
+            TopBarMousePress((Button)live.Children[1],1);
+            Assert(launched==null,"a single mouse press never launches a split pin");
+            TopBarMousePress((Button)live.Children[1],2);
+            Assert(launched==pins[0],"a double-click launches a split pin with Dock disabled");
         }
     }
 
@@ -5184,17 +5315,34 @@ class Test
         apps.SetWindows(all);
         apps.SetPins(pins);
         layout();
-        Assert(buttons().Length==8 && buttons().Take(6).All(b=>Canvas.GetLeft(b)<550) &&
-            label(at(6))==idle.Name && label(at(7))=="Sample1" && Canvas.GetLeft(at(7))==1060,
-            "split keeps every running app on the left and both idle and active pins in Dock order on the right");
+        Assert(buttons().Length==7 && buttons().Take(5).All(b=>Canvas.GetLeft(b)<550 && label(b)!="Sample1") &&
+            label(at(5))==idle.Name && label(at(6))=="Sample1" && Canvas.GetLeft(at(6))==1060,
+            "split excludes running pins from the left and keeps both idle and active pins in Dock order");
         AppEntry launched=null;
         DockApplication activated=null;
         apps.OpenPin=entry=>launched=entry;
         apps.Activate=app=>activated=app;
-        Click(at(7));
-        Assert(activated==all[1] && launched==null,"active split pin switches to the running app");
-        Click(at(6));
-        Assert(launched==idle && !apps.ShowPreview(at(6)),"an idle split pin launches directly without an empty preview");
+        TopBarMousePress(at(0),1);
+        TopBarMousePress(at(6),1);
+        Assert(activated==null && launched==null,"both split groups ignore single mouse clicks");
+        TopBarMousePress(at(6),2);
+        Assert(activated==all[1] && launched==null,"double-clicking the right pin activates the existing window");
+        Click(at(5));
+        Assert(launched==idle && !apps.ShowPreview(at(5)),"an idle split pin supports keyboard activation without an empty preview");
+        apps.SetPins(new[]{idle});
+        layout();
+        Assert(buttons().Length==7 && Canvas.GetLeft(at(5))<550 && label(at(5))=="Sample1","unpinning restores the running app on the left");
+        var shell=RunningSample(88);
+        shell.ShellTarget=AppEntry.ShellPrefix+"Test.Package!App";
+        var other=RunningSample(88);
+        other.Entry=other.Entry.WithTarget(Path.Combine(dir,"other","Sample88.exe"));
+        apps.SetWindows(new List<DockApplication>{shell,other});
+        apps.SetPins(new[]{new AppEntry {Name="Packaged",Target=shell.ShellTarget.ToLowerInvariant()}});
+        layout();
+        Assert(buttons().Length==2 && label(at(0))=="Sample88" && label(at(1))=="Packaged",
+            "split matches package IDs but preserves a separate executable with the same file name");
+        TopBarMousePress(at(0),2);
+        Assert(activated==other,"double-clicking the unpinned icon activates the correct running copy");
         apps.SetWindows(all.Where(a=>a!=all[1]).ToList());
         apps.SetPins(pins.Reverse().ToList());
         layout();
@@ -5204,10 +5352,16 @@ class Test
         var drop=new Point(900,12);
         Assert(apps.Press(at(0)) && !apps.Track(drop),"split fixes the two groups in place");
         apps.Drop(drop);
+        List<string> reordered=null;
+        apps.ReorderPins=paths=>reordered=paths;
+        var movePin=new Point(Canvas.GetLeft(at(5))+1,12);
+        Assert(apps.Press(at(6)) && apps.Track(movePin),"split allows dragging a pin inside its group");
+        apps.Drop(movePin);
+        Assert(reordered.SequenceEqual(new[]{idle.Target,all[1].Entry.Target}),"split drag sends the new order to Dock");
         store.Save(new LibraryData { Settings=prefs,Entries=new List<AppEntry>() });
         Assert(store.Load().Settings.TopBarSplitApps && prefs.TopBarOrder==original,"split persists separately from manual order");
         apps.SetWindows(many);
-        apps.SetPins(many.Select(app=>app.Entry).ToList());
+        apps.SetPins(many.Skip(25).Select(app=>app.Entry).ToList());
         view.Cover(new Rect(130,0,70,100));
         size(350,34);
         Assert(buttons().Length==7 && label(at(2)).StartsWith("更多运行软件") && label(at(6)).StartsWith("更多 Dock") &&
@@ -5220,7 +5374,7 @@ class Test
         apps.SetWindows(all);
         apps.SetPins(pins);
         size(84,768);
-        Assert(Canvas.GetTop(at(5))<384 && Canvas.GetTop(at(6))>=384,"vertical split puts pins below running apps");
+        Assert(buttons().Length==7 && Canvas.GetTop(at(4))<384 && Canvas.GetTop(at(5))>=384,"vertical split puts pins below running apps");
         prefs.TopBarEdge=AppBarEdge.Top;
         prefs.TopBarSplitApps=false;
         view.Configure(prefs);

@@ -1398,18 +1398,104 @@ namespace Qige
             try { await store.SaveHistory(data); }
             catch (Exception ex) { if (!disposed && !exiting) Notify("无法保存打开记录。 "+ex.Message); }
         }
-        internal async void RevealFile(AppEntry entry)
+        internal async void RevealFile(AppEntry entry,bool resolveShortcut=false)
         {
             try
             {
                 await DesktopShell.RunAsync(() =>
                 {
-                    if (!File.Exists(entry.Target)) throw new FileNotFoundException("找不到这个入口文件。它可能已经被移动。");
-                    DesktopShell.OpenExplorer("/select,\"" + Path.GetFullPath(entry.Target) + "\"");
+                    var path=entry.Target;
+                    if(resolveShortcut && path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase))
+                    {
+                        var shortcut=LauncherFiles.ReadShortcut(path,true);
+                        if(shortcut!=null) path=shortcut.Target;
+                    }
+                    if (!File.Exists(path)) throw new FileNotFoundException("找不到这个入口文件。它可能已经被移动。");
+                    DesktopShell.OpenExplorer("/select,\"" + Path.GetFullPath(path) + "\"");
                 });
             }
             catch (Exception ex) { if (!disposed && !exiting) Notify("无法打开文件位置。 " + ex.Message); }
         }
+
+        [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        private static extern bool SHObjectProperties(IntPtr owner,uint type,string path,string page);
+
+        private async void ShowFileProperties(AppEntry entry)
+        {
+            if(disposed || exiting || entry==null || entry.IsShellApp) return;
+            var path=entry.Target;
+            try
+            {
+                await DesktopShell.RunAsync(()=>{
+                    const uint filePath=2; // SHOP_FILEPATH
+                    if(!File.Exists(path)) throw new FileNotFoundException("找不到这个文件。");
+                    if(!SHObjectProperties(IntPtr.Zero,filePath,Path.GetFullPath(path),null))
+                        throw new InvalidOperationException("Windows 无法显示此文件的属性。");
+                });
+            }
+            catch(Exception ex) { if(!disposed && !exiting) Notify("无法打开属性。 "+ex.Message); }
+        }
+
+        // Menu construction must not touch a drive or resolve a shortcut on the UI thread.
+        private static bool LocalDrivePath(string path)
+        {
+            return !String.IsNullOrEmpty(path) && path.Length>2 && path[1]==':' &&
+                ((path[0]>='A' && path[0]<='Z') || (path[0]>='a' && path[0]<='z')) &&
+                (path[2]=='\\' || path[2]=='/') && path.IndexOf(':',2)<0 &&
+                path.IndexOfAny(Path.GetInvalidPathChars())<0 && path.IndexOf('*')<0 && path.IndexOf('?')<0;
+        }
+
+        internal static bool CanRunAsAdmin(AppEntry entry)
+        {
+            return entry!=null && LocalDrivePath(entry.Target) &&
+                (entry.Target.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) ||
+                 entry.Target.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static string LocalAdminPath(string path)
+        {
+            if(!LocalDrivePath(path) || new DriveInfo(path.Substring(0,1)).DriveType==DriveType.Network)
+                throw new InvalidOperationException("管理员启动仅支持本机文件。");
+            return Path.GetFullPath(path);
+        }
+
+        internal static ProcessStartInfo AdminStartInfo(AppEntry entry)
+        {
+            if(!CanRunAsAdmin(entry)) throw new InvalidOperationException("请使用本机程序或快捷方式。");
+            string file=LocalAdminPath(entry.Target);
+            string arguments="",directory=null;
+            if(file.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase))
+            {
+                var link=LauncherFiles.ReadShortcut(file,false);
+                if(link==null) throw new InvalidOperationException("无法解析快捷方式。");
+                file=LocalAdminPath(link.Target);
+                arguments=link.Arguments;
+                if(!String.IsNullOrEmpty(link.WorkingDirectory)) directory=LocalAdminPath(link.WorkingDirectory);
+            }
+            if(!file.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) || !File.Exists(file))
+                throw new FileNotFoundException("找不到可执行程序。");
+            return new ProcessStartInfo(file,arguments) {
+                UseShellExecute=true,Verb="runas",WorkingDirectory=directory ?? Path.GetDirectoryName(file)
+            };
+        }
+
+        private async void RunAsAdmin(AppEntry entry)
+        {
+            if(disposed || exiting || !CanRunAsAdmin(entry)) return;
+            var app=entry.Clone();
+            try
+            {
+                await DesktopShell.RunAsync(()=>{ using(Process.Start(AdminStartInfo(app))) { } });
+                RecordLaunch(app,true);
+            }
+            catch(Exception ex)
+            {
+                var error=ex as Win32Exception;
+                if(error!=null && error.NativeErrorCode==1223) return; // User cancelled the UAC prompt.
+                if(!disposed && !exiting) Notify("无法以管理员身份打开「"+app.Name+"」。 "+ex.Message);
+            }
+        }
+
         private bool LeaveQueryEditor()
         {
             return searching && search.Text.Length > 0 && !composing && search.IsKeyboardFocusWithin && tileArea.Focus();
@@ -1794,7 +1880,9 @@ namespace Qige
                 return;
             }
             if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true),move:MoveTopBar,schedules:schedules,
-                dock:()=>dock,reorder:ReorderTopBar,launchPin:entry=>OpenDockApp(entry,null));
+                dock:()=>dock,reorder:ReorderTopBar,launchPin:entry=>OpenDockApp(entry,null),
+                revealFile:entry=>RevealFile(entry,true),launchNew:entry=>LaunchApp(entry,true),
+                setPinned:SetTopBarPin,properties:ShowFileProperties,runAsAdmin:RunAsAdmin,reorderPins:ReorderDock);
             topBar.Apply(settings,preview);
             UpdateTopBarLibrary(settings);
             topBar.ObserveIsland(island==null ? null : island.HostWindow);
@@ -1863,7 +1951,7 @@ namespace Qige
         private List<AppEntry> UpdateTopBarLibrary(Preferences settings)
         {
             if(topBar==null) return null;
-            var pins=settings.TopBarRunningApps && settings.TopBarSplitApps ? DockEntries(settings.DockPins) : null;
+            var pins=settings.TopBarRunningApps ? DockEntries(settings.DockPins) : null;
             topBar.SetLibrary(data.Entries,settings,pins);
             return pins;
         }
@@ -1920,7 +2008,19 @@ namespace Qige
             PinDockAt(app,int.MaxValue);
         }
 
+        private void SetTopBarPin(AppEntry entry,bool pinned)
+        {
+            if(disposed || exiting || entry==null) return;
+            if(pinned) AddDockPin(entry,int.MaxValue,false);
+            else EditDockPin(entry.Target,0);
+        }
+
         private void PinDockAt(AppEntry app,int index)
+        {
+            AddDockPin(app,index,true);
+        }
+
+        private void AddDockPin(AppEntry app,int index,bool showDock)
         {
             if(activeDockEditor==null && completeSettings!=null) completeSettings();
             var paths=StringComparer.OrdinalIgnoreCase;
@@ -1953,7 +2053,7 @@ namespace Qige
             }
             prefs.DockPins=new List<string>(prefs.DockPins ?? Enumerable.Empty<string>());
             if (!prefs.DockPins.Contains(existing.Target,paths)) prefs.DockPins.Insert(Math.Min(index,prefs.DockPins.Count),existing.Target);
-            prefs.HideDock=false;
+            if(showDock) prefs.HideDock=false;
             if (SaveLibrary(entries,prefs,data.CategoryOrder,entries==data.Entries ? group : null) && main != null) QueueSearch();
         }
 

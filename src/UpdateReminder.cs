@@ -57,9 +57,12 @@ namespace Qige
                                 separate:lines.Length>=11 && lines[10]=="qige-updates");
                         if(Latest!=null)
                         {
-                            if(sameBase && lines.Length==12)
-                                try { Latest.Changes=System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(lines[11])); }
+                            const string prefix="product:";
+                            if(lines.Length==12 && lines[11].StartsWith(prefix,StringComparison.Ordinal))
+                            {
+                                try { Latest.Changes=System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(lines[11].Substring(prefix.Length))); }
                                 catch(FormatException) {}
+                            }
                             AppUpdate.Route(Latest,Source);
                         }
                     }
@@ -173,7 +176,7 @@ namespace Qige
                     Latest.Hash,AppUpdate.CurrentVersion.ToString(3),
                     delta==null ? "0" : delta.Size.ToString(CultureInfo.InvariantCulture),delta==null ? "" : delta.Hash,Source.ToString(),
                     Latest.SeparateUpdates ? "qige-updates" : "",
-                    Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(Latest.Changes ?? ""))});
+                    "product:"+Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(Latest.Changes ?? ""))});
                 if(File.Exists(file)) File.Replace(temporary,file,null);
                 else File.Move(temporary,file);
             }

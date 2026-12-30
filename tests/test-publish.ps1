@@ -114,9 +114,11 @@ try {
     Invoke-Git push --set-upstream --tags origin main
 
     $state.FailMirror = $true
+    $ReleaseNotes='优化软件搜索'
     try { Publish-Changes; throw 'Expected a failed mirror' }
     catch { if ($_.Exception.Message -ne 'Simulated mirror interruption') { throw } }
     $mirrorHead = Invoke-Git rev-parse HEAD
+    $ReleaseNotes=''
     $state.FailMirror = $false
     Publish-Changes
     Assert-That ($state.Mirrored -ceq 'v3.2.4' -and (Invoke-Git rev-parse HEAD) -ceq $mirrorHead) 'retry synchronizes the same release without an extra commit'
@@ -221,15 +223,23 @@ Start-Sleep -Seconds 60
     Publish-Changes
     Assert-That ($state.Mirrored -ceq 'v3.2.11' -and $feedCommit -ceq (Invoke-Git --git-dir $remoteUrl rev-parse refs/heads/qige-updates)) 'feed retry verifies the original commit and version'
     Assert-That (@(Get-DeltaBases 'v3.2.12' 1).Count -eq 1 -and @(Get-DeltaBases 'v3.2.12' 4).Count -eq 4) 'configurable history can exceed three bases'
-    [IO.File]::WriteAllText($config,'{"deltaVersions":0}')
+    [IO.File]::WriteAllText($config,'{"deltaVersions":0,"releaseNotes":{"v3.2.3":"修复窗口预览。新增更新日志。","v3.2.5":"优化更新日志的阅读体验。日志默认收起。","v3.2.6":"调整发布脚本","v3.2.99":"未发布"}}')
     $state.Scanned=$false
     function Get-DeltaBases { $state.Scanned=$true }
-    $Message='新增更新日志'
+    $Message='内部构建调整和日志修改'
+    $ReleaseNotes='优化顶栏图标'
     Publish-Changes
     $full=Get-Content -Raw -LiteralPath (Join-Path $cache 'download-v3.2.12-Qige-update.json') | ConvertFrom-Json
     Assert-That (!$state.Scanned -and $full.assets.Count -eq 1 -and $full.assets[0].name -ceq 'Qige.exe' -and
         !(Invoke-Git --git-dir $remoteUrl ls-tree -r --name-only qige-updates | Where-Object { $_ -like '*.delta' })) 'zero skips base scans and publishes only a full package'
-    Assert-That ($full.changes[0].tag_name -ceq 'v3.2.12' -and $full.changes[0].summary -ceq $Message) 'release summary is included even with deltas disabled'
+    Assert-That ($full.change_format -ceq 'product' -and ($full.changes.tag_name -join ',') -ceq 'v3.2.12,v3.2.4,v3.2.3') 'keep historical product releases across retries and skip internal-only versions'
+    Assert-That (($full.changes.summary -join ',') -ceq '优化顶栏图标,优化软件搜索,修复窗口预览。') 'skip changelog and pipeline notes, preserving unrelated fixes'
+    Assert-That ($state.Releases['v3.2.12'].body.Contains($ReleaseNotes) -and !$state.Releases['v3.2.12'].body.Contains($Message)) 'release page uses the public note, not the commit subject'
+    $ReleaseNotes='优化更新日志，升级后仍可查看历次新增功能、体验优化和问题修复。'
+    Publish-Changes
+    $logOnly=Get-Content -Raw -LiteralPath (Join-Path $cache 'download-v3.2.13-Qige-update.json') | ConvertFrom-Json
+    Assert-That ($logOnly.tag_name -ceq 'v3.2.13' -and ($logOnly.changes.tag_name -join ',') -ceq 'v3.2.12,v3.2.4,v3.2.3' -and
+        !$state.Releases['v3.2.13'].body.Contains($ReleaseNotes)) 'a changelog-only release adds no placeholder or release entry'
 } finally {
     Pop-Location
     $resolved = (Resolve-Path -LiteralPath $fixture).Path

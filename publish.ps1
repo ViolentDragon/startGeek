@@ -1,6 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string]$Message = 'Update Qige launcher',
+    [string]$ReleaseNotes,
     [switch]$Watch,
     [switch]$StagedOnly,
     [ValidateRange(0,3600)][int]$DeltaWaitSeconds = 5,
@@ -211,7 +212,11 @@ function Publish-Changes([switch]$OnlyIfChanged) {
     [void](Get-DeltaVersionCount $tree)
     $exe = Build-Snapshot $tree
     Assert-PackageVersion $exe $next
-    Invoke-Git commit --allow-empty -m $Message -m "Qige-Release: $next" | Out-Host
+    $trailers = "Qige-Release: $next"
+    if (![string]::IsNullOrWhiteSpace($ReleaseNotes)) {
+        $trailers += "`nQige-Notes: " + ($ReleaseNotes.Trim() -replace '\s+', ' ')
+    }
+    Invoke-Git commit --allow-empty -m $Message -m $trailers | Out-Host
     $commit = Invoke-Git rev-parse HEAD
     if ((Invoke-Git rev-parse 'HEAD^{tree}') -ne $tree) { throw 'Index changed during build. Check the release commit before retrying.' }
     Complete-Release $next $commit $headers $metadata
@@ -329,6 +334,30 @@ function Assert-Delta([string]$source, [string]$patch, [string]$expected) {
     } finally { [IO.File]::Delete($result) }
 }
 
+function Get-ReleaseChanges([string]$tag) {
+    # Read only deliberate product notes. A commit subject can also describe internal work.
+    $notes = @{}
+    if (Invoke-Git ls-tree --name-only $tag -- publish.config.json) {
+        $config = Invoke-Git show "${tag}:publish.config.json" | Out-String | ConvertFrom-Json
+        foreach ($entry in $config.releaseNotes.PSObject.Properties) {
+            $notes[$entry.Name] = $entry.Value
+        }
+    }
+    $format = '--format=%(refname:short)%09%(trailers:key=Qige-Notes,valueonly,separator=%20)'
+    foreach ($row in (Invoke-Git for-each-ref "--merged=$tag" --sort=-version:refname $format 'refs/tags/v*')) {
+        $label,$summary = $row.Split([char]9,2)
+        if ($label -cnotmatch $tagPattern -or [version]$label.Substring(1) -gt [version]$tag.Substring(1)) { continue }
+        if ($notes.ContainsKey($label)) { $summary=$notes[$label] }
+        # Skip notes about the changelog itself or release operations, including historical overrides.
+        $visible = @($summary -split '(?<=[。！？])' | Where-Object {
+            ![string]::IsNullOrWhiteSpace($_) -and
+            $_ -notmatch '更新日志|版本日志|更新说明|变更日志|发布说明|日志默认|日志.*(展开|收起)|changelog|release notes|发布脚本|构建脚本|发行附件|增量包'
+        })
+        if (!$visible.Count) { continue }
+        [pscustomobject]@{ tag_name=$label; summary=($visible -join '').Trim() }
+    }
+}
+
 function Write-UpdateManifest([string]$tag, $assets, [string]$file) {
     $entries = @(foreach ($asset in $assets) {
         if ($asset.state -cne 'uploaded' -or $asset.size -le 0 -or $asset.digest -cnotmatch '^sha256:[a-f0-9]{64}$') {
@@ -338,13 +367,8 @@ function Write-UpdateManifest([string]$tag, $assets, [string]$file) {
              else{"$rawGitHub/qige-updates/$($asset.name)"}
         [ordered]@{ name=$asset.name; state='uploaded'; size=$asset.size; digest=$asset.digest; browser_download_url=$url }
     })
-    $changes = @(foreach ($row in (Invoke-Git for-each-ref "--merged=$tag" --sort=-version:refname '--format=%(refname:short)%09%(subject)' 'refs/tags/v*')) {
-        $label,$summary = $row.Split([char]9,2)
-        if ($label -cmatch $tagPattern -and $summary -and $summary -ne 'Update Qige launcher') {
-            [ordered]@{ tag_name=$label; summary=$summary }
-        }
-    })
-    $json = [ordered]@{ tag_name=$tag; draft=$false; prerelease=$false; update_branch='qige-updates'; assets=$entries; changes=$changes } | ConvertTo-Json -Depth 5 -Compress
+    $changes = @(Get-ReleaseChanges $tag)
+    $json = [ordered]@{ tag_name=$tag; draft=$false; prerelease=$false; update_branch='qige-updates'; assets=$entries; change_format='product'; changes=$changes } | ConvertTo-Json -Depth 5 -Compress
     [IO.File]::WriteAllText($file,$json,[Text.UTF8Encoding]::new($false))
 }
 
@@ -358,7 +382,8 @@ function Publish-Launcher([string]$tag, [string]$commit, $headers, $metadata, $e
     $localHash = Get-Sha256 $exe
     $release = Find-Release $tag $headers
     $notes = "[下载 Qige.exe](https://github.com/$repo/releases/download/$tag/Qige.exe) · [下载源码 ZIP](https://github.com/$repo/archive/refs/tags/$tag.zip)`n`n已安装启格可在「设置 → 关于」中点击「立即更新」。`n`n提交 $commit`n`nSHA-256 $localHash"
-    $notes = "$(Invoke-Git log -1 --format=%s $commit)`n`n$notes"
+    $summary = Get-ReleaseChanges $tag | Where-Object tag_name -ceq $tag | Select-Object -First 1
+    if ($summary) { $notes = "$($summary.summary)`n`n$notes" }
     if (!$release) {
         $release = Send-ReleaseJson Post "$api/releases" @{tag_name=$tag;target_commitish=$commit;name="启格 $tag";body=$notes;draft=$true} $headers
     }

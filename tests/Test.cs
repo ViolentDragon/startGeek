@@ -7204,7 +7204,10 @@ class Test
             Assert(rejected,"a Gitee metadata redirect outside the trusted hosts is refused");
 
             string single=json.Substring(0,json.IndexOf("},{",StringComparison.Ordinal)+1)+"]}";
-            string notes=single.Replace("\"assets\":","\"changes\":["+
+            string notes=single.Replace("\"assets\":","\"change_format\":\"product\",\"changes\":["+
+                "{\"tag_name\":\"v3.2.138\",\"summary\":\"优化搜索\"},"+
+                "{\"tag_name\":\"v3.2.139\",\"summary\":\"新增快捷键\"},"+
+                "{\"tag_name\":\"v3.2.140\",\"summary\":\"优化托盘\"},"+
                 "{\"tag_name\":\"v3.2.141\",\"summary\":\"已安装\"},"+
                 "{\"tag_name\":\"v3.2.142\",\"summary\":\"修复顶栏\"},"+
                 "{\"tag_name\":\"v3.2.143\",\"summary\":\"更新日志\"},"+
@@ -7212,9 +7215,11 @@ class Test
             mock.Reply=url=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(
                 url.Host=="api.github.com" ? single : notes)};
             var history=await AppUpdate.CheckLatest(client,CancellationToken.None,new Version(3,2,141));
-            Assert(history.Delta==null && history.Changes=="v3.2.143    更新日志\nv3.2.142    修复顶栏",
-                "a full download includes only pending releases in descending order");
-            Assert(ParseUpdate(notes,history.Version).Changes=="v3.2.143    更新日志","current release retains its own notes");
+            Assert(history.Delta==null && history.Changes=="v3.2.143    更新日志\nv3.2.142    修复顶栏\nv3.2.141    已安装\nv3.2.140    优化托盘\nv3.2.139    新增快捷键\nv3.2.138    优化搜索",
+                "past product changes are retained beyond five releases and future versions are ignored");
+            Assert(ParseUpdate(notes,history.Version).Changes==history.Changes,"up-to-date clients see the same complete history");
+            Assert(String.IsNullOrEmpty(ParseUpdate(notes.Replace("\"change_format\":\"product\",",""),installed).Changes),
+                "legacy commit subjects are never used as product notes");
             string feed=json.Replace("\"assets\":","\"update_branch\":\"qige-updates\",\"assets\":")
                 .Replace(prefix+"Qige-from-",AppUpdate.GitHubUpdates+"Qige-from-");
             mock.Requests.Clear();
@@ -7249,7 +7254,7 @@ class Test
         }
         var folder=Path.Combine(root,"update-source-"+Guid.NewGuid().ToString("N"));
         int calls=0;
-        using(var reminder=new UpdateReminder(folder,t=>{calls++;return Task.FromResult(ParseUpdate(json));},(r,a)=>{}))
+        using(var reminder=new UpdateReminder(folder,t=>{calls++;var item=ParseUpdate(json);item.Changes="优化软件搜索";return Task.FromResult(item);},(r,a)=>{}))
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
         {
             var window=(Window)System.Windows.Markup.XamlReader.Load(stream);
@@ -7265,8 +7270,14 @@ class Test
             finally { window.Close(); }
         }
         using(var reopened=new UpdateReminder(folder,null,(r,a)=>{}))
-            Assert(reopened.Source==UpdateSource.Gitee && reopened.Latest.Download.Host=="gitee.com",
-                "a restart restores the selected update source and cached download route");
+            Assert(reopened.Source==UpdateSource.Gitee && reopened.Latest.Download.Host=="gitee.com" && reopened.Latest.Changes=="优化软件搜索",
+                "a restart restores the selected source, download route and product history");
+        var cachePath=Path.Combine(folder,"update-reminder.txt");
+        var cacheLines=File.ReadAllLines(cachePath);
+        cacheLines[11]=Convert.ToBase64String(Encoding.UTF8.GetBytes("旧版内部发布记录"));
+        File.WriteAllLines(cachePath,cacheLines);
+        using(var legacy=new UpdateReminder(folder,null,(r,a)=>{}))
+            Assert(String.IsNullOrEmpty(legacy.Latest.Changes),"discard old cached subjects without losing release metadata");
         File.WriteAllText(Path.Combine(folder,"update-source.txt"),"GitHub");
         using(var previous=new UpdateReminder(folder,null,(r,a)=>{}))
         {

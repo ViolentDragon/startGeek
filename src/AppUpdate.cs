@@ -276,13 +276,13 @@ namespace Qige
             var result=asset==null ? null : FromMetadata(version,asset.Size,AssetHash(asset,directory),
                 delta==null ? 0 : delta.Size,AssetHash(delta,separate ? GitHubUpdates : directory),installed,separate);
             if(result==null) throw new InvalidDataException("最新版安装包尚未就绪或缺少有效的校验信息。");
-            var current=installed ?? CurrentVersion;
+            // History is independent of the installed version. Older feeds contained raw commit subjects.
             var changes=new System.Collections.Generic.SortedDictionary<Version,string>();
-            foreach(var entry in release.Changes ?? new ChangeInfo[0])
+            var entries=release.ChangeFormat=="product" ? release.Changes : null;
+            foreach(var entry in entries ?? new ChangeInfo[0])
             {
                 Version item;
-                if(entry==null || String.IsNullOrWhiteSpace(entry.Summary) || !TryVersion(entry.Tag,out item) ||
-                   item>version || (item<=current && !(current==version && item==version))) continue;
+                if(entry==null || String.IsNullOrWhiteSpace(entry.Summary) || !TryVersion(entry.Tag,out item) || item>version) continue;
                 changes[item]=entry.Summary.Replace('\n',' ').Replace('\r',' ').Trim();
             }
             result.Changes=String.Join("\n",changes.Reverse().Select(row=>"v"+row.Key+"    "+row.Value));
@@ -845,6 +845,7 @@ namespace Qige
             [DataMember(Name="update_branch")] public string UpdateBranch { get; set; }
             [DataMember(Name="assets")] public AssetInfo[] Assets { get; set; }
             [DataMember(Name="changes")] public ChangeInfo[] Changes { get; set; }
+            [DataMember(Name="change_format")] public string ChangeFormat { get; set; }
         }
 
         [DataContract]

@@ -76,9 +76,30 @@ namespace Qige
         internal static List<SystemTray.Item> RegisteredIcons()
         {
             var result=new List<SystemTray.Item>();
+            VisitRegisteredIcons((key,id,owner,name,unique)=>{
+                string tip=(key.GetValue("InitialTooltip") as string ?? "").Trim();
+                var bytes=key.GetValue("IconSnapshot") as byte[];
+                DateTime started;
+                using(var process=Process.GetProcessById((int)owner)) started=process.StartTime;
+                var image=ProcessImage(owner);
+                result.Add(new SystemTray.Item {
+                    Name=tip.Length>0 ? tip : name, ProcessName=name, IsLauncher=owner==CurrentPid,
+                    Owner=owner, Path=image,
+                    Exit=unique ? TrayExit(owner,started,image,()=>Registered(id)) : null,
+                    Icon=TrayIcon(owner,bytes!=null && bytes.Length<=1048576 ? CustomIcons.ReadBytes(bytes) : null),
+                    Activate=()=>Registered(id) && ActivateTrayOwner(owner,started,name)
+                });
+            });
+            return result;
+        }
+
+        // Top bar polling needs live owners only. Leave icon decoding and
+        // Explorer automation to the tray popup.
+        private static void VisitRegisteredIcons(Action<RegistryKey,TrayId,uint,string,bool> visit)
+        {
             using(var cache=Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings"))
             {
-                if(cache==null) return result;
+                if(cache==null) return;
                 var windows=TrayWindows();
                 var processes=new Dictionary<string,List<uint>>(StringComparer.OrdinalIgnoreCase);
                 foreach(var pid in windows.Keys)
@@ -137,20 +158,9 @@ namespace Qige
 
                             string identity=id.Guid!=Guid.Empty ? id.Guid.ToString() : id.Window+"/"+id.Id;
                             if(!known.Add(identity)) continue;
-                            string tip=(key.GetValue("InitialTooltip") as string ?? "").Trim();
-                            var bytes=key.GetValue("IconSnapshot") as byte[];
-                            DateTime started;
-                            using(var process=Process.GetProcessById((int)owner)) started=process.StartTime;
-                            var image=ProcessImage(owner);
                             // A GUID by itself does not tell us which same-name process owns it.
                             bool unique=id.Window!=IntPtr.Zero || owners.Count==1;
-                            result.Add(new SystemTray.Item {
-                                Name=tip.Length>0 ? tip : name, ProcessName=name, IsLauncher=owner==CurrentPid,
-                                Owner=owner, Path=image,
-                                Exit=unique ? TrayExit(owner,started,image,()=>Registered(id)) : null,
-                                Icon=TrayIcon(owner,bytes!=null && bytes.Length<=1048576 ? CustomIcons.ReadBytes(bytes) : null),
-                                Activate=()=>Registered(id) && ActivateTrayOwner(owner,started,name)
-                            });
+                            visit(key,id,owner,name,unique);
                         }
                     }
                     catch(IOException) { }
@@ -160,7 +170,6 @@ namespace Qige
                     catch(ArgumentException) { }
                 }
             }
-            return result;
         }
 
         private static readonly uint CurrentPid=GetCurrentPid();

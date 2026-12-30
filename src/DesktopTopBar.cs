@@ -22,6 +22,9 @@ namespace Qige
         private AppEntry[] watched=new AppEntry[0];
         private DockWindows.TopBarProcesses processes;
         private List<DockApplication> background=new List<DockApplication>();
+        private List<DockApplication> trayApps;
+        private bool checkingTray;
+        private int lastTrayCheck;
         private bool checkingProcesses;
         private int lastProcessCheck;
         private bool readingWindows;
@@ -53,7 +56,7 @@ namespace Qige
 
         internal DesktopTopBar(Action toggleLauncher,Action<string> openSettings=null,Func<TopBarItem,TopBarStatus> readStatus=null,
             AppBarSpace space=null,Action<AppBarEdge> move=null,CalendarSchedules schedules=null,
-            Func<DesktopDock> dock=null,Action<TopBarAppOrder> reorder=null)
+            Func<DesktopDock> dock=null,Action<TopBarAppOrder> reorder=null,Action<AppEntry> launchPin=null)
         {
             this.dock=dock ?? (()=>null);
             bar.Running.Reorder=reorder;
@@ -84,6 +87,14 @@ namespace Qige
             window.IsVisibleChanged+=(s,e)=>{ if(window.IsVisible) QueuePosition(); else this.space.Release(); };
             window.Closing+=(s,e)=>e.Cancel=!disposed && !window.Dispatcher.HasShutdownStarted;
             flyouts=new TopBarFlyouts(bar,open) { Schedules=schedules };
+            bar.Running.OpenPin=entry=>{
+                if(disposed || !bar.Running.Enabled) return;
+                flyouts.Close();
+                toggle.Clear();
+                var desktop=this.dock();
+                if(desktop!=null) desktop.OpenTile(entry);
+                else if(launchPin!=null) launchPin(entry);
+            };
             bar.Running.SelectWindow=(path,target)=>{
                 if(disposed) return;
                 flyouts.Close();
@@ -153,6 +164,7 @@ namespace Qige
             }
             bar.Configure(settings);
             if(preview!=null) preview.Configure(settings,true);
+            if(!bar.Running.Enabled || !settings.TopBarSplitApps) trayApps=null;
             if(!bar.Running.Enabled)
             {
                 snapshot=null;
@@ -263,9 +275,15 @@ namespace Qige
             }
         }
 
-        internal void SetLibrary(List<AppEntry> entries,Preferences prefs)
+        internal void SetLibrary(List<AppEntry> entries,Preferences prefs,IList<AppEntry> dockPins)
         {
             if(disposed || !bar.Running.Enabled) return;
+            // Reordering pins need not change the set of processes we watch.
+            if(dockPins!=null)
+            {
+                bar.Running.SetPins(dockPins);
+                if(preview!=null) preview.Running.SetPins(dockPins);
+            }
             var pins=new HashSet<string>(prefs.DockPins ?? new List<string>(),TopBarAppOrder.Keys);
             var next=entries.Where(e=>!String.IsNullOrEmpty(e.Target) && (e.KeepOnPanel || pins.Contains(e.Target))).ToArray();
             if(watched.SequenceEqual(next)) return;
@@ -299,10 +317,31 @@ namespace Qige
             finally { checkingProcesses=false; }
         }
 
+        private async void RefreshTrayApps()
+        {
+            if(!settings.TopBarSplitApps || checkingTray) return;
+            if(trayApps!=null && unchecked((uint)(Environment.TickCount-lastTrayCheck))<5000) return;
+            lastTrayCheck=Environment.TickCount;
+            checkingTray=true;
+            try
+            {
+                if(trayApps==null) trayApps=new List<DockApplication>();
+                var previous=trayApps;
+                var apps=await Task.Run(()=>DockWindows.TopBarProcesses.ReadTray(previous));
+                if(disposed || trayApps!=previous) return;
+                trayApps=apps;
+                ShowRunning(snapshot ?? new List<DockApplication>());
+            }
+            catch(Exception ex) { System.Diagnostics.Trace.TraceWarning(ex.Message); }
+            finally { checkingTray=false; }
+        }
+
         internal void ShowRunning(List<DockApplication> apps)
         {
             if(disposed || !bar.Running.Enabled) return;
             snapshot=apps;
+            // Prefer a real window, then the registered tray owner over a renderer process.
+            if(trayApps!=null) apps=DockWindows.TopBarProcesses.Merge(apps,trayApps);
             apps=DockWindows.TopBarProcesses.Merge(apps,background);
             bar.Running.SetWindows(apps);
             if(preview!=null) preview.Running.SetWindows(apps);
@@ -312,6 +351,7 @@ namespace Qige
         {
             if(disposed || !bar.Running.Enabled) return;
             RefreshProcesses();
+            RefreshTrayApps();
             var desktop=dock();
             if(desktop!=null) { ShowRunning(desktop.RunningSnapshot);return; }
             if(readingWindows) return;

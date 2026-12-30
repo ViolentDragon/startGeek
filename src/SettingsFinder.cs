@@ -188,6 +188,7 @@ namespace Qige
             tab=(RadioButton)window.FindName("OptionsTab");
             add("ShowTopBar","桌面顶栏","信息栏 状态栏 显示顶栏 在主屏幕显示");
             add("TopBarRunningApps","顶栏运行中的软件","信息栏 任务栏 状态栏 运行软件 运行应用 图标排序 拖动 左右 消息合并");
+            add("TopBarSplitApps","顶栏分区显示","顶部栏 信息栏 Dock 固定软件 固定应用 左侧 右侧 左右分区 图标布局");
             add("TopBarPosition","顶栏停靠位置","拖动 信息栏");
             add("ReserveTopBarSpace","顶栏预留空间","信息栏 遮挡");
             add("TopBarMaterial","顶栏背景材质","信息栏");

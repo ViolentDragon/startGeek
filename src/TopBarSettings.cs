@@ -8,7 +8,8 @@ namespace Qige
 {
     internal sealed class TopBarSettings
     {
-        private readonly CheckBox show,reserve,running;
+        private readonly CheckBox show,reserve,running,split;
+        private readonly TextBlock splitHint;
         private TopBarAppOrder order;
         private readonly Action changed;
         private readonly Dictionary<CheckBox,TopBarItem> items=new Dictionary<CheckBox,TopBarItem>();
@@ -24,6 +25,9 @@ namespace Qige
             order=settings.TopBarOrder;
             running=(CheckBox)window.FindName("TopBarRunningApps");
             running.IsChecked=settings.TopBarRunningApps;
+            split=(CheckBox)window.FindName("TopBarSplitApps");
+            split.IsChecked=settings.TopBarRunningApps && settings.TopBarSplitApps;
+            splitHint=(TextBlock)window.FindName("SplitAppsHint");
             show=(CheckBox)window.FindName("ShowTopBar");
             reserve=(CheckBox)window.FindName("ReserveTopBarSpace");
             material=(ListBox)window.FindName("TopBarMaterial");
@@ -38,7 +42,7 @@ namespace Qige
             material.ItemsSource=new[]{"轻白毛玻璃","全透明"};
             material.SelectedIndex=settings.ClearTopBar ? 1 : 0;
             SelectEdge(settings.BarEdge);
-            SetClockLabels(Array.IndexOf(positions,settings.TopBarClock));
+            SetEdgeLabels(Array.IndexOf(positions,settings.TopBarClock));
             var grid=(UniformGrid)window.FindName("TopBarItems");
             // Keep a full switch, its gap and the longest caption together on narrow windows.
             grid.SizeChanged+=(s,e)=>{
@@ -58,13 +62,22 @@ namespace Qige
             show.Checked+=update;
             show.Unchecked+=update;
             running.Checked+=update;
-            running.Unchecked+=update;
+            // Let the linked switch send the one preview update after both values settle.
+            running.Unchecked+=(s,e)=>{
+                if(split.IsChecked==true) split.IsChecked=false;
+                else changed();
+            };
+            split.Checked+=(s,e)=>{
+                if(running.IsChecked!=true) running.IsChecked=true;
+                else changed();
+            };
+            split.Unchecked+=update;
             reserve.Checked+=update;
             reserve.Unchecked+=update;
             material.SelectionChanged+=(s,e)=>changed();
             edge.SelectionChanged+=(s,e)=>{
                 if(edge.SelectedIndex<0) return;
-                SetClockLabels(clockPosition.SelectedIndex);
+                SetEdgeLabels(clockPosition.SelectedIndex);
                 changed();
             };
             clockPosition.SelectionChanged+=(s,e)=>{if(!changingLabels) changed();};
@@ -80,10 +93,13 @@ namespace Qige
         }
 
         private bool changingLabels;
-        private void SetClockLabels(int selected)
+        private void SetEdgeLabels(int selected)
         {
             changingLabels=true;
-            clockPosition.ItemsSource=TopBarPlacement.IsSide(edges[edge.SelectedIndex]) ?
+            bool vertical=TopBarPlacement.IsSide(edges[edge.SelectedIndex]);
+            splitHint.Text=(vertical ? "上方显示所有运行中的软件，下方" : "左侧显示所有运行中的软件，右侧") +
+                "按 Dock 顺序显示固定软件。已启动的固定软件会出现在两端。";
+            clockPosition.ItemsSource=vertical ?
                 new[]{"上方","居中","下方"} : new[]{"左侧","居中","右侧"};
             clockPosition.SelectedIndex=selected<0 ? 1 : selected;
             changingLabels=false;
@@ -93,6 +109,7 @@ namespace Qige
         {
             draft.ShowTopBar=show.IsChecked==true;
             draft.TopBarRunningApps=running.IsChecked==true;
+            draft.TopBarSplitApps=split.IsChecked==true;
             draft.TopBarOrder=order;
             if(edge.SelectedIndex>=0) draft.TopBarEdge=edges[edge.SelectedIndex];
             draft.OverlayTopBar=reserve.IsChecked!=true;

@@ -491,7 +491,7 @@ namespace Qige
                 IslandNoticeActions.OwnsWindow(app.Window) ? app.Window : null;
         }
 
-        private async void OpenTile(AppEntry entry)
+        internal async void OpenTile(AppEntry entry)
         {
             string path=entry.DockTarget;
             var target=RunningWindow(path);

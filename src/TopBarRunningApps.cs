@@ -27,19 +27,21 @@ namespace Qige
         internal bool Packed { get; private set; }
         internal Action<TopBarAppOrder> Reorder;
         internal Action<DockApplication> Activate;
+        internal Action<AppEntry> OpenPin;
         internal Action<string,IslandNotice> SelectWindow;
         internal DockWindowPreview Preview { get; private set; }
         private ContextMenu openMenu;
         internal bool Enabled { get; private set; }
-        private bool vertical;
+        private bool vertical,split;
         private AppBarEdge edge;
         private TopBarAppOrder order,saved;
         private readonly Dictionary<string,MessageHint> unread=new Dictionary<string,MessageHint>(Keys);
         private readonly Dictionary<string,Tile> tiles=new Dictionary<string,Tile>(Keys);
         private List<DockApplication> windows=new List<DockApplication>();
+        private List<AppEntry> pins=new List<AppEntry>();
         private List<Tile> left=new List<Tile>(),right=new List<Tile>();
         private List<Tile> sequence=new List<Tile>();
-        private int visible=-1;
+        private int visible=-1,visibleLeft=-1;
         private double leading,trailing;
         private bool pending;
         private Tile pressed;
@@ -52,6 +54,7 @@ namespace Qige
         {
             internal string Key,Name,Target,ShellTarget;
             internal DockApplication App;
+            internal AppEntry Pin;
             internal MessageHint Hint;
             internal Button Button;
             internal Image Icon;
@@ -69,9 +72,12 @@ namespace Qige
         internal void Configure(Preferences prefs,AppBarEdge placement)
         {
             bool enabled=prefs.ShowTopBar && prefs.TopBarRunningApps;
-            if(enabled==Enabled && edge==placement && prefs.TopBarOrder==saved) return;
+            bool separated=enabled && prefs.TopBarSplitApps;
+            if(enabled==Enabled && split==separated && edge==placement && prefs.TopBarOrder==saved) return;
             ClosePreview();
             Cancel();
+            split=separated;
+            if(!split) pins.Clear();
             edge=placement;
             vertical=TopBarPlacement.IsSide(edge);
             saved=prefs.TopBarOrder;
@@ -102,6 +108,20 @@ namespace Qige
             Refresh();
         }
 
+        internal void SetPins(IList<AppEntry> entries)
+        {
+            if(!split || pins.SequenceEqual(entries)) return;
+            ClosePreview();
+            pins=entries.ToList();
+            Refresh();
+        }
+
+        private DockApplication RunningPin(AppEntry pin)
+        {
+            string target=pin.DockTarget;
+            return windows.FirstOrDefault(app=>app.Matches(target));
+        }
+
         internal void SetWindows(List<DockApplication> apps)
         {
             if(!Enabled || windows==apps) return;
@@ -121,6 +141,7 @@ namespace Qige
                     Tile tile;
                     if(tiles.TryGetValue(TopBarAppOrder.Key(app),out tile)) tile.App=app;
                 }
+                if(split) foreach(var tile in right) tile.App=RunningPin(tile.Pin);
             }
         }
 
@@ -154,22 +175,35 @@ namespace Qige
             }
             foreach(var key in unread.Keys)
                 if(seen.Add(key)) { active.Add(key);Bind(key,null); }
-            foreach(var key in tiles.Keys.Where(k=>!seen.Contains(k)).ToList()) tiles.Remove(key);
             order=TopBarAppOrder.Resolve(saved,active);
             left=order.Left.Where(seen.Contains).Select(k=>tiles[k]).ToList();
             right=order.Right.Where(seen.Contains).Select(k=>tiles[k]).ToList();
+            if(split)
+            {
+                // The two roles use distinct buttons. Never write Dock order into the user's manual order.
+                left.AddRange(right);
+                right.Clear();
+                foreach(var pin in pins)
+                {
+                    string key="pin:"+pin.Target;
+                    if(!seen.Add(key)) continue;
+                    Bind(key,RunningPin(pin),pin);
+                    right.Add(tiles[key]);
+                }
+            }
+            foreach(var key in tiles.Keys.Where(k=>!seen.Contains(k)).ToList()) tiles.Remove(key);
             sequence=left.Concat(right).ToList();
             visible=-1;
             layout();
         }
 
-        private void Bind(string key,DockApplication app)
+        private void Bind(string key,DockApplication app,AppEntry pin=null)
         {
             MessageHint hint;
             unread.TryGetValue(key,out hint);
-            string name=key.StartsWith("chat:",StringComparison.Ordinal) ? key.Substring(5) : app.Entry.Name;
-            string target=app!=null ? app.Entry.Target : hint.Notice.IconTarget;
-            string shell=app==null ? null : app.ShellTarget;
+            string name=pin!=null ? pin.Name : key.StartsWith("chat:",StringComparison.Ordinal) ? key.Substring(5) : app.Entry.Name;
+            string target=pin!=null ? pin.Target : app!=null ? app.Entry.Target : hint.Notice.IconTarget;
+            string shell=pin!=null || app==null ? null : app.ShellTarget;
             Tile tile;
             if(!tiles.TryGetValue(key,out tile) || !Keys.Equals(tile.Target,target) ||
                 !Keys.Equals(tile.ShellTarget,shell) || tile.Name!=name)
@@ -196,10 +230,12 @@ namespace Qige
                 LoadOriginal(tile,text);
             }
             tile.App=app;
+            tile.Pin=pin;
             tile.Hint=hint;
             tile.Badge.Visibility=hint!=null ? Visibility.Visible : Visibility.Collapsed;
             SizeButton(tile.Button);
             AutomationProperties.SetName(tile.Button,Label(tile));
+            AutomationProperties.SetItemStatus(tile.Button,split ? (pin==null ? "运行中" : "Dock 固定软件") : "");
         }
 
         internal void ClosePreview()
@@ -288,9 +324,11 @@ namespace Qige
 
         private void Open(Tile tile)
         {
-            if(!Enabled || !tiles.ContainsKey(tile.Key)) return;
+            Tile current;
+            if(!Enabled || !tiles.TryGetValue(tile.Key,out current) || current!=tile) return;
             if(tile.Hint!=null) tile.Hint.Open();
             else if(tile.App!=null && Activate!=null) Activate(tile.App);
+            else if(tile.Pin!=null && OpenPin!=null) OpenPin(tile.Pin);
         }
 
         private static MenuItem Command(string label,Action action)
@@ -320,6 +358,7 @@ namespace Qige
         {
             ClosePreview();
             var menu=ResetMenu(tile.Button);
+            if(split) menu.Items.Add(Command(tile.App==null ? "打开软件" : "切换到软件",()=>Open(tile)));
             if(tile.App!=null && tile.App.Handles.Count>0)
             {
                 var group=DockWindowPreview.Resolve(tile.App.Entry.Target,tile.App.Handles);
@@ -329,9 +368,10 @@ namespace Qige
                 {
                     // The icon represents its frontmost window in the current Z-order snapshot.
                     menu.Items.Add(CloseOthersItem(group,group[0]));
-                    menu.Items.Add(new Separator());
+                    if(!split) menu.Items.Add(new Separator());
                 }
             }
+            if(split) return;
             menu.Items.Add(Command(vertical ? "移到上端" : "移到左端",()=>Move(tile,false,FirstOther(left,tile))));
             menu.Items.Add(Command(vertical ? "移到下端" : "移到右端",()=>Move(tile,true,null)));
         }
@@ -343,7 +383,7 @@ namespace Qige
 
         private void Move(Tile tile,bool toRight,string before)
         {
-            if(!Enabled || !tiles.ContainsKey(tile.Key) || Reorder==null) return;
+            if(!Enabled || split || !tiles.ContainsKey(tile.Key) || Reorder==null) return;
             Reorder(order.Move(tile.Key,toRight,before));
         }
 
@@ -359,8 +399,7 @@ namespace Qige
         private Span[] blocks=new Span[16];
         private double[] positions=new double[16];
 
-        // Read actual occupied ranges, including the island. Never split the space
-        // at the clock or midpoint when one group has more icons than its share.
+        // Both layouts must avoid occupied ranges, including the island.
         private int ReadBlocks(Rect cover)
         {
             int n=0;
@@ -399,6 +438,11 @@ namespace Qige
             if(Strip.Height!=root.ActualHeight) Strip.Height=root.ActualHeight;
             double length=vertical ? Strip.Height : Strip.Width;
             int n=ReadBlocks(cover),count=-1;
+            if(split)
+            {
+                PlaceSplit(FreeSpace(n,length),length/2);
+                return;
+            }
             List<Span> gaps=null;
             if(Native!=null)
             {
@@ -448,6 +492,61 @@ namespace Qige
             }
         }
 
+        private void PlaceSplit(List<Span> gaps,double middle)
+        {
+            // Reserve space for each side's own overflow button. A central clock or
+            // island can divide the strip into several non-contiguous spans.
+            int capacity=0,near=0,far=0;
+            foreach(var gap in gaps)
+            {
+                capacity+=gap.Slots;
+                near+=(int)(Math.Max(0,Math.Min(middle,gap.End)-gap.Start)/Slot);
+                far+=(int)(Math.Max(0,gap.End-Math.Max(middle,gap.Start))/Slot);
+            }
+            bool combined=capacity==1 && left.Count>0 && right.Count>0;
+            if(capacity>0 && !combined)
+            {
+                if(near==0 && left.Count>0) { near=1;far=Math.Min(far,capacity-1); }
+                if(far==0 && right.Count>0) { far=1;near=Math.Min(near,capacity-1); }
+            }
+            int a=combined ? 0 : Math.Min(near,left.Count);
+            int b=combined ? 1 : Math.Min(far,right.Count);
+            Packed=a+b<sequence.Count;
+            if(visible!=a+b || visibleLeft!=a)
+            {
+                visible=a+b;
+                visibleLeft=a;
+                Strip.Children.Clear();
+                if(combined) Strip.Children.Add(More(sequence,"更多软件"));
+                else
+                {
+                    AddGroup(left,a,"更多运行软件");
+                    AddGroup(right,b,"更多 Dock 软件");
+                }
+            }
+            int i=0;
+            foreach(var gap in gaps)
+            {
+                int count=Math.Min(a-i,gap.Slots);
+                for(int j=0;j<count;j++) Position((Button)Strip.Children[i++],gap.Start+j*Slot);
+                if(i==a) break;
+            }
+            i=a+b;
+            for(int k=gaps.Count-1;k>=0 && i>a;k--)
+            {
+                int count=Math.Min(i-a,gaps[k].Slots);
+                for(int j=1;j<=count;j++) Position((Button)Strip.Children[--i],gaps[k].End-j*Slot);
+            }
+        }
+
+        private void AddGroup(List<Tile> group,int count,string title)
+        {
+            if(count==0) return;
+            int shown=count<group.Count ? count-1 : count;
+            for(int i=0;i<shown;i++) Strip.Children.Add(group[i].Button);
+            if(shown<count) Strip.Children.Add(More(group.Skip(shown).ToList(),title));
+        }
+
         private double Offset(FrameworkElement element)
         {
             return vertical ? Canvas.GetTop(element) : Canvas.GetLeft(element);
@@ -460,14 +559,14 @@ namespace Qige
             if(Canvas.GetTop(button)!=y) Canvas.SetTop(button,y);
         }
 
-        private Button More(List<Tile> hidden)
+        private Button More(List<Tile> hidden,string title="更多运行软件")
         {
             var art=new Grid { Width=20,Height=20 };
             art.Children.Add(new TextBlock { Text="•••",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center });
             if(hidden.Any(t=>t.Hint!=null)) art.Children.Add(Badge());
             var more=new Button { Content=art,Padding=new Thickness(0) };
             SizeButton(more);
-            AutomationProperties.SetName(more,"更多运行软件 · "+hidden.Count);
+            AutomationProperties.SetName(more,title+" · "+hidden.Count);
             more.Click+=(s,e)=>{
                 e.Handled=true;
                 var menu=new ContextMenu { PlacementTarget=more,Placement=Placement };
@@ -477,9 +576,13 @@ namespace Qige
                     var image=new Image { Width=16,Height=16,Stretch=Stretch.Uniform };
                     image.SetBinding(Image.SourceProperty,new System.Windows.Data.Binding("Source"){Source=tile.Icon});
                     var row=new MenuItem { Header=Label(tile),Icon=image };
-                    row.Items.Add(Command("切换到软件",()=>Open(tile)));
-                    row.Items.Add(Command(vertical ? "移到上端" : "移到左端",()=>Move(tile,false,FirstOther(left,tile))));
-                    row.Items.Add(Command(vertical ? "移到下端" : "移到右端",()=>Move(tile,true,null)));
+                    if(split) row.Click+=(sender,args)=>Open(tile);
+                    else
+                    {
+                        row.Items.Add(Command("切换到软件",()=>Open(tile)));
+                        row.Items.Add(Command(vertical ? "移到上端" : "移到左端",()=>Move(tile,false,FirstOther(left,tile))));
+                        row.Items.Add(Command(vertical ? "移到下端" : "移到右端",()=>Move(tile,true,null)));
+                    }
                     menu.Items.Add(row);
                 }
                 menu.IsOpen=true;
@@ -508,7 +611,7 @@ namespace Qige
         private string before;
         internal bool Track(Point point)
         {
-            if(pressed==null) return false;
+            if(pressed==null || split) return false;
             pressed.Button.Opacity=.5;
             double pos=vertical ? point.Y : point.X;
             double length=vertical ? root.ActualHeight : root.ActualWidth;

@@ -9,8 +9,8 @@ namespace Qige
 {
     internal static partial class DockWindows
     {
-        // Only collected apps and pins may appear without a taskbar window.
-        // Keep these records out of the Dock's window preview and animation lists.
+        // Keep background processes and tray-only apps out of the Dock's
+        // window preview and animation lists.
         internal sealed class TopBarProcesses
         {
             private readonly HashSet<string> targets=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -41,6 +41,33 @@ namespace Qige
             internal bool Matches(DockApplication app)
             {
                 return targets.Contains(app.Entry.Target) || (app.ShellTarget!=null && targets.Contains(app.ShellTarget));
+            }
+
+            private static readonly HashSet<string> ShellOwners=new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+                "explorer","ShellExperienceHost","ShellHost","StartMenuExperienceHost","ApplicationFrameHost",
+                "SearchHost","TextInputHost","SecurityHealthSystray","sihost","RuntimeBroker","rundll32","taskhostw"
+            };
+
+            internal static bool IsTrayApp(uint pid,string name)
+            {
+                return pid!=0 && pid!=CurrentPid && !String.IsNullOrEmpty(name) && !ShellOwners.Contains(name);
+            }
+
+            internal static List<DockApplication> ReadTray(List<DockApplication> previous)
+            {
+                var owners=new HashSet<uint>();
+                var apps=new List<DockApplication>();
+                VisitRegisteredIcons((key,id,pid,name,unique)=>{
+                    if(!IsTrayApp(pid,name) || !owners.Add(pid)) return;
+                    DateTime started;
+                    string shell;
+                    var entry=ReadEntry(pid,previous,out started,out shell);
+                    if(entry==null || !TopBarAppOrder.Keys.Equals(name,Path.GetFileNameWithoutExtension(entry.Target))) return;
+                    apps.Add(new DockApplication {Entry=entry,ShellTarget=shell,Window=new IslandNotice {
+                        TargetProcess=pid,TargetProcessStarted=started,TargetProcessName=name
+                    }});
+                });
+                return apps.OrderBy(app=>app.Entry.Target,TopBarAppOrder.Keys).ToList();
             }
 
             internal List<DockApplication> ReadBackground(List<DockApplication> previous)

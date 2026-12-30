@@ -4580,6 +4580,14 @@ class Test
             Click(card);
             Assert(selected!=null && selected.TargetWindow==running.Handles.Single() && apps.Preview==null,
                 "selecting a top bar thumbnail targets exactly its window and dismisses the preview");
+            view.Configure(new Preferences {ShowTopBar=true,TopBarRunningApps=true,TopBarSplitApps=true,TopBarItems=TopBarItem.None});
+            apps.SetPins(new[]{running.Entry});
+            bar.UpdateLayout();
+            var dockButton=apps.Strip.Children.OfType<Button>().Last();
+            Assert(dockButton!=anchor && apps.ShowPreview(dockButton) && apps.Preview.IsAnchoredTo(dockButton),
+                "split Dock pin offers the same live window preview on the opposite side");
+            view.Configure(new Preferences {ShowTopBar=true,TopBarRunningApps=true,TopBarItems=TopBarItem.None});
+            bar.UpdateLayout();
             Assert(apps.ShowPreview(anchor),"top bar preview can reopen after selection");
             surface=apps.Preview.Surface;
             surface.UpdateLayout();
@@ -4854,9 +4862,79 @@ class Test
         }
     }
 
+    static void CheckSplitSettings()
+    {
+        Window editor;
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
+            editor=(Window)System.Windows.Markup.XamlReader.Load(stream);
+        var original=new Preferences {ShowTopBar=true,TopBarOrder=new TopBarAppOrder()};
+        int changes=0;
+        var page=new TopBarSettings(editor,original,()=>changes++);
+        var split=Find<CheckBox>(editor,"TopBarSplitApps");
+        var running=Find<CheckBox>(editor,"TopBarRunningApps");
+        Assert(split.IsChecked==false,"split bar is opt-in");
+        split.IsChecked=true;
+        var draft=new Preferences();
+        page.Read(draft);
+        Assert(changes==1 && draft.TopBarRunningApps && draft.TopBarSplitApps && !original.TopBarRunningApps &&
+            !original.TopBarSplitApps,"enabling split updates both preview switches once without editing saved settings");
+        split.IsChecked=false;
+        page.Read(draft);
+        Assert(changes==2 && draft.TopBarRunningApps && !draft.TopBarSplitApps && draft.TopBarOrder==original.TopBarOrder,
+            "turning off split retains manual placement and running apps");
+        split.IsChecked=true;
+        running.IsChecked=false;
+        Assert(changes==4 && split.IsChecked==false,"disabling running apps also switches off split mode");
+        page.SelectEdge(AppBarEdge.Left);
+        Assert(Find<TextBlock>(editor,"SplitAppsHint").Text.Contains("下方"),"split setting follows the bar orientation");
+        new SettingsFinder(editor);
+        Find<TextBox>(editor,"FindSetting").Text="顶栏分区";
+        var match=(SettingsFinder.Result)Find<ListBox>(editor,"SettingMatches").Items[0];
+        Assert(match.Control==split,"settings search locates the split switch");
+        editor.Close();
+    }
+
+    static void CheckSplitPreview()
+    {
+        var pins=new List<AppEntry>{RunningSample(18).Entry,RunningSample(19).Entry};
+        var entries=new List<AppEntry>(pins);
+        var prefs=new Preferences {ShowTopBar=true,OverlayTopBar=true,TopBarItems=TopBarItem.None,
+            TopBarRunningApps=true,TopBarSplitApps=true,DockPins=pins.Select(p=>p.Target).ToList()};
+        var host=new ContentControl();
+        AppEntry launched=null;
+        using(var bar=new DesktopTopBar(()=>{},launchPin:item=>launched=item))
+        {
+            bar.Apply(prefs,host);
+            bar.SetLibrary(entries,prefs,pins);
+            bar.ShowRunning(new List<DockApplication>{RunningSample(17)});
+            bar.MessageHost.Root.UpdateLayout();
+            host.Measure(new Size(960,34));
+            host.Arrange(new Rect(0,0,960,34));
+            host.UpdateLayout();
+            var live=bar.MessageHost.Running.Strip;
+            var preview=((Canvas)host.Content).Children.OfType<Canvas>().Single();
+            Func<Canvas,string[]> names=strip=>strip.Children.OfType<Button>().Select(b=>AutomationProperties.GetName(b)).ToArray();
+            Assert(names(live).SequenceEqual(new[]{"Sample17","Sample18","Sample19"}) && names(preview).SequenceEqual(names(live)),
+                "split settings preview mirrors the live bar when Dock is hidden");
+            pins.Reverse();
+            prefs.DockPins.Reverse();
+            bar.SetLibrary(entries,prefs,pins);
+            Assert(names(live).SequenceEqual(new[]{"Sample17","Sample19","Sample18"}) && names(preview).SequenceEqual(names(live)),
+                "reordering the same Dock pins refreshes both split strips");
+            Click((Button)live.Children[1]);
+            Assert(launched==pins[0],"split pin launches with Dock disabled");
+        }
+    }
+
     static async Task CheckTopBarRunningApps()
     {
+        CheckSplitSettings();
+        CheckSplitPreview();
         CheckProcessScan();
+        using(var current=Process.GetCurrentProcess())
+            Assert(!DockWindows.TopBarProcesses.IsTrayApp((uint)current.Id,"Qige") &&
+                !DockWindows.TopBarProcesses.IsTrayApp(1,"Explorer") && DockWindows.TopBarProcesses.IsTrayApp(1,"Sample"),
+                "split tray filter excludes this launcher and the shell");
         var collected=RunningSample(61);
         collected.Entry.KeepOnPanel=true;
         var pinned=RunningSample(62);
@@ -5079,6 +5157,57 @@ class Test
             if(edge==AppBarEdge.Top || edge==AppBarEdge.Left) Render(view.Root,"running-"+edge);
         }
         hint.Hide();
+        prefs.TopBarItems=TopBarItem.None;
+        prefs.TopBarSplitApps=true;
+        view.Configure(prefs);
+        var idle=RunningSample(70).Entry;
+        var pins=new[]{idle,all[1].Entry};
+        apps.SetWindows(all);
+        apps.SetPins(pins);
+        layout();
+        Assert(buttons().Length==8 && buttons().Take(6).All(b=>Canvas.GetLeft(b)<550) &&
+            label(at(6))==idle.Name && label(at(7))=="Sample1" && Canvas.GetLeft(at(7))==1060,
+            "split keeps every running app on the left and both idle and active pins in Dock order on the right");
+        AppEntry launched=null;
+        DockApplication activated=null;
+        apps.OpenPin=entry=>launched=entry;
+        apps.Activate=app=>activated=app;
+        Click(at(7));
+        Assert(activated==all[1] && launched==null,"active split pin switches to the running app");
+        Click(at(6));
+        Assert(launched==idle && !apps.ShowPreview(at(6)),"an idle split pin launches directly without an empty preview");
+        apps.SetWindows(all.Where(a=>a!=all[1]).ToList());
+        apps.SetPins(pins.Reverse().ToList());
+        layout();
+        Click(at(5));
+        Assert(buttons().Length==7 && launched==all[1].Entry && label(at(6))==idle.Name,
+            "split preserves stopped apps on the right and follows pin reordering");
+        var drop=new Point(900,12);
+        Assert(apps.Press(at(0)) && !apps.Track(drop),"split fixes the two groups in place");
+        apps.Drop(drop);
+        store.Save(new LibraryData { Settings=prefs,Entries=new List<AppEntry>() });
+        Assert(store.Load().Settings.TopBarSplitApps && prefs.TopBarOrder==original,"split persists separately from manual order");
+        apps.SetWindows(many);
+        apps.SetPins(many.Select(app=>app.Entry).ToList());
+        view.Cover(new Rect(130,0,70,100));
+        size(350,34);
+        Assert(buttons().Length==7 && label(at(2)).StartsWith("更多运行软件") && label(at(6)).StartsWith("更多 Dock") &&
+            buttons().All(b=>Canvas.GetLeft(b)+32<=130 || Canvas.GetLeft(b)>=200),"split overflow retains both menus clear of the island");
+        view.Cover(Rect.Empty);
+        size(54,34);
+        Assert(buttons().Length==1 && label(at(0)).StartsWith("更多软件"),"a single slot serves both split groups");
+        prefs.TopBarEdge=AppBarEdge.Left;
+        view.Configure(prefs);
+        apps.SetWindows(all);
+        apps.SetPins(pins);
+        size(84,768);
+        Assert(Canvas.GetTop(at(5))<384 && Canvas.GetTop(at(6))>=384,"vertical split puts pins below running apps");
+        prefs.TopBarEdge=AppBarEdge.Top;
+        prefs.TopBarSplitApps=false;
+        view.Configure(prefs);
+        layout();
+        Assert(buttons().Length==6 && label(at(5))=="Sample1" && Canvas.GetLeft(at(5))==1060,
+            "leaving split restores the saved right group without an idle pin");
     }
 
     static void CheckDesktopTopBar()
@@ -5716,6 +5845,7 @@ class Test
         locate("分组标签","TabStyle");
         locate("日历","TopBarDate");
         locate("顶栏运行","TopBarRunningApps");
+        locate("顶栏分区","TopBarSplitApps");
         locate("wifi","TopBarNetwork");
         locate("顶栏 天气城市","TopBarCity");
         locate("任务栏","HideWindowsTaskbar");

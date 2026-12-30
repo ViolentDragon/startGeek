@@ -802,7 +802,10 @@
                   <CheckBox x:Name="TopBarRunningApps" Style="{StaticResource SettingsSwitch}" Content="在顶栏显示运行中的软件"
                             AutomationProperties.HelpText="{Binding Text,ElementName=RunningAppsHint}"/>
                   <TextBlock x:Name="RunningAppsHint" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,2,0,5"
-                             Text="悬停图标预览窗口，点击缩略图切换窗口，拖动图标可排序。已收纳或固定到 Dock 的软件退到托盘后仍会显示，退出后移除。"/>
+                             Text="悬停预览窗口，点击缩略图切换窗口。关闭分区时可拖动图标排序。已收纳或固定到 Dock 的软件退到托盘后仍会显示。"/>
+                  <CheckBox x:Name="TopBarSplitApps" Style="{StaticResource SettingsSwitch}" Content="分区显示运行中的软件和 Dock 固定项"
+                            AutomationProperties.HelpText="{Binding Text,ElementName=SplitAppsHint}"/>
+                  <TextBlock x:Name="SplitAppsHint" Style="{StaticResource Hint}" Margin="0,2,0,5"/>
                   <Border Margin="0,6,0,8" CornerRadius="10" Background="{DynamicResource ScenicBackdrop}">
                     <Border.Style>
                       <Style TargetType="Border">

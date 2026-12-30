@@ -1794,9 +1794,9 @@ namespace Qige
                 return;
             }
             if(topBar==null) topBar=new DesktopTopBar(()=>TogglePanel(true),move:MoveTopBar,schedules:schedules,
-                dock:()=>dock,reorder:ReorderTopBar);
+                dock:()=>dock,reorder:ReorderTopBar,launchPin:entry=>OpenDockApp(entry,null));
             topBar.Apply(settings,preview);
-            topBar.SetLibrary(data.Entries,settings);
+            UpdateTopBarLibrary(settings);
             topBar.ObserveIsland(island==null ? null : island.HostWindow);
             if(messageReminders!=null) messageReminders.Refresh();
         }
@@ -1860,15 +1860,22 @@ namespace Qige
             previewPins=pins.ToArray();
             return previewEntries=found.Where(entry=>entry!=null).ToList();
         }
+        private List<AppEntry> UpdateTopBarLibrary(Preferences settings)
+        {
+            if(topBar==null) return null;
+            var pins=settings.TopBarRunningApps && settings.TopBarSplitApps ? DockEntries(settings.DockPins) : null;
+            topBar.SetLibrary(data.Entries,settings,pins);
+            return pins;
+        }
+
         private void UpdateDock()
         {
             if (!dockStarted) return;
             var settings=CurrentVisualSettings;
-            if(topBar!=null) topBar.SetLibrary(data.Entries,settings);
+            var pins=UpdateTopBarLibrary(settings);
             if (settings.HideDock)
             {
-                previewPins=null;
-                previewEntries=null;
+                if(pins==null) { previewPins=null; previewEntries=null; }
                 if (dock != null) { dock.Dispose(); dock=null; }
                 dockAnimations.Configure((settings.Dock ?? new DockSettings()).Normalized());
                 return;
@@ -1876,7 +1883,7 @@ namespace Qige
             if (dock == null) dock=new DesktopDock(OpenDockApp,PinDockAt,ReorderDock,dockAnimations,dataDirectory,
                 openDockSettings:()=>OpenSettingsPage("DockTab")) { OpenLauncher=()=>TogglePanel(true),QuitLauncher=ExitLauncher,
                     RunningChanged=apps=>{if(topBar!=null) topBar.ShowRunning(apps);} };
-            dock.Apply(DockEntries(settings.DockPins),(settings.Appearance ?? AppearanceSettings.Default()).Accent,settings.Dock);
+            dock.Apply(pins ?? DockEntries(settings.DockPins),(settings.Appearance ?? AppearanceSettings.Default()).Accent,settings.Dock);
             UpdateDockPreviewLayer();
         }
 
@@ -2838,7 +2845,7 @@ namespace Qige
                 if(appearanceEdited) draft.Appearance=appearance.Settings;
                 return draft;
             };
-            if(data.Settings.ShowTopBar) ApplyTopBar(data.Settings,barEditor.Preview);
+            if(data.Settings.ShowTopBar) ApplyTopBar(CurrentVisualSettings,barEditor.Preview);
             dockEditor.AnimationsChanged+=()=>{animationsEdited=true;UpdateDock();};
             appearance.Changed+=()=>{
                 appearanceEdited=true;

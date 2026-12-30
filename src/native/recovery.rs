@@ -203,7 +203,17 @@ pub(super) fn session(base: PathBuf, session: u32) -> io::Result<()> {
     }
     let result = mask.watch();
     enumerate(&mut mask.bars);
-    mask.restore(appbar)?;
+    // Keep the journal until Explorer has acknowledged every restoration.
+    // Window style changes can fail transiently during a shell relayout.
+    for delay in [0, 50, 150, 350] {
+        if delay != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+        mask.restore(appbar)?;
+        if !mask.path.try_exists()? {
+            return result;
+        }
+    }
     if mask.path.try_exists()? {
         return Err(WouldBlock.into());
     }

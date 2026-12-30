@@ -453,7 +453,7 @@ impl Island {
             }
             // Cumulative alpha rather than multiple full translucent coats.
             // On small or low DPI surfaces equal physical insets are folded.
-            GdipSetCompositingMode(c.g, 1);
+            GdipSetCompositingMode(c.graphics(), 1);
             let levels = [31u32, 77, 135, 186, 222, 242, 255];
             for i in 0..levels.len() {
                 let d = (depth * i as i32 + 3) / 6;
@@ -467,9 +467,9 @@ impl Island {
                     (color & 0xffffff) | (a << 24)
                 });
                 GdipSetLinePresetBlend(brush, colors.as_ptr(), [0., 0.5, 1.].as_ptr(), 3);
-                GdipFillPolygonI(c.g, brush, contour.points.as_ptr(), contour.count as i32, 1);
+                GdipFillPolygonI(c.graphics(), brush, contour.points.as_ptr(), contour.count as i32, 1);
             }
-            GdipSetCompositingMode(c.g, 0);
+            GdipSetCompositingMode(c.graphics(), 0);
             GdipDeleteBrush(brush);
         }
     }

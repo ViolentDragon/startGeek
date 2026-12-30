@@ -417,7 +417,7 @@ impl Art {
         art
     }
     fn paint(&self, c: &Canvas, r: Rect, seconds: f32) {
-        let (g, m, id) = (c.g, self.matrix, self.id);
+        let (g, m, id) = (c.graphics(), self.matrix, self.id);
         if m == 0 {
             return;
         }
@@ -649,7 +649,7 @@ impl Drop for WallJob {
         self.cancel.store(true, std::sync::atomic::Ordering::Release);
     }
 }
-fn wall_source(cfg: &Value) -> u32 {
+pub(super) fn wall_source(cfg: &Value) -> u32 {
     if cfg.flag("UseWallpaperEngine") {
         17
     } else if cfg.flag("RustOnlineWallpaper") {
@@ -1249,6 +1249,7 @@ impl App {
         self.root.options().set("HideIsland", false);
         self.root.options().set("IslandAlwaysVisible", false);
         self.root.options().set("IslandMascotGif", encoded);
+        self.island_todos();
         for id in 0..7 {
             self.root.options().set("IslandMascot", id);
             self.layout();
@@ -1263,8 +1264,9 @@ impl App {
                 assert!(std::sync::Arc::ptr_eq(a, b));
             }
             let hits = &self.hits[ISLAND];
-            for item in [A::Pet(0), A::Phone(0), A::Inbox(0), A::NewTodo, A::Widget(2)] {
-                assert!(hits.iter().any(|(_, a)| *a == item));
+            assert!(hits.iter().any(|(_, a)| matches!(a, A::Inbox(_))));
+            for item in [A::Pet(0), A::Phone(0), A::NewTodo, A::Widget(2), A::Media(0)] {
+                assert!(hits.iter().any(|(_, a)| *a == item), "missing {item:?} for mascot {id}");
             }
             self.pet.sync(self.root.cfg(), true, true);
             assert_eq!(self.pet.interval(), Some(50));
@@ -1303,6 +1305,7 @@ impl App {
         self.pet.sync(self.root.cfg(), false, true);
         assert!(self.pet.interval().is_none() && self.pet.art.is_none() && self.pet.gif.is_none());
         self.root = old;
+        self.reset_widget();
         self.expanded = was_expanded;
         self.layout();
     }

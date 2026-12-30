@@ -38,6 +38,7 @@ const SELECTED: u32 = 0x284648;
 
 #[derive(Default)]
 pub(super) struct Widgets {
+    island: IslandWeather,
     mode: usize,
     date: Date,
     today: Date,
@@ -58,6 +59,32 @@ pub(super) struct Widgets {
     pending_city: String,
     weather: Fetch<Forecast>,
     news: Fetch<Vec<Headline>>,
+}
+#[derive(Default)]
+struct IslandWeather {
+    city: String,
+    pending: String,
+    forecast: Option<Forecast>,
+    weather: Fetch<Forecast>,
+}
+impl IslandWeather {
+    fn start(&mut self, city: &str) {
+        if city != self.city {
+            self.city = clean(city, 60);
+            self.forecast = None;
+            self.weather.next = None;
+            self.weather.status = "";
+        }
+        if self.city.is_empty()
+            || self.weather.job.is_some()
+            || self.weather.next.is_some_and(|d| d > Instant::now())
+        {
+            return;
+        }
+        self.pending.clone_from(&self.city);
+        let city = self.city.clone();
+        self.weather.start(move || weather(city, crate::update::get_text));
+    }
 }
 struct Fetch<T> {
     job: Option<thread::JoinHandle<Result<T, &'static str>>>,
@@ -600,6 +627,9 @@ impl App {
             .as_ref()
             .map_or_else(|| "天气".into(), |f| format!("{} {}°C", f.summary, f.temperature))
     }
+    pub(super) fn top_headline(&self) -> &str {
+        self.widgets.feed.first().map_or("新闻", |item| item.title.as_str())
+    }
     pub(super) fn lunar_label(&self) -> String {
         let now = time();
         if !(1901..=2100).contains(&now.year) {
@@ -896,6 +926,11 @@ impl App {
         let root = self.root.clone();
         let dir = self.store.directory().parent().unwrap().to_owned();
         self.root.options().set("TopBarCity", "杭州");
+        self.action(PREFS, A::IslandCity);
+        set_text(self.controls[3], "  北京  ");
+        self.action(PREFS, A::Submit);
+        assert_eq!(self.root.cfg().text("IslandCity"), "北京");
+        assert_eq!(city_setting(self.root.cfg()), "杭州");
         self.action(WIDGETS, A::Widget(WEATHER));
         self.widget_action(REFRESH);
         assert!(self.widgets.weather.job.is_none());
@@ -1292,30 +1327,23 @@ impl App {
         }
     }
     pub(super) fn island_weather(&self, c: &Canvas, hits: &mut Hits, b: Rect) {
-        let w = &self.widgets;
-        c.fill(b, 14, if self.hover[ISLAND] == A::Widget(0) { 0x253c51 } else { PLATE });
-        if let Some(f) = &w.forecast {
-            c.center(rect(b.x + 4, b.y + 17, 159, 82), &format!("{}°C", f.temperature), 40, TEXT);
-            c.bold(rect(b.x + 168, b.y + 16, b.w() - 180, 34), &f.location, 17, TEXT);
-            c.text(rect(b.x + 168, b.y + 50, b.w() - 180, 30), f.summary, 15, ACCENT);
-            c.text(
-                rect(b.x + 168, b.y + 80, b.w() - 180, 26),
-                if w.weather.status.is_empty() { "点击更改城市" } else { w.weather.status },
-                12,
-                SUB,
-            );
+        let w = &self.widgets.island;
+        let t = time();
+        let day = ["日", "一", "二", "三", "四", "五", "六"][t.weekday as usize % 7];
+        c.glyph(rect(b.x + 12, b.y + 9, 18, 22), 0xe787, 13, SUB);
+        c.text(rect(b.x + 35, b.y + 9, 120, 22), &format!("星期{day}"), 13, TEXT);
+        let line = if let Some(f) = &w.forecast {
+            format!("{}　{}　{}°C", f.location, f.summary, f.temperature)
+        } else if !w.weather.status.is_empty() {
+            w.weather.status.into()
+        } else if w.city.is_empty() {
+            "设置天气城市".into()
         } else {
-            c.glyph(rect(b.x + 16, b.y + 25, 84, 72), 0xe706, 34, ACCENT);
-            let city = if w.city.is_empty() { "设置天气城市" } else { w.city.as_str() };
-            c.bold(rect(b.x + 108, b.y + 22, b.w() - 122, 39), city, 18, TEXT);
-            c.text(
-                rect(b.x + 108, b.y + 61, b.w() - 122, 39),
-                if w.weather.status.is_empty() { "点击查看城市天气" } else { w.weather.status },
-                14,
-                SUB,
-            );
-        }
-        hits.push((b, A::Widget(0)));
+            w.city.clone()
+        };
+        c.bold(rect(b.x + 14, b.y + 37, b.w() - 28, 34), &line, 16, TEXT);
+        c.text(rect(b.x + 14, b.y + 76, b.w() - 28, 22), "天气数据 Open-Meteo", 11, SUB);
+        hits.push((b, A::IslandCity));
     }
     pub(super) fn island_news(&self, c: &Canvas, hits: &mut Hits, b: Rect) {
         let w = &self.widgets;
@@ -1347,8 +1375,8 @@ impl App {
         let w = &mut self.widgets;
         match (mode, id) {
             (0, 6) if self.backup.is_none() => {
-                w.weather.next = None;
-                w.start(WEATHER);
+                w.island.weather.next = None;
+                w.island.start(self.root.cfg().text("IslandCity"));
             }
             (2, 6) => {
                 w.news.next = None;
@@ -1373,7 +1401,10 @@ impl App {
             self.calendar_tick();
             let cfg = self.root.cfg();
             let bar = cfg.flag("ShowTopBar") && self.bar_flags() & 1024 != 0;
-            if bar || (open && self.widgets.mode == WEATHER) || (island && mode == 0) {
+            if island && mode == 0 && self.backup.is_none() {
+                self.widgets.island.start(cfg.text("IslandCity"));
+            }
+            if bar || (open && self.widgets.mode == WEATHER) {
                 let city = city_setting(cfg);
                 let state = &mut self.widgets;
                 if city != state.city {
@@ -1386,7 +1417,10 @@ impl App {
                     state.start(WEATHER)
                 }
             }
-            if (open && self.widgets.mode == NEWS) || (island && mode == 2) {
+            if (open && self.widgets.mode == NEWS)
+                || (island && mode == 2)
+                || (cfg.flag("ShowTopBar") && self.bar_flags() & 2048 != 0)
+            {
                 self.widgets.start(NEWS);
             }
             if open {
@@ -1397,6 +1431,16 @@ impl App {
             }
         }
         let state = &mut self.widgets;
+        if let Some(result) = state.island.weather.poll(900) {
+            if state.island.pending != state.island.city {
+                state.island.weather.next = None;
+            } else if let Some(f) = result {
+                state.island.forecast = Some(f);
+            }
+            if island && mode == 0 {
+                redraw(self.windows[ISLAND]);
+            }
+        }
         if let Some(result) = state.weather.poll(900) {
             if island && mode == 0 {
                 redraw(self.windows[ISLAND]);
@@ -1419,7 +1463,10 @@ impl App {
                 redraw(self.windows[ISLAND]);
             }
             if let Some(headlines) = result {
-                state.feed = headlines
+                state.feed = headlines;
+                if visible(self.windows[BAR]) {
+                    redraw(self.windows[BAR]);
+                }
             }
             if open {
                 redraw(self.windows[WIDGETS]);

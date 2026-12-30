@@ -69,11 +69,11 @@ pub(super) fn rotate(c: &Canvas, r: Rect, degrees: f32, paint: impl FnOnce()) {
     unsafe {
         let mode = SetGraphicsMode(c.dc, 2);
         SetWorldTransform(c.dc, xf.as_ptr());
-        GdipTranslateWorldTransform(c.g, cx, cy, 0);
-        GdipRotateWorldTransform(c.g, degrees, 0);
-        GdipTranslateWorldTransform(c.g, -cx, -cy, 0);
+        GdipTranslateWorldTransform(c.graphics(), cx, cy, 0);
+        GdipRotateWorldTransform(c.graphics(), degrees, 0);
+        GdipTranslateWorldTransform(c.graphics(), -cx, -cy, 0);
         paint();
-        GdipResetWorldTransform(c.g);
+        GdipResetWorldTransform(c.graphics());
         SetWorldTransform(c.dc, [1., 0., 0., 1., 0., 0.].as_ptr());
         SetGraphicsMode(c.dc, mode);
     }
@@ -611,15 +611,15 @@ mod artwork {
         delta: f32,
         spin: f32,
     ) {
-        if amount < 0.002 || c.g == 0 {
+        if amount < 0.002 || c.graphics() == 0 {
             return;
         }
         let t = amount.clamp(0., 1.);
-        let paint = Paint { g: c.g, opacity: t };
+        let paint = Paint { g: c.graphics(), opacity: t };
         let s = c.dpi * pitch as f32 / 52.;
         unsafe {
-            GdipTranslateWorldTransform(c.g, center * c.dpi, c.h as f32 * c.dpi / 2. - 26. * s, 0);
-            GdipScaleWorldTransform(c.g, s, s, 0);
+            GdipTranslateWorldTransform(c.graphics(), center * c.dpi, c.h as f32 * c.dpi / 2. - 26. * s, 0);
+            GdipScaleWorldTransform(c.graphics(), s, s, 0);
             match style {
                 2 => {
                     let radius = 25. + 6. * t;
@@ -638,7 +638,7 @@ mod artwork {
                         let r = 29. - 0.32 * d;
                         let neck = d * 0.54;
                         if delta < 0. {
-                            GdipScaleWorldTransform(c.g, -1., 1., 0);
+                            GdipScaleWorldTransform(c.graphics(), -1., 1., 0);
                         }
                         paint.path(ink, 0., |p| {
                             GdipAddPathArc(p.0, -29., -3., 58., 58., -90., -180.);
@@ -667,7 +667,7 @@ mod artwork {
                     paint.orb(GOLD, x, y, 4., 0.);
                 }
                 7 => {
-                    GdipTranslateWorldTransform(c.g, 0., 52. * (1. - t), 0);
+                    GdipTranslateWorldTransform(c.graphics(), 0., 52. * (1. - t), 0);
                     let ribbon = |p: &Path| {
                         GdipAddPathLine(p.0, -26., 55., -26., -8.);
                         GdipAddPathArc(p.0, -26., -18., 20., 20., 180., 90.);
@@ -680,9 +680,9 @@ mod artwork {
                     paint.path(WHITE, 0., |p| p.round(-7., -13., 14., 2., 1.));
                 }
                 8 => {
-                    GdipTranslateWorldTransform(c.g, 0., 26., 0);
-                    GdipRotateWorldTransform(c.g, spin + 210. * (t - 1.), 0);
-                    GdipTranslateWorldTransform(c.g, 0., -26., 0);
+                    GdipTranslateWorldTransform(c.graphics(), 0., 26., 0);
+                    GdipRotateWorldTransform(c.graphics(), spin + 210. * (t - 1.), 0);
+                    GdipTranslateWorldTransform(c.graphics(), 0., -26., 0);
                     paint.orb([0xffa6f9ff, 0xe08c93ff], 0., 26., 31., 1.7);
                     paint.orb(GOLD, 22., 4., 4.5, 0.);
                     paint.orb(WHITE, -22., 48., 3., 0.);
@@ -690,9 +690,9 @@ mod artwork {
                 9 => {
                     for (side, color) in [(-1., LILAC), (1., [0xffc2fcf1, 0xdb42aeab])] {
                         let turn = |angle| {
-                            GdipTranslateWorldTransform(c.g, 0., 46., 0);
-                            GdipRotateWorldTransform(c.g, angle, 0);
-                            GdipTranslateWorldTransform(c.g, 0., -46., 0);
+                            GdipTranslateWorldTransform(c.graphics(), 0., 46., 0);
+                            GdipRotateWorldTransform(c.graphics(), angle, 0);
+                            GdipTranslateWorldTransform(c.graphics(), 0., -46., 0);
                         };
                         turn(16. * t * side);
                         let card = |p: &Path| p.round(-23., 2., 46., 46., 11.);
@@ -703,7 +703,7 @@ mod artwork {
                 }
                 _ => {}
             }
-            GdipResetWorldTransform(c.g);
+            GdipResetWorldTransform(c.graphics());
         }
     }
 }
@@ -727,11 +727,14 @@ pub(super) struct Animation {
     style: usize,
     island: island_shape::Island,
     panel: Option<Instant>,
+    glass: bool,
+    letters: Vec<(i32, Instant, f32, bool)>,
+    music_start: Option<Instant>,
     timer: u32,
 }
 impl Animation {
     pub(super) fn dock_pose(&self, j: usize, b: Rect, reflection: bool) -> (Rect, f32) {
-        let base = (b.w() - 12).max(8);
+        let base = scale(41, b.w() as f32 / 57.).max(8);
         let mut n = base;
         let (mut dx, mut dy, mut a) = (0, 0, 0.);
         if let Some(p) = self.poses.get(j) {
@@ -776,6 +779,7 @@ impl Animation {
     }
     fn active(&self) -> bool {
         self.pending.is_some()
+            || !self.letters.is_empty()
             || self.island.active()
             || self.panel.is_some()
             || self.bounce.is_some()
@@ -783,6 +787,35 @@ impl Animation {
     }
 }
 impl App {
+    pub(super) fn animate_letter(&mut self, next: Action) {
+        let previous = self.hover[PANEL];
+        if self.animation.reduced || !matches!(previous, A::Letter(_)) && !matches!(next, A::Letter(_)) {
+            return;
+        }
+        let now = Instant::now();
+        for (a, enter) in [(previous, false), (next, true)] {
+            if let A::Letter(n) = a {
+                let value = self.letter_progress(n, now);
+                self.animation.letters.retain(|v| v.0 != n);
+                self.animation.letters.push((n, now, value, enter));
+            }
+        }
+        self.schedule();
+    }
+    pub(super) fn letter_progress(&self, n: i32, now: Instant) -> f32 {
+        if let Some(&(_, start, value, enter)) = self.animation.letters.iter().find(|v| v.0 == n) {
+            let dt = now.saturating_duration_since(start).as_secs_f32();
+            if enter {
+                1. - (1. - value) * (1. - dt / 0.10).max(0.).powi(3)
+            } else {
+                value * (1. - dt / 0.08).max(0.)
+            }
+        } else if self.hover[PANEL] == A::Letter(n) {
+            1.
+        } else {
+            0.
+        }
+    }
     pub(super) fn stop_animation(&mut self) {
         self.animation.listener.stop();
         self.animation.openings = global::Openings::default();
@@ -1016,9 +1049,25 @@ impl App {
     pub(super) fn update_frame_timer(&mut self) {
         self.schedule();
     }
+    pub(super) fn music_bar_height(&self, index: usize, height: i32) -> i32 {
+        let Some(start) = self.animation.music_start else { return height };
+        // DesktopIsland.AnimateMusicIcon: SineEase, EaseInOut, AutoReverse.
+        let period = (340 + 53 * index) as u128;
+        let ms = start.elapsed().as_millis() % (2 * period);
+        let t = ms as f32 / period as f32;
+        scale(height, 0.715 - 0.285 * (std::f32::consts::PI * t).cos())
+    }
     fn schedule(&mut self) {
+        if !self.testing && !self.animation.reduced && !self.island_parked() && visible(self.windows[ISLAND])
+        {
+            self.animation.music_start.get_or_insert_with(Instant::now);
+        } else {
+            self.animation.music_start = None;
+        }
         let interval = if self.animation.active() || self.prompt_animating() || self.effect_animating() {
             16
+        } else if self.animation.music_start.is_some() {
+            self.pet.interval().unwrap_or(40).min(40)
         } else {
             self.pet.interval().unwrap_or(0)
         };
@@ -1038,8 +1087,9 @@ impl App {
                 a.pending = None;
                 a.bounce = None;
                 a.poses.clear();
+                a.letters.clear();
                 a.island.snap(self.windows[ISLAND]);
-                if a.panel.take().is_some() {
+                if a.panel.take().is_some() && !a.glass {
                     let h = self.windows[PANEL];
                     SetWindowLongW(h, -20, GetWindowLongW(h, -20) & !WS_EX_LAYERED);
                     redraw(h);
@@ -1086,7 +1136,7 @@ impl App {
                 0.,
                 width as f64,
                 center,
-                (pitch - 12) as f64,
+                (pitch * 41) as f64 / 57.,
                 &mut item.target,
             );
             if anim.reduced {
@@ -1111,11 +1161,22 @@ impl App {
         let was_parked = self.island_parked();
         let anim = &mut self.animation;
         anim.transitions.tick(now);
+        if !anim.letters.is_empty() {
+            anim.letters.retain(|&(_, start, _, enter)| {
+                now.saturating_duration_since(start).as_millis() < if enter { 100 } else { 80 }
+            });
+            redraw(self.windows[PANEL]);
+        }
         if let Some(start) = anim.panel {
             let t = now.saturating_duration_since(start).as_secs_f32() / 0.14;
             let h = self.windows[PANEL];
             unsafe {
-                if t >= 1. || !visible(h) {
+                if anim.glass {
+                    if t >= 1. {
+                        anim.panel = None;
+                    }
+                    redraw(h);
+                } else if t >= 1. || !visible(h) {
                     SetLayeredWindowAttributes(h, 0, 255, 2);
                     SetWindowLongW(h, -20, GetWindowLongW(h, -20) & !WS_EX_LAYERED);
                     redraw(h);
@@ -1147,6 +1208,9 @@ impl App {
         }
         if !was_parked && self.island_parked() && !self.root.cfg().flag("RustPet") {
             self.pet_sync(!self.animation.reduced);
+        }
+        if self.animation.music_start.is_some() {
+            redraw(self.windows[ISLAND]);
         }
         if self.pet.tick(now) {
             let h = self.windows[if self.root.cfg().flag("RustPet") { PET } else { ISLAND }];
@@ -1195,9 +1259,45 @@ impl App {
         }
         self.schedule();
     }
+    pub(super) fn configure_panel_layer(&mut self) {
+        let glass = self.root.cfg().get("Appearance").num("DesktopTransparency", 0) > 0;
+        if self.animation.glass == glass {
+            return;
+        }
+        let h = self.windows[PANEL];
+        unsafe {
+            let style = GetWindowLongW(h, -20);
+            SetWindowLongW(h, -20, if glass { style | WS_EX_LAYERED } else { style & !WS_EX_LAYERED });
+            self.animation.glass = GetWindowLongW(h, -20) & WS_EX_LAYERED != 0;
+        }
+    }
+    pub(super) fn glass_opacity(&self) -> Option<u8> {
+        if !self.animation.glass {
+            return None;
+        }
+        Some(
+            self.animation.panel.map_or(255, |start| {
+                (126. + 129. * ease((start.elapsed().as_secs_f32() / 0.14).min(1.))) as u8
+            }),
+        )
+    }
+    pub(super) fn stop_panel_effects(&mut self) {
+        self.animation.letters.clear();
+        if self.animation.panel.take().is_some() && !self.animation.glass {
+            let h = self.windows[PANEL];
+            unsafe {
+                SetWindowLongW(h, -20, GetWindowLongW(h, -20) & !WS_EX_LAYERED);
+            }
+        }
+    }
     pub(super) fn animate_panel(&mut self) {
         if self.testing || self.animation.reduced || self.root.cfg().get("Dock").flag("DisableOpenAnimation")
         {
+            return;
+        }
+        if self.animation.glass {
+            self.animation.panel = Some(Instant::now());
+            self.schedule();
             return;
         }
         let h = self.windows[PANEL];
@@ -1274,6 +1374,7 @@ impl App {
                 0x200 if self.animation.pointer != Some(p.x) => self.retarget(Some(p.x)),
                 0x2a3 => {
                     self.animation.tracking = false;
+                    self.running_hover(A::None);
                     self.hover[i] = A::None;
                     self.retarget(None);
                     redraw(m.hwnd);
@@ -1305,6 +1406,9 @@ impl App {
             }
             self.pet_event(i, m.id, p);
             if m.id == 0x2a3 {
+                if i == PANEL {
+                    self.animate_letter(A::None);
+                }
                 self.hover[i] = A::None;
                 redraw(m.hwnd);
             }
@@ -1315,6 +1419,23 @@ impl App {
     #[cfg(native_test)]
     pub(super) fn test_animation(&mut self, base: &Path) {
         assert!(self.testing);
+        let old_hover = self.hover[PANEL];
+        let reduced = self.animation.reduced;
+        self.animation.reduced = false;
+        self.hover[PANEL] = A::None;
+        self.animate_letter(A::Letter(3));
+        self.hover[PANEL] = A::Letter(3);
+        let start = self.animation.letters[0].1;
+        assert_eq!(self.letter_progress(3, start), 0.);
+        assert!(self.letter_progress(3, start + std::time::Duration::from_millis(50)) > 0.8);
+        assert_eq!(self.letter_progress(3, start + std::time::Duration::from_millis(100)), 1.);
+        self.animation.letters.clear();
+        self.animate_letter(A::None);
+        let start = self.animation.letters[0].1;
+        assert_eq!(self.letter_progress(3, start + std::time::Duration::from_millis(80)), 0.);
+        self.animation.letters.clear();
+        self.animation.reduced = reduced;
+        self.hover[PANEL] = old_hover;
         global::check(self.windows[PANEL]);
         Projections::check();
         if let Some(canvas) = Canvas::create(self.windows[DOCK], self.dpi, &self.fonts, false) {

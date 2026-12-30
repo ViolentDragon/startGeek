@@ -164,10 +164,17 @@ impl App {
     fn submit(&mut self) {
         let s = title(self.controls[3]);
         let text = s.trim();
-        if text.is_empty() && self.prompt != A::Instance {
+        if text.is_empty() && !matches!(self.prompt, A::Instance | A::IslandCity) {
             return;
         }
         match self.prompt {
+            A::IslandCity => {
+                self.root.options().set("IslandCity", text);
+                self.prompt = A::None;
+                self.inputs();
+                redraw(self.windows[PREFS]);
+                return;
+            }
             A::Instance => {
                 if text.chars().count() > 64 || text.chars().any(char::is_control) {
                     self.status = "实例名不能超过 64 个字符。".into();
@@ -260,7 +267,10 @@ impl App {
         if i == PREFS && a != A::CaptureShortcut {
             self.launch.listening = false;
         }
-        if i == DOCK && !matches!(a, A::DockQuick | A::DockTray) && visible(self.windows[TOOLS]) {
+        if (i == DOCK && !matches!(a, A::DockQuick | A::DockTray | A::DockRunning)
+            || i == TOOLS && matches!(a, A::Panel | A::Page(_) | A::Settings))
+            && visible(self.windows[TOOLS])
+        {
             self.tools_close();
         }
         match a {
@@ -272,6 +282,17 @@ impl App {
             A::Login => self.change_login(),
             A::SearchResult(id) => self.finder_action(id),
             A::History(id) => self.history_action(id),
+            A::ProjectHome => {
+                if !self.testing {
+                    self.worker.launch("https://github.com/ViolentDragon/startGeek".into());
+                }
+            }
+            A::RefreshUpdate => {
+                if !self.testing && !self.updates.busy() {
+                    self.updates.reset();
+                    self.start_update();
+                }
+            }
             A::CaptureShortcut => {
                 self.launch.listening = !self.launch.listening;
                 if !self.testing {
@@ -281,20 +302,29 @@ impl App {
                 }
                 redraw(self.windows[PREFS]);
             }
+            A::IslandCity => {
+                if i == ISLAND {
+                    self.island_tab = 3;
+                    self.settings(2);
+                }
+                self.prompt(A::IslandCity, &self.root.cfg().text("IslandCity").to_owned());
+            }
             A::Instance => self.prompt(A::Instance, &self.root.cfg().text("EverythingInstance").to_owned()),
             A::StartIndex => self.open_index(),
             A::SearchScope(full) => {
                 self.scope = Some(full);
-                if full {
-                    self.group = 0;
-                    self.letter = 0;
+                self.letter = 0;
+                self.set_search_visible(true);
+                let hint = wide(if full {
+                    "输入文件名，在 Everything 索引中搜索"
+                } else {
+                    "搜索软件名称或入口文件名"
+                });
+                unsafe {
+                    SendMessageW(self.controls[0], 0x1501, 1, hint.as_ptr() as H);
                 }
                 self.filter();
-                if !self.testing {
-                    unsafe {
-                        SetFocus(self.controls[0]);
-                    }
-                }
+                self.search_focus();
             }
             A::Close if i == PHONE => {
                 self.phone_close();
@@ -319,7 +349,6 @@ impl App {
             A::Media(id) => self.media_action(id),
             A::Drive(id) => self.drive_action(id),
             A::Island(id) => self.island_action(id),
-            A::Inbox(0) if i == ISLAND && !self.island.inbox => self.island_action(5),
             A::Inbox(id) => {
                 if id == 0 {
                     self.open_auxiliary(INBOX);
@@ -351,7 +380,9 @@ impl App {
             A::Quit => self.running = false,
             A::Panel => self.toggle_panel(),
             A::Settings => self.settings(0),
-            A::DockTray | A::DockQuick => self.toggle_tools(a),
+            A::Turn(step) => self.turn_panel(step),
+            A::Rail => {}
+            A::DockTray | A::DockQuick | A::DockRunning => self.toggle_tools(a),
             A::DockTool(id) => self.quick_action(id),
             A::TrayItem(id) => self.tray_item(id),
             A::DockEditor(id) => self.dock_editor_action(id),
@@ -407,6 +438,17 @@ impl App {
                 }
                 self.layout();
             }
+            A::Select("LabelMode", value) => {
+                let theme = self.root.options().field("Appearance");
+                match value {
+                    1 => theme.set("LabelColor", "#000000"),
+                    2 => theme.set("LabelColor", "#FFFFFF"),
+                    _ => {
+                        theme.remove_key("LabelColor");
+                    }
+                }
+                redraw(self.windows[PREFS]);
+            }
             A::Select("IslandSide", value) => {
                 self.set_island_side(value);
                 redraw(self.windows[PREFS]);
@@ -428,6 +470,15 @@ impl App {
                 self.layout();
             }
             A::Wallpaper(index) => self.appearance_preset(index),
+            A::Collect(id) if i == PANEL => {
+                if let Some(item) =
+                    id.checked_sub(self.root.apps().len()).and_then(|j| self.index.items.get(j)).cloned()
+                {
+                    if self.root.add(vec![item]) > 0 {
+                        self.changed();
+                    }
+                }
+            }
             A::Entry(id) if id < self.root.apps().len() => {
                 if i == PREFS {
                     self.library_select(id);
@@ -448,15 +499,23 @@ impl App {
                 };
                 self.scan(paths, a == A::Import);
             }
+            A::ScrollGroups(delta) => {
+                self.group_scroll = self.group_scroll.saturating_add(delta).max(0);
+                redraw(self.windows[PANEL]);
+            }
             A::Group(g) if g <= self.groups.len() => {
-                self.group = g;
+                self.group = if i == PANEL && self.group == g { 0 } else { g };
                 self.letter = 0;
                 self.filter();
+                if i == PANEL {
+                    self.search_focus();
+                }
             }
             A::Letter(n) => {
                 self.letter = if self.letter == n { 0 } else { n };
                 self.filter();
             }
+            A::Clear if i == PANEL => self.reset_search(),
             A::Clear => {
                 self.group = 0;
                 self.letter = 0;
@@ -487,7 +546,11 @@ impl App {
                     }
                 }
             }
-            A::Pin(_) | A::Task(_) if matches!(i, DOCK | BAR) && self.preview_group(i, a) => {}
+            A::Pin(_) | A::Task(_) if matches!(i, DOCK | BAR | TOOLS) && self.preview_group(i, a) => {}
+            A::Task(j) if i == TOOLS => {
+                self.tools_close();
+                self.task(j, false, false);
+            }
             A::Pin(index) if index < self.root.pins().len() => {
                 let path = self.root.pins()[index].string().to_owned();
                 if let Some(j) =
@@ -567,6 +630,14 @@ impl App {
                         (4, "编辑名称".into()),
                         (6, "更换图标".into()),
                         (7, "恢复原图标".into()),
+                        (
+                            if Path::new(&path).is_absolute() { 8 } else { 0 },
+                            if Path::new(&path).is_absolute() {
+                                "查看入口文件".into()
+                            } else {
+                                String::new()
+                            },
+                        ),
                         (0, String::new()),
                         (5, "移出收纳库".into()),
                     ],
@@ -583,18 +654,21 @@ impl App {
                         self.action(PREFS, A::EditName);
                     }
                     5 => self.delete(i, id),
+                    8 => self.worker.reveal(&path),
                     n @ (6 | 7) => self.library_icon(i, id, n == 7),
                     _ => {}
                 }
             }
             A::Entry(id) if i == PANEL => {
                 if let Some(item) = self.index.items.get(id - self.root.apps().len()).cloned() {
-                    match menu(h, &[(1, "加入收纳库".into()), (2, "打开".into())]) {
+                    match menu(h, &[(1, "加入收纳库".into()), (2, "打开".into()), (3, "查看入口文件".into())])
+                    {
                         1 => {
                             self.root.add(vec![item]);
                             self.changed();
                         }
                         2 => self.open_file(item.text("Target").to_owned()),
+                        3 => self.worker.reveal(item.text("Target")),
                         _ => {}
                     }
                 }
@@ -639,19 +713,55 @@ impl App {
         }
         match (i, from, to) {
             (PANEL, A::Entry(a), A::Entry(b)) if a < self.root.apps().len() && b < self.root.apps().len() => {
-                if !self.root.cfg().flag("CustomTileOrder") {
-                    let all = self.root.matches("", None, 0, &self.initials);
-                    let mut list = std::mem::take(self.root.entries());
-                    *self.root.entries() = all.iter().map(|&j| std::mem::take(&mut list[j])).collect();
-                    self.root.options().set("CustomTileOrder", true);
-                    let ia = all.iter().position(|j| *j == a).unwrap();
-                    let ib = all.iter().position(|j| *j == b).unwrap();
-                    let item = self.root.entries().remove(ia);
-                    self.root.entries().insert(ib, item);
-                } else {
-                    let item = self.root.entries().remove(a);
-                    self.root.entries().insert(b, item);
+                if !self.query.is_empty() {
+                    return;
                 }
+                let apps = self.root.apps();
+                let promoted = self.group == 0 && apps[a].flag("IsNew");
+                if self.group == 0 && promoted != apps[b].flag("IsNew") {
+                    return;
+                }
+                // Only rearrange the visible subset. The promoted section is
+                // stored oldest first but displayed newest first.
+                let mut changed: Vec<_> = self
+                    .view
+                    .iter()
+                    .copied()
+                    .filter(|&j| j < apps.len() && (self.group != 0 || apps[j].flag("IsNew") == promoted))
+                    .collect();
+                let Some(src) = changed.iter().position(|&j| j == a) else {
+                    return;
+                };
+                changed.remove(src);
+                let Some(dest) = changed.iter().position(|&j| j == b) else {
+                    return;
+                };
+                let after = self.hits[PANEL]
+                    .iter()
+                    .find(|(_, act)| *act == to)
+                    .is_some_and(|(r, _)| p.x >= r.x + r.w() / 2);
+                changed.insert(dest + usize::from(after), a);
+                if promoted {
+                    changed.reverse();
+                }
+                let members: HashSet<_> = changed.iter().copied().collect();
+                let mut all: Vec<_> = if self.root.cfg().flag("CustomTileOrder") {
+                    (0..apps.len()).collect()
+                } else {
+                    let mut sorted = self.root.matches("", None, 0, &self.initials);
+                    let new_count = sorted.iter().take_while(|&&i| apps[i].flag("IsNew")).count();
+                    sorted[..new_count].reverse();
+                    sorted
+                };
+                let mut order = changed.into_iter();
+                for id in &mut all {
+                    if members.contains(id) {
+                        *id = order.next().unwrap();
+                    }
+                }
+                let mut list = std::mem::take(self.root.entries());
+                *self.root.entries() = all.into_iter().map(|j| std::mem::take(&mut list[j])).collect();
+                self.root.options().set("CustomTileOrder", true);
             }
             (PANEL, A::Entry(a), A::Group(g)) if a < self.root.apps().len() && g <= self.groups.len() => {
                 let group = if g == 0 { String::new() } else { self.groups[g - 1].clone() };
@@ -681,6 +791,51 @@ impl App {
         } else {
             self.changed();
         }
+    }
+    fn turn_panel(&mut self, step: i32) {
+        let (cols, rows) = self.grid();
+        let max = self.view.len().div_ceil(cols).saturating_sub(rows);
+        let row = self.offset / cols;
+        let target = if step > 0 { (row / rows + 1) * rows } else { row.saturating_sub(1) / rows * rows };
+        self.scroll(PANEL, target.min(max) as i32 - row as i32);
+    }
+    pub(super) fn panel_rail(&mut self, m: &Msg, p: Point) -> bool {
+        if m.id == 0x201 && self.hit(PANEL, p) == A::Rail {
+            self.drag = Some((PANEL, A::Rail, p));
+            if !self.testing {
+                unsafe {
+                    SetCapture(m.hwnd);
+                }
+            }
+        }
+        if !matches!(self.drag, Some((PANEL, A::Rail, _))) {
+            return false;
+        }
+        if m.id == 0x215 {
+            self.drag = None;
+            return false;
+        }
+        if !matches!(m.id, 0x200..=0x202) {
+            return false;
+        }
+        if let Some((b, _)) = self.hits[PANEL].iter().find(|(_, a)| *a == A::Rail) {
+            let (cols, rows) = self.grid();
+            let total = self.view.len().div_ceil(cols);
+            let thumb = (b.h() * rows as i32 / total.max(1) as i32).max(18);
+            let track = (b.h() - thumb).max(1);
+            let y = (p.y - b.y - thumb / 2).clamp(0, track);
+            let top = (total.saturating_sub(rows) * y as usize + track as usize / 2) / track as usize;
+            self.scroll(PANEL, top as i32 - (self.offset / cols) as i32);
+        }
+        if m.id == 0x202 {
+            self.drag = None;
+            if !self.testing {
+                unsafe {
+                    ReleaseCapture();
+                }
+            }
+        }
+        true
     }
     pub(super) fn scroll(&mut self, i: usize, direction: i32) {
         if i == PREFS && self.page != 0 {
@@ -724,6 +879,23 @@ impl App {
         if self.library_key(i, key) {
             return true;
         }
+        let ctrl = unsafe { GetKeyState(17) } < 0;
+        if key == 116 && !ctrl && unsafe { GetKeyState(16) | GetKeyState(18) } >= 0 {
+            if i == PREFS {
+                self.action(i, A::Close);
+            } else {
+                self.settings(0);
+            }
+            return true;
+        }
+        if i == PANEL {
+            return self.panel_key(
+                key,
+                (ctrl as i32) * 2
+                    + 4 * i32::from(unsafe { GetKeyState(16) } < 0)
+                    + i32::from(unsafe { GetKeyState(18) } < 0),
+            );
+        }
         if key == 27 {
             let a = if self.prompt != A::None {
                 A::Cancel
@@ -748,28 +920,107 @@ impl App {
             }
             return false;
         }
-        if i == PANEL && key == 116 {
-            self.settings(0);
-            return true;
-        }
-        if key == 13 {
-            if let Some(&id) = self.view.get(self.focus) {
-                self.action(i, A::Entry(id));
-            }
-            return true;
-        }
-        if !self.query.is_empty() && matches!(key, 37 | 39) {
-            return false;
-        }
+        false
+    }
+    // Launcher.DispatchKey dispatches the original PanelEngine command IDs.
+    pub(super) fn panel_key(&mut self, key: i32, mods: i32) -> bool {
+        let dragging = matches!(self.drag, Some((PANEL, _, _)));
+        let ime = self.composing || key == 229;
+        let flags = if self.browsing { 1 } else { 2 }
+            | 16 * i32::from(!self.query.is_empty())
+            | 32 * i32::from(self.searching)
+            | 64 * i32::from(self.letter != 0)
+            | 128 * i32::from(self.view.is_empty())
+            | 512 * i32::from(dragging)
+            | 1024 * i32::from(ime);
+        let command = crate::panel::qige_key(key, mods, flags);
+        let h = self.windows[PANEL];
         let (cols, rows) = self.grid();
-        let step = match key {
-            37 => -1,
-            39 => 1,
-            38 => -(cols as i32),
-            40 => cols as i32,
-            33 => -((cols * rows) as i32),
-            34 => (cols * rows) as i32,
-            _ => return false,
+        let step = match command {
+            0 => {
+                let starts = ime
+                    || (mods == 2 && key == 86)
+                    || (mods == 4 && key == 45)
+                    || (mods & !4 == 0 && matches!(key,32|48..=57|65..=90|96..=111|186..=226));
+                if starts && (!self.searching || self.browsing) {
+                    self.set_search_visible(true);
+                    self.search_focus();
+                }
+                return false;
+            }
+            2 => {
+                self.drag = None;
+                if !self.testing {
+                    unsafe {
+                        ReleaseCapture();
+                    }
+                }
+                return true;
+            }
+            3 => {
+                self.settings(0);
+                return true;
+            }
+            4..=6 => {
+                self.search_focus();
+                return false;
+            }
+            7 => {
+                self.letter = 0;
+                self.filter();
+                self.leave_query_editor();
+                return true;
+            }
+            8 => {
+                self.reset_search();
+                return true;
+            }
+            9 => {
+                self.hide_panel();
+                return true;
+            }
+            10 => {
+                self.action(PANEL, A::Add);
+                return true;
+            }
+            11 => {
+                if self.searching {
+                    self.reset_search()
+                } else {
+                    self.set_search_visible(true);
+                    self.filter();
+                    self.search_focus();
+                }
+                return true;
+            }
+            12 => {
+                if let Some(&id) = self.view.get(self.focus) {
+                    self.action(PANEL, A::Entry(id));
+                }
+                return true;
+            }
+            13 => {
+                if self.leave_query_editor() {
+                    return true;
+                }
+                if self.view.is_empty() {
+                    return false;
+                }
+                if key == 40 {
+                    cols as i32
+                } else {
+                    -(cols as i32)
+                }
+            }
+            14 | 15 => {
+                self.turn_panel(if command == 14 { 1 } else { -1 });
+                return true;
+            }
+            16 => -1,
+            17 => 1,
+            18 => -(cols as i32),
+            19 => cols as i32,
+            _ => return true,
         };
         self.focus = self.focus.saturating_add_signed(step as isize).min(self.view.len().saturating_sub(1));
         if self.focus < self.offset {

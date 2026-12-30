@@ -342,6 +342,8 @@ impl Entry {
 pub(super) struct Inbox {
     banner: prompts::Banner,
     inline_offset: usize,
+    inline_filter: Option<String>,
+    inline_category_start: usize,
     seen: HashSet<prompts::Mark>,
     chats: wechat::Chats,
     entries: Vec<Entry>,
@@ -421,6 +423,12 @@ impl Inbox {
         if self.filter.as_ref().is_some_and(|f| !self.categories.contains(f)) {
             self.filter = None;
         }
+        self.categories.sort_unstable();
+        if self.inline_filter.as_ref().is_some_and(|f| !self.categories.contains(f)) {
+            self.inline_filter = None;
+            self.inline_offset = 0;
+        }
+        self.inline_category_start = self.inline_category_start.min(self.categories.len().saturating_sub(1));
         self.offset = self.offset.min(self.selected().count().saturating_sub(PAGE));
     }
     fn selected(&self) -> impl Iterator<Item = (usize, &Entry)> {
@@ -561,7 +569,10 @@ impl App {
         state.recalc();
         self.redraw_inbox();
     }
-    fn redraw_inbox(&self) {
+    fn redraw_inbox(&mut self) {
+        if self.expanded && visible(self.windows[ISLAND]) {
+            self.arrange_island();
+        }
         for i in [INBOX, ISLAND, DOCK, BAR] {
             if visible(self.windows[i]) {
                 redraw(self.windows[i]);
@@ -627,7 +638,7 @@ impl App {
         if self.testing {
             return;
         }
-        let inline = self.island.inbox && self.island_open_body() && visible(self.windows[ISLAND]);
+        let inline = self.island_open_body() && visible(self.windows[ISLAND]);
         let open = visible(self.windows[INBOX]) || inline;
         let enabled =
             open || !self.root.cfg().flag("HideIsland") || !self.root.cfg().flag("DisableMessageReminders");
@@ -750,7 +761,7 @@ impl App {
     }
     pub(super) fn inbox_action(&mut self, id: usize) {
         let kind = id & ACTION_MASK;
-        if kind == prompts::OPEN || kind == prompts::CLEAR_ALL || kind >= prompts::INLINE {
+        if kind == prompts::OPEN || kind == prompts::CLEAR_ALL || kind >= prompts::FILTER {
             self.inbox.status = "";
             self.prompt_action(id);
             return;

@@ -70,6 +70,7 @@ fn eligible(path: &str) -> bool {
 pub(crate) struct Editor {
     board: Option<Box<Board>>,
     backdrop: plate::Backdrop,
+    bar_backdrop: plate::Backdrop,
 }
 #[derive(Clone, Copy)]
 struct Press {
@@ -215,19 +216,19 @@ struct Shelf {
 impl Shelf {
     fn new(app: &App, count: usize) -> Self {
         let d = app.root.cfg().get("Dock");
-        let pitch = (52 * app.dock_scale() / 100).clamp(34, 62);
+        let pitch = app.pitch().clamp(34, 62);
         let mut tools = vec![];
-        if !d.flag("HideOpenApps") && !app.on_bar() {
-            tools.push(0xe7f4);
-        }
         if !d.flag("HideSystemTray") {
             tools.push(0xe70e);
         }
         if !d.flag("HideQuickSettings") {
             tools.push(0xe9e9);
         }
+        if !d.flag("HideOpenApps") {
+            tools.push(0xe7f4);
+        }
         let width = 658;
-        let extras = (tools.len() + 2) as i32;
+        let extras = tools.len() as i32;
         let visible = ((width - 16) / pitch - extras).max(1) as usize;
         let cells = count.min(visible).max(if count == 0 { 3 } else { 1 }) as i32;
         let w = 16 + (cells + extras) * pitch;
@@ -238,7 +239,7 @@ impl Shelf {
         rect(self.area.x + 8 + index * self.pitch, self.area.y + 2, self.pitch, 57)
     }
     fn gap(&self, board: &Board, p: Point) -> usize {
-        let begin = self.slot(1).x;
+        let begin = self.slot(0).x;
         let relative = ((p.x - begin + self.pitch / 2).max(0) / self.pitch) as usize;
         (board.first + relative.min(self.visible)).min(board.pins.len())
     }
@@ -662,13 +663,10 @@ impl App {
                 n,
             )
         };
-        let logo = preview_icon(0, false);
-        c.icon(logo, self.logo);
-        animation::reflection(c, logo, d);
         let tone = if plate::material(d) == 0 { 0x15283d } else { 0xe7f0ff };
         if b.pins.is_empty() {
             c.center(
-                rect(strip.slot(1).x, strip.area.y, strip.pitch * 3, strip.area.h()),
+                rect(strip.slot(0).x, strip.area.y, strip.pitch * 3, strip.area.h()),
                 "暂无固定软件",
                 13,
                 tone,
@@ -676,12 +674,12 @@ impl App {
         }
         for (j, &(_, i)) in b.pins.iter().skip(b.first).take(strip.visible).enumerate() {
             let a = cell(i, FIXED);
-            let r = strip.slot(j as i32 + 1);
+            let r = strip.slot(j as i32);
             let active = f.hot == a || f.hot == cell(i, UNPIN) || b.selected == Some(i);
             if active {
                 c.tint(r.inset(1), 12, 0xffffff, 58);
             }
-            let tile = preview_icon(j as i32 + 1, active);
+            let tile = preview_icon(j as i32, active);
             let app = &self.root.apps()[i];
             icon(c, &mut self.worker, tile, app.text("Target"), Some(app));
             animation::reflection(c, tile, d);
@@ -696,10 +694,18 @@ impl App {
                 c.tint(r, 10, 0x21354c, 152);
             }
         }
-        let end = if fixed_len == 0 { 4 } else { fixed_len as i32 + 1 };
-        for (j, &glyph) in strip.tools.iter().chain(std::iter::once(&0xe713)).enumerate() {
+        let end = if fixed_len == 0 { 3 } else { fixed_len as i32 };
+        for (j, &glyph) in strip.tools.iter().enumerate() {
             let r = preview_icon(end + j as i32, false);
-            c.glyph(r, glyph, r.w() * 2 / 3, tone);
+            plate::artwork(
+                c,
+                r,
+                match glyph {
+                    0xe70e => A::DockTray,
+                    0xe9e9 => A::DockQuick,
+                    _ => A::DockRunning,
+                },
+            );
             animation::reflection(c, r, d);
         }
         for (x, id, glyph, visible) in
@@ -716,7 +722,7 @@ impl App {
         }
         if let Some(p) = drag.filter(|_| dropping) {
             let pos = strip.gap(b, p.at).saturating_sub(b.first);
-            c.fill(rect(strip.slot(pos as i32 + 1).x - 2, strip.area.y + 4, 4, 53), 2, 0x78ffd3);
+            c.fill(rect(strip.slot(pos as i32).x - 2, strip.area.y + 4, 4, 53), 2, 0x78ffd3);
         }
 
         c.box_at(library(), 14, f.s.card, if removing { 0xe35a4e } else { f.s.stroke });

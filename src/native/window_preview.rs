@@ -278,7 +278,7 @@ impl App {
     }
     fn open_preview(&mut self, from: usize, action: Action, multiple: bool) -> bool {
         self.preview_close();
-        if !matches!(from, DOCK | BAR) || !visible(self.windows[from]) || self.updates.installing() {
+        if !matches!(from, DOCK | BAR | TOOLS) || !visible(self.windows[from]) || self.updates.installing() {
             return false;
         }
         let Some((icon, Some(idx))) = self.bar_app(action) else { return false };
@@ -288,7 +288,7 @@ impl App {
         }
         let Some(anchor) = self.preview_anchor(from, action) else { return false };
         let mut area = self.screen;
-        let dock = from == DOCK;
+        let dock = matches!(from, DOCK | TOOLS);
         if dock {
             area = self.dock_workarea(area);
             if area == self.screen {
@@ -387,7 +387,8 @@ impl App {
         if i != PREVIEW {
             if matches!(m.id, 0x201 | 0x205 | 0x207 | 0x209 | 0x312 | 0x8119 | 0x7e) {
                 self.preview_close();
-            } else if m.id == 0x200 && matches!(i, BAR | DOCK) && self.drag.is_none() && m.w & 19 == 0 {
+            } else if m.id == 0x200 && matches!(i, BAR | DOCK | TOOLS) && self.drag.is_none() && m.w & 19 == 0
+            {
                 let a = self.hit(i, p);
                 if !matches!(a, A::Pin(_) | A::Task(_)) {
                     self.preview.pending = None;
@@ -597,7 +598,11 @@ impl App {
         self.tasks = vec![Task { path: "pid:sample".into(), windows: (1..=8).collect() }];
         self.layout();
         self.paint(DOCK);
-        assert!(self.preview_group(DOCK, A::Task(0)));
+        assert!(self.hits[DOCK].iter().any(|(_, a)| *a == A::DockRunning));
+        assert!(!self.hits[DOCK].iter().any(|(_, a)| matches!(a, A::Task(_) | A::Panel | A::Settings)));
+        self.action(DOCK, A::DockRunning);
+        crate::app::check::capture(self, base, TOOLS, "dock-running");
+        assert!(self.preview_group(TOOLS, A::Task(0)));
         let s = self.preview.active.as_ref().unwrap();
         assert!(s.cards.iter().all(|card| card.owner.is_none() && card.image.is_none()));
         let first = s.layout.bounds;
@@ -612,12 +617,14 @@ impl App {
         self.preview_action(PREVIOUS);
         self.preview_action(close(0));
         assert!(self.preview.active.is_none() && !visible(self.windows[PREVIEW]));
-        assert!(self.preview_group(DOCK, A::Task(0)));
+        assert!(self.preview_group(TOOLS, A::Task(0)));
         self.tasks[0].windows.swap(0, 1);
         self.preview_action(select(0));
         assert!(self.preview.active.is_none());
         self.tasks[0].windows.truncate(1);
-        assert!(!self.preview_group(DOCK, A::Task(0)));
+        assert!(!self.preview_group(TOOLS, A::Task(0)));
+        self.action(DOCK, A::DockRunning);
+        assert!(!visible(self.windows[TOOLS]));
         self.root.options().set("ShowTopBar", true);
         self.root.options().set("TopBarRunningApps", true);
         self.root.options().set("TopBarEdge", 2);

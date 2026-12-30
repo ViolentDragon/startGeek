@@ -218,18 +218,31 @@ impl Value {
     pub fn pins(&self) -> &[Self] {
         self.cfg().get("DockPins").array()
     }
+    #[cfg(native_test)]
     pub fn groups(&self) -> Vec<String> {
-        let mut seen = HashSet::new();
-        let mut labels = HashSet::new();
-        self.get("CategoryOrder")
-            .array()
-            .iter()
-            .map(Value::string)
-            .chain(self.apps().iter().filter(|a| !a.flag("AllOnly")).map(|a| a.text("Category")))
-            .filter(|s| seen.insert(*s))
-            .filter(|s| labels.insert(s.to_lowercase()))
-            .map(str::to_owned)
-            .collect()
+        self.groups_with_counts().0
+    }
+    // Share the category scan with the tab counters. Cache each spelling
+    // so that case variants do not trigger a linear search for every row.
+    pub fn groups_with_counts(&self) -> (Vec<String>, Vec<usize>) {
+        use std::collections::HashMap;
+        let mut labels = Vec::new();
+        let mut counts = Vec::new();
+        let mut spellings = HashMap::new();
+        let mut folded = HashMap::new();
+        let ordered = self.get("CategoryOrder").array().iter().map(|v| (v.string(), 0));
+        let apps = self.apps().iter().filter(|a| !a.flag("AllOnly")).map(|a| (a.text("Category"), 1));
+        for (key, n) in ordered.chain(apps) {
+            let index = *spellings.entry(key).or_insert_with(|| {
+                *folded.entry(key.to_lowercase()).or_insert_with(|| {
+                    labels.push(key.to_owned());
+                    counts.push(0);
+                    labels.len() - 1
+                })
+            });
+            counts[index] += n;
+        }
+        (labels, counts)
     }
     pub fn default_group(&self, groups: &[String]) -> usize {
         let key = self.cfg().get("DisplayCategory");
@@ -243,9 +256,11 @@ impl Value {
         let mut keys: HashSet<_> = self.apps().iter().map(|a| a.text("Target").to_lowercase()).collect();
         let entries = self.entries();
         let before = entries.len();
-        for a in items {
+        for mut a in items {
             let key = a.text("Target");
             if !key.is_empty() && !key.contains('\0') && keys.insert(key.to_lowercase()) {
+                a.set("IsNew", true);
+                a.compact();
                 entries.push(a);
             }
         }
@@ -285,6 +300,14 @@ impl Value {
                 for (i, (_, _, idx)) in list.iter_mut().zip(keys) {
                     *i = idx;
                 }
+            }
+            // The original "全部" view places newly collected entries first,
+            // newest first, regardless of the sort mode of the remaining rows.
+            if group.is_none() && list.iter().any(|&i| apps[i].flag("IsNew")) {
+                let mut recent: Vec<_> = list.iter().copied().filter(|&i| apps[i].flag("IsNew")).collect();
+                recent.sort_unstable_by(|a, b| b.cmp(a));
+                recent.extend(list.into_iter().filter(|&i| !apps[i].flag("IsNew")));
+                return recent;
             }
             return list;
         }
@@ -500,6 +523,7 @@ pub fn check_search() {
     library.options().set("DisplayCategory", "dEv");
     let groups = library.groups();
     assert_eq!(groups, ["Dev", ""]);
+    assert_eq!(library.groups_with_counts().1, [2, 1]);
     assert_eq!(library.default_group(&groups), 1);
     assert_eq!(library.matches("", Some("Dev"), 0, &[]), [0, 1]);
     library.options().set("DisplayCategory", "");
@@ -624,6 +648,7 @@ fn read_library(file: &File) -> io::Result<Value> {
     Err(io::Error::new(io::ErrorKind::InvalidData, "无法读取收纳库，文件已保留。"))
 }
 
+#[derive(Clone)]
 pub struct Store {
     path: PathBuf,
 }

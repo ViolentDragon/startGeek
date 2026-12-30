@@ -9,6 +9,64 @@ const FRESH: i64 = 240_000_000;
 const PAIR: u64 = 60_000_000;
 pub(super) const OPEN: usize = 9;
 pub(super) const CLEAR_ALL: usize = 510;
+pub(super) const FILTER: usize = 1 << 19;
+const SYSTEM_NOTICES: usize = FILTER + 1;
+const SOURCE: usize = FILTER + 2;
+const PREVIEW_LIMIT: usize = 16;
+const PREVIEW_ROWS: usize = 4;
+const ROW_HEIGHT: i32 = 76;
+
+fn filter_width(name: &str) -> i32 {
+    (18 + name.chars().take(21).map(|c| if c.is_ascii() { 8 } else { 13 }).sum::<i32>()).clamp(44, 162)
+}
+impl Inbox {
+    fn filter_height(&self, update: bool) -> i32 {
+        if self.categories.len() + usize::from(update) < 2 {
+            return 0;
+        }
+        let mut width = 0;
+        for name in &self.categories {
+            width += filter_width(name) + 4;
+            if width > 295 {
+                return 68;
+            }
+        }
+        36
+    }
+    fn inline_count(&self, update: bool) -> usize {
+        let filter = self.inline_filter.as_ref().filter(|_| self.filter_height(update) > 0);
+        self.entries.iter().filter(|e| !e.done && filter.is_none_or(|f| f == &e.source)).count()
+            + usize::from(update && filter.is_none())
+    }
+}
+
+// DesktopIsland.OpenNotifications. Only dispatched by a click on the bell.
+#[cfg(not(native_test))]
+fn system_notifications() {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(version: *mut u32) -> i32;
+    }
+    extern "system" {
+        fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
+    }
+    let mut version = [0u32; 69];
+    version[0] = std::mem::size_of_val(&version) as u32;
+    unsafe {
+        if RtlGetVersion(version.as_mut_ptr()) != 0 {
+            return;
+        }
+        let key = if version[3] >= 22000 { b'N' } else { b'A' };
+        keybd_event(0x5b, 0, 0, 0);
+        keybd_event(key, 0, 0, 0);
+        keybd_event(key, 0, 2, 0);
+        keybd_event(0x5b, 0, 2, 0);
+    }
+}
+#[cfg(native_test)]
+fn system_notifications() {
+    panic!("system notification center must not open in tests");
+}
 pub(super) const INLINE: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -279,8 +337,29 @@ impl App {
         if id & !ACTION_MASK != self.inbox.generation {
             return;
         }
-        if kind == CLEAR_ALL {
-            self.inbox.read(self.store.directory(), |_| true);
+        if kind == SYSTEM_NOTICES {
+            if !self.testing {
+                system_notifications();
+            }
+            return;
+        } else if (FILTER..INLINE).contains(&kind) {
+            let filter = if kind == FILTER {
+                None
+            } else {
+                let Some(source) = self.inbox.categories.get(kind - SOURCE) else { return };
+                Some(source.clone())
+            };
+            if self.inbox.inline_filter != filter {
+                self.inbox.inline_filter = filter;
+                self.inbox.inline_offset = 0;
+                // An old "clear" hit must not be applied to the new source.
+                self.inbox.generation = self.inbox.generation.wrapping_add(ACTION_MASK + 1);
+                self.redraw_inbox();
+            }
+            return;
+        } else if kind == CLEAR_ALL {
+            let filter = self.inbox.inline_filter.clone();
+            self.inbox.read(self.store.directory(), |e| filter.as_ref().is_none_or(|f| *f == e.source));
         } else {
             let idx = if kind == OPEN {
                 let Some(target) = self.inbox.banner.target else { return };
@@ -312,10 +391,41 @@ impl App {
         self.inbox.banner.turn(Instant::now(), false, true);
         self.redraw_inbox();
     }
+    pub(crate) fn has_inline_notices(&self) -> bool {
+        self.inbox.entries.iter().any(|e| !e.done)
+    }
+    fn preview_rows(&self) -> usize {
+        let available = scale(self.screen.h(), 1.0 / self.dpi)
+            - 58
+            - self.island_widget_height()
+            - self.media_height()
+            - self.drive_height()
+            - 46
+            - self.inbox.filter_height(self.updates.available());
+        (available / ROW_HEIGHT).clamp(1, PREVIEW_ROWS as i32) as usize
+    }
+    pub(crate) fn island_notice_height(&self) -> i32 {
+        let update = self.updates.available();
+        let count = self.inbox.inline_count(update);
+        let filters = self.inbox.filter_height(update);
+        46 + filters + if count == 0 { 32 } else { ROW_HEIGHT * count.min(self.preview_rows()) as i32 }
+    }
     pub(crate) fn island_inbox_scroll(&mut self, step: i32) {
-        let count = self.inbox.entries.iter().filter(|v| !v.done).count();
-        self.inbox.inline_offset =
-            self.inbox.inline_offset.saturating_add_signed(step as isize).min(count.saturating_sub(3));
+        let update = self.updates.available();
+        let count = self.inbox.inline_count(update).min(PREVIEW_LIMIT);
+        if matches!(self.hover[ISLAND], A::Inbox(id) if (FILTER..INLINE).contains(&(id & ACTION_MASK))) {
+            self.inbox.inline_category_start = self
+                .inbox
+                .inline_category_start
+                .saturating_add_signed(step as isize)
+                .min(self.inbox.categories.len().saturating_sub(1));
+        } else {
+            self.inbox.inline_offset = self
+                .inbox
+                .inline_offset
+                .saturating_add_signed(step as isize)
+                .min(count.saturating_sub(self.preview_rows()));
+        }
         redraw(self.windows[ISLAND]);
     }
     #[cfg(native_test)]
@@ -331,15 +441,16 @@ impl App {
             self.inbox.entries.push(entry);
         }
         self.inbox.recalc();
+        self.arrange_island();
         self.paint(ISLAND);
         let generation = self.inbox.generation;
         assert!(self.hits[ISLAND].iter().any(|(_, a)| *a == A::Inbox(generation + INLINE)));
-        assert_eq!(self.inbox.seen.len(), 3);
+        assert_eq!(self.inbox.seen.len(), 8);
         assert_eq!(self.inbox.selected().count(), 8);
         self.island_scroll(99);
         self.paint(ISLAND);
-        assert_eq!(self.inbox.inline_offset, 5);
-        assert_eq!(self.inbox.seen.len(), 6);
+        assert_eq!(self.inbox.inline_offset, 8 - self.preview_rows());
+        assert_eq!(self.inbox.seen.len(), 8);
         assert_eq!(self.inbox.selected().count(), 8);
         assert!(self.hits[ISLAND].iter().any(|(_, a)| *a == A::Inbox(generation + INLINE + 7)));
         super::super::check::capture(self, base, ISLAND, "island-inbox");
@@ -349,90 +460,188 @@ impl App {
         self.inbox_action(generation + ROW + 1);
         self.inbox_action(generation + CLEAR_ALL);
         assert_eq!(self.inbox.selected().count(), 7, "stale clear must be ignored");
+        self.inbox.entries[1].source = "Outlook".into();
+        self.inbox.recalc();
+        self.arrange_island();
+        self.paint(ISLAND);
+        let filter = self.inbox.generation + SOURCE;
+        assert!(self.hits[ISLAND].iter().any(|(_, a)| *a == A::Inbox(filter)));
+        self.action(ISLAND, A::Inbox(filter));
+        assert_eq!(self.inbox.inline_filter.as_deref(), Some("Outlook"));
+        assert_eq!(self.inbox.inline_count(false), 1);
+        assert_eq!(self.inbox.inline_count(true), 1);
+        super::super::check::capture(self, base, ISLAND, "island-filter");
+        self.inbox_action(self.inbox.generation + CLEAR_ALL);
+        assert_eq!(self.inbox.selected().count(), 6);
+        assert!(self.inbox.entries.iter().all(|e| e.done || e.source == "Teams"));
+        assert_eq!(self.inbox.inline_count(true), 7);
         self.inbox_action(self.inbox.generation + CLEAR_ALL);
         assert_eq!(self.inbox.selected().count(), 0);
         assert!(self.inbox.seen.is_empty());
         self.inbox = previous;
     }
     pub(crate) fn island_inbox(&mut self, c: &Canvas, hits: &mut Hits, slot: Rect) {
+        let rows_per_page = self.preview_rows();
         let state = &mut self.inbox;
         let hot = self.hover[ISLAND];
-        let count = state.entries.iter().filter(|e| !e.done).count();
-        state.inline_offset = state.inline_offset.min(count.saturating_sub(3));
-        let label = if count > 99 { "99+".to_owned() } else { count.to_string() };
-        c.bold(rect(slot.x + 3, slot.y, slot.w() - 204, 32), &format!("今日通知  ·  {label}"), 15, 0xf9fafc);
-        let button = |hits: &mut Hits, b: Rect, id: usize, s: &str| {
-            let a = A::Inbox(id);
-            c.fill(b, 10, if hot == a { 0x30465d } else { 0x1b2a3b });
-            c.center(b, s, 12, 0x84e9c2);
-            hits.push((b, a));
-        };
-        if count > 0 {
-            button(
-                hits,
-                rect(slot.right - 175, slot.y + 2, 80, 28),
-                state.generation + CLEAR_ALL,
-                "一键清除",
-            );
+        let update = self.updates.available();
+        let filters = state.filter_height(update);
+        if filters == 0 {
+            state.inline_filter = None;
+            state.inline_category_start = 0;
         }
-        button(hits, rect(slot.right - 89, slot.y + 2, 88, 28), 0, "消息中心  ›");
-        let rows = rect(slot.x, slot.y + 37, slot.w(), slot.h() - 38);
-        c.fill(rows, 14, 0x162132);
+        let filter = state.inline_filter.as_ref();
+        let count = state.inline_count(update);
+        let limit = count.min(PREVIEW_LIMIT);
+        state.inline_offset = state.inline_offset.min(limit.saturating_sub(rows_per_page));
+        let generation = state.generation;
+        c.bold(rect(slot.x + 6, slot.y, 40, 32), "通知", 15, 0xf9fafc);
+        if count > 0 {
+            let badge = rect(slot.x + 43, slot.y + 6, if count < 10 { 22 } else { 32 }, 20);
+            c.fill(badge, 10, 0x284648);
+            c.center_bold(badge, &count.to_string(), 12, 0x84e9c2);
+        }
+        let button = |hits: &mut Hits, b: Rect, id: usize, label: &str, selected: bool, enabled: bool| {
+            let a = A::Inbox(id);
+            if selected || hot == a && enabled {
+                c.fill(b, 10, if selected { 0x284648 } else { 0x30465d });
+            }
+            c.center(
+                b,
+                label,
+                13,
+                if !enabled {
+                    0x677689
+                } else if selected {
+                    0x84e9c2
+                } else {
+                    0xedf2fc
+                },
+            );
+            if enabled {
+                hits.push((b, a));
+            }
+        };
+        let mut right = slot.right;
+        if state.access == Access::Unspecified {
+            right -= 48;
+            button(hits, rect(right, slot.y + 2, 48, 28), PROMPT, "授权", false, true);
+        }
+        let bell = rect(right - 32, slot.y, 32, 32);
+        let bell_action = A::Inbox(generation + SYSTEM_NOTICES);
+        if hot == bell_action {
+            c.fill(bell, 10, 0x30465d);
+        }
+        c.glyph(bell, 0xea8f, 17, 0x84e9c2);
+        hits.push((bell, bell_action));
+        button(
+            hits,
+            rect(bell.x - 79, slot.y + 2, 76, 28),
+            generation + CLEAR_ALL,
+            if filter.is_some() { "清除此类" } else { "一键清除" },
+            false,
+            count > usize::from(update && filter.is_none()),
+        );
+        if filters > 0 {
+            let y = slot.y + 36;
+            button(hits, rect(slot.x + 2, y, 48, 28), generation + FILTER, "全部", filter.is_none(), true);
+            let left = slot.x + 53;
+            let mut x = left;
+            let mut top = y;
+            for (i, name) in state.categories.iter().enumerate().skip(state.inline_category_start) {
+                let w = filter_width(name);
+                if x + w > slot.right - 2 {
+                    x = left;
+                    top += 32;
+                }
+                if top >= y + filters {
+                    break;
+                }
+                button(hits, rect(x, top, w, 28), generation + SOURCE + i, name, filter == Some(name), true);
+                x += 4 + w;
+            }
+        }
+        let rows = rect(slot.x, slot.y + 36 + filters, slot.w(), slot.h() - 46 - filters);
         if count == 0 {
-            c.center(rows, "暂无未读通知", 14, 0xbecadc);
+            let label = match state.access {
+                Access::Denied => "Windows 通知权限已关闭。",
+                Access::Failed => "读取失败，稍后将自动重试。",
+                Access::Unspecified => "授权后可查看 Windows 通知详情。",
+                _ => "暂无通知",
+            };
+            c.text(rect(rows.x + 6, rows.y, rows.w() - 12, rows.h()), label, 13, 0xbecadc);
             return;
         }
-        let h = (rows.h() / 3).max(1);
+        c.fill(rows, 16, 0x162132);
         let previous = state.seen.len();
-        for (j, (i, entry)) in state
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.done)
-            .skip(state.inline_offset)
-            .take(3)
-            .enumerate()
-        {
-            let top = rows.y + j as i32 * h;
-            let body = rect(rows.x + 3, top + 2, rows.w() - 43, h - 4);
-            let check = rect(body.right + 2, top + (h - 30) / 2, 31, 30);
-            let open = A::Inbox(state.generation + INLINE + i);
-            let read = A::Inbox(state.generation + ROW + 2 * i + 1);
+        let mut index = usize::from(update && filter.is_none());
+        if index == 1 && state.inline_offset == 0 {
+            let b = rect(rows.x + 2, rows.y + 1, rows.w() - 4, ROW_HEIGHT - 2);
+            if hot == A::Inbox(UPDATE) {
+                c.fill(b, 14, 0x263a52);
+            }
+            c.icon(rect(b.x + 9, b.y + 20, 34, 34), self.logo);
+            c.bold(rect(b.x + 53, b.y + 10, b.w() - 70, 22), "启格更新", 14, 0x84e9c2);
+            c.text(rect(b.x + 53, b.y + 35, b.w() - 70, 24), &self.updates.note(), 13, 0xbecadc);
+            hits.push((b, A::Inbox(UPDATE)));
+        }
+        for (i, entry) in state.entries.iter().enumerate() {
+            if entry.done || filter.is_some_and(|f| f != &entry.source) {
+                continue;
+            }
+            state.seen.insert(Mark::of(entry));
+            let row = index;
+            index += 1;
+            if row < state.inline_offset || row >= limit || row >= state.inline_offset + rows_per_page {
+                continue;
+            }
+            let top = rows.y + (row - state.inline_offset) as i32 * ROW_HEIGHT;
+            let body = rect(rows.x + 2, top + 1, rows.w() - 4, ROW_HEIGHT - 2);
+            let open = A::Inbox(generation + INLINE + i);
             if hot == open {
-                c.fill(body, 10, 0x263a52);
+                c.fill(body, 14, 0x263a52);
             }
-            if hot == read {
-                c.fill(check, 10, 0x263a52);
+            if top > rows.y {
+                c.fill(rect(rows.x + 56, top, rows.w() - 68, 1), 0, 0x2c3c52);
             }
-            let stamp = entry.stamp.minute;
-            c.text(rect(body.x + 9, top, 86, h), &entry.source, 13, 0x84e9c2);
-            let (title, bodytext) = entry.summary();
-            let text = if title != entry.source {
-                title
-            } else if bodytext.is_empty() {
-                "有新消息，点击查看"
+            let icon = rect(body.x + 9, top + 21, 34, 34);
+            let path = entry
+                .window
+                .as_ref()
+                .map(|w| w.path.as_str())
+                .filter(|p| !p.is_empty())
+                .or_else(|| self.tasks.iter().find(|t| entry.matches(&t.path)).map(|t| t.path.as_str()));
+            let handle = path.map_or(0, |p| self.worker.icon(p));
+            if handle != 0 {
+                c.icon(icon, handle);
             } else {
-                &bodytext
-            };
-            c.text(rect(body.x + 97, top, body.w() - 152, h), text, 13, 0xedf2fc);
+                c.fill(icon, 11, 0x284648);
+                let end = entry.source.chars().next().map_or(0, char::len_utf8);
+                c.center_bold(icon, &entry.source[..end], 15, 0x84e9c2);
+            }
+            let (title, summary) = entry.summary();
+            c.bold(rect(body.x + 53, top + 8, body.w() - 136, 22), title, 14, 0x84e9c2);
+            let stamp = entry.stamp.minute;
             c.center(
-                rect(body.right - 52, top, 50, h),
+                rect(body.right - 78, top + 8, 50, 22),
                 &format!("{:02}:{:02}", stamp / 60, stamp % 60),
                 12,
                 0xbecadc,
             );
-            c.glyph(check, 0xe73e, 13, 0x84e9c2);
-            if j > 0 {
-                c.fill(rect(rows.x + 13, top, rows.w() - 26, 1), 0, 0x2c3c52);
-            }
+            c.paragraph(
+                rect(body.x + 53, top + 31, body.w() - 82, 38),
+                if summary.is_empty() { "有新消息，点击查看" } else { &summary },
+                13,
+                0xbecadc,
+            );
+            c.glyph(rect(body.right - 25, top, 20, ROW_HEIGHT), 0xe76c, 11, 0xbecadc);
             hits.push((body, open));
-            hits.push((check, read));
-            state.seen.insert(Mark::of(entry));
         }
-        if count > 3 {
+        if limit > rows_per_page {
             let height = (rows.h() - 16).max(12);
-            let thumb = (height * 3 / count as i32).max(12);
-            let top = rows.y + 8 + (height - thumb) * state.inline_offset as i32 / (count as i32 - 3);
+            let thumb = (height * rows_per_page as i32 / limit as i32).max(12);
+            let top =
+                rows.y + 8 + (height - thumb) * state.inline_offset as i32 / (limit - rows_per_page) as i32;
             c.fill(rect(rows.right - 5, top, 3, thumb), 2, 0x697e98);
         }
         if state.seen.len() != previous {

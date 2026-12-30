@@ -25,6 +25,7 @@ pub enum ResultItem {
     Loaded(Arc<str>, Icon, Option<String>),
     Scanned(u64, Vec<Value>),
     Failed(String),
+    Opened(String),
     Running(Vec<Task>),
 }
 #[derive(Default, PartialEq, Debug)]
@@ -79,6 +80,7 @@ pub struct Worker {
     pub rx: Receiver<ResultItem>,
     tx: Sender<ResultItem>,
     request: Sender<Weak<str>>,
+    initial_requests: Option<Receiver<Weak<str>>>,
     panel: H,
     pending: HashSet<Arc<str>>,
     cache: VecDeque<(String, Icon)>,
@@ -96,7 +98,27 @@ impl Worker {
     pub fn new(panel: H) -> Self {
         let (tx, rx) = mpsc::channel();
         let (request, requests) = mpsc::channel::<Weak<str>>();
-        let sender = tx.clone();
+        Self {
+            tx,
+            rx,
+            request,
+            initial_requests: Some(requests),
+            panel,
+            pending: HashSet::new(),
+            cache: VecDeque::new(),
+            images: VecDeque::new(),
+            links: HashMap::new(),
+        }
+    }
+    // Launch after the frame which first requested an icon. A launcher
+    // with only embedded icons needs no idle COM thread.
+    pub fn start_icons(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let Some(requests) = self.initial_requests.take() else { return };
+        let sender = self.tx.clone();
+        let panel = self.panel;
         thread::spawn(move || unsafe {
             background_priority();
             let init = CoInitializeEx(0, 2) >= 0;
@@ -133,16 +155,6 @@ impl Worker {
                 CoUninitialize();
             }
         });
-        Self {
-            tx,
-            rx,
-            request,
-            panel,
-            pending: HashSet::new(),
-            cache: VecDeque::new(),
-            images: VecDeque::new(),
-            links: HashMap::new(),
-        }
     }
     pub fn accept(&mut self, path: Arc<str>, icon: Icon, link: Option<String>) -> bool {
         if !self.pending.get(&path).is_some_and(|current| Arc::ptr_eq(current, &path)) {
@@ -180,6 +192,11 @@ impl Worker {
             let key: Arc<str> = Arc::from(path);
             if self.request.send(Arc::downgrade(&key)).is_ok() {
                 self.pending.insert(key);
+                if self.initial_requests.is_some() && self.pending.len() == 1 {
+                    if unsafe { PostMessageW(self.panel, READY, 0, 0) } == 0 {
+                        self.start_icons();
+                    }
+                }
             }
         }
         0
@@ -253,6 +270,8 @@ impl Worker {
             } != 1
             {
                 deliver(panel, &tx, ResultItem::Failed(path));
+            } else if args.is_empty() {
+                deliver(panel, &tx, ResultItem::Opened(path));
             }
         });
     }

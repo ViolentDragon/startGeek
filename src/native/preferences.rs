@@ -299,7 +299,7 @@ impl App {
                         true,
                     );
                     f.button(rect(410, 478, 158, 38), A::Phone(0), "手机互联", false);
-                    f.button(rect(580, 478, 122, 38), A::Widget(0), "天气城市", false);
+                    f.button(rect(580, 478, 122, 38), A::IslandCity, "天气城市", false);
                     f.button(rect(714, 478, 106, 38), A::Widget(1), "新闻", false);
                     f.button(rect(832, 478, 120, 38), A::Widget(2), "日历日程", false);
                     self.media_preferences(c, f.hits);
@@ -333,8 +333,19 @@ impl App {
                         f.s.muted,
                     );
                     for (j, label) in ["天气城市", "新闻", "日历日程"].iter().enumerate() {
-                        f.button(rect(217 + j as i32 * 184, 438, 170, 39), A::Widget(j), label, false);
+                        f.button(
+                            rect(217 + j as i32 * 184, 438, 170, 39),
+                            if j == 0 { A::IslandCity } else { A::Widget(j) },
+                            label,
+                            false,
+                        );
                     }
+                    c.text(
+                        rect(217, 484, 690, 36),
+                        &format!("灵动岛天气城市　{}", cfg.text("IslandCity")),
+                        14,
+                        f.s.muted,
+                    );
                 } else if self.island_tab == 2 {
                     f.row(
                         120,
@@ -366,6 +377,21 @@ impl App {
                     );
                     f.button(rect(650, 352, 126, 37), A::Pet(1), "选择形象", false);
                     f.button(rect(788, 352, 142, 37), A::Pet(3), "导入 GIF", true);
+                    c.box_at(rect(217, 440, 735, 118), 14, f.s.card, f.s.stroke);
+                    c.bold(rect(237, 448, 200, 34), "桌宠壁纸来源", 16, f.s.text);
+                    let source = pet::wall_source(cfg);
+                    for (i, (id, text)) in
+                        [(8, "内置壁纸"), (7, "本地文件夹…"), (17, "Wallpaper Engine"), (18, "哲风在线壁纸")]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        f.button(
+                            rect(237 + 175 * i as i32, 492, 166, 40),
+                            A::Pet(id),
+                            text,
+                            source == id as u32,
+                        );
+                    }
                 } else {
                     f.button(rect(830, 163, 122, 35), A::NewTodo, "＋ 添加待办", true);
                     c.bold(rect(218, 160, 282, 40), "待办事项", 17, f.s.text);
@@ -498,6 +524,7 @@ impl App {
                         f.button(rect(793, 104, 135, 38), A::CancelUpdate, "取消", false);
                     }
                 } else {
+                    f.button(rect(682, 104, 82, 38), A::RefreshUpdate, "刷新", false);
                     f.button(rect(776, 104, 152, 38), A::Update, self.updates.label(), true);
                 }
                 c.text(rect(239, 168, 680, 36), &self.updates.note(), 14, f.s.highlight);
@@ -526,6 +553,7 @@ impl App {
                     "发现新版后自动下载并校验，安装需要手动确认。",
                     cfg.flag("RustDownloadUpdates"),
                 );
+                f.button(rect(498, 561, 200, 38), A::ProjectHome, "项目主页", false);
                 c.text(
                     rect(219, 526, 725, 31),
                     "下载后会校验版本和文件完整性，确认安装后自动重启启格。",

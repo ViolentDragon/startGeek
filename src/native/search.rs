@@ -124,16 +124,66 @@ impl App {
         self.index.pending = None;
         REQUEST.set((0, 0));
         if msg == REPLY {
-            let mut seen: HashSet<_> =
-                self.root.apps().iter().map(|a| a.text("Target").to_lowercase()).collect();
-            self.index.items =
-                RESULTS.take().into_iter().filter(|v| seen.insert(v.text("Target").to_lowercase())).collect();
+            // Launcher.Search: return only Everything hits. Reuse the exact
+            // collected row (name, custom icon and commands) for a matching target.
+            let mut found = std::collections::HashMap::new();
+            for item in RESULTS.take() {
+                let target = item.text("Target").to_lowercase();
+                let at = self.index.items.len();
+                if let std::collections::hash_map::Entry::Vacant(slot) = found.entry(target) {
+                    slot.insert(at);
+                    self.index.items.push(item);
+                }
+            }
+            let base = self.root.apps().len();
+            self.view = (base..base + self.index.items.len()).collect();
+            for (i, app) in self.root.apps().iter().enumerate() {
+                if found.is_empty() {
+                    break;
+                }
+                if let Some(at) = found.remove(&app.text("Target").to_lowercase()) {
+                    self.view[at] = i;
+                }
+            }
+            let mut next = base;
+            let mut entries = self.view.iter_mut();
+            self.index.items.retain(|_| {
+                let id = entries.next().unwrap();
+                if *id < base {
+                    return false;
+                }
+                *id = next;
+                next += 1;
+                true
+            });
+            self.view.sort_by_cached_key(|&i| {
+                let item = if i < base { &self.root.apps()[i] } else { &self.index.items[i - base] };
+                let name = item.text("Name");
+                (crate::data::initial(name), name.to_lowercase())
+            });
+            self.refresh_panel_letters();
             self.index.note = "";
-            self.view.extend(self.root.apps().len()..self.root.apps().len() + self.index.items.len());
         } else {
-            self.index.note = "Everything 未连接，显示收纳库结果";
+            self.index.note = "未连接";
         }
         redraw(self.windows[PANEL]);
+    }
+}
+#[cfg(native_test)]
+impl App {
+    pub(super) fn check_index_results(&mut self) {
+        let original = self.root.apps()[0].clone();
+        let mut external = original.clone();
+        external.set("Name", "Example");
+        external.set("Target", "X:\\Example.exe");
+        RESULTS.replace(vec![original.clone(), original, external]);
+        self.index_reply(REPLY, self.index.serial);
+        assert_eq!(self.view.len(), 2);
+        assert!(self.view.contains(&0) && self.view.contains(&self.root.apps().len()));
+        self.filter();
+        self.index_reply(FAILED, self.index.serial);
+        assert_eq!(self.index.note, "未连接");
+        assert!(self.view.is_empty());
     }
 }
 #[cfg(native_test)]

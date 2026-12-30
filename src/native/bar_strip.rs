@@ -232,18 +232,27 @@ impl App {
                 self.rail_count(mask) * step
             }
         });
+        let mut style = style;
+        if !side && style.news > 0 && !style.crowded && self.top_headline() != "新闻" {
+            let available = axis.len
+                - 2 * GUTTER
+                - style.launch
+                - style.weather
+                - style.date
+                - style.time
+                - style.status
+                - count * 32;
+            style.news = available.clamp(style.news, 370);
+        }
         // Fully zero alpha would let mouse input pass to the desktop.
         // One alpha unit preserves the transparent drag target.
-        c.tint(rect(0, 0, c.w, c.h), 15, GLASS, if clear { 1 } else { 219 });
-        if !clear {
-            c.tint(rect(1, 1, c.w - 2, 1), 0, WHITE, 35);
-        }
+        c.tint(rect(0, 0, c.w, c.h), 0, WHITE, if clear { 1 } else { 22 });
         let end = self.indicators(c, hits, style.flags, axis.len - GUTTER, style.compact, style.step);
         let mut begin = GUTTER;
         for (width, action, glyph, label) in [
             (style.launch, A::Panel, 0xe80a, "应用"),
             (style.weather, A::Widget(0), 0xe753, "天气"),
-            (style.news, A::Widget(1), 0xe900, "新闻"),
+            (style.news, A::Widget(1), 0xe900, if side { "新闻" } else { self.top_headline() }),
         ] {
             if width <= 0 {
                 continue;
@@ -271,7 +280,7 @@ impl App {
                     label
                 };
                 let r = rect(b.x + 31, b.y, b.w() - 34, b.h());
-                let size = if side { 13 } else { 14 };
+                let size = 13;
                 if clear {
                     c.text(shifted(r), label, size, 0x1e2c40);
                 }

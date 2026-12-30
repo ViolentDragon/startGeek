@@ -309,6 +309,9 @@ impl Mask {
     }
 
     fn restore(&mut self, shell: impl Fn(Window,Option<u32>)->u32) -> io::Result<()> {
+        // Restore Explorer first. A blocked SHAppBarMessage or work area
+        // change must never leave an otherwise visible tray at alpha zero.
+        self.saved.retain(|s| !s.restore());
         self.areas.retain(|a| !a.restore());
         if (self.restore_auto_hide || self.undo_auto_hide) && !self.bars.is_empty() {
             let w=self.bars[0];
@@ -322,7 +325,6 @@ impl Mask {
                 self.undo_auto_hide=false;
             }
         }
-        self.saved.retain(|s| !s.restore());
         self.persist()
     }
 

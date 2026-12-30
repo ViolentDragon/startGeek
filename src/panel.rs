@@ -20,9 +20,10 @@ pub extern "system" fn qige_startup(visible:i32, work_area:i32, phase:i32)->i32 
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub struct Panel {
-    mode:i32, flags:i32, group_row:i32, search_row:i32, group_inset:i32,
-    search_start:i32, search_end:i32, status_end:i32, visible:i32,
+    pub mode:i32, pub flags:i32, pub group_row:i32, pub search_row:i32, pub group_inset:i32,
+    pub search_start:i32, pub search_end:i32, pub status_end:i32, pub visible:i32,
 }
 #[no_mangle]
 pub extern "system" fn qige_panel(p:&mut Panel) {
@@ -44,10 +45,11 @@ pub extern "system" fn qige_panel(p:&mut Panel) {
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub struct Viewport {
-    width:f64, height:f64, row_height:f64,
-    count:i32, top:i32, columns:i32, rows:i32, last:i32,
-    page:i32, pages:i32, first:i32, visible:i32,
+    pub width:f64, pub height:f64, pub row_height:f64,
+    pub count:i32, pub top:i32, pub columns:i32, pub rows:i32, pub last:i32,
+    pub page:i32, pub pages:i32, pub first:i32, pub visible:i32,
 }
 #[no_mangle]
 pub extern "system" fn qige_viewport(v:&mut Viewport) {

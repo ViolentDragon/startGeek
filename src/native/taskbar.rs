@@ -26,6 +26,18 @@ struct Lease {
     armed: bool,
 }
 impl Lease {
+    fn wait_for_restore(self, until: Instant) -> bool {
+        // Explorer can stop answering shell messages. The independent guard
+        // keeps restoring after process exit when the pipe closes.
+        while !self.worker.is_finished() {
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.worker.join();
+        true
+    }
     fn begin(recovery: bool) -> io::Result<Self> {
         let (stop, rx) = mpsc::channel();
         let (tx, ready) = mpsc::channel();
@@ -110,6 +122,20 @@ impl Taskbar {
     pub(super) fn release(&mut self) {
         if let Some(lease) = &mut self.lease {
             lease.stop.take();
+        }
+    }
+    pub(super) fn shutdown(&mut self, dir: &Path) {
+        self.release();
+        let until = Instant::now() + Duration::from_secs(3);
+        if let Some(lease) = self.lease.take() {
+            if !lease.wait_for_restore(until) {
+                return;
+            }
+        }
+        if pending(dir) {
+            if let Ok(lease) = Lease::begin(true) {
+                lease.wait_for_restore(until);
+            }
         }
     }
     fn tick(&mut self, dir: &Path, wanted: bool, alongside: bool) -> bool {

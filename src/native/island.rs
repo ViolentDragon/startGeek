@@ -37,18 +37,25 @@ impl App {
         if self.root.cfg().flag("HideIsland") {
             self.reset_widget();
         }
-        let h = if self.island.inbox || self.island_mode() != 3 { 222 } else { 58 };
-        self.island_layout(self.screen, 420, h + self.media_height() + self.drive_height());
+        let h = 58 + self.island_widget_height() + self.island_notice_height();
+        self.island_layout(self.screen, 372, h + self.media_height() + self.drive_height());
+    }
+    pub(super) fn island_widget_height(&self) -> i32 {
+        if self.island_editing() {
+            return 164;
+        }
+        match self.island_mode() {
+            0 => 118,
+            1 => 116 + self.root.cfg().get("IslandTodos").array().len().min(ROWS) as i32 * 31,
+            2 => 174,
+            _ => 0,
+        }
     }
     pub(crate) fn island_clock(&self, c: &Canvas, slot: Rect) {
         let t = time();
-        c.bold(rect(slot.x, slot.y, 57, slot.h()), &format!("{:02}:{:02}", t.hour, t.minute), 16, LIGHT);
-        c.text(
-            rect(slot.x + 57, slot.y, slot.w() - 57, slot.h()),
-            &format!("{}月{}日", t.month, t.day),
-            13,
-            MUTED,
-        );
+        let x = slot.x + (slot.w() - 128) / 2;
+        c.center(rect(x, slot.y, 128, 16), &format!("{}年{}月{}日", t.year, t.month, t.day), 12, MUTED);
+        c.center_bold(rect(x, slot.y + 16, 128, 24), &format!("{:02}:{:02}", t.hour, t.minute), 20, 0xffffff);
     }
     pub(super) fn island(&mut self, c: &Canvas, hits: &mut Hits) {
         let Some(body) = self.island_surface(c) else {
@@ -60,54 +67,48 @@ impl App {
         let cfg = self.root.cfg();
         let detached = cfg.flag("RustPet");
         let pinned = cfg.flag("IslandAlwaysVisible");
-        let start = if pinned && !detached { header.x + 70 } else { header.x + 15 };
-        let end = if !pinned && !detached { header.right - 70 } else { header.right - 10 };
-        let unread = self.unread();
-        let slot = rect(start, header.y + 4, end - start - if expanded { 180 } else { 0 }, 40);
+        // IslandPetDrag.SetAlwaysVisible mirrors the two end slots, never the text.
+        let slot = rect(header.x + (header.w() - 128) / 2, header.y + 4, 128, 40);
+        let actions = if pinned { header.right - 12 - if expanded { 72 } else { 36 } } else { header.x + 12 };
         if !self.pet.header(c, hits, pinned, expanded, detached, header) {
             if !self.island_prompt(c, hits, slot, expanded) {
                 self.island_clock(c, slot);
                 hits.push((slot, A::Widget(2)));
-                if !expanded && unread == 0 && self.drive_count() > 0 {
-                    c.glyph(rect(end - 36, slot.y + 3, 32, 34), 0xe88e, 17, AQUA);
-                }
-                if !expanded && unread > 0 {
-                    let badge = rect(end - 44, slot.y + 9, 40, 22);
-                    c.fill(badge, 11, 0xe04e68);
-                    c.center(
-                        badge,
-                        &if unread > 99 { "99+".into() } else { unread.to_string() },
-                        12,
-                        0xffffff,
-                    );
-                    hits.push((badge, A::Inbox(0)));
-                }
+            }
+            if self.unread() > 0 {
+                let x = if pinned { actions - 10 } else { actions + if expanded { 76 } else { 40 } };
+                c.fill(rect(x, header.y + 21, 6, 6), 3, 0xff605f);
+                hits.push((rect(x - 4, header.y + 17, 14, 14), A::Inbox(0)));
             }
             if expanded {
-                for (idx, (action, glyph)) in [
-                    (if self.island.inbox { A::Island(5) } else { A::Inbox(0) }, 0xe715),
-                    (A::Media(0), 0xe8d6),
-                    (A::Phone(0), 0xe8ea),
-                    (A::Panel, 0xe71d),
-                    (A::NewTodo, 0xe710),
-                    (A::Page(2), 0xe713),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let b = rect(slot.right + idx as i32 * 30, header.y + 9, 30, 30);
-                    let on = idx == 0 && self.island.inbox
-                        || idx == 1 && self.media_height() != 0
-                        || idx == 4 && self.island_editing();
-                    if on || self.hover[ISLAND] == action {
-                        c.fill(b, 10, HOT);
-                    }
-                    self.island_glyph(c, b, action, glyph, 16, if on { AQUA } else { LIGHT });
-                    if idx == 0 && unread > 0 {
-                        c.fill(rect(b.right - 9, b.y + 1, 8, 8), 4, 0xf24962);
-                    }
-                    hits.push((b, action));
+                let b = rect(actions, header.y + 6, 36, 36);
+                if self.hover[ISLAND] == A::Phone(0) {
+                    c.fill(b, 12, HOT);
                 }
+                self.island_glyph(c, b, A::Phone(0), 0xe8ea, 18, LIGHT);
+                hits.push((b, A::Phone(0)));
+            }
+            let b = rect(actions + if expanded { 36 } else { 0 }, header.y + 6, 36, 36);
+            if self.hover[ISLAND] == A::Media(0) {
+                c.fill(b, 12, HOT);
+            }
+            for (i, h) in [8, 15, 21, 13, 9].into_iter().enumerate() {
+                let h = self.music_bar_height(i, h);
+                c.fill(
+                    rect(b.x + 6 + i as i32 * 5, b.y + (36 - h) / 2, 3, h),
+                    2,
+                    if self.media_height() > 0 { AQUA } else { LIGHT },
+                );
+            }
+            hits.push((b, A::Media(0)));
+            let drives = self.drive_count();
+            if drives > 0 {
+                c.center(
+                    rect(if pinned { header.x + 65 } else { header.right - 109 }, header.y + 12, 44, 24),
+                    &format!("U盘 {drives}"),
+                    11,
+                    AQUA,
+                );
             }
         }
         if !expanded {
@@ -124,11 +125,10 @@ impl App {
             self.drive_card(c, hits, rect(body.x, y, body.w(), usb));
             y += usb;
         }
-        let slot = rect(body.x, y, body.w(), 164);
-        if self.island.inbox {
-            self.island_inbox(c, hits, rect(slot.x + 14, slot.y, slot.w() - 28, slot.h()));
-            return;
-        }
+        let height = self.island_widget_height();
+        let slot = rect(body.x + 13, y, body.w() - 26, height - 8);
+        let notices = rect(body.x + 13, y + height, body.w() - 26, self.island_notice_height());
+        self.island_inbox(c, hits, notices);
         let mode = self.island_mode();
         if mode == 3 {
             return;
@@ -137,35 +137,37 @@ impl App {
             self.draw_todo_input(c, hits, slot);
             return;
         }
-        c.fill(rect(slot.x + 16, y, slot.w() - 32, 1), 0, 0x293a50);
-        let count = self.root.cfg().get("IslandTodos").array().iter().filter(|v| !v.flag("Done")).count();
-        for (j, label) in ["天气".into(), format!("待办  {count}"), "新闻".into()].iter().enumerate() {
-            let b = rect(slot.x + 14 + 84 * j as i32, y + 5, 80, 29);
-            let action = A::Island(j);
-            let selected = mode == j as i32;
-            if selected || self.hover[ISLAND] == action {
-                c.fill(b, 10, if selected { 0x234445 } else { HOT });
-            }
-            c.center(b, label, 13, if selected { AQUA } else { MUTED });
-            hits.push((b, action));
-        }
-        let action = if mode == 1 { A::NewTodo } else { A::Island(6) };
-        let b = rect(slot.right - 109, y + 5, 95, 29);
-        if self.hover[ISLAND] == action {
-            c.fill(b, 9, HOT);
-        }
-        c.center(b, if mode == 1 { "＋ 添加待办" } else { "刷新" }, 13, AQUA);
-        hits.push((b, action));
-        let card = rect(slot.x + 14, y + 39, slot.w() - 28, 124);
+        c.fill(slot, 17, 0x1f2d40);
+        let card = rect(slot.x + 14, y + 38, slot.w() - 28, slot.h() - 90);
         match mode {
-            0 => self.island_weather(c, hits, card),
-            2 => self.island_news(c, hits, card),
+            0 => {
+                self.island_weather(c, hits, slot);
+                let refresh = rect(slot.right - 64, y + 6, 54, 27);
+                c.center(refresh, "刷新", 13, AQUA);
+                hits.push((refresh, A::Island(6)));
+            }
+            2 => {
+                c.bold(rect(slot.x + 14, y + 8, 65, 25), "即时新闻", 14, LIGHT);
+                c.text(rect(slot.x + 84, y + 8, 107, 25), "IT之家", 12, MUTED);
+                let refresh = rect(slot.right - 64, y + 6, 54, 27);
+                c.center(refresh, "刷新", 13, AQUA);
+                hits.push((refresh, A::Island(6)));
+                self.island_news(c, hits, rect(card.x, card.y, card.w(), 124));
+            }
             _ => {
                 let todos = self.root.cfg().get("IslandTodos").array();
+                let count = todos.iter().filter(|t| !t.flag("Done")).count();
+                c.bold(rect(card.x, y + 7, 95, 25), "待办", 14, LIGHT);
+                c.text(rect(card.right - 100, y + 7, 100, 25), &format!("{count} 项未完成"), 12, MUTED);
+                let input = rect(card.x, slot.bottom - 45, card.w() - 62, 34);
+                c.fill(input, 10, 0x162132);
+                c.text(input.inset(6), "输入待办，回车添加", 13, MUTED);
+                let add = rect(input.right + 8, input.y, 54, 34);
+                c.fill(add, 14, HOT);
+                c.center(add, "添加", 13, AQUA);
+                hits.push((input, A::NewTodo));
+                hits.push((add, A::NewTodo));
                 self.island.start = self.island.start.min(todos.len().saturating_sub(ROWS));
-                if todos.is_empty() {
-                    c.center(card, "点击 ＋ 添加待办", 14, MUTED);
-                }
                 for (row, (i, item)) in
                     todos.iter().enumerate().skip(self.island.start).take(ROWS).enumerate()
                 {
@@ -199,7 +201,10 @@ impl App {
         }
     }
     pub(super) fn island_scroll(&mut self, step: i32) {
-        if self.island.inbox {
+        if self.island.inbox
+            || matches!(self.hover[ISLAND], A::Inbox(_))
+            || self.has_inline_notices() && self.island_mode() != 1
+        {
             self.island_inbox_scroll(step);
         } else if self.island_mode() == 1 {
             let len = self.root.cfg().get("IslandTodos").array().len();
@@ -221,7 +226,7 @@ impl App {
             6 | 20..=29 => self.island_widget_action(id),
             7 => self.commit_todo(),
             8 => self.cancel_island_editor(),
-            100.. => self.change_todo(id - 100, true),
+            100.. => return self.change_todo(id - 100, true),
             _ => return,
         }
         self.arrange_island();
@@ -246,6 +251,9 @@ impl App {
             } else {
                 list[i].set("Done", undo);
             }
+        }
+        if delete && self.expanded && self.island_mode() == 1 {
+            self.arrange_island();
         }
         redraw(self.windows[PREFS]);
         redraw(self.windows[ISLAND]);
@@ -282,7 +290,7 @@ impl App {
             if edit == 0 {
                 return;
             }
-            SendMessageW(edit, 0xc5, 128, 0);
+            SendMessageW(edit, 0xc5, 200, 0);
             SendMessageW(edit, 0x30, self.fonts.get(scale(15, self.dpi), 400) as usize, 0);
             self.island.editor = edit;
         }
@@ -349,6 +357,7 @@ impl App {
         }
         self.todo_start = 0;
         self.cancel_island_editor();
+        self.arrange_island();
         redraw(self.windows[PREFS]);
     }
     pub(super) fn island_key(&mut self, m: &Msg) -> bool {
@@ -356,12 +365,12 @@ impl App {
             return false;
         }
         if m.id == 0x10 || (m.id == 0x104 && m.w == 0x73) {
-            self.cancel_island_editor();
+            self.island_action(8);
         } else if m.id == 0x100 && matches!(m.w, 13 | 27) {
             if m.w == 13 && !self.updates.installing() {
                 self.commit_todo();
             } else {
-                self.cancel_island_editor();
+                self.island_action(8);
             }
         } else {
             unsafe {
@@ -378,12 +387,18 @@ impl App {
         let expanded = self.expanded;
         self.settings(2);
         self.action(PREFS, A::IslandTab(3));
+        self.reset_widget();
         self.action(PREFS, A::Select("IslandSide", 3));
         self.action(PREFS, A::Select("IslandWidgetMode", 3));
         check::capture(self, base, PREFS, "island-layout");
         self.expand(true);
         self.paint(ISLAND);
-        assert!(self.island_bottom() && self.hits[ISLAND].iter().any(|(_, a)| *a == A::NewTodo));
+        assert!(self.island_bottom() && !self.hits[ISLAND].iter().any(|(_, a)| *a == A::NewTodo));
+        assert!(self.hits[ISLAND].iter().any(|(_, a)| *a == A::Phone(0)));
+        assert!(self.hits[ISLAND].iter().any(|(_, a)| *a == A::Media(0)));
+        self.action(PREFS, A::Select("IslandWidgetMode", 1));
+        self.paint(ISLAND);
+        assert!(self.hits[ISLAND].iter().any(|(_, a)| *a == A::NewTodo));
         self.action(ISLAND, A::NewTodo);
         self.paint(ISLAND);
         let e = self.island.editor;
@@ -409,7 +424,7 @@ impl App {
         self.action(ISLAND, A::NewTodo);
         self.island_key(&Msg { hwnd: self.island.editor, id: 0x100, w: 27, ..Msg::default() });
         assert!(!self.island_editing());
-        self.action(ISLAND, A::Inbox(0));
+        self.action(ISLAND, A::Island(5));
         assert!(self.island.inbox);
         self.inline_inbox_check(base);
         self.action(ISLAND, A::Island(5));

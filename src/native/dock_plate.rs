@@ -141,7 +141,13 @@ pub(super) fn draw(c: &Canvas, b: Rect, finish: i32, preview: bool) {
     if b.w() < 5 || b.h() < 5 {
         return;
     }
-    let radius = 19;
+    let radius = if finish == 3 {
+        scale(12, b.w() as f32 / 41.)
+    } else if finish == 4 {
+        scale(11, b.w() as f32 / 42.)
+    } else {
+        b.h() / 2
+    };
     // Non-zero alpha keeps the transparent gaps between icons draggable.
     if finish == 2 {
         c.tint(b, radius, 0xffffff, 1);
@@ -150,6 +156,8 @@ pub(super) fn draw(c: &Canvas, b: Rect, finish: i32, preview: bool) {
     let d = scale(radius * 2, c.dpi).max(1).min(line.w()).min(line.h());
     let coords = [line.x, line.y, line.w(), line.h()];
     let (upper, lower) = match finish {
+        3 => (0xff5b769c, 0xff273959),
+        4 => (0xff52a4ff, 0xff2a4dc5),
         0 if !preview => (0x74e5f2ff, 0x906e87ac),
         0 => (0xbee5f2ff, 0xcb6e87ac),
         _ => (0xff2f435d, 0xff131f31),
@@ -178,6 +186,12 @@ pub(super) fn draw(c: &Canvas, b: Rect, finish: i32, preview: bool) {
             &mut brush,
         ) == 0
         {
+            if finish >= 3 {
+                GdipFillPath(c.graphics(), brush, path);
+                GdipDeleteBrush(brush);
+                GdipDeletePath(path);
+                return;
+            }
             let mut pen = 0;
             if finish == 2 {
                 let colors =
@@ -189,11 +203,11 @@ pub(super) fn draw(c: &Canvas, b: Rect, finish: i32, preview: bool) {
                     7,
                 );
             } else {
-                GdipFillPath(c.g, brush, path);
+                GdipFillPath(c.graphics(), brush, path);
                 GdipSetLinePresetBlend(brush, [0x99e7f4ff, 0x727e9dc4].as_ptr(), [0., 1.].as_ptr(), 2);
             }
             if GdipCreatePen2(brush, c.dpi * (if finish == 2 { 1.5 } else { 1. }), 2, &mut pen) == 0 {
-                GdipDrawPath(c.g, pen, path);
+                GdipDrawPath(c.graphics(), pen, path);
                 GdipDeletePen(pen);
             }
             GdipDeleteBrush(brush);
@@ -202,7 +216,39 @@ pub(super) fn draw(c: &Canvas, b: Rect, finish: i32, preview: bool) {
     }
 }
 
+// DesktopDock.TrayArtwork, DockQuickSettings.Icon and DockRunningGrid.Icon.
+pub(super) fn artwork(c: &Canvas, r: Rect, a: Action) {
+    let px = |v| scale(v, r.w() as f32 / 42.);
+    let area = |x, y, w, h| rect(r.x + px(x), r.y + px(y), px(w), px(h));
+    match a {
+        A::DockTray => {
+            draw(c, r, 3, false);
+            c.glyph(r, 0xe70e, px(23), 0xffffff);
+        }
+        A::DockQuick => {
+            for (x, y) in [(3, 5), (30, 25)] {
+                c.tint(area(1, y, 40, 13), px(6), 0xfafbfd, 245);
+                c.fill(area(x, y + 2, 9, 9), px(5), 0x343438);
+            }
+        }
+        A::DockRunning => {
+            draw(c, r, 4, false);
+            c.tint(area(7, 9, 22, 17), px(4), 0xe0f7ff, 170);
+            c.fill(area(12, 14, 24, 20), px(5), 0x3767ce);
+            c.fill(area(14, 16, 20, 16), px(3), 0xffffff);
+            c.fill(area(16, 19, 16, 2), 0, 0x3767ce);
+        }
+        _ => {}
+    }
+}
 impl App {
+    pub(crate) fn dock_artwork(&self, c: &Canvas, r: Rect, a: Action) {
+        artwork(c, r, a)
+    }
+    fn plate_rect(&self, w: i32, h: i32) -> Rect {
+        let scale_factor = self.dock_scale() as f32 / 100.;
+        rect(0, h - scale(73, scale_factor), w, scale(60, scale_factor))
+    }
     pub(crate) fn dock_scale(&self) -> i32 {
         match self.root.cfg().get("Dock").num("Scale", 100) {
             0 => 100,
@@ -223,16 +269,30 @@ impl App {
         locate(area, w, h, self.root.cfg().get("Dock"), self.dpi, self.alongside)
     }
     pub(crate) fn sync_dock_plate(&mut self) {
+        let bar = self.windows[BAR];
+        if self.shell_ready && !self.testing && visible(bar) && !self.root.cfg().flag("ClearTopBar") {
+            self.dock_editor.bar_backdrop.0.get_or_insert_with(|| Box::new(Surface::new())).place(
+                bar,
+                bounds(bar),
+                0,
+            );
+        } else {
+            self.dock_editor.bar_backdrop.0 = None;
+        }
         let h = self.windows[DOCK];
+        let window = bounds(h);
+        let plate = self
+            .plate_rect(scale(window.w(), 1. / self.dpi), scale(window.h(), 1. / self.dpi))
+            .scaled(self.dpi);
         let surface = &mut self.dock_editor.backdrop.0;
-        if self.testing || material(self.root.cfg().get("Dock")) != 0 || !visible(h) {
+        if !self.shell_ready || self.testing || material(self.root.cfg().get("Dock")) != 0 || !visible(h) {
             *surface = None;
             return;
         }
         surface.get_or_insert_with(|| Box::new(Surface::new())).place(
             h,
-            bounds(h).inset(1),
-            scale(19, self.dpi),
+            rect(window.x + plate.x, window.y + plate.y, plate.w(), plate.h()).inset(1),
+            plate.h() / 2,
         );
     }
     pub(crate) fn dock_plate(&self, c: &Canvas) {
@@ -240,7 +300,7 @@ impl App {
         if finish == 0 && !self.testing && self.dock_editor.backdrop.0.as_ref().is_none_or(|s| s.failed) {
             finish = 1;
         }
-        draw(c, rect(0, 0, c.w, c.h), finish, false);
+        draw(c, self.plate_rect(c.w, c.h), finish, false);
     }
 }
 

@@ -46,6 +46,8 @@ use indicators::dock_quick;
 mod island;
 #[path = "media.rs"]
 mod media;
+#[path = "panel_view.rs"]
+mod panel_view;
 #[path = "pet.rs"]
 mod pet;
 #[path = "phone.rs"]
@@ -111,6 +113,8 @@ pub(crate) enum Action {
     Panel,
     Settings,
     DockTray,
+    DockRunning,
+    IslandCity,
     DockQuick,
     TrayItem(usize),
     DockTool(usize),
@@ -120,6 +124,7 @@ pub(crate) enum Action {
     StartIndex,
     Instance,
     SearchScope(bool),
+    ScrollGroups(i32),
     SearchResult(usize),
     History(usize),
     Preview(usize),
@@ -140,6 +145,9 @@ pub(crate) enum Action {
     Group(usize),
     Letter(i32),
     Entry(usize),
+    Collect(usize),
+    Turn(i32),
+    Rail,
     Pin(usize),
     Task(usize),
     More,
@@ -164,6 +172,8 @@ pub(crate) enum Action {
     Widget(usize),
     Cursor(usize),
     Update,
+    RefreshUpdate,
+    ProjectHome,
     CancelUpdate,
     IslandTab(usize),
     Clear,
@@ -254,6 +264,7 @@ pub(crate) struct App {
     input_scale: Cell<f32>,
     input_visible: Cell<u8>,
     tray: H,
+    shell_ready: bool,
     wake: H,
     testing: bool,
     running: bool,
@@ -267,6 +278,7 @@ pub(crate) struct App {
     dark: bool,
     pub(crate) root: Value,
     store: Store,
+    write_history: RefCell<Option<std::thread::JoinHandle<std::io::Result<()>>>>,
     backup: Option<Value>,
     worker: Worker,
     pub(crate) hits: [Hits; WINDOW_COUNT],
@@ -281,6 +293,11 @@ pub(crate) struct App {
     alphabet: [bool; 28],
     letter: i32,
     query: String,
+    searching: bool,
+    composing: bool,
+    browsing: bool,
+    group_scroll: i32,
+    group_counts: Vec<usize>,
     view: Vec<usize>,
     all_apps: Option<Vec<usize>>,
     unfiltered: bool,
@@ -330,14 +347,16 @@ fn name(group: &str) -> &str {
 }
 fn option<'a>(cfg: &'a Value, key: &str) -> &'a Value {
     match key {
-        "DarkSettings" | "Opacity" | "Fit" | "LabelSize" => cfg.get("Appearance"),
+        "DarkSettings" | "Opacity" | "Fit" | "LabelSize" | "DesktopTransparency" => cfg.get("Appearance"),
         "HideOpenApps" | "Scale" | "DisableMagnification" => cfg.get("Dock"),
         _ => cfg,
     }
 }
 fn change<'a>(root: &'a mut Value, key: &str) -> &'a mut Value {
     match key {
-        "DarkSettings" | "Opacity" | "Fit" | "LabelSize" => root.options().field("Appearance"),
+        "DarkSettings" | "Opacity" | "Fit" | "LabelSize" | "DesktopTransparency" => {
+            root.options().field("Appearance")
+        }
         "HideOpenApps" | "Scale" | "DisableMagnification" => root.options().field("Dock"),
         _ => root.options(),
     }
@@ -428,6 +447,7 @@ impl App {
             wake,
             testing,
             tray: 0,
+            shell_ready: false,
             running: true,
             hot: 0,
             fonts: Rc::default(),
@@ -439,6 +459,7 @@ impl App {
             dark: unsafe { settings::qige_dark_apps() != 0 },
             root,
             store,
+            write_history: Default::default(),
             backup: None,
             worker: Worker::new(windows[PANEL]),
             hits: Default::default(),
@@ -468,6 +489,11 @@ impl App {
             alphabet: [false; 28],
             letter: 0,
             query: String::new(),
+            searching: false,
+            composing: false,
+            browsing: false,
+            group_scroll: 0,
+            group_counts: vec![],
             view: vec![],
             all_apps: None,
             unfiltered: false,
@@ -514,13 +540,11 @@ impl App {
                 if event != 0 && RegisterShellHookWindow(windows[0]) != 0 {
                     SHELL.set(event);
                 }
-                app.tray = tray::qige_tray_open(windows[0]);
                 app.hotkey();
                 if SetTimer(windows[0], 1, 200, 0) == 0 {
                     return Err("无法启动窗口计时器".into());
                 }
             }
-            app.repair_login_on_startup();
         }
         Ok(app)
     }
@@ -558,6 +582,7 @@ impl App {
         if workarea() != self.screen {
             self.layout();
         }
+        self.configure_panel_layer();
         show(self.windows[PANEL], !self.testing);
         self.animate_panel();
         if !self.testing {
@@ -580,8 +605,18 @@ impl App {
     }
     fn dismiss_panel(&mut self) {
         hide(self.windows[PANEL]);
+        self.stop_panel_effects();
+        self.hover[PANEL] = A::None;
         self.wall.clear();
-        if !self.query.is_empty() {
+        self.scope = None;
+        self.composing = false;
+        self.browsing = false;
+        self.set_search_visible(false);
+        if !self.query.is_empty()
+            || !self.index.items.is_empty()
+            || !self.index.note.is_empty()
+            || !self.unfiltered && self.group == 0 && self.letter == 0
+        {
             set_text(self.controls[0], "");
             self.query.clear();
             self.filter();
@@ -601,7 +636,9 @@ impl App {
             let searching = !self.query.is_empty();
             self.group = 0;
             self.letter = 0;
-            self.dismiss_panel();
+            if visible(self.windows[PANEL]) || searching {
+                self.dismiss_panel();
+            }
             self.backup = Some(self.root.clone());
             if reset && !searching {
                 self.filter();
@@ -613,8 +650,20 @@ impl App {
             // Keep only the rows that are also visible in the default
             // settings page. Avoid decoding these icons twice on transition.
             let apps = self.root.apps();
-            self.worker.retain_images(|path| {
-                self.view.iter().take(5).any(|&i| apps.get(i).is_some_and(|a| a.text("Target") == path))
+            let kept = |path: &str| {
+                page == 0
+                    && self
+                        .view
+                        .iter()
+                        .take(5)
+                        .any(|&i| apps.get(i).is_some_and(|a| a.text("Target") == path))
+            };
+            self.worker.retain_images(kept);
+            let pins = self.root.pins();
+            self.worker.retain_icons(|path| {
+                kept(path)
+                    || pins.iter().any(|p| p.string() == path)
+                    || self.tasks.iter().any(|t| t.path == path)
             });
         }
         if self.page == 5 && page != 5 {
@@ -703,7 +752,7 @@ impl App {
         set_text(self.controls[2], "");
         if rebuild {
             self.rebuild();
-        } else if filtered || refresh_order {
+        } else if filtered || refresh_order || !self.unfiltered {
             if refresh_order {
                 self.all_apps = None;
             }
@@ -722,7 +771,50 @@ impl App {
         self.taskbar_tick();
         self.release_list_icons();
     }
+    fn complete_history(&self) -> bool {
+        self.write_history.borrow_mut().take().is_none_or(|job| matches!(job.join(), Ok(Ok(()))))
+    }
+    fn record_open(&mut self, path: &str) {
+        let ticks = 621355968000000000i64
+            + (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+                / 100) as i64;
+        let mark = |root: &mut Value| {
+            let i = root.apps().iter().position(|a| a.text("Target").eq_ignore_ascii_case(path))?;
+            let row = &mut root.entries()[i];
+            row.set("LastOpenedUtcTicks", Value::Int(ticks));
+            Some(row.remove_key("IsNew"))
+        };
+        let changed = mark(&mut self.root);
+        let saved = match self.backup.as_mut() {
+            Some(backup) => mark(backup).is_some(),
+            None => changed.is_some(),
+        };
+        if changed == Some(true) {
+            self.all_apps = None;
+            if self.backup.is_some() {
+                // A launch can finish while the user edits another entry.
+                // Invalidate ordering without clearing their selection or draft.
+                self.unfiltered = false;
+            } else if self.unfiltered {
+                self.filter();
+            }
+        }
+        if !saved {
+            return;
+        }
+        // Never let a delayed launch result commit unapproved settings or
+        // overwrite a subsequent synchronous save.
+        self.complete_history();
+        let library = self.backup.as_ref().unwrap_or(&self.root).clone();
+        let store = self.store.clone();
+        *self.write_history.borrow_mut() =
+            std::thread::Builder::new().spawn(move || store.save(&library)).ok();
+    }
     fn persist(&self) -> bool {
+        self.complete_history();
         if let Err(e) = self.store.save(&self.root) {
             if !self.testing {
                 tip(self.windows[self.backup.is_some() as usize], &format!("无法保存收纳库\n{e}"));
@@ -742,15 +834,11 @@ impl App {
         self.scope.unwrap_or_else(|| self.root.cfg().flag("SearchEntireIndex"))
     }
     fn filter(&mut self) {
-        self.index.reset(
-            self.backup.is_none()
-                && self.full_search()
-                && self.group == 0
-                && self.letter == 0
-                && !self.query.trim().is_empty(),
-        );
+        let global =
+            self.backup.is_none() && self.full_search() && (self.searching || !self.query.is_empty());
+        self.index.reset(global && !self.query.trim().is_empty());
         let group = if self.group == 0 { None } else { self.groups.get(self.group - 1).map(String::as_str) };
-        let all = group.is_none() && self.letter == 0 && self.query.trim().is_empty();
+        let all = !global && group.is_none() && self.letter == 0 && self.query.trim().is_empty();
         if all {
             self.view =
                 self.all_apps.take().unwrap_or_else(|| self.root.matches("", None, 0, &self.initials));
@@ -758,14 +846,40 @@ impl App {
             if self.all_apps.is_none() && self.unfiltered {
                 self.all_apps = Some(std::mem::take(&mut self.view));
             }
-            self.view = self.root.matches(&self.query, group, self.letter, &self.initials);
+            if global {
+                self.view.clear();
+            } else {
+                self.view = self.root.matches(&self.query, group, 0, &self.initials);
+            }
         }
         self.unfiltered = all;
+        self.refresh_panel_letters();
         self.offset = 0;
         self.focus = 0;
         self.selected = None;
         self.library_reset();
         redraw(self.windows[self.backup.is_some() as usize]);
+    }
+    fn refresh_panel_letters(&mut self) {
+        self.alphabet.fill(false);
+        let initial = |id: usize| {
+            self.initials
+                .get(id)
+                .map(|&v| v as usize)
+                .or_else(|| {
+                    self.index
+                        .items
+                        .get(id.checked_sub(self.initials.len())?)
+                        .map(|a| crate::data::initial(a.text("Name")) as usize)
+                })
+                .unwrap_or(0)
+        };
+        for &i in &self.view {
+            self.alphabet[initial(i)] = true;
+        }
+        if self.letter > 0 {
+            self.view.retain(|&i| initial(i) == self.letter as usize);
+        }
     }
     fn rebuild(&mut self) {
         self.unfiltered = false;
@@ -787,9 +901,9 @@ impl App {
             };
             previous = Some((first, letter));
             self.initials.push(letter);
-            self.alphabet[letter as usize] = true;
         }
-        self.groups = self.root.groups();
+        (self.groups, self.group_counts) = self.root.groups_with_counts();
+        self.group_scroll = 0;
         if self.group > self.groups.len() {
             self.group = 0;
         }
@@ -812,7 +926,7 @@ impl App {
             return;
         }
         let edits =
-            [rect(56, 14, 256, 22), rect(29, 65, 135, 22), rect(262, 211, 253, 22), rect(243, 561, 424, 25)];
+            [self.search_edit(), rect(29, 65, 135, 22), rect(262, 211, 253, 22), rect(243, 561, 424, 25)];
         for (i, r) in edits.into_iter().enumerate() {
             let h = self.controls[i];
             let b = r.scaled(zoom);
@@ -908,12 +1022,14 @@ impl App {
             dock_area = self.bar_avoid(dock_area);
         }
         let dock_width = self.dock_width(scale(dock_area.w(), 1. / zoom));
-        let dock_height = self.pitch() + 22;
+        let dock_height = scale(96, self.dock_scale() as f32 / 100.);
         let dock = self.dock_bounds(dock_area, px(dock_width), px(dock_height));
         let cfg = self.root.cfg();
         let top = cfg.flag("ShowTopBar");
         let bar = self.bar_bounds(area);
-        for (index, b, r, on) in [(DOCK, dock, 19, !cfg.flag("HideDock")), (BAR, bar, 15, top)] {
+        for (index, b, r, on) in
+            [(DOCK, dock, 0, !cfg.flag("HideDock") && !self.dock_actions().is_empty()), (BAR, bar, 0, top)]
+        {
             let h = self.windows[index];
             if on {
                 position(h, b, px(r), true);
@@ -980,6 +1096,8 @@ impl App {
         self.hits[i] = hits;
     }
     fn results(&mut self) {
+        self.worker.start_icons();
+        self.wall.start_pending();
         self.tools_tick();
         if self.gallery.collect() {
             redraw(self.windows[PREFS]);
@@ -1015,6 +1133,7 @@ impl App {
                     self.status = format!("新增 {n} 项");
                     self.changed();
                 }
+                ResultItem::Opened(path) => self.record_open(&path),
                 ResultItem::Failed(path) if !self.testing => {
                     tip(self.windows[0], &format!("无法打开\n{path}"))
                 }
@@ -1039,6 +1158,9 @@ impl App {
             self.layout();
         }
         if icons {
+            if self.expanded && self.has_inline_notices() {
+                redraw(self.windows[ISLAND]);
+            }
             // E.g. an icon from the previously visible panel should not
             // repaint a preferences form or restart the island renderer.
             for index in [DOCK, BAR, INBOX, PANEL, PREVIEW] {
@@ -1057,7 +1179,7 @@ impl App {
         if inside {
             self.last_inside = Instant::now();
         }
-        let target = inside || self.expanded && self.last_inside.elapsed().as_millis() < 340;
+        let target = inside || self.expanded && self.last_inside.elapsed().as_millis() < 230;
         if self.expanded != target {
             if target && !self.island_editing() {
                 self.reset_widget();
@@ -1084,6 +1206,9 @@ impl App {
             return;
         }
         if changed {
+            if self.expanded {
+                self.arrange_island();
+            }
             redraw(self.windows[INBOX]);
             redraw(self.windows[ISLAND]);
             redraw(self.windows[PREFS]);
@@ -1122,6 +1247,20 @@ impl App {
         redraw(self.windows[PREFS]);
     }
     fn timer(&mut self) {
+        self.wall.start_pending();
+        // Keep Explorer IPC, composition setup and Task Scheduler off the
+        // initial window creation path. Also runs on a login without a panel.
+        if !self.shell_ready && !self.testing {
+            self.shell_ready = true;
+            self.tray = unsafe { tray::qige_tray_open(self.windows[PANEL]) };
+            self.sync_dock_plate();
+            self.repair_login_on_startup();
+        }
+        let finished = self.write_history.borrow().as_ref().is_some_and(|job| job.is_finished());
+        if finished && !self.complete_history() {
+            self.status = "无法保存打开记录。".into();
+            redraw(self.windows[PREFS]);
+        }
         self.library_tick();
         self.appearance_tick();
         self.finder_tick();
@@ -1133,7 +1272,11 @@ impl App {
         self.indicator_tick();
 
         self.drive_tick();
+        let had_notices = self.has_inline_notices();
         self.inbox_tick();
+        if self.expanded && had_notices != self.has_inline_notices() {
+            self.arrange_island();
+        }
         self.widget_tick();
         self.update_tick();
         if self.gallery.collect() {
@@ -1240,6 +1383,12 @@ impl App {
         if i == PREFS && self.dock_editor_event(&m, p) {
             return;
         }
+        if i == PREFS && self.appearance_pointer(&m, p) {
+            return;
+        }
+        if i == PANEL && self.panel_rail(&m, p) {
+            return;
+        }
         if i == TOOLS && self.tools_pointer(&m, p) {
             return;
         }
@@ -1299,6 +1448,11 @@ impl App {
                     let q = title(m.l);
                     if q != self.query {
                         self.query = q;
+                        if i == PANEL {
+                            self.letter = 0;
+                            self.browsing = false;
+                            self.set_search_visible(self.composing || !self.query.is_empty());
+                        }
                         self.filter();
                     }
                 }
@@ -1308,6 +1462,21 @@ impl App {
             0x200 => {
                 let a = self.hit(i, p);
                 if self.hover[i] != a {
+                    if i == DOCK {
+                        self.running_hover(a);
+                    }
+                    if i == PANEL {
+                        self.animate_letter(a);
+                        if let A::Entry(id) = a {
+                            let cap = self.grid();
+                            if let Some(n) =
+                                self.view.iter().skip(self.offset).take(cap.0 * cap.1).position(|v| *v == id)
+                            {
+                                self.focus = self.offset + n;
+                            }
+                            self.leave_query_editor();
+                        }
+                    }
                     self.hover[i] = a;
                     redraw(m.hwnd);
                 }
@@ -1390,6 +1559,10 @@ impl App {
             }
             0x20a if i <= PREFS => {
                 let direction = if (m.w >> 16) as i16 > 0 { -1 } else { 1 };
+                if i == PANEL && matches!(self.hover[PANEL], A::Group(_) | A::ScrollGroups(_)) {
+                    self.action(i, A::ScrollGroups(direction * 120));
+                    return;
+                }
                 if i == PREFS && self.page == 0 && self.library_scroll(direction) {
                     return;
                 }
@@ -1417,6 +1590,17 @@ impl App {
                 self.network_escape();
                 continue;
             }
+            if m.hwnd == self.controls[0] && matches!(m.id, 0x10d | 0x10e | 0x10f) {
+                self.composing = m.id != 0x10e;
+                self.set_search_visible(self.composing || !self.query.is_empty());
+            }
+            if m.id == 0x100
+                && matches!(m.w, 116 | 70 | 79)
+                && m.l & (1 << 30) != 0
+                && (m.w == 116 || unsafe { GetKeyState(17) } < 0)
+            {
+                continue;
+            }
             if matches!(m.id, 0x100 | 0x104) && self.launch.listening && self.launch_key(m.w as i32) {
                 continue;
             }
@@ -1438,13 +1622,17 @@ impl App {
 }
 impl Drop for App {
     fn drop(&mut self) {
+        self.taskbar.release();
+        self.complete_history();
         self.cancel_island_editor();
         self.stop_animation();
         self.preview_close();
         self.network_close();
         self.tools_close();
         self.bar_release();
-        self.taskbar.release();
+        if !self.testing && !self.alongside {
+            self.taskbar.shutdown(self.store.directory());
+        }
         unsafe {
             if SHELL.replace(0) != 0 {
                 DeregisterShellHookWindow(self.windows[PANEL]);

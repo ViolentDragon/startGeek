@@ -222,6 +222,25 @@ unsafe fn suite(base: &Path, total: usize) {
     if total > 100 {
         app.finish(false);
         app.show_panel();
+        set_text(app.controls[0], "测试软件");
+        app.drain();
+        app.paint(PANEL);
+        click(&mut app, PANEL, A::Turn(1));
+        let (cols, rows) = app.grid();
+        assert_eq!(app.offset, cols * rows);
+        let rail = app.hits[PANEL].iter().find(|(_, a)| *a == A::Rail).unwrap().0;
+        for (id, y) in [(0x201, rail.y), (0x200, rail.bottom), (0x202, rail.bottom)] {
+            app.dispatch(Msg {
+                hwnd: app.windows[PANEL],
+                id,
+                l: (scale(rail.x + 5, app.dpi) | (scale(y, app.dpi) << 16)) as H,
+                ..Msg::default()
+            });
+        }
+        assert_eq!(app.offset, (total.div_ceil(cols) - rows) * cols);
+        capture(&mut app, base, PANEL, "panel-last");
+        app.action(PANEL, A::Clear);
+        log("PASS search pager, scrollbar capture and final row");
         for _ in 0..40 {
             app.scroll(PANEL, 1);
             app.paint(PANEL);
@@ -298,6 +317,14 @@ unsafe fn suite(base: &Path, total: usize) {
         assert!(!app.root.cfg().flag("HideDock"));
         app.settings(0);
         log("PASS simulated dual-monitor taskbar, recovery, malformed journal and cancelled draft");
+        app.settings(2);
+        app.island_tab = 2;
+        for id in [17, 18, 8] {
+            app.paint(PREFS);
+            click(&mut app, PREFS, A::Pet(id));
+            assert_eq!(pet::wall_source(app.root.cfg()), id as u32);
+        }
+        app.settings(0);
         Picture::tile_check();
         app.inbox_check();
         app.phone_check();
@@ -339,6 +366,44 @@ unsafe fn suite(base: &Path, total: usize) {
         app.paint(PANEL);
         wait_wall(&mut app);
         capture(&mut app, base, PANEL, "panel");
+        assert!(app.key(116) && app.backup.is_some());
+        assert!(app.key(116) && app.backup.is_none());
+        let saved = app.root.clone();
+        let long = "这是一个超过一行宽度的软件名称";
+        assert_eq!(
+            app.root.add(vec![
+                Value::app(long, "X:\\New.exe", "工具"),
+                Value::app("第二个", "X:\\New2.exe", "工具")
+            ]),
+            2
+        );
+        app.root.options().field("Appearance").set("DesktopTransparency", 42);
+        app.rebuild();
+        app.show_panel();
+        assert!(app.glass_opacity().is_some());
+        assert_eq!(app.view[..2], [21, 20]);
+        capture(&mut app, base, PANEL, "panel-new");
+        app.record_open("X:\\NEW2.exe");
+        assert!(app.complete_history());
+        assert_eq!(app.view[0], 20);
+        assert!(!app.root.apps()[21].flag("IsNew"));
+        assert!(matches!(app.root.apps()[21].get("LastOpenedUtcTicks"),Value::Int(n) if *n>0));
+        app.settings(0);
+        app.root.options().set("DraftOnly", true);
+        app.selected = Some(3);
+        app.record_open("X:\\New.exe");
+        assert_eq!(app.selected, Some(3));
+        assert!(app.complete_history());
+        let disk = Store::open(base).unwrap().1;
+        assert!(!disk.cfg().flag("DraftOnly") && !disk.apps()[20].flag("IsNew"));
+        app.finish(false);
+        assert!(!app.root.apps()[20].flag("IsNew"));
+        app.root = saved;
+        app.rebuild();
+        app.show_panel();
+        assert!(app.glass_opacity().is_none());
+        fs::write(app.store.directory().join("library.json"), &json).unwrap();
+        log("PASS F5, panel transparency, new item order, successful launch and draft-safe persistence");
         set_text(app.controls[0], "软件 19");
         app.drain();
         assert_eq!(app.view, vec![19]);
@@ -349,14 +414,48 @@ unsafe fn suite(base: &Path, total: usize) {
         app.filter();
         app.index_reply(0x8152, u32::MAX);
         assert!(app.index.note.contains("正在查询"));
+        app.check_index_results();
         app.action(PANEL, A::Clear);
         assert!(app.index.note.is_empty());
         app.key(39);
         assert_eq!(app.focus, 1);
+        app.paint(PANEL);
+        assert!(!app.searching && !app.hits[PANEL].iter().any(|(_, a)| matches!(a, A::SearchScope(_))));
+        let original_grid = app.grid();
+        for mode in 0..=4 {
+            app.root.options().set("TabMode", mode);
+            app.paint(PANEL);
+            assert_eq!(app.grid(), original_grid);
+            let tab = app.hits[PANEL].iter().find(|(_, a)| *a == A::Group(1));
+            assert_eq!(tab.is_none(), mode == 3);
+            if let Some((r, _)) = tab {
+                if mode == 1 {
+                    assert!(r.bottom <= 45);
+                }
+                if mode == 2 {
+                    assert!(r.right <= 45);
+                }
+                if mode == 4 {
+                    assert!(r.y >= 630);
+                }
+                click(&mut app, PANEL, A::Group(1));
+                assert_eq!(app.group, 1);
+                click(&mut app, PANEL, A::Group(1));
+                assert_eq!(app.group, 0);
+            }
+        }
+        app.root.options().remove_key("TabMode");
+        assert!(app.panel_key(70, 2));
+        assert!(app.searching);
         click(&mut app, PANEL, A::SearchScope(true));
         assert!(app.full_search());
+        app.paint(PANEL);
+        assert!(!app.hits[PANEL].iter().any(|(_, a)| matches!(a, A::Group(_))));
         click(&mut app, PANEL, A::SearchScope(false));
         assert!(!app.full_search());
+        assert!(app.panel_key(70, 2));
+        assert!(!app.searching);
+        log("PASS Main.xaml search toggle, group rail, five tab layouts and stable tile grid");
         click(&mut app, PANEL, A::Settings);
         for page in 1..7 {
             click(&mut app, PREFS, A::Page(page));
@@ -489,9 +588,21 @@ unsafe fn suite(base: &Path, total: usize) {
         click(&mut app, PREFS, A::Page(4));
         click(&mut app, PREFS, A::Wallpaper(1));
         click(&mut app, PREFS, A::Toggle("DarkSettings"));
+        app.action(PREFS, A::Select("LabelMode", 2));
+        app.action(PREFS, A::Select("TabMode", 1));
+        app.settings(2);
+        app.action(PREFS, A::IslandCity);
+        set_text(app.controls[3], "上海");
+        app.action(PREFS, A::Submit);
+        app.root.options().set("TopBarCity", "成都");
         click(&mut app, PREFS, A::Save);
         let (_, stored) = Store::open(base).unwrap();
         assert_eq!(stored, app.root);
+        assert_eq!(stored.cfg().text("IslandCity"), "上海");
+        assert_eq!(stored.cfg().text("TopBarCity"), "成都");
+        assert_eq!(stored.cfg().get("Appearance").text("LabelColor"), "#FFFFFF");
+        assert_eq!(app.panel_layout().group_row, 0);
+        log("PASS saved and reopened separate weather cities, tab placement and name color");
         assert!(!app.dark_mode());
         assert_eq!(fs::read_to_string(&old).unwrap(), json);
         let files = base.join("scan");

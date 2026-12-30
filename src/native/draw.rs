@@ -246,6 +246,7 @@ impl Drop for RenderJob {
 /// threads. Retain only viewport pixels while the panel is visible.
 #[derive(Default)]
 pub struct Backdrop {
+    pending: Option<(H, usize, Option<Arc<[u8]>>, i32, u32, i32)>,
     frame: Option<Vec<u8>>,
     job: Option<RenderJob>,
     size: (i32, i32),
@@ -257,6 +258,7 @@ impl Backdrop {
         self.frame.is_some()
     }
     pub fn clear(&mut self) {
+        self.pending = None;
         if let Some(job) = &self.job {
             job.cancelled.store(true, Ordering::Release);
         }
@@ -299,7 +301,18 @@ impl Backdrop {
             return;
         }
         self.stale = false;
-        let window = c.window;
+        // Present text and icons before competing with WIC for CPU and disk.
+        // A close or Dock -> settings transition cancels the queued work.
+        self.pending = Some((c.window, id, custom, fit, bg, opacity));
+        unsafe {
+            PostMessageW(c.window, crate::work::READY, 0, 0);
+        }
+    }
+    pub fn start_pending(&mut self) {
+        let Some((window, id, custom, fit, bg, opacity)) = self.pending.take() else {
+            return;
+        };
+        let (w, h) = self.size;
         self.job = Some(RenderJob::start(window, move |stop| {
             backdrop::render(custom.as_deref().unwrap_or(WALLS[id].2), w, h, fit, bg, opacity, stop)
         }));
@@ -445,8 +458,9 @@ impl Drop for Fonts {
 pub struct Canvas<'a> {
     window: H,
     pub dc: H,
-    pub(crate) g: H,
-    alpha_image: H,
+    graphics: std::cell::OnceCell<(H, H)>,
+    layered: std::cell::Cell<bool>,
+    opacity: std::cell::Cell<u8>,
     pixels: *mut u8,
     transparent: bool,
     screen: H,
@@ -487,35 +501,23 @@ impl<'a> Canvas<'a> {
                 return None;
             }
             let old = SelectObject(dc, bmp);
-            let mut g = 0;
-            let mut alpha_image = 0;
-            if !pixels.is_null() {
-                if transparent {
-                    std::ptr::write_bytes(pixels, 0, b.w() as usize * b.h() as usize * 4);
-                }
-                let format = if transparent { 0xe200b } else { 0x22009 };
-                if GdipCreateBitmapFromScan0(b.w(), b.h(), b.w() * 4, format, pixels, &mut alpha_image) == 0 {
-                    GdipGetImageGraphicsContext(alpha_image, &mut g);
-                }
-            }
-            if g == 0 {
-                if alpha_image != 0 {
-                    GdipDisposeImage(alpha_image);
-                }
+            if pixels.is_null() {
                 SelectObject(dc, old);
                 DeleteObject(bmp);
                 DeleteDC(dc);
                 ReleaseDC(window, screen);
                 return None;
             }
-            GdipSetSmoothingMode(g, 4);
-            GdipSetInterpolationMode(g, 6);
+            if transparent {
+                std::ptr::write_bytes(pixels, 0, b.w() as usize * b.h() as usize * 4);
+            }
             SetBkMode(dc, 1);
             Some(Self {
                 window,
                 dc,
-                g,
-                alpha_image,
+                graphics: Default::default(),
+                layered: std::cell::Cell::new(transparent),
+                opacity: std::cell::Cell::new(255),
                 pixels,
                 transparent,
                 screen,
@@ -530,6 +532,32 @@ impl<'a> Canvas<'a> {
             })
         }
     }
+    // A text and icon frame needs no GDI+ bitmap. Create the context only
+    // for decoded images, layer masks or transformed antialiased shapes.
+    pub(crate) fn graphics(&self) -> H {
+        self.graphics
+            .get_or_init(|| unsafe {
+                let mut image = 0;
+                let mut g = 0;
+                let format = if self.transparent { 0xe200b } else { 0x22009 };
+                if GdipCreateBitmapFromScan0(
+                    self.width,
+                    self.height,
+                    self.width * 4,
+                    format,
+                    self.pixels,
+                    &mut image,
+                ) == 0
+                {
+                    if GdipGetImageGraphicsContext(image, &mut g) == 0 {
+                        GdipSetSmoothingMode(g, 4);
+                        GdipSetInterpolationMode(g, 6);
+                    }
+                }
+                (g, image)
+            })
+            .0
+    }
     // Only used for the first opaque layer, before any GDI commands.
     pub fn background(&self, frame: Option<&[u8]>, rgb: u32) {
         debug_assert!(!self.transparent);
@@ -542,12 +570,89 @@ impl<'a> Canvas<'a> {
             dst.fill(rgb & 0xffffff);
         }
     }
+    // Tag only the background. Text, tiles and the edit control are painted
+    // afterwards and stay opaque. No desktop capture or extra full-size bitmap.
+    pub fn mark_backdrop(&self, transparency: i32, fade: u8) {
+        self.layered.set(true);
+        self.opacity.set(fade);
+        let a = ((100 - transparency.clamp(0, 100)) * 255 / 100).max(1) as u32;
+        let pixels = unsafe {
+            std::slice::from_raw_parts_mut(
+                self.pixels.cast::<u32>(),
+                self.width as usize * self.height as usize,
+            )
+        };
+        for p in pixels {
+            let scale = |mask| (((*p & mask) * (a + 1)) >> 8) & mask;
+            *p = scale(0xff00ff) | scale(0xff00) | (a << 24);
+        }
+    }
+    // LabelContrast.At: sample the original 6-DIP grid directly from the
+    // first layer before painting tiles, without a second full screen bitmap.
+    pub fn ink(&self, b: Rect, transparency: i32) -> u32 {
+        static LINEAR: std::sync::LazyLock<[f64; 256]> = std::sync::LazyLock::new(|| {
+            std::array::from_fn(|i| {
+                if i <= 10 {
+                    i as f64 / 3294.6
+                } else {
+                    ((i as f64 / 255. + 0.055) / 1.055).powf(2.4)
+                }
+            })
+        });
+        let alpha = (100 - transparency.clamp(0, 100)) as usize * 255 / 100;
+        let grey = (255 - alpha) / 2;
+        let mut light = 0.;
+        let mut count = 0;
+        for y in (b.y.max(0) / 6)..((b.bottom + 5) / 6) {
+            let sy = scale(6 * y + 3, self.dpi).clamp(0, self.height - 1);
+            for x in (b.x.max(0) / 6)..((b.right + 5) / 6) {
+                let sx = scale(6 * x + 3, self.dpi).clamp(0, self.width - 1);
+                let p = unsafe {
+                    *self.pixels.cast::<u32>().add(sy as usize * self.width as usize + sx as usize)
+                };
+                let value = |s: u32| LINEAR[((p >> s) & 255) as usize * alpha / 255 + grey];
+                light += 0.2126 * value(16) + 0.7152 * value(8) + 0.0722 * value(0);
+                count += 1;
+            }
+        }
+        if light < 0.17913 * count as f64 {
+            0xffffff
+        } else {
+            0
+        }
+    }
+    pub fn draw_editor(&self, edit: H, b: Rect) {
+        extern "system" {
+            fn SaveDC(dc: H) -> i32;
+            fn RestoreDC(dc: H, state: i32) -> i32;
+            fn SetViewportOrgEx(dc: H, x: i32, y: i32, old: *mut Point) -> i32;
+            fn GetCaretPos(p: *mut Point) -> i32;
+            fn GetFocus() -> H;
+        }
+        let mut old = Point::default();
+        let mut caret = Point::default();
+        unsafe {
+            let state = SaveDC(self.dc);
+            if state == 0 {
+                return;
+            }
+            SetViewportOrgEx(self.dc, scale(b.x, self.dpi), scale(b.y, self.dpi), &mut old);
+            SendMessageW(edit, 0x318, self.dc as usize, 12);
+            RestoreDC(self.dc, state);
+            if GetFocus() == edit && GetCaretPos(&mut caret) != 0 {
+                self.fill(rect(b.x + scale(caret.x, 1. / self.dpi), b.y + 1, 1, 19), 0, 0x243442);
+            }
+        }
+    }
     pub fn fill(&self, r: Rect, radius: i32, rgb: u32) {
         self.tint(r, radius, rgb, 255)
     }
     // Rasterize the long, opaque runs directly into the shared DIB. Only the
     // two corner pixels bordering each span need fractional coverage.
-    fn solid(&self, b: Rect, d: i32, rgb: u32) {
+    fn solid(&self, b: Rect, d: i32, rgb: u32, alpha: u32) {
+        self.solid_runs(b, d, rgb, alpha, None)
+    }
+    fn solid_runs(&self, b: Rect, d: i32, rgb: u32, alpha: u32, skip: Option<Rect>) {
         unsafe {
             GdiFlush();
         }
@@ -557,30 +662,42 @@ impl<'a> Canvas<'a> {
         };
         let radius = d.max(0) as f32 * 0.5;
         let fg = rgb & 0xffffff;
+        let opacity = (alpha.min(255) * 256 + 127) / 255;
+        let blend = |bg: u32, a: u32| {
+            let mix = |mask| (((bg & mask) * (256 - a) + (fg & mask) * a) >> 8) & mask;
+            mix(0xff00ff) | mix(0xff00)
+        };
         for y in b.y..b.bottom {
             let start = y as usize * stride + b.x as usize;
             let row = &mut pixels[start..start + b.w() as usize];
+            if let Some(middle) = skip {
+                if y >= middle.y && y < middle.bottom {
+                    row[..(middle.x - b.x) as usize].fill(fg);
+                    row[(middle.right - b.x) as usize..].fill(fg);
+                    continue;
+                }
+            }
             let dy = radius - (y - b.y).min(b.bottom - 1 - y) as f32 - 0.5;
-            if dy <= 0. {
-                row.fill(fg);
-                continue;
-            }
-            let edge = radius - (radius * radius - dy * dy).max(0.).sqrt();
-            let x = edge as usize;
-            let end = row.len() - x;
+            let edge = if dy <= 0. { 0. } else { radius - (radius * radius - dy * dy).max(0.).sqrt() };
+            let mut x = edge as usize;
+            let mut end = row.len() - x;
             let frac = ((edge - x as f32) * 256.) as u32;
-            if frac == 0 {
-                row[x..end].fill(fg);
-                continue;
+            if frac > 0 && end > x {
+                let a = (256 - frac) * opacity / 256;
+                row[x] = blend(row[x], a);
+                x += 1;
+                if x >= end {
+                    continue;
+                }
+                end -= 1;
+                row[end] = blend(row[end], a);
             }
-            let blend = |bg: u32| {
-                let mix = |mask| (((bg & mask) * frac + (fg & mask) * (256 - frac)) >> 8) & mask;
-                mix(0xff00ff) | mix(0xff00)
-            };
-            row[x] = blend(row[x]);
-            if end > x + 1 {
-                row[end - 1] = blend(row[end - 1]);
-                row[x + 1..end - 1].fill(fg);
+            if opacity == 256 {
+                row[x..end].fill(fg);
+            } else {
+                for p in &mut row[x..end] {
+                    *p = blend(*p, opacity);
+                }
             }
         }
     }
@@ -591,7 +708,6 @@ impl<'a> Canvas<'a> {
         let b = r.scaled(self.dpi);
         let d = scale(radius * 2, self.dpi).min(b.w()).min(b.h());
         if !self.transparent
-            && alpha == 255
             && b.w() > 0
             && b.h() > 0
             && b.x >= 0
@@ -599,7 +715,7 @@ impl<'a> Canvas<'a> {
             && b.right <= self.width
             && b.bottom <= self.height
         {
-            self.solid(b, d, rgb);
+            self.solid(b, d, rgb, alpha);
             return;
         }
         unsafe {
@@ -609,7 +725,7 @@ impl<'a> Canvas<'a> {
                 return;
             }
             if d <= 1 {
-                GdipFillRectangleI(self.g, brush, b.x, b.y, b.w(), b.h());
+                GdipFillRectangleI(self.graphics(), brush, b.x, b.y, b.w(), b.h());
             } else {
                 let mut path = 0;
                 GdipCreatePath(0, &mut path);
@@ -622,13 +738,41 @@ impl<'a> Canvas<'a> {
                     GdipAddPathArcI(path, x, y, d, d, angle, 90.);
                 }
                 GdipClosePathFigure(path);
-                GdipFillPath(self.g, brush, path);
+                GdipFillPath(self.graphics(), brush, path);
                 GdipDeletePath(path);
             }
             GdipDeleteBrush(brush);
         }
     }
     pub fn box_at(&self, b: Rect, r: i32, bg: u32, stroke: u32) {
+        // Leave the middle to the opaque inner fill. Keep the complete
+        // stroke under the antialiased corners at fractional scales.
+        let outer = b.scaled(self.dpi);
+        let inner = b.inset(1).scaled(self.dpi);
+        let d = scale(r * 2, self.dpi);
+        let di = scale((r - 1) * 2, self.dpi);
+        let cap = (d + 1) / 2 + 2;
+        if !self.transparent
+            && r >= 1
+            && outer.w() > d + 4
+            && outer.h() > 2 * cap
+            && outer.x >= 0
+            && outer.y >= 0
+            && outer.right <= self.width
+            && outer.bottom <= self.height
+            && inner.x >= outer.x
+            && inner.right <= outer.right
+            && inner.w() > di
+            && inner.y >= outer.y
+            && inner.bottom <= outer.bottom
+            && inner.y + (di + 1) / 2 <= outer.y + cap
+            && inner.bottom - (di + 1) / 2 >= outer.bottom - cap
+        {
+            let hole = rect(inner.x, outer.y + cap, inner.w(), outer.h() - 2 * cap);
+            self.solid_runs(outer, d, stroke, 255, Some(hole));
+            self.solid(inner, di, bg, 255);
+            return;
+        }
         self.fill(b, r, stroke);
         self.fill(b.inset(1), r - 1, bg);
     }
@@ -638,22 +782,51 @@ impl<'a> Canvas<'a> {
         }
         let font = self.fonts.get(scale(size, self.dpi), weight);
         let mut area = r.scaled(self.dpi);
-        let units = wide(s);
+        // DrawTextW accepts an explicit UTF-16 length. Short labels and
+        // glyphs need no heap allocation.
+        let mut short = [0u16; 96];
+        let long;
+        let units: &[u16] = if s.len() <= short.len() {
+            let mut len = 0;
+            for ch in s.encode_utf16() {
+                short[len] = ch;
+                len += 1;
+            }
+            &short[..len]
+        } else {
+            long = s.encode_utf16().collect::<Vec<_>>();
+            &long
+        };
         unsafe {
             let prev = SelectObject(self.dc, font);
             SetTextColor(self.dc, bgr(rgb));
-            DrawTextW(self.dc, units.as_ptr(), (units.len() - 1) as i32, &mut area, 0x800 | 0x8000 | align);
+            DrawTextW(self.dc, units.as_ptr(), units.len() as i32, &mut area, 0x800 | 0x8000 | align);
             SelectObject(self.dc, prev);
         }
     }
     pub fn text(&self, b: Rect, s: &str, size: i32, rgb: u32) {
         self.label(b, s, size, 400, rgb, 0x24)
     }
+    pub fn paragraph(&self, b: Rect, s: &str, size: i32, rgb: u32) {
+        self.label(b, s, size, 400, rgb, 0x10)
+    }
     pub fn center(&self, b: Rect, s: &str, size: i32, rgb: u32) {
         self.label(b, s, size, 400, rgb, 0x25)
     }
     pub fn bold(&self, b: Rect, s: &str, size: i32, rgb: u32) {
         self.label(b, s, size, 700, rgb, 0x24)
+    }
+    pub fn center_bold(&self, b: Rect, s: &str, size: i32, rgb: u32) {
+        self.label(b, s, size, 600, rgb, 0x25)
+    }
+    pub fn app_label(&self, mut b: Rect, s: &str, size: i32, rgb: u32) {
+        if b.h() >= 2 * (size + 4) && s.chars().count() as i32 * size > b.w() {
+            b.bottom = b.y + 2 * (size + 4);
+            self.label(b, s, size, 400, rgb, 0x11);
+        } else {
+            b.bottom = b.y + (size + 4).min(b.h());
+            self.center(b, s, size, rgb);
+        }
     }
     pub fn glyph(&self, b: Rect, id: u32, size: i32, rgb: u32) {
         self.label(b, &char::from_u32(id).unwrap_or(' ').to_string(), size, 0, rgb, 0x25)
@@ -670,16 +843,22 @@ impl<'a> Canvas<'a> {
         let b = p.placement(r.scaled(self.dpi), fit);
         unsafe {
             GdiFlush();
-            GdipDrawImageRectI(self.g, p.image, b.x, b.y, b.w(), b.h());
+            GdipDrawImageRectI(self.graphics(), p.image, b.x, b.y, b.w(), b.h());
         }
     }
 }
 impl Drop for Canvas<'_> {
     fn drop(&mut self) {
         unsafe {
-            GdipDeleteGraphics(self.g);
-            GdipDisposeImage(self.alpha_image);
-            if self.transparent {
+            if let Some((g, image)) = self.graphics.take() {
+                if g != 0 {
+                    GdipDeleteGraphics(g);
+                }
+                if image != 0 {
+                    GdipDisposeImage(image);
+                }
+            }
+            if self.layered.get() {
                 GdiFlush();
                 // DrawTextW clears alpha on GDI glyphs. A nonzero color
                 // with zero alpha is never a valid premultiplied pixel.
@@ -688,10 +867,12 @@ impl Drop for Canvas<'_> {
                     self.width as usize * self.height as usize,
                 );
                 for p in pixels {
-                    if *p != 0 && *p >> 24 == 0 {
+                    if (*p != 0 || !self.transparent) && *p >> 24 == 0 {
                         *p |= 0xff000000;
                     }
                 }
+            }
+            if self.layered.get() {
                 let size = Point { x: self.width, y: self.height };
                 let ok = UpdateLayeredWindow(
                     self.window,
@@ -701,7 +882,7 @@ impl Drop for Canvas<'_> {
                     self.dc,
                     &Point::default(),
                     0,
-                    &0x01ff0000,
+                    &(0x01000000 | ((self.opacity.get() as u32) << 16)),
                     2,
                 );
                 #[cfg(native_test)]

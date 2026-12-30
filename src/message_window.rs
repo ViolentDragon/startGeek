@@ -25,9 +25,9 @@ extern "system" {
 }
 unsafe extern "system" fn route(hwnd:H,msg:u32,w:usize,l:isize,id:usize,data:usize)->isize {
     if msg==0x82 {RemoveWindowSubclass(hwnd,route,id);} // WM_NCDESTROY
-    else if msg==0x312 || msg==0x219 || msg>=0xc000 {
+    else if msg==0x312 || msg==0x219 || msg==0x8119 || msg==0x4a || msg>=0xc000 {
         let send:Dispatch=core::mem::transmute(data);
-        if send(hwnd,msg,w,l)!=0 {return 0;}
+        if send(hwnd,msg,w,l)!=0 {return (msg==0x4a) as isize;}
     }
     DefSubclassProc(hwnd,msg,w,l)
 }

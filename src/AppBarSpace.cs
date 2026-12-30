@@ -25,6 +25,21 @@ namespace Qige
         [DllImport("shell32.dll")] private static extern UIntPtr SHAppBarMessage(uint message,ref AppBarData data);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int RegisterWindowMessage(string name);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Rect
+        {
+            internal int Left,Top,Right,Bottom;
+            internal Rectangle Bounds {get{return Rectangle.FromLTRB(Left,Top,Right,Bottom);}}
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Reservation {internal IntPtr Owner; internal Rect Requested,Allocated;}
+        private delegate int Place(ref Reservation state,Send send,IntPtr window,AppBarEdge edge,ref Rect screen,int thickness);
+        private delegate int Notify(ref Reservation state,Send send,AppBarEdge edge,int message,IntPtr parameter,int created);
+        private static readonly Place Position=NativeCore.Bind<Place>("qige_appbar_reserve");
+        private static readonly Notify Event=NativeCore.Bind<Notify>("qige_appbar_event");
+        internal static bool Native {get{return Position!=null && Event!=null;}}
+        private Reservation reservation;
+
         private const uint Register=0,Remove=1,QueryPosition=2,SetPosition=3,Activate=6,WindowPosChanged=9;
         private const int Callback=0x8000+175,PositionChanged=1;
         private readonly int taskbarCreated=RegisterWindowMessage("TaskbarCreated");
@@ -36,7 +51,8 @@ namespace Qige
         internal AppBarSpace(AppBarEdge edge,Send shell=null)
         {
             this.edge=edge;
-            this.shell=shell ?? SHAppBarMessage;
+            this.shell=shell;
+            if(!Native && shell==null) this.shell=SHAppBarMessage;
         }
 
         private AppBarData Data(IntPtr window)
@@ -53,6 +69,13 @@ namespace Qige
 
         internal Rectangle Reserve(IntPtr window,Rectangle screen,int thickness)
         {
+            if(Native)
+            {
+                var bounds=new Rect {Left=screen.Left,Top=screen.Top,Right=screen.Right,Bottom=screen.Bottom};
+                return Position(ref reservation,shell,window,edge,ref bounds,thickness)!=0 ?
+                    reservation.Allocated.Bounds : Rectangle.Empty;
+            }
+            // Keep managing existing reservations even under a native DLL restriction.
             if(owner!=window) Release();
             bool side=edge==AppBarEdge.Left || edge==AppBarEdge.Right;
             if(window==IntPtr.Zero || thickness<=0 || screen.Width<=0 || screen.Height<=0 ||
@@ -99,6 +122,7 @@ namespace Qige
 
         internal bool OnMessage(int message,IntPtr parameter)
         {
+            if(Native) return Event(ref reservation,shell,edge,message,parameter,taskbarCreated)!=0;
             if(taskbarCreated!=0 && message==taskbarCreated)
             {
                 // A restarted Explorer has lost the registration.
@@ -119,6 +143,11 @@ namespace Qige
 
         internal void Release()
         {
+            if(Native)
+            {
+                if(reservation.Owner!=IntPtr.Zero) Reserve(IntPtr.Zero,Rectangle.Empty,0);
+                return;
+            }
             if(owner==IntPtr.Zero) return;
             var data=Data(owner);
             owner=IntPtr.Zero;

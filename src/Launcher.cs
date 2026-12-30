@@ -20,7 +20,6 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
-using Forms = System.Windows.Forms;
 using PanelCommand = Qige.PanelEngine.Command;
 using PanelFocus = Qige.PanelEngine.Focus;
 using SettingsAction = Qige.SettingsEngine.Action;
@@ -121,13 +120,13 @@ namespace Qige
         {
             var tile=Tile;
             tile.Loading=true;
-            BitmapSource image;
-            try { image = await Discovery.LoadTileIcon(Entry); }
-            catch(Exception) { image = null; }
+            Discovery.IconResult result;
+            try { result=await Discovery.LoadRowIcon(Entry); }
+            catch(Exception) { result=new Discovery.IconResult(); }
+            var image=result.Image;
             if (image == null)
             {
-                bool missing = HasFile && !await Task.Run(() => File.Exists(Entry.Target));
-                tile.Status = missing ? "原路径不可用，请从新位置重新添加软件。" : "暂未取得软件图标，可在「编辑软件」中选择图标。";
+                tile.Status = result.Missing ? "原路径不可用，请从新位置重新添加软件。" : "暂未取得软件图标，可在「编辑软件」中选择图标。";
                 tile.Retry = DateTime.UtcNow.AddSeconds(10);
             }
             else
@@ -169,6 +168,7 @@ namespace Qige
         private const string WindowsMusicTarget = "mswindowsmusic:";
         private Window main;
         private Window firstPanel;
+        private Task<ImageSource> firstWallpaper;
         public Window Main { get { return main ?? CreatePanel(); } }
         private readonly LibraryStore store;
         private readonly string dataDirectory;
@@ -211,8 +211,7 @@ namespace Qige
         // Reuse the visual tree and decoded icons during a sequence of launches.
         private readonly DispatcherTimer releasePanel = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(30) };
         private readonly Stopwatch lastIdleTrim = new Stopwatch();
-        private Forms.NotifyIcon tray;
-        private System.Drawing.Icon trayIcon;
+        private TrayService tray;
         private readonly WindowEvents hotkeySource;
         private readonly ILoginTask loginTask;
         private int keyId = 7270, revision;
@@ -243,10 +242,25 @@ namespace Qige
             internal readonly LibraryStore Store;
             private readonly Task pending;
             private LibraryData loaded;
+            private AppearanceSettings initialAppearance;
             internal OpenLibrary(string directory)
             {
                 Store=new LibraryStore(directory);
-                pending=DesktopShell.RunAsync(()=>loaded=Store.Load());
+                pending=DesktopShell.RunAsync(()=>{
+                    loaded=Store.Load();
+                    initialAppearance=loaded.Settings.Appearance;
+                });
+            }
+            internal Task<ImageSource> PrepareWallpaper()
+            {
+                // The library worker never waits for an image or the UI. Only
+                // the foreground startup path schedules this continuation.
+                return pending.ContinueWith<ImageSource>(t=>{
+                    var appearance=initialAppearance ?? AppearanceSettings.Default();
+                    initialAppearance=null;
+                    if(t.IsFaulted || appearance.Opacity<=0) return null;
+                    return appearance.Wallpaper() ?? DefaultBackdrop.Load();
+                },TaskScheduler.Default);
             }
             internal LibraryData Read()
             {
@@ -266,18 +280,19 @@ namespace Qige
             dataDirectory = directory;
             schedules=new CalendarSchedules(directory);
             store = opening.Store;
-            // Build shell resources while the STA reads the library. Publish the
-            // notification icon only after its commands have a usable model.
+            // Load panel resources while the STA reads the library.
             try
             {
-                if(foreground) firstPanel=Views.Load<Window>("Main.xaml");
-                else SetupTray();
+                if(foreground)
+                {
+                    firstWallpaper=opening.PrepareWallpaper();
+                    firstPanel=Views.Load<Window>("Main.xaml");
+                }
                 data=opening.Read();
             }
             catch
             {
                 if(firstPanel!=null) firstPanel.Close();
-                DisposeTray();
                 throw;
             }
             group = data.Settings.DisplayCategory;
@@ -288,13 +303,12 @@ namespace Qige
             if(foreground)
             {
                 // A manual launch renders first. Login still creates its only visible entry immediately.
-                hotkeySource.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+                hotkeySource.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
                     if(disposed || exiting) return;
                     SetupTray();
-                    tray.Visible=true;
                 }));
             }
-            else tray.Visible=true;
+            else SetupTray();
             debounce.Tick += (s,e) => { debounce.Stop(); Refresh(); };
             checkIndex.Tick += (s,e) => { if (UpdateIndex()) QueueSearch(); };
             releasePanel.Tick += (s,e) => ReleasePanel();
@@ -311,7 +325,8 @@ namespace Qige
             var appearance=CurrentVisualSettings.Appearance ?? AppearanceSettings.Default();
             // Decode only when there is a panel to display. All decoders return
             // frozen sources. Never retain a full-size preload on a tray login.
-            var wallpaper=appearance.Opacity>0 ? Task.Run(()=>appearance.Wallpaper() ?? DefaultWallpaper) : null;
+            var wallpaper=appearance.Opacity>0 ? firstWallpaper ?? Task.Run(()=>appearance.Wallpaper() ?? DefaultWallpaper) : null;
+            firstWallpaper=null;
             main = firstPanel ?? Views.Load<Window>("Main.xaml");
             firstPanel=null;
             labelContrast = new LabelContrast(Get<ListBox>("Results"), Get<Grid>("PanelBackdrop"), main);
@@ -1567,29 +1582,24 @@ namespace Qige
 
         private void SetupTray()
         {
-            tray=new Forms.NotifyIcon();
-            trayIcon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
-            tray.Icon=trayIcon ?? System.Drawing.SystemIcons.Application;
-            tray.Text="启格 · 软件收纳";
-            var menu=new Forms.ContextMenuStrip();
-            menu.Items.Add("打开启格",null,(s,e)=>Show()).Tag="\uE71D";
-            menu.Items.Add("设置",null,(s,e)=>Settings()).Tag="\uE713";
-            menu.Items.Add("退出",null,(s,e)=>ExitLauncher()).Tag="\uE7E8";
-            if (!Forms.SystemInformation.HighContrast) new TrayMenuRenderer(menu);
-            tray.ContextMenuStrip=menu;
-            tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left) TogglePanel(true);};
-        }
-        private void DisposeTray()
-        {
-            if(tray==null) return;
-            tray.Visible=false;
-            var menu=tray.ContextMenuStrip;
-            tray.Dispose();
-            if(menu!=null) menu.Dispose();
-            if(trayIcon!=null) { trayIcon.Dispose(); trayIcon=null; }
+            tray=new TrayService(hotkeySource.Handle,command=>{
+                if(disposed || exiting) return;
+                switch(command)
+                {
+                    case 1: Show();break;
+                    case 2: Settings();break;
+                    case 3: ExitLauncher();break;
+                    case 4: TogglePanel(true);break;
+                }
+            });
         }
         private IntPtr Messages(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled)
         {
+            if(message==TrayService.CommandMessage && tray!=null)
+            {
+                handled=tray.Dispatch(l,unchecked((int)w.ToInt64()));
+                return IntPtr.Zero;
+            }
             // Keep the draggable strip as quiet as the rest of the panel background.
             const int WM_NCRBUTTONUP = 0x00A5, HTCAPTION = 2;
             if (message == WM_NCRBUTTONUP && w.ToInt32() == HTCAPTION && main != null && main.IsEnabled)
@@ -1849,6 +1859,7 @@ namespace Qige
 
         private void ReorderDock(List<string> visible)
         {
+            if(activeDockEditor==null && completeSettings!=null) completeSettings();
             if (activeDockEditor!=null)
             {
                 activeDockEditor.Reorder(visible);
@@ -1872,6 +1883,7 @@ namespace Qige
 
         private void PinDockAt(AppEntry app,int index)
         {
+            if(activeDockEditor==null && completeSettings!=null) completeSettings();
             var paths=StringComparer.OrdinalIgnoreCase;
             var existing=data.Entries.FirstOrDefault(entry=>paths.Equals(entry.Target,app.Target))
                 ?? data.Entries.FirstOrDefault(entry=>paths.Equals(entry.Target,app.DroppedShortcut) ||
@@ -1908,6 +1920,7 @@ namespace Qige
 
         private void EditDockPin(string target,int direction)
         {
+            if(activeDockEditor==null && completeSettings!=null) completeSettings();
             if (activeDockEditor!=null)
             {
                 activeDockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
@@ -1940,7 +1953,7 @@ namespace Qige
                 if (result == IslandNoticeOpen.Application) return;
                 if (result == IslandNoticeOpen.ForegroundDenied)
                 {
-                    if(tray!=null) tray.ShowBalloonTip(3000,"启格 Dock","Windows 拦截了窗口切换，可以从任务栏选择「"+entry.Name+"」。",Forms.ToolTipIcon.Info);
+                    if(tray!=null) tray.ShowBalloonTip(3000,"启格 Dock","Windows 拦截了窗口切换，可以从任务栏选择「"+entry.Name+"」。");
                     return;
                 }
             }
@@ -2033,7 +2046,7 @@ namespace Qige
 
         private void PhoneError(string message)
         {
-            if (!disposed && tray!=null) tray.ShowBalloonTip(4000, "USB 手机投屏", message, Forms.ToolTipIcon.Info);
+            if (!disposed && tray!=null) tray.ShowBalloonTip(4000, "USB 手机投屏", message);
         }
 
         private async Task<string> OpenIslandMusic(MusicWindowAction action)
@@ -2213,7 +2226,9 @@ namespace Qige
             }
             bool dockFirst=tab=="DockTab";
             var pins=dockFirst && data.Settings.DockPins==null ? Task.Run(()=>SuggestedDockPins()) : null;
-            var w=Views.Load<Window>(dockFirst ? "DockSettingsView.xaml" : "Settings.xaml");
+            bool libraryFirst=tab==null || tab=="LibraryTab";
+            var w=Views.Load<Window>(dockFirst ? "DockSettingsView.xaml" :
+                libraryFirst ? "LibrarySettingsView.xaml" : "Settings.xaml");
             // A settings-only session needs the shared styles and library rows,
             // but no panel HWND, wallpaper, grid, hot tiles or keyboard hooks.
             if(main==null)
@@ -2273,6 +2288,9 @@ namespace Qige
             internal DockSettingsEditor Dock;
             internal AppearanceEditor Appearance;
             internal bool DockEdited;
+            internal bool PanelEdited,GroupPreviewed,Committed;
+            internal Action<Preferences> ReadPanel;
+            internal Action RestorePanel,RefreshMusic;
             internal List<Row> DockRows;
             internal RoutedEventHandler Navigate,Apply;
             internal void ReadDock(Preferences draft,Launcher launcher)
@@ -2331,16 +2349,31 @@ namespace Qige
             ((ScrollViewer)w.FindName("SettingsNavigationScroll")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
             ((ListBox)w.FindName("SettingMatches")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
             activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder,backgroundUpdate);
-            activeDockEditor=session.Dock=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? new List<string>(),deferPreview:true);
-            session.Appearance=new AppearanceEditor(w,data.Settings.Appearance,()=>DefaultWallpaper);
-            session.Dock.Changed+=()=>{session.DockEdited=true;UpdateDock();};
+            bool libraryFirst=initialPage==null || initialPage=="LibraryTab";
+            session.Appearance=new AppearanceEditor(w,data.Settings.Appearance,()=>DefaultWallpaper,deferControls:libraryFirst);
+            Action bindDock=()=>{
+                activeDockEditor=session.Dock=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? new List<string>(),deferPreview:true);
+                session.Dock.Changed+=()=>{session.DockEdited=true;UpdateDock();};
+            };
+            Action bindLibrary=()=>{
+                if(main==null) IndexLibrary();
+                BindLibraryPage(w,session);
+            };
+            if(!libraryFirst) bindDock();
             if(!hotkey) ((TextBlock)w.FindName("Feedback")).Text="快捷键被占用，可在「面板与启动」中更换。";
             Action complete=()=>{
                 if(session.Navigate!=null) return;
                 completeSettings=null;
                 if(initialPage=="DockTab")
                     foreach(string page in new[]{"Library","Options","Island","Cursor"}) AttachSettingsBody(w,page);
-                if(main==null) IndexLibrary();
+                if(libraryFirst)
+                {
+                    foreach(string page in new[]{"Dock","Options","Island","Cursor","Appearance"})
+                        AttachSettingsBody(w,page);
+                    session.Appearance.BindControls(session.Appearance.Settings);
+                    bindDock();
+                }
+                else bindLibrary();
                 if(session.DockRows!=null) session.DockRows=libraryRows;
                 BindSettingsPages(w,session,tabs);
             };
@@ -2350,7 +2383,7 @@ namespace Qige
             ((Button)w.FindName("Apply")).Click+=(s,e)=>{complete();session.Apply(s,e);};
             RoutedEventHandler navigate=(sender,args)=>{
                 int page=Array.IndexOf(tabs,(RadioButton)sender);
-                int mask=SettingsEngine.PageMask(page,false,session.Navigate!=null);
+                int mask=SettingsEngine.PageMask(page,libraryFirst,session.Navigate!=null);
                 if((mask&SettingsEngine.FullEditor)!=0) complete();
                 for(int i=0;i<panes.Length;i++)
                 {
@@ -2370,19 +2403,22 @@ namespace Qige
                 finishVisualPreview=()=>{if(session.DockEdited && !disposed && !exiting) UpdateDock();};
             };
             foreach(var tab in tabs) tab.Checked+=navigate;
-            if(initialPage==null || initialPage=="LibraryTab") complete();
+            if(libraryFirst)
+            {
+                bindLibrary();
+                visualSettings=()=>{var draft=data.Settings.Copy();session.ReadPanel(draft);return draft;};
+                finishVisualPreview=()=>{if(!disposed && !exiting) session.RestorePanel();};
+            }
             else ((RadioButton)w.FindName(initialPage)).IsChecked=true;
         }
 
-        private void BindSettingsPages(Window w,SettingsSession session,RadioButton[] tabs)
+        private void BindLibraryPage(Window w,SettingsSession session)
         {
-            bool panelEdited=false, islandEdited=false, animationsEdited=false, appearanceEdited=false;
-            bool topBarEdited=false;
-            bool groupPreviewed=false, fillingGroups=false, committed=false, refreshingSettings=false;
-            string originalGroup=group;
+            var status=(TextBlock)w.FindName("Feedback");
+            bool fillingGroups=false;
+            var originalGroup=group;
             var entries=(ListBox)w.FindName("Entries");
-            foreach(var scroll in new[]{"LibraryScroll","CursorGalleryScroll"})
-                ((ScrollViewer)w.FindName(scroll)).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
+            ((ScrollViewer)w.FindName("LibraryScroll")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");
             ((Button)w.FindName("ClearFilter")).Click+=(s,e)=>{filter.Clear();filter.Focus();};
@@ -2420,6 +2456,130 @@ namespace Qige
             modes.SelectedIndex=Math.Max(0,Math.Min(4,data.Settings.TabMode));
             var showSettingsButton=(CheckBox)w.FindName("ShowSettingsButton");
             showSettingsButton.IsChecked=!data.Settings.HideSettingsButton;
+            Action fillGroups=()=>{
+                var groups=Groups();
+                groups.Insert(0, new CategoryItem { Key=null, Name="全部收纳", Count=data.Entries.Count });
+                var previous=groupChoice.SelectedItem as CategoryItem;
+                string selectedKey=session.GroupPreviewed && previous!=null ? previous.Key : data.Settings.DisplayCategory;
+                fillingGroups=true;
+                try
+                {
+                    groupChoice.ItemsSource=groups;
+                    groupChoice.SelectedItem=groups.FirstOrDefault(g=>String.Equals(g.Key,selectedKey,StringComparison.CurrentCultureIgnoreCase))??groups[0];
+                }
+                finally { fillingGroups=false; }
+            };
+            Action updateSelection=()=>{
+                int selected = entries.SelectedItems.Count;
+                int buttons=SettingsEngine.Select!=null ? SettingsEngine.Select(entries.Items.Count,selected) :
+                    (selected==1 ? 1 : 0) | (selected>0 ? 2 : 0) | (selected<entries.Items.Count ? 4 : 0);
+                edit.IsEnabled=(buttons&1)!=0;
+                move.IsEnabled=remove.IsEnabled=(buttons&2)!=0;
+                selectAll.IsEnabled=(buttons&4)!=0;
+                ((Grid)w.FindName("LibraryPane")).Tag=entries.HasItems;
+                count.Text = entries.Items.Count + " 项" + (selected == 0 ? "" : "  ·  已选 " + selected + " 项");
+            };
+            Action<bool> fillList=keepSelection=>{
+                var previous=keepSelection && entries.SelectedItems.Count!=0 ?
+                    new HashSet<string>(entries.SelectedItems.Cast<Row>().Select(row=>row.Entry.Target),StringComparer.OrdinalIgnoreCase) : null;
+                var filtered=FilterLibrary(filter.Text, includeEntryDetails: true);
+                var rows=filtered as List<Row> ?? filtered.ToList();
+                entries.ItemsSource=rows;
+                uint available=0;
+                foreach(var row in rows)
+                {
+                    if(previous!=null && previous.Contains(row.Entry.Target)) entries.SelectedItems.Add(row);
+                    if(row.SortInitial>0 && row.SortInitial<=26) available|=1u<<(row.SortInitial-1);
+                }
+                alphabet.SetAvailable(available);
+                updateSelection();
+            };
+            Action refresh=()=>{
+                fillGroups();
+                fillList(true);
+                if(session.RefreshMusic!=null) session.RefreshMusic();
+            };
+            AttachFileDrops((Grid)w.FindName("LibraryPane"), (paths, sourceElement) =>
+            {
+                int before = data.Entries.Count;
+                ImportFiles(paths,null);
+                refresh();
+                int added = data.Entries.Count - before;
+                if (added > 0) status.Text = "已收纳 " + added + " 个软件。";
+            });
+            refresh();
+            session.ReadPanel=draft=>{
+                if(session.PanelEdited)
+                {
+                    draft.TabMode=modes.SelectedIndex;
+                    draft.HideSettingsButton=showSettingsButton.IsChecked!=true;
+                    if(session.GroupPreviewed)
+                    {
+                        var selected=groupChoice.SelectedItem as CategoryItem;
+                        draft.DisplayCategory=selected==null?null:selected.Key;
+                    }
+                }
+            };
+            session.RestorePanel=()=>{
+                if(session.GroupPreviewed && !session.Committed)
+                {
+                    group=originalGroup;
+                    RebuildGroups();
+                    QueueSearch();
+                }
+                else if(session.PanelEdited) UpdateTabs();
+            };
+            Action previewPanel=()=>{session.PanelEdited=true;UpdateTabs();};
+            modes.SelectionChanged+=(s,e)=>previewPanel();
+            showSettingsButton.Checked+=(s,e)=>previewPanel();
+            showSettingsButton.Unchecked+=(s,e)=>previewPanel();
+            groupChoice.SelectionChanged+=(s,e)=>{
+                if(fillingGroups || groupChoice.SelectedItem==null) return;
+                session.PanelEdited=true;
+                session.GroupPreviewed=true;
+                group=((CategoryItem)groupChoice.SelectedItem).Key;
+                RebuildGroups();
+                QueueSearch();
+            };
+            filter.TextChanged+=(s,e)=>fillList(false);
+            entries.SelectionChanged+=(s,e)=>updateSelection();
+            selectAll.Click+=(s,e)=>{entries.SelectAll();entries.Focus();};
+            manageGroups.Click+=(s,e)=>{ManageGroups();refresh();};
+            edit.Click+=(s,e)=>{var row=entries.SelectedItem as Row;if(entries.SelectedItems.Count==1 && row!=null){Edit(row.Entry);refresh();}};
+            move.Click+=(s,e)=>{
+                MoveToGroup(w, entries.SelectedItems.Cast<Row>().Select(row=>row.Entry).ToList());
+                refresh();
+            };
+            remove.Click+=(s,e)=>{
+                var selected = entries.SelectedItems.Cast<Row>().ToList();
+                if (selected.Count == 0) return;
+                var confirm = new Dialog(w, "移出软件", "移出收纳库", "\uE74D", destructive:true);
+                string selection = selected.Count == 1 ? "「" + selected[0].Name + "」" : selected.Count + " 项软件";
+                confirm.Fields.Children.Add(new TextBlock { Text = "将" + selection + "移出收纳库？", TextWrapping = TextWrapping.Wrap });
+                confirm.Status.Text = "只移除收纳记录，原文件将保留。";
+                var targets = new HashSet<string>(selected.Select(row => row.Entry.Target), StringComparer.OrdinalIgnoreCase);
+                confirm.Accept.Click += (sender,args) =>
+                {
+                    if (Save(data.Entries.Where(item => !targets.Contains(item.Target)).ToList(), data.Settings))
+                        confirm.Window.DialogResult = true;
+                };
+                if (confirm.Window.ShowDialog() == true)
+                {
+                    refresh();
+                    QueueSearch();
+                    status.Text = "已移出" + selection + "。";
+                }
+            };
+            ((Button)w.FindName("ScanFolder")).Click+=(s,e)=>{ChooseFolder();refresh();};
+            ((Button)w.FindName("AddFile")).Click+=(s,e)=>{PickFiles();refresh();};
+            ((Button)w.FindName("ImportMenu")).Click+=(s,e)=>{Import(null);refresh();};
+        }
+
+        private void BindSettingsPages(Window w,SettingsSession session,RadioButton[] tabs)
+        {
+            bool islandEdited=false, animationsEdited=false, appearanceEdited=false;
+            bool topBarEdited=false, refreshingSettings=false;
+            ((ScrollViewer)w.FindName("CursorGalleryScroll")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
             TopBarSettings barEditor=null;
             activeBarEditor=barEditor=new TopBarSettings(w,data.Settings,()=>{
                 topBarEdited=true;
@@ -2450,6 +2610,12 @@ namespace Qige
             islandMascot.ItemsSource=IslandMascot.Names;
             islandMascot.SelectedIndex=IslandMascot.NormalizeChoice(data.Settings.IslandMascot);
             var islandMusic=(ComboBox)w.FindName("IslandMusicChoice");
+            session.RefreshMusic=()=>{
+                if(islandMusic.ItemsSource==null) return;
+                refreshingSettings=true;
+                try {FillIslandMusicChoices(islandMusic,(string)islandMusic.SelectedValue ?? data.Settings.IslandMusicTarget);}
+                finally {refreshingSettings=false;}
+            };
             ((Button)w.FindName("PickIslandMusic")).Click+=(sender,args)=>{
                 var picker=new OpenFileDialog { Title="选择音乐播放器",Filter="程序或快捷方式|*.exe;*.lnk",CheckFileExists=true };
                 if(picker.ShowDialog(w)==true) FillIslandMusicChoices(islandMusic,picker.FileName);
@@ -2552,7 +2718,7 @@ namespace Qige
                 var original=data.Settings;
                 string requested=instance.Text.Trim();
                 bool missing=islandEdited && islandMascot.SelectedIndex==IslandMascot.GifChoice && String.IsNullOrEmpty(mascotGif);
-                bool visual=panelEdited || topBarEdited || islandEdited || session.DockEdited || animationsEdited ||
+                bool visual=session.PanelEdited || topBarEdited || islandEdited || session.DockEdited || animationsEdited ||
                     appearanceEdited || appearance.ThemeChanged;
                 var draft=new SettingsEngine.Draft {
                     Original=(scheduled ? 1 : 0) | (original.SearchEntireIndex ? 2 : 0) |
@@ -2561,7 +2727,7 @@ namespace Qige
                         (autoUsbMirror.IsChecked!=true ? 4 : 0) | (hideTaskbar.IsChecked==true ? 8 : 0),
                     Events=(visual ? 1 : 0) | (autoStart.IsEnabled ? 2 : 0) |
                         (requested!=(original.EverythingInstance ?? "") ? 4 : 0) | (missing ? 8 : 0) |
-                        (groupPreviewed ? 16 : 0) | (requested.IndexOf('"')>=0 || requested.IndexOf('\\')>=0 ? 32 : 0) |
+                        (session.GroupPreviewed ? 16 : 0) | (requested.IndexOf('"')>=0 || requested.IndexOf('\\')>=0 ? 32 : 0) |
                         (session.DockRows!=libraryRows ? 64 : 0),
                     OldKey=original.Key, Key=shortcutKey, OldModifiers=original.Modifiers, Modifiers=shortcutModifiers
                 };
@@ -2596,78 +2762,10 @@ namespace Qige
                 UpdateDockPreviewLayer();
                 if((actions&SettingsAction.EndPreview)!=0 && island!=null) island.EndWidgetPreview();
             };
-            Action fillGroups=()=>{
-                var groups=Groups();
-                groups.Insert(0, new CategoryItem { Key=null, Name="全部收纳", Count=data.Entries.Count });
-                var previous=groupChoice.SelectedItem as CategoryItem;
-                string selectedKey=groupPreviewed && previous!=null ? previous.Key : data.Settings.DisplayCategory;
-                fillingGroups=true;
-                try
-                {
-                    groupChoice.ItemsSource=groups;
-                    groupChoice.SelectedItem=groups.FirstOrDefault(g=>String.Equals(g.Key,selectedKey,StringComparison.CurrentCultureIgnoreCase))??groups[0];
-                }
-                finally { fillingGroups=false; }
-            };
-            Action updateSelection=()=>{
-                int selected = entries.SelectedItems.Count;
-                int buttons=SettingsEngine.Select!=null ? SettingsEngine.Select(entries.Items.Count,selected) :
-                    (selected==1 ? 1 : 0) | (selected>0 ? 2 : 0) | (selected<entries.Items.Count ? 4 : 0);
-                edit.IsEnabled=(buttons&1)!=0;
-                move.IsEnabled=remove.IsEnabled=(buttons&2)!=0;
-                selectAll.IsEnabled=(buttons&4)!=0;
-                ((Grid)w.FindName("LibraryPane")).Tag=entries.HasItems;
-                count.Text = entries.Items.Count + " 项" + (selected == 0 ? "" : "  ·  已选 " + selected + " 项");
-            };
-            Action<bool> fillList=keepSelection=>{
-                var previous=keepSelection && entries.SelectedItems.Count!=0 ?
-                    new HashSet<string>(entries.SelectedItems.Cast<Row>().Select(row=>row.Entry.Target),StringComparer.OrdinalIgnoreCase) : null;
-                var filtered=FilterLibrary(filter.Text, includeEntryDetails: true);
-                var rows=filtered as List<Row> ?? filtered.ToList();
-                entries.ItemsSource=rows;
-                uint available=0;
-                foreach(var row in rows)
-                {
-                    if(previous!=null && previous.Contains(row.Entry.Target)) entries.SelectedItems.Add(row);
-                    if(row.SortInitial>0 && row.SortInitial<=26) available|=1u<<(row.SortInitial-1);
-                }
-                alphabet.SetAvailable(available);
-                updateSelection();
-            };
-            Action refresh=()=>{
-                refreshingSettings=true;
-                try
-                {
-                    fillGroups();
-                    fillList(true);
-                    if(islandMusic.ItemsSource!=null)
-                        FillIslandMusicChoices(islandMusic,(string)islandMusic.SelectedValue ?? data.Settings.IslandMusicTarget);
-                }
-                finally { refreshingSettings=false; }
-            };
-            AttachFileDrops((Grid)w.FindName("LibraryPane"), (paths, sourceElement) =>
-            {
-                int before = data.Entries.Count;
-                ImportFiles(paths,null);
-                refresh();
-                int added = data.Entries.Count - before;
-                if (added > 0) status.Text = "已收纳 " + added + " 个软件。";
-            });
-            refresh();
-            // The Dock tab populates its pin board when selected.
             visualSettings=()=>{
                 var draft=data.Settings.Copy();
                 if(topBarEdited) barEditor.Read(draft);
-                if(panelEdited)
-                {
-                    draft.TabMode=modes.SelectedIndex;
-                    draft.HideSettingsButton=showSettingsButton.IsChecked!=true;
-                    if(groupPreviewed)
-                    {
-                        var selected=groupChoice.SelectedItem as CategoryItem;
-                        draft.DisplayCategory=selected==null?null:selected.Key;
-                    }
-                }
+                session.ReadPanel(draft);
                 if(islandEdited)
                 {
                     draft.HideIsland=showIsland.IsChecked!=true;
@@ -2691,18 +2789,6 @@ namespace Qige
                 return draft;
             };
             if(data.Settings.ShowTopBar) ApplyTopBar(data.Settings,barEditor.Preview);
-            Action previewPanel=()=>{panelEdited=true;UpdateTabs();};
-            modes.SelectionChanged+=(s,e)=>previewPanel();
-            showSettingsButton.Checked+=(s,e)=>previewPanel();
-            showSettingsButton.Unchecked+=(s,e)=>previewPanel();
-            groupChoice.SelectionChanged+=(s,e)=>{
-                if(fillingGroups || groupChoice.SelectedItem==null) return;
-                panelEdited=true;
-                groupPreviewed=true;
-                group=((CategoryItem)groupChoice.SelectedItem).Key;
-                RebuildGroups();
-                QueueSearch();
-            };
             dockEditor.AnimationsChanged+=()=>{animationsEdited=true;UpdateDock();};
             appearance.Changed+=()=>{
                 appearanceEdited=true;
@@ -2739,51 +2825,13 @@ namespace Qige
             finishVisualPreview=()=>{
                 cityPreview.Stop();
                 if(disposed || exiting) return;
-                if(groupPreviewed && !committed)
-                {
-                    group=originalGroup;
-                    RebuildGroups();
-                    QueueSearch();
-                }
-                else if(panelEdited) UpdateTabs();
+                session.RestorePanel();
                 if(appearanceEdited) ApplyAppearance();
                 if(session.DockEdited || animationsEdited || appearanceEdited) UpdateDock();
                 if(islandEdited) ApplyIslandDisplay(data.Settings);
                 if(topBarEdited || topBar!=null) ApplyTopBar(data.Settings);
                 if(island!=null) island.EndWidgetPreview();
             };
-            filter.TextChanged+=(s,e)=>fillList(false);
-            entries.SelectionChanged+=(s,e)=>updateSelection();
-            selectAll.Click+=(s,e)=>{entries.SelectAll();entries.Focus();};
-            manageGroups.Click+=(s,e)=>{ManageGroups();refresh();};
-            edit.Click+=(s,e)=>{var row=entries.SelectedItem as Row;if(entries.SelectedItems.Count==1 && row!=null){Edit(row.Entry);refresh();}};
-            move.Click+=(s,e)=>{
-                MoveToGroup(w, entries.SelectedItems.Cast<Row>().Select(row=>row.Entry).ToList());
-                refresh();
-            };
-            remove.Click+=(s,e)=>{
-                var selected = entries.SelectedItems.Cast<Row>().ToList();
-                if (selected.Count == 0) return;
-                var confirm = new Dialog(w, "移出软件", "移出收纳库", "\uE74D", destructive:true);
-                string selection = selected.Count == 1 ? "「" + selected[0].Name + "」" : selected.Count + " 项软件";
-                confirm.Fields.Children.Add(new TextBlock { Text = "将" + selection + "移出收纳库？", TextWrapping = TextWrapping.Wrap });
-                confirm.Status.Text = "只移除收纳记录，原文件将保留。";
-                var targets = new HashSet<string>(selected.Select(row => row.Entry.Target), StringComparer.OrdinalIgnoreCase);
-                confirm.Accept.Click += (sender,args) =>
-                {
-                    if (Save(data.Entries.Where(item => !targets.Contains(item.Target)).ToList(), data.Settings))
-                        confirm.Window.DialogResult = true;
-                };
-                if (confirm.Window.ShowDialog() == true)
-                {
-                    refresh();
-                    QueueSearch();
-                    status.Text = "已移出" + selection + "。";
-                }
-            };
-            ((Button)w.FindName("ScanFolder")).Click+=(s,e)=>{ChooseFolder();refresh();};
-            ((Button)w.FindName("AddFile")).Click+=(s,e)=>{PickFiles();refresh();};
-            ((Button)w.FindName("ImportMenu")).Click+=(s,e)=>{Import(null);refresh();};
             ((Button)w.FindName("StartIndex")).Click+=(s,e)=>{StartEverything(instance.Text.Trim());indexState();};
             session.Apply=(s,e)=>{
                 var actions=plan(SettingsEngine.Page.Options);
@@ -2819,7 +2867,7 @@ namespace Qige
                         return;
                     }
                     if(rebind){if(hotkey)hotkeySource.Unregister(keyId);keyId=altId;hotkey=true;rebind=false;}
-                    committed=true;
+                    session.Committed=true;
                     if((actions&SettingsAction.Usb)!=0) UpdateIsland();
                     if((actions&SettingsAction.Reset)!=0)
                     {
@@ -2831,7 +2879,7 @@ namespace Qige
                 }
                 catch(Exception ex)
                 {
-                    if(appliedTask && !committed)
+                    if(appliedTask && !session.Committed)
                     {
                         try { loginTask.Configure(scheduled,data.Settings); }
                         catch(Exception rollback) { status.Text=ex.Message+" "+rollback.Message;return; }
@@ -2893,11 +2941,11 @@ namespace Qige
             dockAnimations.Dispose();
             if(usbPhoneWatcher != null) usbPhoneWatcher.Dispose();
             if(phone != null) phone.Dispose();
+            if(tray!=null) tray.Dispose();
             if(hotkey)hotkeySource.Unregister(keyId);
             hotkeySource.Dispose();
             var source = main == null ? null : PresentationSource.FromVisual(main) as HwndSource;
             if (source != null && !source.IsDisposed) source.RemoveHook(Messages);
-            DisposeTray();
             if (everything != null) everything.Dispose();
             // The writer never waits on the dispatcher. Finish accepted launches before exiting.
             try { store.PendingHistory.GetAwaiter().GetResult(); }

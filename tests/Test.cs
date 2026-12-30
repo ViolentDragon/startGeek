@@ -47,8 +47,7 @@ class Test
                 session.Dispatcher.BeginInvoke(new Action(()=>{
                     if (args[2]=="tray")
                     {
-                        var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
-                        tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>().Single(item=>item.Text=="退出").PerformClick();
+                        TrayCommand(launcher,3);
                     }
                     else PostMessage(new WindowInteropHelper(panel).Handle,0x112,new IntPtr(0xF060),IntPtr.Zero);
                 }));
@@ -123,8 +122,40 @@ class Test
         }
         finally {wallpaper.Background=background;}
     }
+    private delegate IntPtr CreateTrayMenu();
+    [DllImport("user32.dll")] static extern bool DestroyMenu(IntPtr menu);
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetMenuString(IntPtr menu,int command,StringBuilder name,int length,uint flags);
+    static TrayService LauncherTray(Launcher launcher)
+    {
+        return (TrayService)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
+    }
+    static void TrayCommand(Launcher launcher,int command)
+    {
+        var tray=LauncherTray(launcher);
+        var source=(WindowEvents)typeof(Launcher).GetField("hotkeySource",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
+        SendMessage(source.Handle,TrayService.CommandMessage,new IntPtr(command),tray.Handle);
+    }
+    static bool CheckTrayMenu()
+    {
+        var make=NativeCore.Bind<CreateTrayMenu>("qige_tray_menu");
+        if(make==null) return false;
+        var menu=make();
+        if(menu==IntPtr.Zero) return false;
+        try
+        {
+            if(GetMenuItemCount(menu)!=3) return false;
+            var name=new StringBuilder(40);
+            var labels=new[]{"打开启格","设置","退出"};
+            for(int i=0;i<3;i++)
+                if(GetMenuString(menu,i+1,name,name.Capacity,0)==0 || name.ToString()!=labels[i])return false;
+            return true;
+        }
+        finally { DestroyMenu(menu); }
+    }
     static async Task CheckPanelLifetime()
     {
+        Assert(CheckTrayMenu(),"native tray menu exposes all three accessible labels and commands");
         const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
         string folder = Path.Combine(root, "lifetime-" + Guid.NewGuid().ToString("N"));
         foreach(var command in new[]{"tray","system"})
@@ -617,6 +648,10 @@ class Test
             CheckNativeSurfaces();
             CheckNativeProfile();
             CheckNativePolicies();
+            CheckEverythingEngine();
+            CheckIconService();
+            CheckLibraryFirst();
+            CheckNativeBackdrop();
             CheckSettingsFirst();
             CheckDockFirst();
             await CheckWindowSnapshot();
@@ -721,11 +756,9 @@ class Test
             using(var launcher=new Launcher(Path.GetDirectoryName((string)typeof(LibraryStore).GetField("file",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lib))))
             {
                 Window w=launcher.Main;
-                var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(launcher);
-                Action openFromTray = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
-                    .Single(item => item.Text == "打开启格").PerformClick();
-                Action openTraySettings = () => tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
-                    .Single(item => item.Text == "设置").PerformClick();
+                var tray=LauncherTray(launcher);
+                Action openFromTray = () => TrayCommand(launcher,1);
+                Action openTraySettings = () => TrayCommand(launcher,2);
                 WithDialog(w,"启格设置",openTraySettings,dialog=>{
                     openTraySettings();
                     Assert(dialog.IsVisible && !w.IsVisible && w.OwnedWindows.Count==1,
@@ -2599,9 +2632,8 @@ class Test
         using (var launcher=new Launcher(folder))
         {
             launcher.StartDock();
-            var tray=(System.Windows.Forms.NotifyIcon)typeof(Launcher).GetField("tray",members).GetValue(launcher);
-            Func<bool> hasExpectedTrayMenu=()=>tray.ContextMenuStrip.Items.Cast<System.Windows.Forms.ToolStripItem>()
-                .Select(item=>item.Text).SequenceEqual(new[]{"打开启格","设置","退出"});
+            var tray=LauncherTray(launcher);
+            Func<bool> hasExpectedTrayMenu=()=>tray.Visible && tray.Handle!=IntPtr.Zero && CheckTrayMenu();
             Assert(hasExpectedTrayMenu(),"the tray menu offers only open, settings and exit");
             Assert(store.Load().Settings.DockPins.SequenceEqual(new[]{first.Target,second.Target}),
                 "the first Dock launch offers existing collected apps in usage order");
@@ -3583,6 +3615,7 @@ class Test
 
     static async Task CheckTopBarSpace()
     {
+        Assert(AppBarSpace.Native,"top bar uses the Rust shell reservation service");
         int registrations=0,placements=0,removals=0,offset=35,callback=0;
         var space=new AppBarSpace(AppBarEdge.Top,delegate(uint message,ref AppBarSpace.AppBarData data){
             if(message==0) { registrations++;callback=(int)data.Callback; }
@@ -3729,6 +3762,142 @@ class Test
         }
     }
 
+    static void CheckEverythingEngine()
+    {
+        var paths=typeof(Everything).GetField("Paths",BindingFlags.Static|BindingFlags.NonPublic);
+        Assert(paths.GetValue(null)!=null,"Rust Everything parser loaded");
+        using(var client=new Everything())
+        {
+            var source=(WindowEvents)typeof(Everything).GetField("source",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(client);
+            Assert(source.Handle!=IntPtr.Zero,"Everything uses the message endpoint");
+            using(var endpoint=new WindowEvents("Qige.Test.Everything"))
+            {
+                bool received=false;
+                const string query="启格 *.exe";
+                endpoint.AddHook(delegate(IntPtr hwnd,int msg,IntPtr sender,IntPtr argument,ref bool handled){
+                    if(msg!=0x4a) return IntPtr.Zero;
+                    handled=true;
+                    var payload=Marshal.ReadIntPtr(argument,16);
+                    received=sender==source.Handle && Marshal.ReadIntPtr(argument).ToInt64()==18 &&
+                        Marshal.ReadInt32(argument,8)==30+query.Length*2 &&
+                        Marshal.ReadInt32(payload)==unchecked((int)sender.ToInt64()) &&
+                        Marshal.ReadInt32(payload,4)==123 && Marshal.ReadInt32(payload,16)==800 &&
+                        Marshal.ReadInt32(payload,20)==4 && Marshal.ReadInt32(payload,24)==1 &&
+                        Marshal.PtrToStringUni(IntPtr.Add(payload,28),query.Length)==query &&
+                        Marshal.ReadInt16(payload,28+query.Length*2)==0;
+                    return new IntPtr(1);
+                });
+                var send=typeof(Everything).GetMethod("Send",BindingFlags.Static|BindingFlags.NonPublic);
+                Assert((bool)send.Invoke(null,new object[]{endpoint.Handle,source.Handle,123,query}) && received,
+                    "Rust sends the Unicode Everything request and receives its acknowledgement");
+            }
+            string path=@"X:\启格\测试工具.exe";
+            var buffer=Marshal.AllocHGlobal(256);
+            try
+            {
+                Marshal.Copy(new byte[256],0,buffer,256);
+                Marshal.WriteInt32(buffer,4,1);
+                Marshal.WriteInt32(buffer,12,4);
+                Marshal.WriteInt32(buffer,24,30);
+                Marshal.WriteInt32(buffer,30,path.Length);
+                Marshal.Copy(path.ToCharArray(),0,IntPtr.Add(buffer,34),path.Length);
+                int size=34+2*path.Length;
+                Assert(Everything.Decode(buffer,size).Paths.SequenceEqual(new[]{path}),"Everything accepts packed UTF-16 paths");
+                Assert(Everything.Decode(buffer,size-1).Paths.Count==0,"Everything skips truncated paths");
+                Marshal.WriteInt32(buffer,20,1);
+                Assert(Everything.Decode(buffer,size).Paths.Count==0,"Everything ignores directory entries");
+                Marshal.WriteInt32(buffer,20,0);
+                Marshal.WriteInt32(buffer,24,-1);
+                Assert(Everything.Decode(buffer,size).Paths.Count==0,"Everything rejects invalid item offsets");
+                Marshal.WriteInt32(buffer,4,801);
+                Assert(Everything.Decode(buffer,size).Error!=null && Everything.Decode(buffer,19).Error!=null,
+                    "Everything bounds its result count and header");
+            }
+            finally {Marshal.FreeHGlobal(buffer);}
+        }
+    }
+
+    static void CheckIconService()
+    {
+        Assert(Discovery.NativeIcons,"Rust reads icon file metadata and shell handles");
+        string path=Path.Combine(root,"测试文档-"+Guid.NewGuid().ToString("N")+".txt");
+        var item=new AppEntry {Target=path};
+        var absent=Discovery.LoadRowIcon(item).GetAwaiter().GetResult();
+        Assert(absent.Missing && absent.Image==null,"missing icon and path status arrive in one result");
+        File.WriteAllText(path,"Qige");
+        var document=Discovery.LoadRowIcon(item).GetAwaiter().GetResult();
+        Assert(!document.Missing && document.Image!=null && document.Image.IsFrozen,
+            "shell icon pixels survive release of their native handle");
+        item.Target=Assembly.GetExecutingAssembly().Location;
+        var exe=Discovery.LoadRowIcon(item).GetAwaiter().GetResult();
+        Assert(!exe.Missing && exe.Image!=null && exe.Image.IsFrozen && Object.ReferenceEquals(exe.Image,
+            Discovery.ExecutableIcon(item.Target)),"launcher and desktop reuse the same unchanged executable icon");
+    }
+
+    static void CheckLibraryFirst()
+    {
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+        string path=Path.Combine(root,"only-library-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(path);
+        var data=store.Load();
+        data.Settings.HideIsland=true;
+        data.Settings.HideDock=true;
+        data.Settings.ShowTopBar=false;
+        data.Settings.EverythingInstance="保存测试";
+        data.Settings.TabMode=1;
+        store.Save(data);
+        var opening=new Launcher.OpenLibrary(path);
+        var wallpaper=opening.PrepareWallpaper();
+        Assert(opening.Read().Settings.Appearance==null && wallpaper.GetAwaiter().GetResult() is BitmapSource &&
+            wallpaper.Result.IsFrozen,"foreground loading restores the frozen default wallpaper when appearance is absent");
+        using(var launcher=new Launcher(path))
+        {
+            foreach(bool apply in new[]{false,true})
+            {
+                var inspect=app.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+                    var w=app.Windows.Cast<Window>().Single(window=>window.Title=="启格设置");
+                    try
+                    {
+                        Find<ListBox>(w,"TabStyle").SelectedIndex=3;
+                        Assert(w.FindName("DockAvailableApps")==null && w.FindName("Hotkey")==null &&
+                            w.FindName("CursorList")==null && w.FindName("IslandMusicChoice")==null,
+                            "editing the library does not create other page controls");
+                        Click(Find<Button>(w,apply ? "Apply" : "HideButton"));
+                        Assert(!w.IsVisible,"library-only edit closes without navigation");
+                    }
+                    finally { if(w.IsVisible) w.Close(); }
+                }));
+                typeof(Launcher).GetMethod("OpenSettingsPage",flags).Invoke(launcher,new object[]{null});
+                inspect.Task.GetAwaiter().GetResult();
+                var settings=store.Load().Settings;
+                Assert(settings.TabMode==(apply ? 3 : 1) && settings.EverythingInstance=="保存测试" &&
+                    settings.HideIsland && settings.HideDock,"library-only save and cancel preserve unvisited preferences");
+            }
+        }
+    }
+
+    static void CheckNativeBackdrop()
+    {
+        if(!GlassSurface.SupportsAcrylic){Console.WriteLine("SKIP Acrylic unavailable on "+Environment.OSVersion);return;}
+        var w=new Window {Width=200,Height=100,ShowActivated=false,ShowInTaskbar=false,WindowStyle=WindowStyle.None};
+        var glass=new DockBackdrop();
+        try
+        {
+            w.Show();
+            var front=new WindowInteropHelper(w).Handle;
+            foreach(var edge in new System.Windows.Controls.Dock?[]{null,Dock.Left,Dock.Top,Dock.Right,Dock.Bottom})
+            {
+                var rect=new Int32Rect(30,20,120+(int)edge.GetValueOrDefault(),60);
+                Assert(glass.Show(front,rect,12,edge) && glass.Handle!=IntPtr.Zero &&
+                    glass.Show(front,rect,12,edge) && SendMessage(glass.Handle,0x84,IntPtr.Zero,IntPtr.Zero).ToInt64()==-1,
+                    "Rust composition surface positions and passes through mouse input "+edge);
+                glass.Hide();
+                Assert(glass.Handle==IntPtr.Zero,"hidden backdrop "+edge);
+            }
+        }
+        finally {glass.Dispose();glass.Dispose();w.Close();}
+    }
+
     static void CheckSettingsFirst()
     {
         const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
@@ -3752,17 +3921,17 @@ class Test
                         w.UpdateLayout();
                         Assert(main.GetValue(launcher)==null && Find<ListBox>(w,"Entries").Items.Count>0,
                             "opening settings from the tray loads the library with no launcher window");
-                        Assert(Find<ItemsControl>(w,"SampleIcons").ItemsSource==null &&
-                            !w.Resources.Contains("ScenicBackdrop") && Find<Border>(w,"ImagePreview").Background==null,
+                        Assert(w.FindName("SampleIcons")==null &&
+                            !w.Resources.Contains("ScenicBackdrop") && w.FindName("ImagePreview")==null,
                             "unvisited appearance page decodes no sample art");
-                        Assert(Find<ComboBox>(w,"IslandMusicChoice").ItemsSource==null && Find<ContentControl>(w,"IslandPetPreview").Content==null,
-                            "unvisited Island tab has no hidden animation or player scan");
+                        Assert(w.FindName("IslandMusicChoice")==null && w.FindName("IslandPetPreview")==null &&
+                            w.FindName("Hotkey")==null && w.FindName("CursorList")==null,
+                            "unvisited pages create no gallery, player, key editor or pet");
+                        Assert(w.FindName("DockHoverSample")==null && w.FindName("DockTrayPreview")==null &&
+                            w.FindName("DockReflectionSample")==null,"library opens without any Dock preview controls");
+                        Find<RadioButton>(w,"DockTab").IsChecked=true;
                         var hover=Find<Canvas>(w,"DockHoverSample");
                         var tray=Find<Viewbox>(w,"DockTrayPreview");
-                        Assert(!hover.Children.OfType<DockHover>().Any() && tray.Child==null &&
-                            Find<StackPanel>(w,"DockReflectionSample").Children.Count==0,
-                            "no Dock animation, tray artwork or reflection sample before first visit");
-                        Find<RadioButton>(w,"DockTab").IsChecked=true;
                         var scene=Find<Border>(w,"DockShelf").Background as ImageBrush;
                         Assert(scene!=null && scene.ImageSource!=null,"Dock has its scenery even before visiting Appearance");
                         var sample=hover.Children.OfType<DockHover>().Single();
@@ -4041,6 +4210,14 @@ class Test
 
     static void CheckNativePolicies()
     {
+        Assert(SettingsEngine.BindAppearance!=null && SettingsEngine.DarkApps!=null,"native theme and appearance bindings available");
+        for(int choice=-1;choice<=1;choice++)
+        {
+            var values=new SettingsEngine.Appearance {Fit=4,Opacity=-10,Transparency=125,Theme=choice};
+            SettingsEngine.BindAppearance(ref values);
+            Assert(values.Fit==2 && values.Opacity==0 && values.Transparency==100 && values.Theme==choice+1,
+                "appearance controls normalize saved ranges and theme "+choice);
+        }
         Assert(SettingsEngine.Native!=null && SettingsEngine.NormalizeDock!=null && SettingsEngine.Select!=null &&
             SettingsEngine.GridColumns!=null && SettingsEngine.Bind!=null && SettingsEngine.Resize!=null &&
             NoticeEngine.Route!=null && NoticeEngine.Sender!=null && NoticeEngine.Native!=null &&
@@ -5276,6 +5453,11 @@ class Test
     {
         var box=Find<TextBox>(dialog,"FindSetting");
         var matches=Find<ListBox>(dialog,"SettingMatches");
+        box.Text="倒影";
+        dialog.UpdateLayout();
+        Assert(matches.Items.Count>=3 && dialog.FindName("DockReflection")!=null,
+            "the first search binds the deferred editors before matching");
+        box.Clear();
         var nav=Find<ScrollViewer>(dialog,"SettingsNavigationScroll");
         var sections=Find<Grid>(dialog,"SettingSections");
         var top=Find<CheckBox>(dialog,"ShowTopBar");
@@ -5362,8 +5544,9 @@ class Test
         }
 
         var pointers=Find<ListBox>(dialog,"CursorList");
-        Assert(pointers.Items.Count==0,"the cursor gallery stays unloaded until first use");
+        Assert(pointers==null || pointers.Items.Count==0,"the cursor gallery stays unloaded until first use");
         Find<RadioButton>(dialog,"CursorTab").IsChecked=true;
+        pointers=Find<ListBox>(dialog,"CursorList");
         dialog.UpdateLayout();
         Assert(title.Text=="鼠标美化" && pointers.IsVisible && pointers.Items.Count==44 &&
             Find<ListBox>(dialog,"CursorFilter").Items.Count==6 &&

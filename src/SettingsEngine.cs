@@ -12,6 +12,12 @@ namespace Qige
         }
 
         internal enum Page { Library, Options, Island, Dock, Appearance, Cursor, About }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Appearance { internal int Fit,Opacity,Transparency,Theme; }
+        internal delegate void AppearanceBinding(ref Appearance controls);
+        internal delegate int ReadTheme();
+        internal static readonly AppearanceBinding BindAppearance=NativeCore.Bind<AppearanceBinding>("qige_appearance_controls");
+        internal static readonly ReadTheme DarkApps=NativeCore.Bind<ReadTheme>("qige_dark_apps");
         internal const int DockOnly=128, FullEditor=256;
         internal delegate int PageBinding(int page,int reason,int ready);
         internal delegate int SizeBinding(double width,double height);

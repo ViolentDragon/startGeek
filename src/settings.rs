@@ -86,3 +86,31 @@ pub extern "system" fn qige_bind_page(page:i32,event:i32,ready:i32)->i32 {
 pub extern "system" fn qige_settings_size(width:f64,height:f64)->i32 {
     (if height<530. {31} else {40}) | if width<730. {256} else {0}
 }
+
+// Convert saved values to the ranges and option indices of the appearance
+// controls. Loading a form must not rewrite the saved preferences.
+#[repr(C)]
+pub struct Appearance {fit:i32,opacity:i32,transparency:i32,theme:i32}
+#[no_mangle]
+pub extern "system" fn qige_appearance_controls(form:&mut Appearance) {
+    form.fit=form.fit.clamp(0,2);
+    form.opacity=form.opacity.clamp(0,100);
+    form.transparency=form.transparency.clamp(0,100);
+    form.theme=match form.theme {0=>1,1=>2,_=>0}; // system, light, dark
+}
+
+extern "system" {
+    fn RegGetValueW(key:isize,sub:*const u16,value:*const u16,flags:u32,kind:*mut u32,
+        data:*mut u32,len:*mut u32)->i32;
+}
+#[no_mangle]
+pub unsafe extern "system" fn qige_dark_apps()->i32 {
+    let mut path=[0u16;72];
+    let mut name=[0u16;20];
+    for (c,b) in path.iter_mut().zip(br"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") {*c=*b as u16;}
+    for (c,b) in name.iter_mut().zip(b"AppsUseLightTheme") {*c=*b as u16;}
+    let mut value=1;
+    let mut size=4;
+    let status=RegGetValueW(-2147483647,path.as_ptr(),name.as_ptr(),0x10,core::ptr::null_mut(),&mut value,&mut size);
+    (status==0 && value==0) as i32
+}

@@ -13,7 +13,9 @@ $dll=Join-Path $out 'Qige.Core.dll'
 $guard=Join-Path $out 'Qige.Guard.exe'
 $receipt=Join-Path $out 'checksum.txt'
 function Build-Hashes { (Get-FileHash $dll).Hash+(Get-FileHash $guard).Hash }
-if(!(Test-Path $dll) -or !(Test-Path $guard) -or !(Test-Path $receipt) -or (Build-Hashes) -ne [IO.File]::ReadAllText($receipt)){
+function Build-RustResources {
+    if((Test-Path $dll) -and (Test-Path $guard) -and (Test-Path $receipt) -and
+        (Build-Hashes) -eq [IO.File]::ReadAllText($receipt)){return}
     [void][IO.Directory]::CreateDirectory($out)
     $genie=$env:QIGE_GENIE_CACHE
     if(!$genie){$genie=Join-Path $env:LOCALAPPDATA 'QigeBuildCache\genie'}
@@ -56,7 +58,7 @@ if(!(Test-Path $dll) -or !(Test-Path $guard) -or !(Test-Path $receipt) -or (Buil
                 }
             }
             [IO.File]::WriteAllLines($def,[string[]](@('EXPORTS')+$exports),[Text.Encoding]::ASCII)
-            & $linker -shared -static '-Wl,--no-insert-timestamp,--gc-sections' -s $def $obj -lkernel32 -luser32 -lgdi32 -ldwmapi -lshell32 -lole32 -lbcrypt -lcomctl32 -o $dll | Out-Host
+            & $linker -shared -static '-Wl,--no-insert-timestamp,--gc-sections' -s $def $obj -lkernel32 -luser32 -lgdi32 -ldwmapi -lshell32 -lole32 -lbcrypt -lcomctl32 -lruntimeobject -ladvapi32 -o $dll | Out-Host
         }else{
             & $linker -mwindows -static '-Wl,--no-insert-timestamp,--gc-sections' -s $obj -luser32 -lshell32 -ladvapi32 -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -o $guard | Out-Host
         }
@@ -64,6 +66,19 @@ if(!(Test-Path $dll) -or !(Test-Path $guard) -or !(Test-Path $receipt) -or (Buil
         [IO.File]::Delete($obj)
     }
     [IO.File]::WriteAllText($receipt,(Build-Hashes))
+}
+# Tests and release builds share the toolchain and intermediate archives.
+# Recheck the receipt under the lock before invoking rustc or the linker.
+$gate=[Threading.Mutex]::new($false,'Local\Qige.RustBuild.1.85.1')
+$held=$false
+try {
+    try { $held=$gate.WaitOne([TimeSpan]::FromMinutes(10)) }
+    catch [Threading.AbandonedMutexException] { $held=$true }
+    if(!$held){throw 'Timed out waiting for the Rust build cache'}
+    Build-RustResources
+} finally {
+    if($held){$gate.ReleaseMutex()}
+    $gate.Dispose()
 }
 if($GuardTest){
     $genie=$env:QIGE_GENIE_CACHE

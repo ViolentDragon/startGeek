@@ -15,26 +15,32 @@ try {
     $styles=$settings.SelectSingleNode("/*/*[local-name()='Window.Resources']/*[local-name()='ResourceDictionary']")
     if(!$styles){ throw 'Missing settings styles' }
     [IO.File]::WriteAllText("$work\SettingsStyles.xaml",$styles.OuterXml)
-    # Keep a single source of truth for the Dock entry point. Unvisited page
-    # bodies compile as deferred BAML, with the original pane and tab names.
-    $ns=$settings.DocumentElement.NamespaceURI
-    $x=$settings.DocumentElement.GetNamespaceOfPrefix('x')
-    foreach($name in 'Library','Options','Island','Cursor'){
-        $pane=$settings.SelectSingleNode("//*[@*[local-name()='Name' and .='$($name)Pane']]")
-        if(!$pane){throw "Missing settings page $name"}
-        $template=$settings.CreateElement('DataTemplate',$ns)
-        $key=$settings.CreateAttribute('x','Key',$x)
-        $key.Value=$name+'Body'
-        [void]$template.Attributes.Append($key)
-        $body=$template
-        if($pane.LocalName -ne 'ScrollViewer'){
-            $body=$settings.CreateElement($pane.LocalName,$ns)
-            [void]$template.AppendChild($body)
+    # Both direct entry points share the source template. Build the inactive
+    # page bodies as deferred BAML, with the original pane and tab names.
+    foreach($entry in 'Library','Dock'){
+        $settings=[xml][IO.File]::ReadAllText("$work\Settings.xaml")
+        $styles=$settings.SelectSingleNode("/*/*[local-name()='Window.Resources']/*[local-name()='ResourceDictionary']")
+        $ns=$settings.DocumentElement.NamespaceURI
+        $x=$settings.DocumentElement.GetNamespaceOfPrefix('x')
+        foreach($name in 'Library','Dock','Options','Island','Cursor','Appearance'){
+            # The Dock editor also owns the animation controls on Appearance.
+            if($name -eq $entry -or ($entry -eq 'Dock' -and $name -eq 'Appearance')){continue}
+            $pane=$settings.SelectSingleNode("//*[@*[local-name()='Name' and .='$($name)Pane']]")
+            if(!$pane){throw "Missing settings page $name"}
+            $template=$settings.CreateElement('DataTemplate',$ns)
+            $key=$settings.CreateAttribute('x','Key',$x)
+            $key.Value=$name+'Body'
+            [void]$template.Attributes.Append($key)
+            $body=$template
+            if($pane.LocalName -ne 'ScrollViewer'){
+                $body=$settings.CreateElement($pane.LocalName,$ns)
+                [void]$template.AppendChild($body)
+            }
+            while($pane.HasChildNodes){ [void]$body.AppendChild($pane.FirstChild) }
+            [void]$styles.AppendChild($template)
         }
-        while($pane.HasChildNodes){ [void]$body.AppendChild($pane.FirstChild) }
-        [void]$styles.AppendChild($template)
+        [IO.File]::WriteAllText("$work\${entry}SettingsView.xaml",$settings.OuterXml)
     }
-    [IO.File]::WriteAllText("$work\DockSettingsView.xaml",$settings.OuterXml)
     $panel=[xml][IO.File]::ReadAllText("$work\Main.xaml")
     $shared=$panel.SelectSingleNode("/*/*[local-name()='Window.Resources']")
     if(!$shared){throw 'Missing panel styles'}

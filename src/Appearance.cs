@@ -113,15 +113,15 @@ namespace Qige
     {
         private readonly Window window;
         private readonly Func<ImageSource> defaultWallpaper;
-        private readonly Border backdrop, imagePreview, accentPreview;
-        private readonly ListBox fit, theme;
-        private readonly Slider opacity;
-        private readonly Slider transparency;
-        private readonly ListBox gallery;
-        private readonly ListBox labelMode;
-        private readonly Slider labelSize;
-        private readonly LabelContrast sampleLabels;
-        private readonly TextBlock feedback;
+        private Border backdrop, imagePreview, accentPreview;
+        private ListBox fit, theme;
+        private Slider opacity;
+        private Slider transparency;
+        private ListBox gallery;
+        private ListBox labelMode;
+        private Slider labelSize;
+        private LabelContrast sampleLabels;
+        private TextBlock feedback;
         private ImageSource image;
         private bool loading;
         public AppearanceSettings Settings { get; private set; }
@@ -134,29 +134,40 @@ namespace Qige
         internal event Action Changed;
 
         public AppearanceEditor(Window window, AppearanceSettings loaded, Func<ImageSource> defaultWallpaper,
-            Func<bool> systemDark = null)
+            Func<bool> systemDark = null, bool deferControls = false)
         {
             this.window = window;
             this.defaultWallpaper = defaultWallpaper;
+            initialDark = loaded == null ? null : loaded.DarkSettings;
+            this.systemDark = systemDark ?? SystemUsesDarkApps;
+            window.SourceInitialized += (s,e) =>
+            {
+                var source = HwndSource.FromHwnd(new WindowInteropHelper(window).Handle);
+                source.AddHook(ThemeMessage);
+                ApplyTheme(true);
+            };
+            if(deferControls)
+            {
+                Settings=loaded==null ? AppearanceSettings.Default() : loaded.Copy();
+                ApplyTheme();
+            }
+            else BindControls(loaded);
+        }
+
+        internal void BindControls(AppearanceSettings loaded)
+        {
+            if(theme!=null) return;
             backdrop = Find<Border>("BackdropPreview");
             imagePreview = Find<Border>("ImagePreview");
             accentPreview = Find<Border>("AccentPreview");
             fit = Find<ListBox>("BackgroundFit");
             theme = Find<ListBox>("SettingsTheme");
-            initialDark = loaded == null ? null : loaded.DarkSettings;
-            this.systemDark = systemDark ?? SystemUsesDarkApps;
             theme.ItemsSource = new[] { "跟随系统", "浅色", "暗色" };
             theme.SelectionChanged += (sender, args) =>
             {
                 if (theme.SelectedIndex < 0) { theme.SelectedIndex = Array.IndexOf(ThemeChoices,Settings.DarkSettings); return; }
                 Settings.DarkSettings = ThemeChoices[theme.SelectedIndex];
                 ApplyTheme();
-            };
-            window.SourceInitialized += (s,e) =>
-            {
-                var source = HwndSource.FromHwnd(new WindowInteropHelper(window).Handle);
-                source.AddHook(ThemeMessage);
-                ApplyTheme(true);
             };
             fit.ItemsSource = new[] { "铺满并裁切", "完整显示", "拉伸填充" };
             opacity = Find<Slider>("BackgroundOpacity");
@@ -242,6 +253,7 @@ namespace Qige
 
         internal static bool SystemUsesDarkApps()
         {
+            if(SettingsEngine.DarkApps!=null) return SettingsEngine.DarkApps()!=0;
             try
             {
                 var value = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
@@ -304,15 +316,23 @@ namespace Qige
         {
             Settings = settings == null ? AppearanceSettings.Default() : settings.Copy();
             image = null;
-            int fitIndex = Math.Max(0, Math.Min(2, Settings.Fit));
-            int imageOpacity = Math.Max(0, Math.Min(100, Settings.Opacity));
+            var values=new SettingsEngine.Appearance { Fit=Settings.Fit,Opacity=Settings.Opacity,
+                Transparency=Settings.DesktopTransparency,Theme=Settings.DarkSettings.HasValue ? (Settings.DarkSettings.Value ? 1 : 0) : -1 };
+            if(SettingsEngine.BindAppearance!=null) SettingsEngine.BindAppearance(ref values);
+            else
+            {
+                values.Fit=Math.Max(0,Math.Min(2,values.Fit));
+                values.Opacity=Math.Max(0,Math.Min(100,values.Opacity));
+                values.Transparency=Math.Max(0,Math.Min(100,values.Transparency));
+                values.Theme=Array.IndexOf(ThemeChoices,Settings.DarkSettings);
+            }
             loading=true;
             try
             {
-                fit.SelectedIndex = fitIndex;
-                theme.SelectedIndex = Array.IndexOf(ThemeChoices,Settings.DarkSettings);
-                opacity.Value = imageOpacity;
-                transparency.Value = Math.Max(0, Math.Min(100, Settings.DesktopTransparency));
+                fit.SelectedIndex=values.Fit;
+                theme.SelectedIndex=values.Theme;
+                opacity.Value=values.Opacity;
+                transparency.Value=values.Transparency;
             }
             finally { loading=false; }
             if (gallery.IsVisible) FillGallery();

@@ -217,57 +217,95 @@ namespace Qige
 
         private static readonly SemaphoreSlim IconWorkers = new SemaphoreSlim(4);
 
-        public static Task<BitmapSource> LoadIcon(AppEntry entry, string customPng = null)
+        [UnmanagedFunctionPointer(CallingConvention.Winapi,CharSet=CharSet.Unicode)]
+        private delegate int Stat(string path,out long stamp);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi,CharSet=CharSet.Unicode)]
+        private delegate IntPtr Extract(string path,int index,int source);
+        private delegate void ReleaseImage(IntPtr handle,int bitmap);
+        private static readonly Stat ReadStamp=NativeCore.Bind<Stat>("qige_icon_stamp");
+        private static readonly Extract ReadHandle=NativeCore.Bind<Extract>("qige_icon_read");
+        private static readonly ReleaseImage FreeHandle=NativeCore.Bind<ReleaseImage>("qige_icon_release");
+        internal static bool NativeIcons {get{return ReadStamp!=null && ReadHandle!=null && FreeHandle!=null;}}
+
+        internal struct IconResult
         {
-            return LoadIcon(entry,customPng,null);
+            internal BitmapSource Image;
+            internal bool Missing;
         }
 
-        internal static Task<BitmapSource> LoadTileIcon(AppEntry entry)
+        public static async Task<BitmapSource> LoadIcon(AppEntry entry,string customPng=null)
+        {
+            return (await ReadAsync(entry,customPng,null).ConfigureAwait(false)).Image;
+        }
+
+        internal static async Task<BitmapSource> LoadTileIcon(AppEntry entry)
+        {
+            return (await LoadRowIcon(entry).ConfigureAwait(false)).Image;
+        }
+
+        internal static Task<IconResult> LoadRowIcon(AppEntry entry)
         {
             var bytes=entry.IconBytes;
-            return LoadIcon(entry,bytes==null ? entry.IconPng : null,bytes);
+            return ReadAsync(entry,bytes==null ? entry.IconPng : null,bytes);
         }
 
-        private static async Task<BitmapSource> LoadIcon(AppEntry entry,string customPng,byte[] bytes)
+        private static async Task<IconResult> ReadAsync(AppEntry entry,string customPng,byte[] bytes)
         {
             await IconWorkers.WaitAsync().ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => IconContrast.Visible(bytes==null ? CustomIcons.Read(customPng) : CustomIcons.ReadBytes(bytes)) ??
-                    IconContrast.Visible(ReadIcon(entry.Target))).ConfigureAwait(false);
+                return await Task.Run(()=>{
+                    var custom=IconContrast.Visible(bytes==null ? CustomIcons.Read(customPng) : CustomIcons.ReadBytes(bytes));
+                    if(custom!=null) return new IconResult {Image=custom};
+                    string path=entry.Target;
+                    long stamp=0;
+                    if(!entry.IsShellApp && !FileStamp(path,out stamp)) return new IconResult {Missing=true};
+                    return new IconResult {Image=IconContrast.Visible(ReadIcon(path,stamp))};
+                }).ConfigureAwait(false);
             }
             finally { IconWorkers.Release(); }
         }
 
-        // Share the frozen default image between visible Dock, tray and launcher tiles.
-        // Do not keep pixels alive for applications that have left all three surfaces.
-        private static readonly Dictionary<string,Tuple<DateTime,WeakReference<BitmapSource>>> iconRefs=
-            new Dictionary<string,Tuple<DateTime,WeakReference<BitmapSource>>>(StringComparer.OrdinalIgnoreCase);
+        // Share frozen images between surfaces without retaining unused pixels.
+        private static readonly Dictionary<string,Tuple<long,WeakReference<BitmapSource>>> iconRefs=
+            new Dictionary<string,Tuple<long,WeakReference<BitmapSource>>>(StringComparer.OrdinalIgnoreCase);
+
+        private static bool FileStamp(string path,out long stamp)
+        {
+            if(NativeIcons) return ReadStamp(path,out stamp)!=0;
+            stamp=0;
+            if(!File.Exists(path)) return false;
+            try { stamp=File.GetLastWriteTimeUtc(path).Ticks; }
+            catch(IOException) { }
+            catch(UnauthorizedAccessException) { }
+            catch(ArgumentException) { }
+            catch(NotSupportedException) { }
+            return true;
+        }
 
         internal static BitmapSource ExecutableIcon(string path,int index=0)
         {
-            DateTime stamp=DateTime.MinValue;
-            if(index==0 && !String.IsNullOrEmpty(path))
+            long stamp=0;
+            if(index==0 && !String.IsNullOrEmpty(path)) FileStamp(path,out stamp);
+            return ExtractExecutable(path,index,stamp);
+        }
+
+        private static BitmapSource ExtractExecutable(string path,int index,long stamp)
+        {
+            if(stamp!=0)
             {
-                try { stamp=File.GetLastWriteTimeUtc(path); }
-                catch(IOException) { }
-                catch(UnauthorizedAccessException) { }
-                catch(ArgumentException) { }
-                catch(NotSupportedException) { }
-            }
-            if(stamp!=DateTime.MinValue)
-            {
-                Tuple<DateTime,WeakReference<BitmapSource>> cached;
+                Tuple<long,WeakReference<BitmapSource>> cached;
                 BitmapSource image;
                 lock(iconRefs)
                     if(iconRefs.TryGetValue(path,out cached) && stamp==cached.Item1 && cached.Item2.TryGetTarget(out image))
                         return image;
             }
             IntPtr icon;
-            PrivateExtractIcons(path, index, 64, 64, out icon, IntPtr.Zero, 1, 0);
+            if(NativeIcons) icon=ReadHandle(path,index,0);
+            else PrivateExtractIcons(path,index,64,64,out icon,IntPtr.Zero,1,0);
             if(icon==IntPtr.Zero) return null;
             var result=FromIcon(icon);
-            if(stamp!=DateTime.MinValue)
+            if(stamp!=0)
             {
                 lock(iconRefs)
                 {
@@ -278,14 +316,28 @@ namespace Qige
             return result;
         }
 
-        private static BitmapSource ReadIcon(string path)
+        private static BitmapSource ReadIcon(string path,long stamp)
         {
-            if (!path.StartsWith(AppEntry.ShellPrefix, StringComparison.OrdinalIgnoreCase) && !File.Exists(path)) return null;
-            // An EXE's icon resources are available even when Explorer's icon cache is still populating.
-            if (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            if(path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
             {
-                var icon=IconContrast.Visible(ExecutableIcon(path));
-                if (icon!=null) return icon;
+                var icon=IconContrast.Visible(ExtractExecutable(path,0,stamp));
+                if(icon!=null) return icon;
+            }
+            if(NativeIcons)
+            {
+                var bitmap=ReadHandle(path,0,1);
+                if(bitmap!=IntPtr.Zero)
+                {
+                    try
+                    {
+                        var image=Imaging.CreateBitmapSourceFromHBitmap(bitmap,IntPtr.Zero,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
+                        image.Freeze();
+                        if(IconContrast.Visible(image)!=null) return image;
+                    }
+                    finally {FreeHandle(bitmap,1);}
+                }
+                var icon=ReadHandle(path,0,2);
+                return icon==IntPtr.Zero ? null : FromIcon(icon);
             }
             Guid iid = typeof(IShellItemImageFactory).GUID;
             IShellItemImageFactory factory;
@@ -320,7 +372,7 @@ namespace Qige
                 image.Freeze();
                 return image;
             }
-            finally { DestroyIcon(icon); }
+            finally { if(NativeIcons) FreeHandle(icon,0); else DestroyIcon(icon); }
         }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]

@@ -3,6 +3,7 @@ param(
     [string]$Message = 'Update Qige launcher',
     [switch]$Watch,
     [switch]$StagedOnly,
+    [ValidateRange(0,3600)][int]$DeltaWaitSeconds = 5,
     [ValidateRange(2,3600)][int]$QuietSeconds = 30
 )
 
@@ -256,24 +257,56 @@ function Send-Asset($release, [string]$name, [string]$path, $headers) {
     return $asset
 }
 
-function Get-DeltaBases([string]$tag, $headers, $metadata) {
+function Get-DeltaBases([string]$tag) {
     if (!('Qige.UpdateDelta' -as [type])) { Add-Type -Path (Join-Path $root 'src\UpdateDelta.cs') }
     $target = [version]$tag.Substring(1)
     for ($step=1; $step -le [Qige.UpdateDelta]::Window -and $step -le $target.Build; $step++) {
         $version = [version]::new($target.Major,$target.Minor,($target.Build-$step))
         $previous = "v$version"
-        if (!(Invoke-Git tag --list $previous)) { continue }
-        $old = Find-Release $previous $headers
-        $asset = $old.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' } | Select-Object -First 1
-        if (!$asset -or $old.draft -or !$asset.digest) { continue }
-        # Deltas must start from the exact published bytes, never a local rebuild of an old commit.
+        # Only use previously downloaded release bytes and their verified manifest.
+        # A cold cache must not cause three extra full downloads.
         $source = Join-Path $cache "download-$previous.exe"
-        if (!(Test-Path -LiteralPath $source) -or "sha256:$(Get-Sha256 $source)" -ne $asset.digest) {
-            Receive-Asset $asset $source $headers $metadata.private
-        }
-        Assert-PackageVersion $source $previous
-        [pscustomobject]@{ Name=[Qige.UpdateDelta]::AssetName($version); Source=$source }
+        $receipt = Join-Path $cache "download-$previous-Qige-update.json"
+        if (!(Test-Path -LiteralPath $source) -or !(Test-Path -LiteralPath $receipt)) { continue }
+        try {
+            $old = [IO.File]::ReadAllText($receipt) | ConvertFrom-Json
+            $asset = $old.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' } | Select-Object -First 1
+            if ($old.tag_name -cne $previous -or $old.draft -or $old.prerelease -or
+                !$asset -or "sha256:$(Get-Sha256 $source)" -ne $asset.digest) { continue }
+            Assert-PackageVersion $source $previous
+            [pscustomobject]@{ Version=$version; Name=[Qige.UpdateDelta]::AssetName($version); Source=$source }
+        } catch { Write-Verbose "Skipping unavailable base $previous" }
     }
+}
+
+function Start-DeltaBuild([string]$tag, [string]$exe, $bases) {
+    $versions = @($bases | Where-Object { !(Test-Path -LiteralPath (Join-Path $cache "$tag-$($_.Name)")) } |
+        ForEach-Object { $_.Version.ToString() })
+    if (!$versions.Count) { return }
+    # MSDelta is a blocking native call. Isolate it so a slow patch can be
+    # cancelled without waiting for it to finish or affecting the publisher.
+    $hostExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
+    $script = Join-Path $root 'src\build-deltas.ps1'
+    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME $hostExe))
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$script+'" "'+$exe+'" "'+$cache+'" '+$tag+' '+($versions -join ' ')
+    [Diagnostics.Process]::Start($info)
+}
+
+function Stop-DeltaBuild($worker, [int]$seconds, [string]$tag) {
+    if (!$worker) { return }
+    try {
+        if (!$worker.WaitForExit($seconds*1000)) {
+            try { $worker.Kill() } catch [InvalidOperationException] { }
+            [void]$worker.WaitForExit(2000)
+        }
+        if ($worker.HasExited) {
+            $part=Join-Path $cache "$tag-$($worker.Id).delta.part"
+            if (Test-Path -LiteralPath $part) { [IO.File]::Delete($part) }
+        }
+    } catch { Write-Warning "Delta worker cleanup: $_" }
+    finally { $worker.Dispose() }
 }
 
 function Assert-Delta([string]$source, [string]$patch, [string]$expected) {
@@ -297,12 +330,7 @@ function Write-UpdateManifest([string]$tag, $assets, [string]$file) {
     [IO.File]::WriteAllText($file,$json,[Text.UTF8Encoding]::new($false))
 }
 
-function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
-    $tree = Invoke-Git rev-parse "${commit}^{tree}"
-    $exe = Build-Snapshot $tree
-    Assert-PackageVersion $exe $tag
-    $pending = Join-Path $cache "verify-$tag.pending"
-    [IO.File]::WriteAllText($pending, $commit)
+function Publish-Launcher([string]$tag, [string]$commit, $headers, $metadata, $exe, $download) {
     $refs = @("${commit}:refs/tags/$tag")
     if (!(Test-GitAncestor $commit 'origin/main')) { $refs += "${commit}:refs/heads/main" }
     Invoke-GitNetwork push --atomic origin @refs | Out-Host
@@ -311,16 +339,13 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
 
     $localHash = Get-Sha256 $exe
     $release = Find-Release $tag $headers
-    $assistantName='Qige-Upgrade.exe'
-    $manifestName='Qige-update.json'
-    $assistant=Join-Path (Split-Path $exe -Parent) $assistantName
-    Assert-PackageVersion $assistant $tag
     $notes = "[下载 Qige.exe](https://github.com/$repo/releases/download/$tag/Qige.exe) · [下载源码 ZIP](https://github.com/$repo/archive/refs/tags/$tag.zip)`n`n已安装启格可在「设置 → 关于」中点击「立即更新」。`n`n提交 $commit`n`nSHA-256 $localHash"
     if (!$release) {
         $release = Send-ReleaseJson Post "$api/releases" @{tag_name=$tag;target_commitish=$commit;name="启格 $tag";body=$notes;draft=$true} $headers
     }
 
     if (@($release.assets | Where-Object name -cne 'Qige.exe').Count) { throw "Unexpected attachments on $tag. Existing files were preserved." }
+    $wasUploaded = @($release.assets | Where-Object { $_.name -ceq 'Qige.exe' -and $_.state -eq 'uploaded' }).Count -eq 1
     $asset = Send-Asset $release 'Qige.exe' $exe $headers
     if ($asset.digest -cne "sha256:$localHash") { throw "Published $tag does not match the build snapshot." }
     if ($release.draft) {
@@ -329,30 +354,71 @@ function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
     if ($release.draft -or $release.prerelease -or @($release.assets).Count -ne 1 -or $release.assets[0].name -cne 'Qige.exe') {
         throw "Expected only Qige.exe on the official release for $tag."
     }
-    $download = Join-Path $cache "download-$tag.exe"
-    Receive-Asset $asset $download $headers $metadata.private
+    if (!$wasUploaded -or !(Test-Path -LiteralPath $download) -or (Get-Sha256 $download) -cne $localHash) {
+        Receive-Asset $asset $download $headers $metadata.private
+    }
     $verified = Get-Sha256 $download
     if ($verified -cne $localHash -or $release.body -notmatch $verified) { throw 'Downloaded release checksum mismatch.' }
     Assert-PackageVersion $download $tag
 
-    # MSDelta records the target timestamp. Repeat the same bytes on a verification retry.
-    [IO.File]::SetLastWriteTimeUtc($download,[datetime]::new(2000,1,1,0,0,0,[DateTimeKind]::Utc))
+    return @{ Release=$release; Asset=$asset; Hash=$verified }
+}
+
+function Complete-Release([string]$tag, [string]$commit, $headers, $metadata) {
+    $tree = Invoke-Git rev-parse "${commit}^{tree}"
+    $exe = Build-Snapshot $tree
+    Assert-PackageVersion $exe $tag
+    $assistantName='Qige-Upgrade.exe'
+    $manifestName='Qige-update.json'
+    $assistant=Join-Path (Split-Path $exe -Parent) $assistantName
+    Assert-PackageVersion $assistant $tag
+    $pending = Join-Path $cache "verify-$tag.pending"
+    [IO.File]::WriteAllText($pending, $commit)
+    $download = Join-Path $cache "download-$tag.exe"
+    $manifest = Join-Path $cache "$tag-$manifestName"
+    $bases=@()
+    $worker=$null
+    $published=$null
+    $retry=Test-Path -LiteralPath $manifest
+    try {
+        try {
+            $bases=@(Get-DeltaBases $tag)
+            if (!$retry) { $worker=Start-DeltaBuild $tag $exe $bases }
+        } catch { Write-Verbose "Optional delta build unavailable: $_" }
+        $published=Publish-Launcher $tag $commit $headers $metadata $exe $download
+    } finally {
+        # One extra wait for all three bases combined, only after the upload succeeds.
+        $wait=if ($published) { $DeltaWaitSeconds } else { 0 }
+        Stop-DeltaBuild $worker $wait $tag
+    }
+    $release=$published.Release
+    $asset=$published.Asset
+    $verified=$published.Hash
     $updates=@($asset)
     $files=[ordered]@{}
     $files[$assistantName]=$assistant
-    $bases=@(Get-DeltaBases $tag $headers $metadata)
+    # Once the update branch may have been pushed, retry the exact same set.
+    if ($retry) { $prior=[IO.File]::ReadAllText($manifest) | ConvertFrom-Json }
     foreach ($base in $bases) {
         $patch=Join-Path $cache "$tag-$($base.Name)"
-        [Qige.UpdateDelta]::Create($base.Source,$download,$patch)
-        Assert-Delta $base.Source $patch $verified
+        if ($retry -and $prior.assets.name -cnotcontains $base.Name) { continue }
+        if (!(Test-Path -LiteralPath $patch) -or (Get-Item -LiteralPath $patch).Length -ge $asset.size) { continue }
+        try { Assert-Delta $base.Source $patch $verified }
+        catch { Write-Warning "Skipping invalid patch $($base.Name)"; continue }
         $files[$base.Name]=$patch
         $updates += [pscustomobject]@{name=$base.Name;state='uploaded';size=(Get-Item -LiteralPath $patch).Length;digest="sha256:$(Get-Sha256 $patch)"}
     }
-    $files[$manifestName]=Join-Path $cache "$tag-$manifestName"
-    Write-UpdateManifest $tag $updates $files[$manifestName]
+    Write-Host "Verified $($updates.Count-1) delta(s) for $tag"
+    $files[$manifestName]=$manifest
+    if ($retry) {
+        if ($prior.tag_name -cne $tag -or $prior.assets.Count -ne $updates.Count -or
+            ($prior.assets.name -join ',') -cne ($updates.name -join ',') -or
+            ($prior.assets.digest -join ',') -cne ($updates.digest -join ',')) { throw "Cannot reproduce the previous feed for $tag" }
+    } else { Write-UpdateManifest $tag $updates $manifest }
     $feed=Publish-UpdateFeed $root origin $tag $files $rawGitHub (Join-Path $cache "download-$tag-")
     Assert-PackageVersion (Join-Path $cache "download-$tag-$assistantName") $tag
     foreach ($base in $bases) {
+        if (!$files.Contains($base.Name)) { continue }
         Assert-Delta $base.Source (Join-Path $cache "download-$tag-$($base.Name)") $verified
     }
     Write-Host "GitHub update branch verified: $feed"

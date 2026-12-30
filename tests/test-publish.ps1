@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 . (Join-Path $project 'publish.ps1')
+$DeltaWaitSeconds=60 # Allow the small fixture patches to finish on slow runners.
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $fixture = Join-Path $tempRoot ('qige-release-' + [guid]::NewGuid().ToString('N'))
 $root = Join-Path $fixture 'main'
@@ -143,9 +144,19 @@ try {
     $state.FailPush = $false
     Publish-Changes
     Assert-That ((Invoke-Git rev-list -n 1 v3.2.7) -ceq $unpublished -and $state.Latest -ceq 'v3.2.8') 'failed push resumes its snapshot and publishes later edits as the following version'
+    # A missing or damaged base must not suppress a valid patch for a newer one.
+    $receipt=Join-Path $cache 'download-v3.2.7-Qige-update.json'
+    $saved=[IO.File]::ReadAllBytes($receipt)
+    [IO.File]::WriteAllText($receipt,'{}')
+    [IO.File]::Delete((Join-Path $cache 'download-v3.2.6-Qige-update.json'))
     foreach ($tag in 'v3.2.9','v3.2.10') {
         Publish-Changes
         Assert-That ($state.Latest -ceq $tag) "next published release is $tag"
+        if ($tag -eq 'v3.2.9') {
+            $partial=Get-Content -Raw -LiteralPath (Join-Path $cache "download-$tag-Qige-update.json") | ConvertFrom-Json
+            Assert-That (($partial.assets.name -join ',') -ceq 'Qige.exe,Qige-from-v3.2.8.delta') 'keep the valid patch when two bases are unavailable'
+            [IO.File]::WriteAllBytes($receipt,$saved)
+        }
     }
     $localHead = Invoke-Git rev-parse HEAD
     $remoteTag = Invoke-Git --git-dir $remoteUrl rev-parse refs/tags/v3.2.10
@@ -174,10 +185,35 @@ try {
         !$state.Releases['v3.2.10'].body.Contains('Qige-Upgrade.exe')) 'release notes only link the launcher and source'
     Assert-That ((Get-Sha256 $tool) -eq (Get-Sha256 (Join-Path $cache "$(Invoke-Git rev-parse 'HEAD^{tree}')/bin/Qige-Upgrade.exe"))) 'downloaded assistant matches the build'
 
+    # Simulate an expensive native call only in the isolated publisher copy.
+    $worker=Join-Path $root 'src\build-deltas.ps1'
+    $original=[IO.File]::ReadAllBytes($worker)
+    [IO.File]::WriteAllText($worker,@'
+param($target,$cache,$tag)
+[IO.File]::WriteAllText((Join-Path $cache "$tag-$PID.delta.part"),'incomplete')
+Start-Sleep -Seconds 60
+'@)
+    $stopWorker = ${function:Stop-DeltaBuild}
+    function Stop-DeltaBuild($worker,$seconds,$tag) {
+        if ($worker) {
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            & $stopWorker $worker $seconds $tag
+            $state.WaitSeconds=$timer.Elapsed.TotalSeconds
+        }
+    }
+    $DeltaWaitSeconds=1
+    $StagedOnly=$true
     $state.FailFeed=$true
     try { Publish-Changes; throw 'Expected update branch failure' }
     catch { if ($_.Exception.Message -ne 'Simulated update branch interruption') { throw } }
+    finally { $StagedOnly=$false }
     $feedCommit=Invoke-Git --git-dir $remoteUrl rev-parse refs/heads/qige-updates
+    Assert-That ($null -ne $state.WaitSeconds -and $state.WaitSeconds -lt 5 -and
+        !(Get-ChildItem -LiteralPath $cache -Filter '*.delta.part')) 'one shared timeout stops the worker and cleans up partial output'
+    $full=Get-Content -Raw -LiteralPath (Join-Path $cache 'v3.2.11-Qige-update.json') | ConvertFrom-Json
+    Assert-That ($full.assets.Count -eq 1 -and $full.assets[0].name -ceq 'Qige.exe') 'slow patches fall back to the verified full package'
+    [IO.File]::WriteAllBytes($worker,$original)
+    $DeltaWaitSeconds=60
     $state.FailFeed=$false
     Publish-Changes
     Assert-That ($state.Mirrored -ceq 'v3.2.11' -and $feedCommit -ceq (Invoke-Git --git-dir $remoteUrl rev-parse refs/heads/qige-updates)) 'feed retry verifies the original commit and version'

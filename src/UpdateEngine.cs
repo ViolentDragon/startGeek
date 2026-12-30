@@ -25,7 +25,12 @@ namespace Qige
 
         internal static byte[] FileDigest(string path)
         {
-            using(var file=File.OpenRead(path))
+            return FileDigest(path,FileShare.Read);
+        }
+
+        internal static byte[] FileDigest(string path,FileShare share)
+        {
+            using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,share))
             {
                 if(Digest!=null)
                 {

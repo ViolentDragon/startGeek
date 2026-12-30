@@ -16,13 +16,18 @@ namespace Qige
 
         internal static int ListenForWindowEvents(IntPtr window)
         {
+            if(WindowEvents.Shell!=null) return WindowEvents.Shell(window,1);
             int message=RegisterWindowMessage("SHELLHOOK");
             return message!=0 && RegisterShellHookWindow(window) ? message : 0;
         }
 
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int RegisterWindowMessage(string name);
         [DllImport("user32.dll")] private static extern bool RegisterShellHookWindow(IntPtr window);
-        [DllImport("user32.dll")] internal static extern bool DeregisterShellHookWindow(IntPtr window);
+        internal static bool DeregisterShellHookWindow(IntPtr window)
+        {
+            return WindowEvents.Shell!=null ? WindowEvents.Shell(window,0)!=0 : StopShell(window);
+        }
+        [DllImport("user32.dll",EntryPoint="DeregisterShellHookWindow")] private static extern bool StopShell(IntPtr window);
 
         internal static void Open(string target, string arguments = "", string directory = "",
             ProcessWindowStyle style = ProcessWindowStyle.Normal)

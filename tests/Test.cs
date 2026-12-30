@@ -165,7 +165,7 @@ class Test
             Assert(watcherField.GetValue(launcher) == null, "disabling automatic USB mirroring stops the tray watcher");
             var first = launcher.Main;
             var unused = (Row)typeof(Launcher).GetMethod("MakeRow",members).Invoke(launcher,new object[]{activeData.Entries[0],true});
-            Assert(new[]{"open","action","revealFile","searchText"}.All(key=>typeof(Row).GetField(key,members).GetValue(unused)==null),
+            Assert(new[]{"state","searchText"}.All(key=>typeof(Row).GetField(key,members).GetValue(unused)==null),
                 "unseen library entries defer commands and detailed search text");
             Assert(unused.Open!=null && unused.Action!=null && unused.RevealFile!=null &&
                 unused.Open==unused.Open && unused.Action==unused.Action && unused.RevealFile==unused.RevealFile &&
@@ -194,7 +194,9 @@ class Test
             typeof(Launcher).GetMethod("ReleasePanel", members).Invoke(launcher, null);
             Assert(closed && panelField.GetValue(launcher) == null, "tray idle closes the panel and drops its reference");
 
-            var hotkeySource = (HwndSource)typeof(Launcher).GetField("hotkeySource", members).GetValue(launcher);
+            var hotkeySource = (WindowEvents)typeof(Launcher).GetField("hotkeySource", members).GetValue(launcher);
+            Assert(hotkeySource.Native && WindowEvents.Shell!=null && WindowEvents.Device!=null && WindowEvents.Widget!=null,
+                "launcher uses a native message-only window and shell, USB and activation handlers");
             PostMessage(hotkeySource.Handle, 0x0312, new IntPtr(7270), IntPtr.Zero);
             for (int attempt = 0; attempt < 30 && panelField.GetValue(launcher) == null; attempt++) await Task.Delay(20);
             var reopened = (Window)panelField.GetValue(launcher);
@@ -613,8 +615,10 @@ class Test
             CheckInactiveSettings();
             CheckLauncherEngine();
             CheckNativeSurfaces();
+            CheckNativeProfile();
             CheckNativePolicies();
             CheckSettingsFirst();
+            CheckDockFirst();
             await CheckWindowSnapshot();
             CheckNativeCore();
             CheckNativeCatalog();
@@ -3802,6 +3806,190 @@ class Test
         }
     }
 
+    static void CheckDockFirst()
+    {
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+        string path=Path.Combine(root,"direct-dock-"+Guid.NewGuid().ToString("N"));
+        var store=new LibraryStore(path);
+        var data=store.Load();
+        data.Settings.HideDock=data.Settings.HideIsland=true;
+        data.Settings.ShowTopBar=false;
+        data.Settings.DockPins=new List<string>();
+        data.Settings.Dock=new DockSettings {Scale=100};
+        data.Entries.Add(AppEntry.FromFile(Path.Combine(dir,"QigeMarker.exe"),"工具"));
+        store.Save(data);
+        using(var launcher=new Launcher(path))
+        {
+            var resolve=typeof(Launcher).GetMethod("DockEntries",flags);
+            Func<List<string>,List<AppEntry>> lookup=p=>(List<AppEntry>)resolve.Invoke(launcher,new object[]{p});
+            var target=data.Entries.Single().Target;
+            var pins=new List<string>{"missing.exe",target,target.ToUpperInvariant()};
+            var first=lookup(pins);
+            Assert(first.Count==1 && first[0].Target==target && lookup(new List<string>(pins))==first,
+                "preview reuses ordered pins and omits missing or duplicate paths");
+            pins.Clear();
+            Assert(lookup(pins).Count==0 && lookup(new List<string>{target}).Count==1,
+                "changing pins refreshes the Dock preview");
+            Action<int> open=mode=>{
+                var inspect=app.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+                    var w=app.Windows.Cast<Window>().Single(window=>window.Title=="启格设置");
+                    try
+                    {
+                        w.UpdateLayout();
+                        var grid=Find<ListBox>(w,"DockAvailableApps");
+                        var source=grid.ItemsSource;
+                        Assert(Find<RadioButton>(w,"DockTab").IsChecked==true && grid.Items.Count==1 &&
+                            w.FindName("Hotkey")==null && w.FindName("Entries")==null && Find<Button>(w,"Apply").IsVisible,
+                            "Dock opens with its pin list and save button before binding the other pages");
+                        var scale=Find<Slider>(w,"DockScale");
+                        scale.Value=mode==2 ? 115 : 105;
+                        if(mode==2)
+                        {
+                            var query=Find<TextBox>(w,"FindSetting");
+                            query.Text="倒影";
+                            w.UpdateLayout();
+                            Assert(Find<ListBox>(w,"SettingMatches").Items.Count>=3,"search from Dock loads matching settings");
+                            query.Clear();
+                            var original=Views.Load<Window>("Settings.xaml");
+                            try
+                            {
+                                using(var input=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")))
+                                foreach(System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
+                                    input.ReadToEnd(),"x:Name=\"(\\w+)\""))
+                                {
+                                    var name=match.Groups[1].Value;
+                                    var expected=original.FindName(name);
+                                    if(expected!=null && (w.FindName(name)==null || w.FindName(name).GetType()!=expected.GetType()))
+                                        throw new Exception("deferred settings control missing: "+name);
+                                }
+                            }
+                            finally {original.Close();}
+                            Find<RadioButton>(w,"IslandTab").IsChecked=true;
+                            Assert(Find<Border>(w,"IslandDrop").Background==Find<Border>(w,"DockShelf").Background,
+                                "deferred Island shares Dock backdrop");
+                            Find<RadioButton>(w,"LibraryTab").IsChecked=true;
+                            Find<TextBox>(w,"Filter").Text="QigeMarker";
+                            Assert(Find<ListBox>(w,"Entries").Items.Count==1,"deferred library can be searched");
+                            Find<RadioButton>(w,"OptionsTab").IsChecked=true;
+                            Find<ListBox>(w,"TabStyle").SelectedIndex=4;
+                            Find<RadioButton>(w,"AppearanceTab").IsChecked=true;
+                            Find<RadioButton>(w,"AboutTab").IsChecked=true;
+                            Find<RadioButton>(w,"DockTab").IsChecked=true;
+                            Assert(scale.Value==115 && grid.ItemsSource==source,"returning to Dock keeps edits and pin source");
+                        }
+                        Click(Find<Button>(w,mode==0 ? "HideButton" : "Apply"));
+                        Assert(!w.IsVisible,"direct Dock settings close normally");
+                    }
+                    finally { if(w.IsVisible) w.Close(); }
+                }));
+                typeof(Launcher).GetMethod("OpenSettingsPage",flags).Invoke(launcher,new object[]{"DockTab"});
+                inspect.Task.GetAwaiter().GetResult();
+            };
+            open(0);
+            Assert(store.Load().Settings.Dock.Scale==100,"cancel restores Dock preview without loading other pages");
+            open(1);
+            Assert(store.Load().Settings.Dock.Scale==105,"save from Dock without switching pages");
+            open(2);
+            var saved=store.Load().Settings;
+            Assert(saved.Dock.Scale==115 && saved.TabMode==4,"Dock and deferred controls persist together");
+        }
+        for(int i=1;i<3000;i++)
+            data.Entries.Add(new AppEntry {Target=Path.Combine(path,"App"+i+".exe"),Name="软件 "+i,Category="工具"});
+        store.Save(data);
+        using(var launcher=new Launcher(path))
+        {
+            var inspect=app.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+                var w=app.Windows.Cast<Window>().Single(window=>window.Title=="启格设置");
+                try
+                {
+                    Find<RadioButton>(w,"LibraryTab").IsChecked=true;
+                    w.UpdateLayout();
+                    var list=Find<ListBox>(w,"Entries");
+                    int realized=Enumerable.Range(0,list.Items.Count).Count(i=>list.ItemContainerGenerator.ContainerFromIndex(i)!=null);
+                    Assert(list.Items.Count==3000 && realized>0 && realized<40,"first switch from Dock realizes only the software rows in view");
+                    list.ScrollIntoView(list.Items[2999]);
+                    list.UpdateLayout();
+                    Assert(list.ItemContainerGenerator.ContainerFromIndex(2999)!=null,"last software row is reachable in the virtual list");
+                }
+                finally {w.Close();}
+            }));
+            typeof(Launcher).GetMethod("OpenSettingsPage",flags).Invoke(launcher,new object[]{"DockTab"});
+            inspect.Task.GetAwaiter().GetResult();
+            launcher.Show();
+            var rows=(List<Row>)typeof(Launcher).GetField("libraryRows",flags).GetValue(launcher);
+            Assert(rows.Count==3000 && rows.SequenceEqual(Launcher.SortRows(rows)) && rows.All(r=>r.Saved),
+                "first launch after closing Dock preserves large-library ordering and collection state");
+        }
+    }
+
+    static void CheckNativeProfile()
+    {
+        Assert(ProfileStore.Available,"Rust profile codec and atomic file replacement are loaded");
+        var path=Path.Combine(root,"native-profile-"+Guid.NewGuid().ToString("N")+".json");
+        var original=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(LibraryData));
+        var png=new byte[270001];
+        new Random(188).NextBytes(png);
+        var apps=new List<AppEntry>();
+        for(int i=0;i<3000;i++)apps.Add(new AppEntry {Target=@"X:\工具\第"+i+".exe",
+            Name="😀\t\"应用\" / "+i,IconPng=i==2999?new string('z',4096):null,
+            Category="分组\n甲",KeepOnPanel=i%3==0,IsNew=i%5==0,AllOnly=i%7==0,LastOpenedUtcTicks=long.MaxValue-i});
+        apps[1].IconPng=BuiltInIcon.All[0].Png;
+        apps[2].IconPng="Wg==";
+        apps[3].IconPng="YWI=";
+        var cfg=new LibraryData{Entries=apps,CategoryOrder=new List<string>{"一","二","三"},
+            Settings=new Preferences{Key=79,Modifiers=2,EverythingInstance="私有",TopBarEdge=AppBarEdge.Left,
+                TopBarItems=TopBarItem.None,TopBarOrder=new TopBarAppOrder{Left=new List<string>{"App A"},Right=new List<string>()},
+                IslandPosition=IslandAnchor.Drop("副屏",new Rect(0,0,1100,790),new Point(0,430),new Rect(0,320,220,70)),
+                IslandSourceClearedThroughUtcTicks=new Dictionary<string,long>{{"群聊",long.MaxValue},{"系统",long.MinValue}},
+                IslandTodos=new List<IslandTodo>{new IslandTodo{Text="会议\u2028\n\u0000下午",Done=true}},
+                DockPins=new List<string>{apps[100].Target},Dock=new DockSettings{Material=DockMaterial.Glass,Scale=97},
+                Appearance=new AppearanceSettings {WallpaperBytes=png,DarkSettings=false,Opacity=78}}};
+        Func<LibraryData,string> canonical=data=>{
+            using(var stream=new MemoryStream()){original.WriteObject(stream,data);return Convert.ToBase64String(stream.ToArray());}
+        };
+        var expected=canonical(cfg);
+        File.WriteAllBytes(path,Convert.FromBase64String(expected));
+        LibraryData decoded;
+        using(var stream=File.OpenRead(path))
+            Assert(ProfileStore.TryRead(stream,out decoded) && canonical(decoded)==expected,
+                "native reader preserves all 3000 entries, escaped paths, emoji, private properties, flags, dictionary and wallpaper");
+        var tile=decoded.Entries[1];
+        var renamed=tile.Clone();
+        renamed.IconPng=null;
+        Assert(tile.IconBytes!=null && tile.IconPng==apps[1].IconPng && renamed.IconBytes==null &&
+            CustomIcons.ReadBytes(tile.IconBytes)!=null && decoded.Entries[2999].IconBytes.Length==3072,
+            "custom icons stay binary in memory and editable clones preserve the original");
+        using(var stream=File.Create(path)) Assert(ProfileStore.TryWrite(stream,decoded),"native profile writer succeeds without legacy fallback");
+        using(var stream=File.OpenRead(path))
+            Assert(canonical((LibraryData)original.ReadObject(stream))==expected,"older builds can read new settings exactly");
+        using(var stream=File.OpenRead(path))
+            Assert(ProfileStore.TryRead(stream,out decoded) && canonical(decoded)==expected,"native write and read agree");
+        File.WriteAllText(path,"{\"Entries\":[],\"Settings\":{\"Dock\":{}}}",Encoding.UTF8);
+        using(var stream=File.OpenRead(path))
+            Assert(ProfileStore.TryRead(stream,out decoded) && decoded.Settings.Dock.Material==DockMaterial.Glass,
+                "legacy missing material and UTF-8 BOM keep the old glass appearance");
+        foreach(var json in new[]{"{\"Entries\":[],\"Entries\":[]}","{\"Entries\":[{\"Target\":\"\\uD800\"}]}","{\"Entries\":[}",
+            "{\"Entries\":[],\"Settings\":{\"Key\":4294967296}}","{\"Entries\":[],\"Settings\":{\"Key\":12.}}",
+            "{\"Entries\":[],\"Settings\":{\"Key\":1e}}","{\"Entries\":[],\"Settings\":{\"Appearance\":{\"BackgroundPng\":\"=xyz\"}}}",
+            "{\"Entries\":[{\"IconPng\":\"YWL=\"}]}","{\"Entries\":[{\"IconPng\":\"Wx==\"}]}",
+            "{\"Entries\":[],\"Settings\":{\"Unknown\":1}}","{\"Entries\":[]}garbage"})
+        {
+            File.WriteAllText(path,json);
+            using(var stream=File.OpenRead(path))
+                Assert(!ProfileStore.TryRead(stream,out decoded) && decoded==null && stream.Position==0,
+                    "unexpected or incompatible document hands the unmodified stream to the compatibility reader");
+        }
+        var state=new TaskbarState{UndoAutoHide=true};
+        state.Windows[887]=new TaskbarState.Appearance{Process=365,Opacity=219,Flags=2,WasLayered=true};
+        using(var stream=File.Create(path)) Assert(ProfileStore.TryWrite(stream,state),"taskbar recovery data written natively");
+        using(var stream=File.OpenRead(path))
+        {
+            TaskbarState check;
+            Assert(ProfileStore.TryRead(stream,out check) && check.UndoAutoHide && check.Windows[887].Opacity==219,
+                "taskbar state keeps its typed window dictionary");
+        }
+    }
+
     static void CheckNativeSurfaces()
     {
         const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
@@ -3854,10 +4042,20 @@ class Test
     static void CheckNativePolicies()
     {
         Assert(SettingsEngine.Native!=null && SettingsEngine.NormalizeDock!=null && SettingsEngine.Select!=null &&
+            SettingsEngine.GridColumns!=null && SettingsEngine.Bind!=null && SettingsEngine.Resize!=null &&
             NoticeEngine.Route!=null && NoticeEngine.Sender!=null && NoticeEngine.Native!=null &&
             NoticeEngine.Merge!=null && NoticeEngine.Quiet!=null,"native preferences and notification handlers available");
         var random=new Random(187);
         bool equivalent=true;
+        for(int i=0;i<7;i++)
+        {
+            int pane=1<<i;
+            equivalent&=SettingsEngine.PageMask(i,false,false)==(pane|(i==3 ? 128 : 256)) &&
+                SettingsEngine.PageMask(i,true,false)==(pane|256) && SettingsEngine.PageMask(i,false,true)==pane;
+        }
+        Assert(equivalent && SettingsEngine.Resize(729,529)==287 && SettingsEngine.Resize(730,530)==40 &&
+            SettingsEngine.DockColumns(988,0)==7 && SettingsEngine.DockColumns(988,688)==7 &&
+            SettingsEngine.DockColumns(780,80)==1,"Rust binds page content, button layout and Dock columns at size boundaries");
         for(int i=0;i<4096;i++)
         {
             var d=new SettingsEngine.Draft {Events=random.Next(128),Original=random.Next(16),Current=random.Next(16),

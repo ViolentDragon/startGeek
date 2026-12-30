@@ -89,6 +89,7 @@ namespace Qige
         private void RemoveCopies()
         {
             var unique = ApplicationCopy.Unique(Entries);
+            if(ReferenceEquals(unique,Entries)) return;
             Entries.Clear();
             Entries.AddRange(unique);
         }
@@ -216,12 +217,23 @@ namespace Qige
 
         private static readonly SemaphoreSlim IconWorkers = new SemaphoreSlim(4);
 
-        public static async Task<BitmapSource> LoadIcon(AppEntry entry, string customPng = null)
+        public static Task<BitmapSource> LoadIcon(AppEntry entry, string customPng = null)
+        {
+            return LoadIcon(entry,customPng,null);
+        }
+
+        internal static Task<BitmapSource> LoadTileIcon(AppEntry entry)
+        {
+            var bytes=entry.IconBytes;
+            return LoadIcon(entry,bytes==null ? entry.IconPng : null,bytes);
+        }
+
+        private static async Task<BitmapSource> LoadIcon(AppEntry entry,string customPng,byte[] bytes)
         {
             await IconWorkers.WaitAsync().ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => IconContrast.Visible(CustomIcons.Read(customPng)) ??
+                return await Task.Run(() => IconContrast.Visible(bytes==null ? CustomIcons.Read(customPng) : CustomIcons.ReadBytes(bytes)) ??
                     IconContrast.Visible(ReadIcon(entry.Target))).ConfigureAwait(false);
             }
             finally { IconWorkers.Release(); }

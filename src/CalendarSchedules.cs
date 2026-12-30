@@ -81,7 +81,6 @@ namespace Qige
         private readonly string file;
         private readonly List<CalendarEntry> entries=new List<CalendarEntry>();
         private readonly DispatcherTimer timer=new DispatcherTimer(DispatcherPriority.Background);
-        private readonly DataContractJsonSerializer serializer=new DataContractJsonSerializer(typeof(List<CalendarEntry>));
         private NoticeMonitor monitor;
         private DateTime lastDay;
         private bool dirty,unreadable;
@@ -101,7 +100,9 @@ namespace Qige
             {
                 using(var stream=File.OpenRead(file))
                 {
-                    var loaded=(List<CalendarEntry>)serializer.ReadObject(stream);
+                    List<CalendarEntry> loaded;
+                    if(!ProfileStore.TryRead(stream,out loaded))
+                        loaded=(List<CalendarEntry>)new DataContractJsonSerializer(typeof(List<CalendarEntry>)).ReadObject(stream);
                     if(loaded==null || loaded.Any(e=>e==null || !e.Valid() || e.Id==0) ||
                         loaded.Select(e=>e.Id).Distinct().Count()!=loaded.Count) throw new InvalidDataException();
                     entries.AddRange(loaded);
@@ -115,9 +116,12 @@ namespace Qige
             if(unreadable) throw new IOException("无法读取原日程，为保护数据已停止写入。");
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             string temp=file+".tmp";
-            using(var stream=File.Create(temp)) serializer.WriteObject(stream,next);
-            if(File.Exists(file)) File.Replace(temp,file,null);
-            else File.Move(temp,file);
+            using(var stream=File.Create(temp))
+            {
+                if(!ProfileStore.TryWrite(stream,next)) new DataContractJsonSerializer(typeof(List<CalendarEntry>)).WriteObject(stream,next);
+                stream.Flush(true);
+            }
+            ProfileStore.Commit(temp,file);
             dirty=false;
         }
 

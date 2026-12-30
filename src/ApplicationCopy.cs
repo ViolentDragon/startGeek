@@ -68,10 +68,15 @@ namespace Qige
 
         internal static List<AppEntry> Unique(IEnumerable<AppEntry> entries, bool keepSettings = false)
         {
-            var items = entries.ToList();
-            // Most filenames occur once. Only open version resources when there is a possible match.
-            var repeated = new HashSet<string>(items.GroupBy(FileName, StringComparer.OrdinalIgnoreCase)
-                .Where(group => group.Count() > 1).Select(group => group.Key), StringComparer.OrdinalIgnoreCase);
+            var items = entries as List<AppEntry> ?? entries.ToList();
+            // Most filenames occur once. No per-file grouping arrays or duplicate collection.
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var repeated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var entry in items)
+            {
+                string name=FileName(entry);
+                if(!seen.Add(name)) repeated.Add(name);
+            }
             if (repeated.Count == 0) return items;
             var result = new List<AppEntry>(items.Count);
             var slots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);

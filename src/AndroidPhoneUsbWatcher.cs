@@ -19,7 +19,7 @@ namespace Qige
         private readonly Action<string> report;
         private readonly HashSet<string> present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> handled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private HwndSource source;
+        private WindowEvents source;
         private IntPtr registration;
         private DispatcherTimer retry;
         private CancellationTokenSource active;
@@ -34,12 +34,13 @@ namespace Qige
             this.report = report;
         }
 
-        internal void Start(HwndSource target)
+        internal void Start(WindowEvents target)
         {
             source = target;
             source.AddHook(DeviceChanged);
             var filter = new DeviceInterface { Size = Marshal.SizeOf(typeof(DeviceInterface)), Type = 5, ClassGuid = AdbInterface };
-            registration = RegisterDeviceNotificationW(target.Handle, ref filter, 0);
+            registration=WindowEvents.Device!=null ? WindowEvents.Device(target.Handle,IntPtr.Zero,ref filter.ClassGuid) :
+                RegisterDeviceNotificationW(target.Handle,ref filter,0);
             retry = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
             retry.Tick += (s,e) => RefreshPresent();
             source.Dispatcher.BeginInvoke(new Action(RefreshPresent));
@@ -142,7 +143,13 @@ namespace Qige
         {
             disposed = true;
             if (retry != null) retry.Stop();
-            if (registration != IntPtr.Zero) { UnregisterDeviceNotification(registration); registration = IntPtr.Zero; }
+            if (registration != IntPtr.Zero)
+            {
+                var id=AdbInterface;
+                if(WindowEvents.Device!=null) WindowEvents.Device(IntPtr.Zero,registration,ref id);
+                else UnregisterDeviceNotification(registration);
+                registration=IntPtr.Zero;
+            }
             if (source != null && !source.IsDisposed) source.RemoveHook(DeviceChanged);
             if (active != null) active.Cancel();
         }

@@ -638,7 +638,7 @@ namespace Qige
             if (previous.TryGetValue(entry.DockTarget,out old))
             {
                 var prior=old.Tag as AppEntry;
-                if (prior!=null && Paths.Equals(prior.Target,entry.Target) && prior.IconPng==entry.IconPng)
+                if (prior!=null && Paths.Equals(prior.Target,entry.Target) && (prior==entry || prior.IconPng==entry.IconPng))
                 {
                     icon.Source=old.Source;
                 }
@@ -670,7 +670,7 @@ namespace Qige
         {
             try
             {
-                var source=await Discovery.LoadIcon(entry,entry.IconPng);
+                var source=await Discovery.LoadTileIcon(entry);
                 if (source == null) return;
                 image.Source=source;
                 placeholder.Visibility=Visibility.Collapsed;

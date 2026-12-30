@@ -16,14 +16,28 @@ namespace Qige
         [DataMember] public string Target { get; set; }
         [DataMember] public string Name { get; set; }
         [DataMember] public string Category { get; set; }
-        [DataMember(EmitDefaultValue=false)] public string IconPng { get; set; }
+        // Keep PNGs compact across clones and history writes. The public
+        // data contract still uses Base64 for existing editors and backups.
+        private object icon;
+        internal byte[] IconBytes {get{return icon as byte[];} set{icon=value;}}
+        [DataMember(EmitDefaultValue=false)]
+        public string IconPng
+        {
+            get {var bytes=IconBytes;return bytes==null ? (string)icon : Convert.ToBase64String(bytes);}
+            set {icon=value;}
+        }
         [DataMember(EmitDefaultValue=false)] public bool KeepOnPanel { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool IsNew { get; set; }
         [DataMember(EmitDefaultValue=false)] public bool AllOnly { get; set; }
         // Empty string is the existing "未分类" group. Null means no group filter.
         internal string GroupKey { get { return AllOnly ? null : Category; } }
         [DataMember(EmitDefaultValue=false)] public long LastOpenedUtcTicks { get; set; }
-        internal AppEntry Clone() { return (AppEntry)MemberwiseClone(); }
+        internal AppEntry Clone()
+        {
+            var other=(AppEntry)MemberwiseClone();
+            if(details!=null) other.details=details.Clone();
+            return other;
+        }
         internal AppEntry ForCollection(bool defaultToAll)
         {
             var copy=Clone();
@@ -47,41 +61,40 @@ namespace Qige
         {
             var entry = Clone();
             entry.Target = target;
-            entry.DroppedShortcut = entry.ScanTarget = entry.comparisonTarget = entry.shortcutPath = null;
-            entry.shortcut = null;
-            entry.copy = null;
+            entry.DroppedShortcut = entry.ScanTarget = null;
+            entry.details=null;
             return entry;
         }
-        private string comparisonTarget;
-        private string shortcutPath;
-        private LauncherFiles.Shortcut shortcut;
-        private ApplicationCopy copy;
-        private DateTime copyWriteTime;
+        // Most entries are unique executables and never need shortcut or
+        // version details. Keep the optional caches off the common row.
+        private sealed class FileDetails
+        {
+            internal string ShortcutPath;
+            internal LauncherFiles.Shortcut Shortcut;
+            internal ApplicationCopy Copy;
+            internal DateTime WriteTime;
+            internal FileDetails Clone() {return (FileDetails)MemberwiseClone();}
+        }
+        private FileDetails details;
         private LauncherFiles.Shortcut ReadShortcut()
         {
-            if (shortcutPath != Target)
+            if(details==null) details=new FileDetails();
+            if (details.ShortcutPath != Target)
             {
-                shortcut = LauncherFiles.ReadShortcut(Target, false);
-                shortcutPath = Target;
+                details.Shortcut = LauncherFiles.ReadShortcut(Target, false);
+                details.ShortcutPath = Target;
             }
-            return shortcut;
+            return details.Shortcut;
         }
 
         internal string ComparisonTarget
         {
             get
             {
-                if (comparisonTarget == null)
-                {
-                    string target = ScanTarget ?? Target;
-                    if (ScanTarget == null && Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var link = ReadShortcut();
-                        if (link != null && link.Arguments.Length == 0 && link.WorkingDirectory.Length == 0) target = link.Target;
-                    }
-                    comparisonTarget = target;
-                }
-                return comparisonTarget;
+                if(ScanTarget!=null) return ScanTarget;
+                if(!Target.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)) return Target;
+                var link=ReadShortcut();
+                return link!=null && link.Arguments.Length==0 && link.WorkingDirectory.Length==0 ? link.Target : Target;
             }
         }
         // A shortcut's working directory affects launches, not the process image
@@ -111,12 +124,13 @@ namespace Qige
                     catch (UnauthorizedAccessException) { }
                     catch (ArgumentException) { }
                 }
-                if (copy == null || stamp != copyWriteTime)
+                if(details==null) details=new FileDetails();
+                if (details.Copy == null || stamp != details.WriteTime)
                 {
-                    copy = new ApplicationCopy(path);
-                    copyWriteTime = stamp;
+                    details.Copy = new ApplicationCopy(path);
+                    details.WriteTime = stamp;
                 }
-                return copy;
+                return details.Copy;
             }
         }
 
@@ -367,7 +381,6 @@ namespace Qige
     {
         private readonly string file;
         private bool recovered;
-        private readonly DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(LibraryData));
         public string Warning { get; private set; }
 
         public LibraryStore(string folder) { file = Path.Combine(folder, "library.json"); }
@@ -440,7 +453,9 @@ namespace Qige
         {
             using (var stream = File.OpenRead(source))
             {
-                var data = LibraryWallpaper.Read(serializer,stream);
+                LibraryData data;
+                if(!ProfileStore.TryRead(stream,out data))
+                    data=LibraryWallpaper.Read(new DataContractJsonSerializer(typeof(LibraryData)),stream);
                 if (data == null || data.Entries == null) throw new SerializationException("收纳库格式不正确。");
                 data.Entries.RemoveAll(entry => entry == null || String.IsNullOrWhiteSpace(entry.Target) ||
                     String.IsNullOrWhiteSpace(entry.Name));
@@ -491,7 +506,8 @@ namespace Qige
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
                 {
-                    LibraryWallpaper.Write(new DataContractJsonSerializer(typeof(LibraryData)),stream,data);
+                    if(!ProfileStore.TryWrite(stream,data))
+                        LibraryWallpaper.Write(new DataContractJsonSerializer(typeof(LibraryData)),stream,data);
                     stream.Flush(true);
                 }
                 // A foreground save may finish while an older snapshot is flushing.
@@ -500,8 +516,7 @@ namespace Qige
                 {
                     if (version.HasValue && version.Value != Volatile.Read(ref historyVersion)) return;
                     string backup = recovered ? file + ".recovered-" + Guid.NewGuid().ToString("N") : file + ".bak";
-                    if (File.Exists(file)) File.Replace(temporary, file, backup);
-                    else File.Move(temporary, file);
+                    ProfileStore.Commit(temporary,file,backup);
                     recovered = false;
                     if (!version.HasValue) Interlocked.Increment(ref historyVersion);
                 }

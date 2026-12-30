@@ -31,7 +31,7 @@ namespace Qige
             Poll.Tick+=async (s,e)=>await Refresh();
         }
 
-        internal void Start(HwndSource source,bool showBody)
+        internal void Start(WindowEvents source,bool showBody)
         {
             if(Poll.IsEnabled && includeBody==showBody) return;
             generation++;

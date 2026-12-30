@@ -12,6 +12,16 @@ namespace Qige
         }
 
         internal enum Page { Library, Options, Island, Dock, Appearance, Cursor, About }
+        internal const int DockOnly=128, FullEditor=256;
+        internal delegate int PageBinding(int page,int reason,int ready);
+        internal delegate int SizeBinding(double width,double height);
+        internal static readonly PageBinding Bind=NativeCore.Bind<PageBinding>("qige_bind_page");
+        internal static readonly SizeBinding Resize=NativeCore.Bind<SizeBinding>("qige_settings_size");
+        internal static int PageMask(int page,bool requireAll,bool ready)
+        {
+            if(Bind!=null) return Bind(page,requireAll ? 1 : 0,ready ? 1 : 0);
+            return (1<<page) | (ready ? 0 : !requireAll && page==(int)Page.Dock ? DockOnly : FullEditor);
+        }
         [Flags] internal enum Action
         {
             Apply=1, Cursor=2, Index=4, Pins=8, EndPreview=16, Rebind=32, Schedule=64,
@@ -54,6 +64,13 @@ namespace Qige
         internal delegate void Normalize(ref Dock dock);
         internal delegate Action Transition(ref Draft draft,Page page);
         internal delegate int Selection(int count,int selected);
+        internal delegate int Columns(double window,double viewport);
+        internal static readonly Columns GridColumns=NativeCore.Bind<Columns>("qige_dock_columns");
+        internal static int DockColumns(double window,double viewport)
+        {
+            if(GridColumns!=null) return GridColumns(window,viewport);
+            return Math.Max(1,(int)(((viewport>0 ? viewport : window-300)-18)/84));
+        }
         internal static readonly Transition Native=NativeCore.Bind<Transition>("qige_settings");
         internal static readonly Normalize NormalizeDock=NativeCore.Bind<Normalize>("qige_dock_settings");
         internal static readonly Selection Select=NativeCore.Bind<Selection>("qige_selection");

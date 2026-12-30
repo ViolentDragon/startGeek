@@ -3,7 +3,6 @@ using System.IO;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
-using System.Windows.Forms;
 
 namespace Qige
 {
@@ -118,27 +117,27 @@ namespace Qige
     }
 
     // Reserve the requested keys before loading WPF resources, the library or the search engine.
-    internal sealed class EarlyHotkey : NativeWindow, IDisposable
+    internal sealed class EarlyHotkey : IDisposable
     {
+        private readonly WindowEvents source=new WindowEvents("Qige.Boot");
         private bool bound;
         public Action Activate;
         public bool Queued;
         public EarlyHotkey(uint mods,uint key)
         {
-            CreateHandle(new CreateParams { Caption="Qige.Boot", Parent=new IntPtr(-3) });
-            bound=RegisterHotKey(Handle,7818,mods|0x4000,key);
+            source.AddHook(Receive);
+            bound=source.Register(7818,mods,key);
         }
-        protected override void WndProc(ref Message message)
+        private IntPtr Receive(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled)
         {
-            if(message.Msg==0x312 && message.WParam.ToInt32()==7818)
+            if(message==0x312 && w.ToInt32()==7818)
             {
+                handled=true;
                 if(Activate==null)Queued=true;else Activate();
             }
-            base.WndProc(ref message);
+            return IntPtr.Zero;
         }
-        public void ReleaseBinding(){if(bound){UnregisterHotKey(Handle,7818);bound=false;}}
-        public void Dispose(){ReleaseBinding();DestroyHandle();}
-        [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);
-        [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr hwnd,int id);
+        public void ReleaseBinding(){if(bound){source.Unregister(7818);bound=false;}}
+        public void Dispose(){ReleaseBinding();source.Dispose();}
     }
 }

@@ -1,5 +1,6 @@
 //! The Windows host supplies WPF objects and keeps all buffers pinned for the
-//! duration of each call. No managed or native pointers survive a call.
+//! duration of each call. The message-only window retains only a static
+//! dispatch entry point until the handle is destroyed.
 #![no_std]
 mod process_scan;
 mod motion;
@@ -9,7 +10,9 @@ mod catalog;
 mod desktop;
 mod windows;
 mod launcher;
+mod message_window;
 mod panel;
+mod profile;
 mod settings;
 mod notice;
 mod upgrade;

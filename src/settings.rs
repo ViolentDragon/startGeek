@@ -61,3 +61,28 @@ pub extern "system" fn qige_selection(count:i32,selected:i32)->i32 {
     if selected<count {result|=4;}
     result
 }
+
+// The window width gives an initial estimate until the actual content
+// viewport (after DPI rounding, frame, sidebar and scrollbars) is measured.
+#[no_mangle]
+pub extern "system" fn qige_dock_columns(window:f64,viewport:f64)->i32 {
+    let available=if viewport>0. {viewport} else {window-300.};
+    (((available-18.)/84.) as i32).max(1)
+}
+
+// Page bits select visible WPF panes. Opening Dock alone does not need
+// an alphabet index, login task, search controls or an Island editor.
+#[no_mangle]
+pub extern "system" fn qige_bind_page(page:i32,event:i32,ready:i32)->i32 {
+    if !(0..=6).contains(&page) {return 0;}
+    let mut bits=1<<page;
+    if ready==0 {
+        bits|=if page==3 && event==0 {128} else {256};
+    }
+    bits
+}
+
+#[no_mangle]
+pub extern "system" fn qige_settings_size(width:f64,height:f64)->i32 {
+    (if height<530. {31} else {40}) | if width<730. {256} else {0}
+}

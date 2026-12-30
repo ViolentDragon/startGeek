@@ -14,7 +14,20 @@ class AndroidPhoneFixture
     {
         string exe = Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0]);
         string log = Path.Combine(Environment.CurrentDirectory, "calls");
-        File.AppendAllText(log, exe + " " + string.Join(" ", args) + "\n");
+        // The parent polls the log and several mock devices may start together.
+        // Retry the open only, so a record can never be appended twice.
+        FileStream output;
+        for(int attempt=0;;attempt++)
+        {
+            try { output=new FileStream(log,FileMode.Append,FileAccess.Write,FileShare.Read);break; }
+            catch(IOException error)
+            {
+                if((error.HResult&0xffff)!=32 || attempt>=50) throw;
+                Thread.Sleep(10);
+            }
+        }
+        using(var writer=new StreamWriter(output))
+            writer.WriteLine(exe + " " + string.Join(" ", args));
         if (exe == "scrcpy") { for (int n = 0; n < 400 && File.Exists("hold"); n++) Thread.Sleep(50); return 0; }
         if (args.SequenceEqual(new[] { "devices" })) { Console.WriteLine("List of devices attached"); if (File.Exists("devices")) Console.Write(File.ReadAllText("devices")); return 0; }
         if (args.SequenceEqual(new[] { "mdns", "services" })) { Console.WriteLine("List of discovered mdns services"); if (File.Exists("mdns")) Console.Write(File.ReadAllText("mdns")); return 0; }

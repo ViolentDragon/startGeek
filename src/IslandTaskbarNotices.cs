@@ -17,7 +17,7 @@ namespace Qige
         private const int MaxSources = 48;
         private readonly Func<IslandNotice,bool> isRead;
         private readonly Dictionary<string,IslandNotice> latest = new Dictionary<string,IslandNotice>(StringComparer.OrdinalIgnoreCase);
-        private HwndSource listener;
+        private WindowEvents listener;
         private int shellMessage;
         private readonly HashSet<IntPtr> resolving = new HashSet<IntPtr>();
         private int generation;
@@ -36,7 +36,7 @@ namespace Qige
             Listen(PresentationSource.FromVisual(window) as HwndSource);
         }
 
-        internal void Listen(HwndSource source)
+        internal void Listen(WindowEvents source)
         {
             if (listener != null || source == null) return;
             shellMessage = DesktopShell.ListenForWindowEvents(source.Handle);

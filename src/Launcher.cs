@@ -56,7 +56,7 @@ namespace Qige
         }
         public string FileLeaf { get { return Detail.Substring(FileStart); } }
         public string LocationPrefix { get { return Detail.Substring(0, FileStart); } }
-        public string IconHint { get { return iconStatus == null ? Detail : iconStatus + Environment.NewLine + Detail; } }
+        public string IconHint { get { return state==null || state.Status==null ? Detail : state.Status + Environment.NewLine + Detail; } }
         internal int SortInitial { get; set; }
         private string searchText;
         internal string SearchText { get { return searchText ?? (searchText = Entry.SearchText); } }
@@ -78,21 +78,26 @@ namespace Qige
         public string ActionGlyph { get { return Saved ? "\uE712" : "\uE710"; } }
         // Only realized tiles and the active context menu need command objects.
         internal Launcher Owner { private get; set; }
-        private ICommand action, open, revealFile;
-        public ICommand Action { get { return Owner == null ? null : action ?? (action = new ClickCommand(() => Owner.EditOrAdd(this))); } }
-        public ICommand Open { get { return Owner == null ? null : open ?? (open = new ClickCommand(() => Owner.Launch(this))); } }
-        public ICommand RevealFile { get { return Owner == null ? null : revealFile ?? (revealFile = new ClickCommand(() => Owner.RevealFile(Entry))); } }
+        private sealed class TileState
+        {
+            internal ICommand Edit,Open,Reveal;
+            internal bool Loading;
+            internal string Status;
+            internal DateTime Retry;
+            internal WeakReference<BitmapSource> Cached;
+        }
+        private TileState state;
+        private TileState Tile {get{return state ?? (state=new TileState());}}
+        public ICommand Action { get { return Owner == null ? null : Tile.Edit ?? (Tile.Edit = new ClickCommand(() => Owner.EditOrAdd(this))); } }
+        public ICommand Open { get { return Owner == null ? null : Tile.Open ?? (Tile.Open = new ClickCommand(() => Owner.Launch(this))); } }
+        public ICommand RevealFile { get { return Owner == null ? null : Tile.Reveal ?? (Tile.Reveal = new ClickCommand(() => Owner.RevealFile(Entry))); } }
         public bool HasFile { get { return !Entry.IsShellApp; } }
-        private bool loading;
-        private string iconStatus;
-        private DateTime retryAfter;
-        private WeakReference<BitmapSource> cachedIcon;
         private BitmapSource CachedIcon
         {
             get
             {
                 BitmapSource image;
-                return cachedIcon != null && cachedIcon.TryGetTarget(out image) ? image : null;
+                return state!=null && state.Cached!=null && state.Cached.TryGetTarget(out image) ? image : null;
             }
         }
         public BitmapSource Icon
@@ -101,7 +106,7 @@ namespace Qige
             {
                 var image = CachedIcon;
                 if (image != null) return image;
-                if (!loading && DateTime.UtcNow >= retryAfter) Fetch();
+                if (state==null || (!state.Loading && DateTime.UtcNow>=state.Retry)) Fetch();
                 return CachedIcon;
             }
         }
@@ -110,26 +115,27 @@ namespace Qige
         public event PropertyChangedEventHandler PropertyChanged;
         internal void RetryUnavailableIcon()
         {
-            if (iconStatus != null && !loading && DateTime.UtcNow >= retryAfter) Fetch();
+            if (state!=null && state.Status!=null && !state.Loading && DateTime.UtcNow>=state.Retry) Fetch();
         }
         private async void Fetch()
         {
-            loading = true;
+            var tile=Tile;
+            tile.Loading=true;
             BitmapSource image;
-            try { image = await Discovery.LoadIcon(Entry, Entry.IconPng); }
+            try { image = await Discovery.LoadTileIcon(Entry); }
             catch(Exception) { image = null; }
             if (image == null)
             {
                 bool missing = HasFile && !await Task.Run(() => File.Exists(Entry.Target));
-                iconStatus = missing ? "原路径不可用，请从新位置重新添加软件。" : "暂未取得软件图标，可在「编辑软件」中选择图标。";
-                retryAfter = DateTime.UtcNow.AddSeconds(10);
+                tile.Status = missing ? "原路径不可用，请从新位置重新添加软件。" : "暂未取得软件图标，可在「编辑软件」中选择图标。";
+                tile.Retry = DateTime.UtcNow.AddSeconds(10);
             }
             else
             {
-                iconStatus = null;
-                cachedIcon = new WeakReference<BitmapSource>(image);
+                tile.Status = null;
+                tile.Cached = new WeakReference<BitmapSource>(image);
             }
-            loading = false;
+            tile.Loading=false;
             if (PropertyChanged != null)
             {
                 PropertyChanged(this,new PropertyChangedEventArgs("IconHint"));
@@ -184,6 +190,7 @@ namespace Qige
         private Func<Preferences> visualSettings;
         private Action finishVisualPreview;
         private DockSettingsEditor activeDockEditor;
+        private Action completeSettings;
         private Preferences CurrentVisualSettings { get { return visualSettings==null ? data.Settings : visualSettings(); } }
         private DesktopIsland island;
         private MessageReminders messageReminders;
@@ -206,7 +213,7 @@ namespace Qige
         private readonly Stopwatch lastIdleTrim = new Stopwatch();
         private Forms.NotifyIcon tray;
         private System.Drawing.Icon trayIcon;
-        private readonly HwndSource hotkeySource;
+        private readonly WindowEvents hotkeySource;
         private readonly ILoginTask loginTask;
         private int keyId = 7270, revision;
         private bool hotkey, searching, composing, exiting, available, disposed;
@@ -274,7 +281,7 @@ namespace Qige
                 throw;
             }
             group = data.Settings.DisplayCategory;
-            hotkeySource = new HwndSource(new HwndSourceParameters("Qige.Hotkey") { ParentWindow = new IntPtr(-3) });
+            hotkeySource = new WindowEvents("Qige.Hotkey");
             hotkeySource.AddHook(Messages);
             if (early != null) early.ReleaseBinding();
             hotkey = BindHotkey(keyId, data.Settings);
@@ -294,6 +301,13 @@ namespace Qige
         }
         private Window CreatePanel()
         {
+            // Sort a large, fresh library while the UI thread constructs the
+            // panel. Only newly created data rows cross the thread boundary.
+            var entries=data.Entries;
+            var prepared=entries.Count>=512 && libraryRows.Count==0 ? Task.Run(()=>{
+                var rows=entries.ConvertAll(entry=>MakeRow(entry,true));
+                return Tuple.Create(rows,SortRows(rows));
+            }) : null;
             var appearance=CurrentVisualSettings.Appearance ?? AppearanceSettings.Default();
             // Decode only when there is a panel to display. All decoders return
             // frozen sources. Never retain a full-size preload on a tray login.
@@ -451,7 +465,13 @@ namespace Qige
                 if(buildingTabs || item == null) return;
                 group = item.Key; QueueSearch(); search.Focus();
             };
-            IndexLibrary(); RebuildGroups();
+            if(prepared!=null && entries==data.Entries)
+            {
+                var index=prepared.GetAwaiter().GetResult();
+                InstallIndex(index.Item1,index.Item2);
+            }
+            else IndexLibrary();
+            RebuildGroups();
             ResetSearch();
             return main;
         }
@@ -607,9 +627,16 @@ namespace Qige
         private List<CategoryItem> Groups()
         {
             var groups = new List<CategoryItem>();
-            var byName = data.Entries.Where(entry=>!entry.AllOnly).GroupBy(entry => entry.Category, StringComparer.CurrentCultureIgnoreCase)
-                .ToDictionary(g => g.Key, g => new CategoryItem { Key = g.Key, Name = g.Key == "" ? "未分类" : g.Key, Count = g.Count() },
-                    StringComparer.CurrentCultureIgnoreCase);
+            var byName = new Dictionary<string,CategoryItem>(StringComparer.CurrentCultureIgnoreCase);
+            foreach(var entry in data.Entries)
+            {
+                if(entry.AllOnly) continue;
+                string key=entry.Category ?? "";
+                CategoryItem groupItem;
+                if(!byName.TryGetValue(key,out groupItem))
+                    byName.Add(key,groupItem=new CategoryItem {Key=key,Name=key=="" ? "未分类" : key});
+                groupItem.Count++;
+            }
             if (data.CategoryOrder != null)
             {
                 foreach (var key in data.CategoryOrder.Distinct(StringComparer.CurrentCultureIgnoreCase))
@@ -788,7 +815,11 @@ namespace Qige
                 Row row;
                 rows.Add(existing!=null && existing.TryGetValue(entry,out row) ? row : MakeRow(entry,true));
             }
-            libraryRows = SortRows(rows);
+            InstallIndex(rows,SortRows(rows));
+        }
+        private void InstallIndex(List<Row> rows,List<Row> sorted)
+        {
+            libraryRows=sorted;
             panelSearch=librarySearch=null;
             panelRows = data.Settings.CustomTileOrder ? rows : libraryRows;
             // Collection appends entries. Show the latest first without changing their normal slots.
@@ -1220,6 +1251,7 @@ namespace Qige
             var proposed = new LibraryData { Entries = entries, Settings = prefs, CategoryOrder = order };
             try { store.Save(proposed); }
             catch(Exception ex){Notify("无法保存收纳库。 "+ex.Message);return false;}
+            if(data.Entries!=proposed.Entries) previewPins=null;
             data = proposed;
             group = current;
             if (main != null || settingsWindow != null) { IndexLibrary(); RebuildGroups(); }
@@ -1518,7 +1550,11 @@ namespace Qige
             if (panelExists) ResetSearch();
             if (!panel.IsVisible) panel.Show();
             if (panel.WindowState == WindowState.Minimized) panel.WindowState = WindowState.Normal;
-            panel.Activate(); SetForegroundWindow(new WindowInteropHelper(panel).Handle); search.Focus();search.SelectAll();
+            panel.Activate();
+            var handle=new WindowInteropHelper(panel).Handle;
+            if(WindowEvents.Widget!=null) WindowEvents.Widget(handle,2);
+            else SetForegroundWindow(handle);
+            search.Focus();search.SelectAll();
             foreach (var row in visibleTiles) row.RetryUnavailableIcon();
             if(Global && UpdateIndex()) QueueSearch();
         }
@@ -1566,7 +1602,7 @@ namespace Qige
             return IntPtr.Zero;
         }
         private bool BindHotkey(int id, Preferences prefs)
-        {return RegisterHotKey(hotkeySource.Handle,id,prefs.Modifiers|0x4000,prefs.Key);}
+        {return hotkeySource.Register(id,prefs.Modifiers,prefs.Key);}
         private static string ShortcutLabel(uint modifiers, uint virtualKey)
         {
             var key = KeyInterop.KeyFromVirtualKey((int)virtualKey);
@@ -1725,6 +1761,7 @@ namespace Qige
 
         private void ReorderTopBar(TopBarAppOrder order)
         {
+            if(completeSettings!=null) completeSettings();
             if(activeBarEditor!=null) { activeBarEditor.Reorder(order);return; }
             var prefs=data.Settings.Copy();
             prefs.TopBarOrder=order;
@@ -1733,6 +1770,7 @@ namespace Qige
 
         private void MoveTopBar(AppBarEdge edge)
         {
+            if(completeSettings!=null) completeSettings();
             if(activeBarEditor!=null)
             {
                 activeBarEditor.SelectEdge(edge);
@@ -1751,6 +1789,35 @@ namespace Qige
                 .Select(entry=>entry.Target).Take(5).ToList();
         }
 
+        private string[] previewPins;
+        private List<AppEntry> previewEntries;
+        private List<AppEntry> DockEntries(List<string> pins)
+        {
+            // Slider events all share the same ordered pin list. Rebuild
+            // only on a pin or library change, retaining no unpinned rows.
+            var paths=StringComparer.OrdinalIgnoreCase;
+            if(pins==null || pins.Count==0)
+            {
+                previewPins=null;
+                if(previewEntries==null || previewEntries.Count>0) previewEntries=new List<AppEntry>();
+                return previewEntries;
+            }
+            if(previewPins!=null && pins.SequenceEqual(previewPins,paths)) return previewEntries;
+            var wanted=new Dictionary<string,int>(pins.Count,paths);
+            foreach(string path in pins)
+                if(path!=null && !wanted.ContainsKey(path)) wanted.Add(path,wanted.Count);
+            var found=new AppEntry[wanted.Count];
+            foreach(var entry in data.Entries)
+            {
+                int i;
+                if(!wanted.TryGetValue(entry.Target,out i)) continue;
+                found[i]=entry;
+                wanted.Remove(entry.Target);
+                if(wanted.Count==0) break;
+            }
+            previewPins=pins.ToArray();
+            return previewEntries=found.Where(entry=>entry!=null).ToList();
+        }
         private void UpdateDock()
         {
             if (!dockStarted) return;
@@ -1758,6 +1825,8 @@ namespace Qige
             if(topBar!=null) topBar.SetLibrary(data.Entries,settings);
             if (settings.HideDock)
             {
+                previewPins=null;
+                previewEntries=null;
                 if (dock != null) { dock.Dispose(); dock=null; }
                 dockAnimations.Configure((settings.Dock ?? new DockSettings()).Normalized());
                 return;
@@ -1765,10 +1834,7 @@ namespace Qige
             if (dock == null) dock=new DesktopDock(OpenDockApp,PinDockAt,ReorderDock,dockAnimations,dataDirectory,
                 openDockSettings:()=>OpenSettingsPage("DockTab")) { OpenLauncher=()=>TogglePanel(true),QuitLauncher=ExitLauncher,
                     RunningChanged=apps=>{if(topBar!=null) topBar.ShowRunning(apps);} };
-            var byTarget=data.Entries.ToDictionary(entry=>entry.Target,StringComparer.OrdinalIgnoreCase);
-            var destinations=(settings.DockPins ?? new List<string>()).Where(path=>path != null)
-                .Distinct(StringComparer.OrdinalIgnoreCase).Where(byTarget.ContainsKey).Select(path=>byTarget[path]);
-            dock.Apply(destinations,(settings.Appearance ?? AppearanceSettings.Default()).Accent,settings.Dock);
+            dock.Apply(DockEntries(settings.DockPins),(settings.Appearance ?? AppearanceSettings.Default()).Accent,settings.Dock);
             UpdateDockPreviewLayer();
         }
 
@@ -1940,7 +2006,8 @@ namespace Qige
                         var prefs = data.Settings.Copy();
                         prefs.IslandAlwaysVisible = value;
                         if (!Save(data.Entries,prefs)) return false;
-                        if (settingsWindow!=null) ((CheckBox)settingsWindow.FindName("IslandAlwaysVisible")).IsChecked=value;
+                        if (settingsWindow!=null && completeSettings==null)
+                            ((CheckBox)settingsWindow.FindName("IslandAlwaysVisible")).IsChecked=value;
                         return true;
                     }, savePosition: position =>
                     {
@@ -2126,9 +2193,11 @@ namespace Qige
             if(widget==null || !widget.IsVisible) return;
             var native=new WindowInteropHelper(widget);
             var handle=native.Handle;
-            if(!IsWindowEnabled(handle)) return;
+            if(WindowEvents.Widget!=null ? WindowEvents.Widget(handle,0)==0 : !IsWindowEnabled(handle)) return;
             dialog.SourceInitialized+=(s,e)=>{
-                if(widget.IsVisible && native.Handle==handle) EnableWindow(handle,true);
+                if(!widget.IsVisible || native.Handle!=handle) return;
+                if(WindowEvents.Widget!=null) WindowEvents.Widget(handle,1);
+                else EnableWindow(handle,true);
             };
         }
 
@@ -2142,12 +2211,13 @@ namespace Qige
                 if(startUpdate) activeAboutEditor.StartUpdateFromNotice();
                 return;
             }
-            var w=Views.Load<Window>("Settings.xaml");
+            bool dockFirst=tab=="DockTab";
+            var pins=dockFirst && data.Settings.DockPins==null ? Task.Run(()=>SuggestedDockPins()) : null;
+            var w=Views.Load<Window>(dockFirst ? "DockSettingsView.xaml" : "Settings.xaml");
             // A settings-only session needs the shared styles and library rows,
             // but no panel HWND, wallpaper, grid, hot tiles or keyboard hooks.
             if(main==null)
             {
-                IndexLibrary();
                 w.Resources.MergedDictionaries.Add(Views.Load<ResourceDictionary>("PanelStyles.xaml"));
             }
             else w.Resources.MergedDictionaries.Add(main.Resources);
@@ -2161,8 +2231,7 @@ namespace Qige
             settingsWindow=w;
             try
             {
-                ConfigureSettings(w);
-                if(tab!=null) ((RadioButton)w.FindName(tab)).IsChecked = true;
+                ConfigureSettings(w,tab,pins);
                 if(startUpdate) w.Loaded+=(s,e)=>activeAboutEditor.StartUpdateFromNotice();
                 if(island!=null) KeepWidgetInteractive(w,island.HostWindow);
                 if(dock!=null) KeepWidgetInteractive(w,dock.HostWindow);
@@ -2177,6 +2246,7 @@ namespace Qige
                 finishVisualPreview=null;
                 visualSettings=null;
                 activeDockEditor=null;
+                completeSettings=null;
                 librarySearch=null;
                 activeBarEditor=null;
                 activeAboutEditor=null;
@@ -2196,19 +2266,123 @@ namespace Qige
             }
         }
 
-        private void ConfigureSettings(Window w)
+        // One draft for the desktop Dock and the settings window, including
+        // changes made before the first visit to another page.
+        private sealed class SettingsSession
         {
-            bool panelEdited=false, islandEdited=false, dockEdited=false, animationsEdited=false, appearanceEdited=false;
+            internal DockSettingsEditor Dock;
+            internal AppearanceEditor Appearance;
+            internal bool DockEdited;
+            internal List<Row> DockRows;
+            internal RoutedEventHandler Navigate,Apply;
+            internal void ReadDock(Preferences draft,Launcher launcher)
+            {
+                if(!DockEdited) return;
+                draft.Dock=Dock.Settings;
+                draft.HideDock=!Dock.Visible;
+                if(Dock.PinsChanged) draft.DockPins=Dock.Pins;
+                else if(Dock.Visible && draft.DockPins==null)
+                    draft.DockPins=DockRows==null ? launcher.SuggestedDockPins() : Dock.Pins;
+            }
+        }
+
+        private static void AttachSettingsBody(Window w,string name)
+        {
+            var body=(FrameworkElement)((DataTemplate)w.Resources[name+"Body"]).LoadContent();
+            var pane=(FrameworkElement)w.FindName(name+"Pane");
+            // Keep search, keyboard navigation and control bindings in the
+            // window's original name scope on the first switch.
+            RegisterSettingsControls(w,body);
+            body.ClearValue(NameScope.NameScopeProperty);
+            if(pane is ScrollViewer) ((ScrollViewer)pane).Content=body;
+            else ((System.Windows.Controls.Panel)pane).Children.Add(body);
+        }
+        private static void RegisterSettingsControls(Window window,FrameworkElement parent)
+        {
+            if(!String.IsNullOrEmpty(parent.Name)) window.RegisterName(parent.Name,parent);
+            foreach(object child in LogicalTreeHelper.GetChildren(parent))
+                if(child is FrameworkElement) RegisterSettingsControls(window,(FrameworkElement)child);
+        }
+        private void ConfigureSettings(Window w,string initialPage,Task<List<string>> pins)
+        {
+            var session=new SettingsSession();
+            var names=new[]{"Library","Options","Island","Dock","Appearance","Cursor","About"};
+            var tabs=Array.ConvertAll(names,n=>(RadioButton)w.FindName(n+"Tab"));
+            var panes=Array.ConvertAll(names,n=>(FrameworkElement)w.FindName(n+"Pane"));
+            var switches=(StackPanel)w.FindName("DockVisibility");
+            ((Border)w.FindName("SettingsContent")).SizeChanged+=(s,e)=>{
+                double width=e.NewSize.Width,height=e.NewSize.Height;
+                int size=SettingsEngine.Resize!=null ? SettingsEngine.Resize(width,height) :
+                    (height<530 ? 31 : 40) | (width<730 ? 256 : 0);
+                if(e.WidthChanged) switches.Orientation=(size&256)!=0 ? Orientation.Vertical : Orientation.Horizontal;
+                if(e.HeightChanged) foreach(var tab in tabs) tab.Height=size&255;
+            };
+            ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); if(main!=null) main.Hide(); };
+            ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
+            w.PreviewKeyDown+=(sender,args)=>{
+                if(args.Key!=Key.F5 || args.KeyboardDevice.Modifiers!=ModifierKeys.None) return;
+                var shortcut=w.FindName("Hotkey") as TextBox;
+                if(shortcut!=null && (args.OriginalSource==shortcut || shortcut.IsKeyboardFocusWithin)) return;
+                args.Handled=true;
+                if(!args.IsRepeat) w.Close();
+            };
+            foreach(var pane in panes)
+                if(pane is ScrollViewer) pane.Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
+            ((ScrollViewer)w.FindName("SettingsNavigationScroll")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
+            ((ListBox)w.FindName("SettingMatches")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
+            activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder,backgroundUpdate);
+            activeDockEditor=session.Dock=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? new List<string>(),deferPreview:true);
+            session.Appearance=new AppearanceEditor(w,data.Settings.Appearance,()=>DefaultWallpaper);
+            session.Dock.Changed+=()=>{session.DockEdited=true;UpdateDock();};
+            if(!hotkey) ((TextBlock)w.FindName("Feedback")).Text="快捷键被占用，可在「面板与启动」中更换。";
+            Action complete=()=>{
+                if(session.Navigate!=null) return;
+                completeSettings=null;
+                if(initialPage=="DockTab")
+                    foreach(string page in new[]{"Library","Options","Island","Cursor"}) AttachSettingsBody(w,page);
+                if(main==null) IndexLibrary();
+                if(session.DockRows!=null) session.DockRows=libraryRows;
+                BindSettingsPages(w,session,tabs);
+            };
+            completeSettings=complete;
+            ((TextBox)w.FindName("FindSetting")).TextChanged+=(s,e)=>complete();
+            new SettingsFinder(w);
+            ((Button)w.FindName("Apply")).Click+=(s,e)=>{complete();session.Apply(s,e);};
+            RoutedEventHandler navigate=(sender,args)=>{
+                int page=Array.IndexOf(tabs,(RadioButton)sender);
+                int mask=SettingsEngine.PageMask(page,false,session.Navigate!=null);
+                if((mask&SettingsEngine.FullEditor)!=0) complete();
+                for(int i=0;i<panes.Length;i++)
+                {
+                    var next=(mask&(1<<i))!=0 ? Visibility.Visible : Visibility.Collapsed;
+                    if(panes[i].Visibility!=next) panes[i].Visibility=next;
+                }
+                ((TextBlock)w.FindName("PageTitle")).Text=(string)tabs[page].Content;
+                if((mask&SettingsEngine.DockOnly)==0) {session.Navigate(sender,args);return;}
+                session.Appearance.PrepareBackdrop();
+                session.Dock.PreparePreview(w);
+                session.Dock.RefreshEntries(data.Entries,data.Settings.DockPins ??
+                    (pins==null ? SuggestedDockPins() : pins.GetAwaiter().GetResult()));
+                pins=null;
+                session.DockRows=libraryRows;
+                if(island!=null) island.EndWidgetPreview();
+                visualSettings=()=>{var draft=data.Settings.Copy();session.ReadDock(draft,this);return draft;};
+                finishVisualPreview=()=>{if(session.DockEdited && !disposed && !exiting) UpdateDock();};
+            };
+            foreach(var tab in tabs) tab.Checked+=navigate;
+            if(initialPage==null || initialPage=="LibraryTab") complete();
+            else ((RadioButton)w.FindName(initialPage)).IsChecked=true;
+        }
+
+        private void BindSettingsPages(Window w,SettingsSession session,RadioButton[] tabs)
+        {
+            bool panelEdited=false, islandEdited=false, animationsEdited=false, appearanceEdited=false;
             bool topBarEdited=false;
             bool groupPreviewed=false, fillingGroups=false, committed=false, refreshingSettings=false;
             string originalGroup=group;
-            ((Button)w.FindName("HideButton")).Click += (sender, args) => { w.Close(); if(main!=null) main.Hide(); };
-            ((Button)w.FindName("ExitButton")).Click += (sender, args) => ExitLauncher();
             var entries=(ListBox)w.FindName("Entries");
-            foreach(var scroll in new[]{"SettingsNavigationScroll","LibraryScroll","CursorGalleryScroll"})
+            foreach(var scroll in new[]{"LibraryScroll","CursorGalleryScroll"})
                 ((ScrollViewer)w.FindName(scroll)).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
-            ((ListBox)w.FindName("SettingMatches")).Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
-            new SettingsFinder(w);
             entries.Resources[typeof(ScrollBar)] = w.Resources["RailScroll"];
             var filter=(TextBox)w.FindName("Filter");
             ((Button)w.FindName("ClearFilter")).Click+=(s,e)=>{filter.Clear();filter.Focus();};
@@ -2262,7 +2436,7 @@ namespace Qige
             var wallpaperSource=(ListBox)w.FindName("PetWallpaperSource");
             wallpaperSource.ItemsSource=new[]{"哲风壁纸","Wallpaper Engine"};
             wallpaperSource.SelectedIndex=data.Settings.UseWallpaperEngine ? 1 : 0;
-            var dockEditor=new DockSettingsEditor(w,data.Settings,data.Settings.DockPins ?? new List<string>(),deferPreview:true);
+            var dockEditor=session.Dock;
             var hideTaskbar=(CheckBox)w.FindName("HideWindowsTaskbar");
             hideTaskbar.IsChecked=data.Settings.HideWindowsTaskbar;
             var autoUsbMirror=(CheckBox)w.FindName("AutoUsbMirror");
@@ -2293,12 +2467,6 @@ namespace Qige
             islandMascot.SelectionChanged+=(sender,args)=>previewPet();
             w.Closed+=(sender,args)=>petPreview.Dispose();
             var shortcut=(TextBox)w.FindName("Hotkey");
-            w.PreviewKeyDown+=(sender,args)=>{
-                if (args.Key!=Key.F5 || args.KeyboardDevice.Modifiers!=ModifierKeys.None ||
-                    args.OriginalSource==shortcut || shortcut.IsKeyboardFocusWithin) return;
-                args.Handled=true;
-                if (!args.IsRepeat) w.Close();
-            };
             uint shortcutKey=data.Settings.Key, shortcutModifiers=data.Settings.Modifiers;
             shortcut.Text=ShortcutLabel(shortcutModifiers,shortcutKey);
             var scope=(ListBox)w.FindName("DefaultScope");scope.ItemsSource=new[]{"仅已收纳","全盘搜索"};scope.SelectedIndex=data.Settings.SearchEntireIndex?1:0;
@@ -2368,18 +2536,11 @@ namespace Qige
                 ((TextBlock)w.FindName("StartState")).Text="无法读取登录任务。 "+ex.Message;
             }
             autoStart.IsChecked=scheduled;
-            if(!hotkey)status.Text="快捷键被占用，可在「面板与启动」中更换。";
             var apply=(Button)w.FindName("Apply");
-            var library=(RadioButton)w.FindName("LibraryTab");
             var options=(RadioButton)w.FindName("OptionsTab");
             var islandTab=(RadioButton)w.FindName("IslandTab");
-            var appearanceTab=(RadioButton)w.FindName("AppearanceTab");
-            var cursorTab=(RadioButton)w.FindName("CursorTab");
             var cursorEditor=new CursorSettings(w);
-            var dockTab=(RadioButton)w.FindName("DockTab");
-            var aboutTab=(RadioButton)w.FindName("AboutTab");
-            activeAboutEditor=new AboutSettings(w,ExitLauncher,updateReminder,backgroundUpdate);
-            var appearance=new AppearanceEditor(w, data.Settings.Appearance, () => DefaultWallpaper);
+            var appearance=session.Appearance;
             var showBar=(CheckBox)w.FindName("ShowTopBar");
             showBar.Checked+=(s,e)=>{ if(options.IsChecked==true) appearance.PrepareBackdrop(); };
             AttachFileDrops((Border)w.FindName("WallpaperDrop"),(paths,source)=>{
@@ -2387,28 +2548,11 @@ namespace Qige
                     appearance.ImportImage(paths[0]);
                 else status.Text="请拖入一张 PNG、JPG 或 BMP 图片。";
             });
-            var pages=new Dictionary<RadioButton,FrameworkElement> {
-                {library, (Grid)w.FindName("LibraryPane")},
-                {options, (ScrollViewer)w.FindName("OptionsPane")},
-                {islandTab, (ScrollViewer)w.FindName("IslandPane")},
-                {dockTab, (ScrollViewer)w.FindName("DockPane")},
-                {appearanceTab, (ScrollViewer)w.FindName("AppearancePane")},
-                {cursorTab, (DockPanel)w.FindName("CursorPane")},
-                {aboutTab, (ScrollViewer)w.FindName("AboutPane")}
-            };
-            var switches=(StackPanel)w.FindName("DockVisibility");
-            var content=(Border)w.FindName("SettingsContent");
-            content.SizeChanged+=(s,e)=>{
-                if(e.WidthChanged) switches.Orientation=e.NewSize.Width<730 ? Orientation.Vertical : Orientation.Horizontal;
-                if(e.HeightChanged)
-                    foreach(var tab in pages.Keys) tab.Height=e.NewSize.Height<530 ? 31 : 40;
-            };
-            List<Row> dockRows=null;
             Func<SettingsEngine.Page,SettingsAction> plan=page=>{
                 var original=data.Settings;
                 string requested=instance.Text.Trim();
                 bool missing=islandEdited && islandMascot.SelectedIndex==IslandMascot.GifChoice && String.IsNullOrEmpty(mascotGif);
-                bool visual=panelEdited || topBarEdited || islandEdited || dockEdited || animationsEdited ||
+                bool visual=panelEdited || topBarEdited || islandEdited || session.DockEdited || animationsEdited ||
                     appearanceEdited || appearance.ThemeChanged;
                 var draft=new SettingsEngine.Draft {
                     Original=(scheduled ? 1 : 0) | (original.SearchEntireIndex ? 2 : 0) |
@@ -2418,23 +2562,16 @@ namespace Qige
                     Events=(visual ? 1 : 0) | (autoStart.IsEnabled ? 2 : 0) |
                         (requested!=(original.EverythingInstance ?? "") ? 4 : 0) | (missing ? 8 : 0) |
                         (groupPreviewed ? 16 : 0) | (requested.IndexOf('"')>=0 || requested.IndexOf('\\')>=0 ? 32 : 0) |
-                        (dockRows!=libraryRows ? 64 : 0),
+                        (session.DockRows!=libraryRows ? 64 : 0),
                     OldKey=original.Key, Key=shortcutKey, OldModifiers=original.Modifiers, Modifiers=shortcutModifiers
                 };
                 return draft.Plan(page);
             };
-            var tabs=new[]{library,options,islandTab,dockTab,appearanceTab,cursorTab,aboutTab};
-            RoutedEventHandler showTab=(sender,args)=>{
+            session.Navigate=(sender,args)=>{
                 var selected=(RadioButton)sender;
                 var actions=plan((SettingsEngine.Page)Array.IndexOf(tabs,selected));
                 if((actions&SettingsAction.Backdrop)!=0 && (selected!=options || showBar.IsChecked==true))
                     appearance.PrepareBackdrop();
-                foreach(var page in pages)
-                {
-                    var next=page.Key==selected?Visibility.Visible:Visibility.Collapsed;
-                    if(page.Value.Visibility!=next) page.Value.Visibility=next;
-                }
-                ((TextBlock)w.FindName("PageTitle")).Text=(string)selected.Content;
                 apply.Visibility=(actions&SettingsAction.Apply)!=0 ? Visibility.Visible : Visibility.Collapsed;
                 if((actions&SettingsAction.Cursor)!=0) cursorEditor.Open();
                 if((actions&SettingsAction.Index)!=0) indexState();
@@ -2454,16 +2591,11 @@ namespace Qige
                 {
                     dockEditor.PreparePreview(w);
                     dockEditor.RefreshEntries(data.Entries,data.Settings.DockPins ?? SuggestedDockPins());
-                    dockRows=libraryRows;
+                    session.DockRows=libraryRows;
                 }
                 UpdateDockPreviewLayer();
                 if((actions&SettingsAction.EndPreview)!=0 && island!=null) island.EndWidgetPreview();
             };
-            foreach(var page in pages)
-            {
-                if(page.Value is ScrollViewer) page.Value.Resources[typeof(ScrollBar)]=w.Resources["RailScroll"];
-                page.Key.Checked+=showTab;
-            }
             Action fillGroups=()=>{
                 var groups=Groups();
                 groups.Insert(0, new CategoryItem { Key=null, Name="全部收纳", Count=data.Entries.Count });
@@ -2484,6 +2616,7 @@ namespace Qige
                 edit.IsEnabled=(buttons&1)!=0;
                 move.IsEnabled=remove.IsEnabled=(buttons&2)!=0;
                 selectAll.IsEnabled=(buttons&4)!=0;
+                ((Grid)w.FindName("LibraryPane")).Tag=entries.HasItems;
                 count.Text = entries.Items.Count + " 项" + (selected == 0 ? "" : "  ·  已选 " + selected + " 项");
             };
             Action<bool> fillList=keepSelection=>{
@@ -2522,7 +2655,6 @@ namespace Qige
             });
             refresh();
             // The Dock tab populates its pin board when selected.
-            activeDockEditor=dockEditor;
             visualSettings=()=>{
                 var draft=data.Settings.Copy();
                 if(topBarEdited) barEditor.Read(draft);
@@ -2553,13 +2685,8 @@ namespace Qige
                     var target=islandMusic.ItemsSource==null ? data.Settings.IslandMusicTarget : (string)islandMusic.SelectedValue;
                     draft.IslandMusicTarget=String.IsNullOrEmpty(target)?null:target;
                 }
-                if(dockEdited || animationsEdited) draft.Dock=dockEditor.Settings;
-                if(dockEdited)
-                {
-                    draft.HideDock=!dockEditor.Visible;
-                    if(dockEditor.PinsChanged) draft.DockPins=dockEditor.Pins;
-                    else if(dockEditor.Visible && draft.DockPins==null) draft.DockPins=dockRows==null ? SuggestedDockPins() : dockEditor.Pins;
-                }
+                session.ReadDock(draft,this);
+                if(animationsEdited && !session.DockEdited) draft.Dock=dockEditor.Settings;
                 if(appearanceEdited) draft.Appearance=appearance.Settings;
                 return draft;
             };
@@ -2576,7 +2703,6 @@ namespace Qige
                 RebuildGroups();
                 QueueSearch();
             };
-            dockEditor.Changed+=()=>{dockEdited=true;UpdateDock();};
             dockEditor.AnimationsChanged+=()=>{animationsEdited=true;UpdateDock();};
             appearance.Changed+=()=>{
                 appearanceEdited=true;
@@ -2621,7 +2747,7 @@ namespace Qige
                 }
                 else if(panelEdited) UpdateTabs();
                 if(appearanceEdited) ApplyAppearance();
-                if(dockEdited || animationsEdited || appearanceEdited) UpdateDock();
+                if(session.DockEdited || animationsEdited || appearanceEdited) UpdateDock();
                 if(islandEdited) ApplyIslandDisplay(data.Settings);
                 if(topBarEdited || topBar!=null) ApplyTopBar(data.Settings);
                 if(island!=null) island.EndWidgetPreview();
@@ -2659,7 +2785,7 @@ namespace Qige
             ((Button)w.FindName("AddFile")).Click+=(s,e)=>{PickFiles();refresh();};
             ((Button)w.FindName("ImportMenu")).Click+=(s,e)=>{Import(null);refresh();};
             ((Button)w.FindName("StartIndex")).Click+=(s,e)=>{StartEverything(instance.Text.Trim());indexState();};
-            apply.Click+=(s,e)=>{
+            session.Apply=(s,e)=>{
                 var actions=plan(SettingsEngine.Page.Options);
                 if ((actions&SettingsAction.MissingGif)!=0)
                 {
@@ -2692,7 +2818,7 @@ namespace Qige
                         if(appliedTask)loginTask.Configure(scheduled,data.Settings);
                         return;
                     }
-                    if(rebind){if(hotkey)UnregisterHotKey(hotkeySource.Handle,keyId);keyId=altId;hotkey=true;rebind=false;}
+                    if(rebind){if(hotkey)hotkeySource.Unregister(keyId);keyId=altId;hotkey=true;rebind=false;}
                     committed=true;
                     if((actions&SettingsAction.Usb)!=0) UpdateIsland();
                     if((actions&SettingsAction.Reset)!=0)
@@ -2712,7 +2838,7 @@ namespace Qige
                     }
                     status.Text="保存设置失败。 "+ex.GetBaseException().Message;
                 }
-                finally{if(rebind)UnregisterHotKey(hotkeySource.Handle,altId);}
+                finally{if(rebind)hotkeySource.Unregister(altId);}
             };
         }
         private async void StartEverything(string requestedInstance = null)
@@ -2767,7 +2893,7 @@ namespace Qige
             dockAnimations.Dispose();
             if(usbPhoneWatcher != null) usbPhoneWatcher.Dispose();
             if(phone != null) phone.Dispose();
-            if(hotkey)UnregisterHotKey(hotkeySource.Handle,keyId);
+            if(hotkey)hotkeySource.Unregister(keyId);
             hotkeySource.Dispose();
             var source = main == null ? null : PresentationSource.FromVisual(main) as HwndSource;
             if (source != null && !source.IsDisposed) source.RemoveHook(Messages);
@@ -2777,8 +2903,6 @@ namespace Qige
             try { store.PendingHistory.GetAwaiter().GetResult(); }
             catch (Exception error) { Trace.TraceError("Saving launch history: {0}", error.Message); }
         }
-        [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);
-        [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd,int id);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
         [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();

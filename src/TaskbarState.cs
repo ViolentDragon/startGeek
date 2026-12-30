@@ -29,7 +29,9 @@ namespace Qige
             if(!File.Exists(path)) return new TaskbarState { file=path };
             using(var input=File.OpenRead(path))
             {
-                var saved=(TaskbarState)new DataContractJsonSerializer(typeof(TaskbarState)).ReadObject(input);
+                TaskbarState saved;
+                if(!ProfileStore.TryRead(input,out saved))
+                    saved=(TaskbarState)new DataContractJsonSerializer(typeof(TaskbarState)).ReadObject(input);
                 if(saved==null || saved.Windows==null) throw new InvalidDataException("任务栏恢复记录无效。");
                 saved.file=path;
                 return saved;
@@ -44,11 +46,10 @@ namespace Qige
             string pending=file+".tmp";
             using(var output=File.Create(pending))
             {
-                new DataContractJsonSerializer(typeof(TaskbarState)).WriteObject(output,this);
+                if(!ProfileStore.TryWrite(output,this)) new DataContractJsonSerializer(typeof(TaskbarState)).WriteObject(output,this);
                 output.Flush(true);
             }
-            if(File.Exists(file)) File.Replace(pending,file,null);
-            else File.Move(pending,file);
+            ProfileStore.Commit(pending,file);
         }
     }
 

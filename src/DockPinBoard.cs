@@ -24,7 +24,8 @@ namespace Qige
         private List<Row> displayed;
         private int displayedColumns;
         private Dictionary<string,Row> lookup;
-        private int columns=1;
+        private List<Row> marked;
+        private int columns;
         private Button pressed;
         private Point origin;
         private bool moving, fromShelf, capturing;
@@ -45,8 +46,11 @@ namespace Qige
             search=(TextBox)window.FindName("DockSearch");
             count=(TextBlock)window.FindName("DockResultCount");
             empty=(TextBlock)window.FindName("DockNoResults");
+            columns=SettingsEngine.DockColumns(window.Width,0);
+            results.Tag=columns;
             results.SizeChanged+=(s,e)=>{
-                int next=Math.Max(1,(int)((results.ActualWidth-18)/84));
+                if(!e.WidthChanged || e.NewSize.Width<=0) return;
+                int next=SettingsEngine.DockColumns(window.Width,e.NewSize.Width);
                 if(next==columns) return;
                 columns=next;
                 results.Tag=columns;
@@ -154,8 +158,25 @@ namespace Qige
         internal void SetLibrary(IEnumerable<AppEntry> entries)
         {
             index=null;
-            apps=entries.Select(entry=>new Row {Entry=entry}).ToList();
-            lookup=apps.ToDictionary(row=>row.Entry.Target,StringComparer.OrdinalIgnoreCase);
+            var collection=entries as ICollection<AppEntry>;
+            int count=collection==null ? 0 : collection.Count;
+            apps=new List<Row>(count);
+            lookup=new Dictionary<string,Row>(count,StringComparer.OrdinalIgnoreCase);
+            marked=null;
+            foreach(var entry in entries)
+            {
+                if(String.IsNullOrWhiteSpace(entry.Target) || (!entry.IsShellApp && !DesktopDock.IsDockFile(entry.Target)) ||
+                    lookup.ContainsKey(entry.Target)) continue;
+                // Keep the input order for equal names without GroupBy's per-app buckets.
+                var row=new Row {Entry=entry,SortInitial=apps.Count};
+                apps.Add(row);
+                lookup.Add(entry.Target,row);
+            }
+            var names=StringComparer.CurrentCultureIgnoreCase;
+            apps.Sort((a,b)=>{
+                int order=names.Compare(a.Name,b.Name);
+                return order!=0 ? order : a.SortInitial.CompareTo(b.SortInitial);
+            });
             Filter();
         }
 
@@ -185,6 +206,7 @@ namespace Qige
                 if(lines.Count>0) results.ScrollIntoView(lines[0]);
                 return;
             }
+            bool reset=displayed!=null;
             displayed=matches;
             displayedColumns=columns;
             // Publish the grid in one reset. Per-line mutations invalidate WPF layout
@@ -199,14 +221,25 @@ namespace Qige
             results.ItemsSource=lines;
             count.Text=matches.Count+" 个";
             empty.Visibility=matches.Count==0 ? Visibility.Visible : Visibility.Collapsed;
-            if(lines.Count>0) results.ScrollIntoView(lines[0]);
+            if(reset && lines.Count>0) results.ScrollIntoView(lines[0]);
         }
 
         internal List<Row> MarkPins(List<string> paths)
         {
-            var saved=new HashSet<string>(paths,StringComparer.OrdinalIgnoreCase);
-            foreach(var app in apps) app.Saved=saved.Contains(app.Entry.Target);
-            return paths.Where(lookup.ContainsKey).Select(path=>lookup[path]).ToList();
+            if(marked!=null)
+            {
+                var saved=new HashSet<string>(paths,StringComparer.OrdinalIgnoreCase);
+                foreach(var row in marked) if(!saved.Contains(row.Entry.Target)) row.Saved=false;
+            }
+            marked=new List<Row>(paths.Count);
+            foreach(var path in paths)
+            {
+                Row row;
+                if(!lookup.TryGetValue(path,out row)) continue;
+                row.Saved=true;
+                marked.Add(row);
+            }
+            return marked;
         }
 
         internal void Press(Button button,Point point)

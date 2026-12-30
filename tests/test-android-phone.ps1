@@ -15,6 +15,11 @@ foreach ($ref in @('WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFra
 }
 $arguments += (Get-ChildItem -LiteralPath $source -Filter 'AndroidPhone*.cs').FullName
 $arguments += Join-Path $source 'DesktopShell.cs'
+$arguments += Join-Path $source 'WindowEvents.cs'
+$arguments += Join-Path $source 'NativeCore.cs'
+$arguments += Join-Path $source 'UpdateEngine.cs'
+$arguments += Join-Path $source 'Views.cs'
+$arguments += & (Join-Path $source 'rust-resources.ps1') -CoreOnly
 $arguments += Join-Path $source 'PopupUi.cs'
 $arguments += Join-Path $source 'GlassSurface.cs'
 $arguments += @("/resource:$source\Settings.xaml,Settings.xaml", "/resource:$source\Popups.xaml,Popups.xaml")
@@ -25,7 +30,7 @@ $arguments += '/r:' + (Join-Path $framework 'Microsoft.CSharp.dll')
 $arguments += Join-Path $PSScriptRoot 'AndroidPhoneTest.cs'
 & (Join-Path $framework 'csc.exe') /nologo /target:exe /codepage:65001 "/out:$Testing\AndroidPhoneFixture.exe" (Join-Path $PSScriptRoot 'AndroidPhoneFixture.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Phone fixture compilation failed' }
-& (Join-Path $framework 'csc.exe') @arguments
+& (Join-Path $source 'view-resources.ps1') -CompilerArgs $arguments -AssemblyName AndroidPhoneTest
 if ($LASTEXITCODE -ne 0) { throw 'Phone test compilation failed' }
 & $output $Testing
 if ($LASTEXITCODE -ne 0) { throw 'Phone tests failed' }

@@ -42,7 +42,7 @@ namespace Qige
             pulse.Tick+=(s,e)=>Refresh();
         }
 
-        internal void Configure(HwndSource source,Preferences settings)
+        internal void Configure(WindowEvents source,Preferences settings)
         {
             if(settings.DisableMessageReminders) Reset();
             else if(since==DateTimeOffset.MaxValue) since=DateTimeOffset.UtcNow;

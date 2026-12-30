@@ -317,11 +317,7 @@ namespace Qige
                 original.Clear();
                 original.AddRange(paths);
             }
-            var collection=entries.Where(entry=>!String.IsNullOrWhiteSpace(entry.Target) &&
-                    (entry.IsShellApp || DesktopDock.IsDockFile(entry.Target)))
-                .GroupBy(entry=>entry.Target,StringComparer.OrdinalIgnoreCase).Select(group=>group.First())
-                .OrderBy(entry=>entry.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
-            board.SetLibrary(collection);
+            board.SetLibrary(entries);
             UpdateLists(null,false);
         }
 

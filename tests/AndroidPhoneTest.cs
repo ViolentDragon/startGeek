@@ -100,7 +100,8 @@ class AndroidPhoneTest
         File.Delete(usbDll);
         string license = Path.Combine(official.DirectoryPath, "LICENSE.txt");
         var lastWrite = File.GetLastWriteTimeUtc(license);
-        await Task.WhenAll(official.Prepare(CancellationToken.None), official.Prepare(CancellationToken.None));
+        var automatic=new AndroidPhoneTools(Path.Combine(root,"official"));
+        await Task.WhenAll(official.Prepare(CancellationToken.None), automatic.Prepare(CancellationToken.None));
         Check(File.Exists(usbDll) && File.ReadAllBytes(server).SequenceEqual(original) && File.Exists(license) &&
             File.GetLastWriteTimeUtc(license) == lastWrite, "missing and damaged files are repaired offline and verified files are reused");
         foreach (string name in new[] { "adb", "scrcpy" })

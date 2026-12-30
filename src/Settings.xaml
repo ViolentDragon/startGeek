@@ -1648,10 +1648,12 @@
                              Foreground="{DynamicResource SettingsAccent}" Background="{DynamicResource SettingsTrack}" AutomationProperties.Name="更新进度"/>
                 <StackPanel x:Name="AboutChanges" Visibility="Collapsed">
                   <Border Style="{StaticResource Rule}"/>
-                  <TextBlock Text="更新日志" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                  <ScrollViewer MaxHeight="168" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <TextBlock x:Name="AboutChangeText" TextWrapping="Wrap" LineHeight="24" Margin="0,0,8,0" Foreground="{DynamicResource SettingsMuted}"/>
-                  </ScrollViewer>
+                  <Expander x:Name="AboutChangeLog" Header="更新日志" IsExpanded="False" FontWeight="SemiBold"
+                            Foreground="{DynamicResource SettingsText}" HorizontalContentAlignment="Stretch">
+                    <ScrollViewer MaxHeight="168" Margin="0,6,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                      <TextBlock x:Name="AboutChangeText" FontWeight="Normal" TextWrapping="Wrap" LineHeight="24" Margin="0,0,8,0" Foreground="{DynamicResource SettingsMuted}"/>
+                    </ScrollViewer>
+                  </Expander>
                 </StackPanel>
                 <Border Style="{StaticResource Rule}"/>
                 <TextBlock Text="更新后启格将自动重启，请先保存设置。" Style="{StaticResource Hint}"/>

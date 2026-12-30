@@ -184,7 +184,7 @@ namespace Qige
             var status=(TextBlock)window.FindName("Status");
             var progress=(ProgressBar)window.FindName("Progress");
             var choose=(Button)window.FindName("Choose");
-            var changes=(FrameworkElement)window.FindName("ChangesPanel");
+            var changes=(Expander)window.FindName("ChangesPanel");
             var changeText=(TextBlock)window.FindName("ChangeText");
             var upgrade=(Button)window.FindName("Upgrade");
             var cancel=(Button)window.FindName("Cancel");
@@ -198,6 +198,7 @@ namespace Qige
             bool committing=false;
             Func<string,Task> select=async path=>{
                 target=null;
+                changes.IsExpanded=false;
                 changes.Visibility=Visibility.Collapsed;
                 release=null;
                 upgrade.IsEnabled=false;

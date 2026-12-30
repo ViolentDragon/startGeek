@@ -10,6 +10,7 @@ namespace Qige
     {
         private readonly TextBlock latest,status,changeText;
         private readonly FrameworkElement changes;
+        private readonly Expander changeLog;
         private readonly RadioButton tab;
         private readonly FrameworkElement updateDot;
         private readonly Button refresh,update,cancel;
@@ -35,6 +36,7 @@ namespace Qige
             ((TextBlock)window.FindName("AboutVersion")).Text="v"+AppUpdate.CurrentVersion;
             latest=(TextBlock)window.FindName("AboutLatestVersion");
             changes=(FrameworkElement)window.FindName("AboutChanges");
+            changeLog=(Expander)window.FindName("AboutChangeLog");
             changeText=(TextBlock)window.FindName("AboutChangeText");
             status=(TextBlock)window.FindName("AboutUpdateStatus");
             refresh=(Button)window.FindName("AboutRefresh");
@@ -112,6 +114,7 @@ namespace Qige
             bool changed=release==null || release.Version!=detected.Version;
             release=detected;
             latest.Text="v"+release.Version;
+            if(changed) changeLog.IsExpanded=false;
             changeText.Text=release.Changes ?? "";
             changes.Visibility=changeText.Text.Length==0 ? Visibility.Collapsed : Visibility.Visible;
             if(!changed) return;

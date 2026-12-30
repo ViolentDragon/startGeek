@@ -1350,9 +1350,12 @@ namespace Qige
             var changes=updateReminder.Latest.Changes;
             if(!String.IsNullOrWhiteSpace(changes))
             {
-                prompt.Fields.Children.Add(new TextBlock { Text="更新日志", FontWeight=FontWeights.SemiBold, Margin=new Thickness(0,12,0,4) });
-                prompt.Fields.Children.Add(new ScrollViewer { MaxHeight=132, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
-                    Content=new TextBlock { Text=changes, LineHeight=22, TextWrapping=TextWrapping.Wrap } });
+                prompt.Fields.Children.Add(new Expander {
+                    Header="更新日志", IsExpanded=false, Margin=new Thickness(0,12,0,0), FontWeight=FontWeights.SemiBold,
+                    Foreground=prompt.Window.Foreground, HorizontalContentAlignment=HorizontalAlignment.Stretch,
+                    Content=new ScrollViewer { MaxHeight=132, Margin=new Thickness(0,4,0,0), VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                        Content=new TextBlock { Text=changes, FontWeight=FontWeights.Normal, LineHeight=22, TextWrapping=TextWrapping.Wrap } }
+                });
             }
             prompt.Status.Text="本次运行期间，也可以在「设置 → 关于」中安装。";
             prompt.Accept.Click+=(sender,args)=>prompt.Window.DialogResult=true;

@@ -6711,6 +6711,14 @@ class Test
             var changes=Find<StackPanel>(w,"AboutChanges");
             var log=Find<TextBlock>(w,"AboutChangeText");
             Assert(changes.Visibility==Visibility.Visible && log.Text==old.Changes,"refresh displays the matching changelog");
+            var disclosure=Find<Expander>(w,"AboutChangeLog");
+            Assert(!disclosure.IsExpanded,"the changelog starts collapsed");
+            disclosure.IsExpanded=true;
+            editor.PresentRelease(old);
+            Assert(disclosure.IsExpanded,"same-version progress does not close the changelog");
+            disclosure.IsExpanded=false;
+            Assert(!disclosure.IsExpanded,"the changelog can be collapsed again");
+            disclosure.IsExpanded=true;
             Assert(checks==1 && latest.Text=="v"+old.Version && downloads.Count==0 &&
                 AutomationProperties.GetName(refresh).Contains("刷新") && (string)update.Content=="立即更新",
                 "refresh shows the latest version without downloading it");
@@ -6725,7 +6733,7 @@ class Test
             for(int i=0;i<100 && editor.Busy;i++) await Task.Delay(10);
             Assert(downloads.Single()==newest && latest.Text=="v"+newest.Version && update.IsEnabled && refresh.IsEnabled,
                 "update downloads the newer release returned at click time, not the displayed version");
-            Assert(log.Text==newest.Changes,"the changelog follows the rechecked release");
+            Assert(log.Text==newest.Changes && !disclosure.IsExpanded,"a different release starts with its own collapsed changelog");
             var failed=new TaskCompletionSource<UpdateRelease>();
             failed.SetException(new IOException("offline"));
             response=failed.Task;

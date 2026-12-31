@@ -30,6 +30,7 @@ pub(super) struct Hints {
 }
 fn caption(app: &App, i: usize, a: Action) -> Option<&str> {
     Some(match (i, a) {
+        (ENTRY, A::None) => app.entry_note()?,
         (PANEL, A::Close) => "最小化到系统托盘",
         (PANEL, A::Settings) => "设置（F5）",
         (PANEL, A::Turn(n)) if n < 0 => "上一页（Page Up）",

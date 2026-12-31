@@ -1,5 +1,6 @@
 //! Dock flyout. Explorer accessibility objects never cross the worker apartment.
 //! Only enumerate existing shell providers. Never expand the Windows overflow UI.
+use super::preferences::dock_editor::plate as dock_plate;
 use super::*;
 use crate::com::*;
 use std::sync::{
@@ -8,6 +9,8 @@ use std::sync::{
 };
 use std::time::Duration;
 extern "system" {
+    fn GetWindowLongW(h: H, index: i32) -> i32;
+    fn SetWindowLongW(h: H, index: i32, value: i32) -> i32;
     fn GetAsyncKeyState(key: i32) -> i16;
     fn GetCapture() -> H;
     fn FindWindowExW(parent: H, after: H, class: *const u16, title: *const u16) -> H;
@@ -185,6 +188,39 @@ impl HoverZoom {
     }
 }
 const REFRESH: usize = usize::MAX - 1;
+const RISE: f64 = 16.;
+#[derive(Default)]
+struct Reveal {
+    lift: crate::motion::Spring,
+    last: Option<Instant>,
+    anchor: i32,
+}
+impl Reveal {
+    fn target(&mut self, open: bool, instant: bool, now: Instant) {
+        if instant {
+            self.lift = Default::default();
+            self.lift.value = if open { RISE } else { 0. };
+            self.last = None;
+        } else {
+            self.last = Some(now);
+        }
+    }
+    fn step(&mut self, open: bool, now: Instant) {
+        let Some(last) = self.last else { return };
+        let dt = now.saturating_duration_since(last).as_secs_f64();
+        let target = if open { RISE } else { 0. };
+        self.last =
+            (crate::motion::qige_spring(&mut self.lift, target, dt, 32., 0.84, 0.02) != 0).then_some(now);
+    }
+    fn ratio(&self) -> f32 {
+        (self.lift.value / RISE).clamp(0., 1.) as f32
+    }
+    fn card(&self, w: i32, h: i32, glass: bool) -> Rect {
+        let z = if glass { 1. } else { 0.56 + 0.44 * self.ratio() };
+        let anchor = self.anchor.clamp(0, w);
+        rect(scale(anchor, 1. - z), scale(h, 1. - z), scale(w, z), scale(h, z))
+    }
+}
 #[derive(Default)]
 pub(super) struct Tools {
     mode: Action,
@@ -195,8 +231,24 @@ pub(super) struct Tools {
     hover: Option<Instant>,
     leave: Option<Instant>,
     zoom: Vec<HoverZoom>,
+    reveal: Reveal,
+    glass: dock_plate::Backdrop,
+    layered: bool,
 }
 impl App {
+    pub(super) fn running_layer(&self) -> bool {
+        self.tools.layered
+    }
+    pub(super) fn running_lift(&self) -> f32 {
+        self.tools.reveal.ratio() * RISE as f32
+    }
+    fn animate_running(&mut self, open: bool) {
+        self.tools.reveal.target(open, self.animation.reduced || self.testing, Instant::now());
+        if self.tools.reveal.last.is_some() && unsafe { SetTimer(self.windows[TOOLS], 2, 16, 0) } == 0 {
+            self.tools.reveal.target(open, true, Instant::now());
+        }
+        redraw(self.windows[DOCK]);
+    }
     pub(super) fn tray_hint(&self, i: usize) -> Option<&str> {
         if i == REFRESH {
             return Some("刷新");
@@ -235,7 +287,11 @@ impl App {
     pub(super) fn tool_frame(&mut self) {
         let now = Instant::now();
         self.tools.zoom.retain(|z| z.to > 0. || z.moving(now));
-        if !self.tools.zoom.iter().any(|z| z.moving(now)) {
+        if self.tools.reveal.last.is_some() {
+            self.tools.reveal.step(self.tools.mode == A::DockRunning, now);
+            redraw(self.windows[DOCK]);
+        }
+        if self.tools.reveal.last.is_none() && !self.tools.zoom.iter().any(|z| z.moving(now)) {
             unsafe {
                 KillTimer(self.windows[TOOLS], 2);
             }
@@ -254,7 +310,8 @@ impl App {
             .clamp(1, 9) as usize;
         let rows = count.div_ceil(fit).max(1);
         let columns = count.div_ceil(rows).max(1);
-        let visible = ((scale(dock.y - area.y, 1. / self.dpi) - 24) / cell).clamp(1, 4) as usize;
+        let top = scale(dock.y - area.y, 1. / self.dpi) + scale(23, self.dock_scale() as f32 / 100.);
+        let visible = ((top - scale(24, self.dock_scale() as f32 / 100.)) / cell).clamp(1, 4) as usize;
         (columns, rows, visible, cell)
     }
     pub(super) fn running_hover(&mut self, a: Action) {
@@ -281,6 +338,14 @@ impl App {
         }
         self.tools.mode = mode;
         self.tools.opened = Some(Instant::now());
+        if mode == A::DockRunning {
+            let h = self.windows[TOOLS];
+            unsafe {
+                SetWindowLongW(h, -20, GetWindowLongW(h, -20) | 0x80000);
+                self.tools.layered = GetWindowLongW(h, -20) & 0x80000 != 0;
+            }
+            self.animate_running(true);
+        }
         self.place_tools();
         show(self.windows[TOOLS], false);
         if !self.testing {
@@ -308,10 +373,24 @@ impl App {
                 KillTimer(self.windows[TOOLS], 2);
             }
         }
-        self.tools = Tools::default();
+        let running = self.tools.mode == A::DockRunning;
+        hide(self.windows[TOOLS]);
+        if self.tools.layered {
+            let h = self.windows[TOOLS];
+            unsafe {
+                SetWindowLongW(h, -20, GetWindowLongW(h, -20) & !0x80000);
+            }
+        }
+        let reveal = std::mem::take(&mut self.tools.reveal);
+        self.tools = Tools { reveal, ..Default::default() };
+        if running {
+            self.preview_close();
+        }
+        if running || self.tools.reveal.last.is_some() {
+            self.animate_running(false);
+        }
         self.hits[TOOLS].clear();
         self.hover[TOOLS] = A::None;
-        hide(self.windows[TOOLS]);
     }
     pub(super) fn place_tools(&mut self) {
         if self.tools.mode == A::None {
@@ -332,19 +411,33 @@ impl App {
             let count = self.running_apps().len();
             let (columns, rows, visible, cell) = self.running_grid(count);
             self.tools.offset = self.tools.offset.min(rows.saturating_sub(visible));
-            let w = px(if count == 0 {
-                218
-            } else {
-                columns as i32 * cell + 22 + if rows > visible { 17 } else { 0 }
-            });
-            let h = px(rows.min(visible) as i32 * cell + 18);
-            let x = (center + px(self.pitch() / 2 + 10) - w).clamp(area.x, (area.right - w).max(area.x));
-            position(
-                self.windows[TOOLS],
-                rect(x, (dock.y - h + px(12)).max(area.y), w, h),
-                px(if rows == 1 { 30 } else { 23 }),
-                true,
-            );
+            let factor = self.dock_scale() as f32 / 100.;
+            let unit = |n| scale(n, factor);
+            let border = if dock_plate::material(self.root.cfg().get("Dock")) == 2 { 3 } else { 2 };
+            let w = px(border
+                + if count == 0 {
+                    unit(183)
+                } else {
+                    columns as i32 * cell + unit(14 + if rows > visible { 17 } else { 0 })
+                });
+            let h = px(rows.min(visible) as i32 * cell + unit(2) + border);
+            let x = (center + px(self.pitch() / 2 + unit(8)) - w).clamp(area.x, (area.right - w).max(area.x));
+            let card = rect(x, (dock.y + px(unit(23 - 18)) - h).max(area.y), w, h);
+            self.tools.reveal.anchor = scale(center - x, 1. / self.dpi);
+            let radius = px(unit(if rows == 1 { 30 } else { 23 }));
+            position(self.windows[TOOLS], card, radius, true);
+            if self.tools.layered {
+                // The card shrinks inside a fixed transparent popup. A full-size
+                // region would clip its upper edge when the anchor is off-centre.
+                unsafe {
+                    SetWindowRgn(self.windows[TOOLS], 0, 1);
+                }
+            }
+            let glass = self.tools.layered
+                && self.shell_ready
+                && !self.testing
+                && dock_plate::material(self.root.cfg().get("Dock")) == 0;
+            self.tools.glass.popup(self.windows[TOOLS], card, radius, glass);
             self.hits[TOOLS].clear();
             redraw(self.windows[TOOLS]);
             return;
@@ -387,7 +480,7 @@ impl App {
                 let inside = bounds(self.windows[TOOLS]).inside(p)
                     || bounds(self.windows[DOCK]).inside(p)
                     || (visible(self.windows[PREVIEW]) && bounds(self.windows[PREVIEW]).inside(p));
-                if inside {
+                if inside || unsafe { GetCapture() == self.windows[TOOLS] } {
                     self.tools.leave = None;
                 } else if self.tools.leave.get_or_insert_with(Instant::now).elapsed()
                     >= Duration::from_millis(170)
@@ -437,6 +530,9 @@ impl App {
         }
         if self.tools.mode == A::DockRunning {
             let (_, rows, visible, _) = self.running_grid(self.running_apps().len());
+            self.preview_close();
+            self.tools.zoom.clear();
+            self.hover[TOOLS] = A::None;
             self.tools.offset = self
                 .tools
                 .offset
@@ -484,32 +580,49 @@ impl App {
     }
     pub(super) fn tools_view(&mut self, c: &Canvas, hits: &mut Hits) {
         if self.tools.mode == A::DockRunning {
-            c.background(None, 0x192638);
             let apps = self.running_apps();
             let (cols, rows, visible, cell) = self.running_grid(apps.len());
+            let material = dock_plate::material(self.root.cfg().get("Dock"));
+            let s = self.dock_scale() as f32 / 100.;
+            let card = self.tools.reveal.card(c.w, c.h, material == 0);
+            let zoom = card.w() as f32 / c.w.max(1) as f32;
+            let transform = |b: Rect| {
+                let b = b.scaled(zoom);
+                rect(card.x + b.x, card.y + b.y, b.w(), b.h())
+            };
+            let radius = scale(if rows == 1 { 30 } else { 23 }, s * zoom);
+            if self.tools.layered {
+                if material != 0 && self.tools.reveal.last.is_some() {
+                    let t = self.tools.opened.map_or(1., |t| t.elapsed().as_secs_f32() / 0.15);
+                    c.layer_opacity((t.min(1.) * 255.) as u8);
+                }
+            } else {
+                c.background(None, 0x192638);
+            }
+            let finish = if material == 0 && !self.tools.glass.ready() { 1 } else { material };
+            dock_plate::card(c, card, finish, radius);
+            let left = (c.w - cols as i32 * cell - if rows > visible { scale(17, s) } else { 0 }) / 2;
+            let top = (c.h - rows.min(visible) as i32 * cell) / 2;
             if apps.is_empty() {
-                c.center(rect(0, 0, c.w, c.h), "暂无其他运行中的软件", 14, 0xffffff);
+                c.center(card, "暂无其他运行中的软件", scale(13, s * zoom), 0xffffff);
             }
             for (k, &id) in apps.iter().skip(self.tools.offset * cols).take(cols * visible).enumerate() {
-                let r = rect(11 + (k % cols) as i32 * cell, 9 + (k / cols) as i32 * cell, cell, cell);
+                let r = rect(left + (k % cols) as i32 * cell, top + (k / cols) as i32 * cell, cell, cell);
                 let a = A::Task(id);
-                if self.hover[TOOLS] == a {
-                    c.fill(r, 12, 0x425b82);
-                }
                 let path = &self.tasks[id].path;
                 let size = scale(40, self.dock_scale() as f32 / 100. * self.tool_scale(a, 0.20));
                 let tile = rect(r.x + (cell - size) / 2, r.y + (cell - size) / 2, size, size);
                 let entry = self.effects.icon(self.root.apps(), path);
-                surfaces::icon(c, &mut self.worker, tile, path, entry);
+                surfaces::dock_icon(c, &mut self.worker, transform(tile), path, entry);
                 if !self.on_bar() && self.task_unread(id) {
-                    c.fill(rect(tile.right - 7, tile.y, 9, 9), 5, 0xff605f);
+                    c.fill(transform(rect(tile.right - 7, tile.y, 9, 9)), 5, 0xff605f);
                 }
-                hits.push((r, a));
+                hits.push((transform(r), a));
             }
             if rows > visible {
-                let h = ((c.h - 18) * visible as i32 / rows as i32).max(12);
-                let y = (c.h - 18 - h) * self.tools.offset as i32 / (rows - visible) as i32;
-                c.fill(rect(c.w - 11, y + 9, 4, h), 2, 0x98aecc);
+                let h = ((c.h - 2 * top) * visible as i32 / rows as i32).max(12);
+                let y = (c.h - 2 * top - h) * self.tools.offset as i32 / (rows - visible) as i32;
+                c.fill(transform(rect(c.w - scale(17, s), y + top, scale(4, s), h)), 2, 0x98aecc);
             }
             return;
         }
@@ -609,5 +722,30 @@ impl App {
         check::capture(self, base, TOOLS, "dock-tray");
         self.action(DOCK, A::DockTray);
         assert!(!visible(self.windows[TOOLS]));
+    }
+    #[cfg(native_test)]
+    pub(super) fn check_reveal(&mut self, base: &Path) {
+        let now = Instant::now();
+        let mut reveal = Reveal::default();
+        reveal.anchor = 180;
+        reveal.target(true, false, now);
+        assert_eq!(reveal.card(200, 100, true), rect(0, 0, 200, 100));
+        assert_eq!(reveal.card(200, 100, false), rect(79, 44, 112, 56));
+        reveal.step(true, now + Duration::from_millis(48));
+        assert!(reveal.ratio() > 0. && reveal.ratio() < 1.);
+        let partial = reveal.card(200, 100, false);
+        assert_eq!(partial.bottom, 100);
+        assert!((partial.x + scale(180, partial.w() as f32 / 200.) - 180).abs() <= 1);
+        let previous = std::mem::replace(&mut self.tools.reveal, reveal);
+        let opened = self.tools.opened.replace(Instant::now() - Duration::from_millis(48));
+        crate::app::check::capture(self, base, DOCK, "dock-running-rise");
+        crate::app::check::capture(self, base, TOOLS, "dock-running-reveal");
+        self.tools.opened = opened;
+        let mut reveal = std::mem::replace(&mut self.tools.reveal, previous);
+        reveal.target(false, false, now + Duration::from_millis(48));
+        reveal.step(false, now + Duration::from_secs(1));
+        assert_eq!(reveal.ratio(), 0.);
+        assert!(reveal.last.is_none());
+        self.paint(TOOLS);
     }
 }

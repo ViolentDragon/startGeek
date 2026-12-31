@@ -35,6 +35,22 @@ fn widget_icon(c: &Canvas, r: Rect, glyph: u32, size: i32, color: u32) {
 }
 
 pub(super) fn icon(c: &Canvas, w: &mut Worker, b: Rect, path: &str, app: Option<&Value>) {
+    paint_icon(c, w, b, path, app, None)
+}
+pub(super) fn dock_icon(c: &Canvas, w: &mut Worker, b: Rect, path: &str, app: Option<&Value>) {
+    paint_icon(c, w, b, path, app, Some((0, 0xffffff)))
+}
+pub(super) fn software_icon(c: &Canvas, w: &mut Worker, b: Rect, app: &Value, tint: u32, accent: u32) {
+    paint_icon(c, w, b, app.text("Target"), Some(app), Some((tint, accent)))
+}
+fn paint_icon(
+    c: &Canvas,
+    w: &mut Worker,
+    b: Rect,
+    path: &str,
+    app: Option<&Value>,
+    mark: Option<(u32, u32)>,
+) {
     if let Some(Value::Image(bytes)) = app.map(|v| v.get("IconPng")) {
         if let Some(pic) = w.image(path, bytes) {
             c.picture(b, pic, 1);
@@ -44,6 +60,11 @@ pub(super) fn icon(c: &Canvas, w: &mut Worker, b: Rect, path: &str, app: Option<
     let handle = if path.starts_with("pid:") { 0 } else { w.icon(path) };
     if handle != 0 {
         c.icon(b, handle);
+    } else if let Some((tint, color)) = mark {
+        if tint != 0 {
+            c.fill(b, 8, tint);
+        }
+        c.glyph(b, 0xe756, if tint == 0 { scale(28, b.w() as f32 / 40.) } else { 17 }, color);
     } else {
         c.fill(b, b.w() / 4, 0x4279d6);
         let text = app
@@ -118,7 +139,12 @@ impl App {
             let b = rect(8 + j as i32 * pitch, scale(23, s), pitch, scale(63, s));
             let hover = self.hover[DOCK] == action;
             let settings = self.root.cfg().get("Dock");
-            let (r, angle) = self.animation.dock_pose(j, b, settings.flag("ShowReflection"));
+            let (mut r, angle) = self.animation.dock_pose(j, b, settings.flag("ShowReflection"));
+            if action == A::DockRunning {
+                let rise = (self.running_lift() * s).round() as i32;
+                r.y -= rise;
+                r.bottom -= rise;
+            }
             self.animation.decoration(c, b, hover);
             match action {
                 A::DockTray | A::DockQuick | A::DockRunning => {
@@ -142,7 +168,7 @@ impl App {
                         r.bottom -= lift;
                     }
                     let app = self.effects.icon(self.root.apps(), target);
-                    animation::rotate(c, r, angle, || icon(c, &mut self.worker, r, target, app));
+                    animation::rotate(c, r, angle, || dock_icon(c, &mut self.worker, r, target, app));
                     animation::reflection(c, r, settings);
                     if unread {
                         let size = if r.w() < 32 { 10 } else { 12 };

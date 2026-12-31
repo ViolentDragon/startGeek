@@ -3,6 +3,8 @@
 use super::*;
 #[path = "../backdrop.rs"]
 mod acrylic;
+#[path = "../outline.rs"]
+mod outline;
 
 #[repr(C)]
 #[derive(Default)]
@@ -14,6 +16,13 @@ struct Screen {
     device: [u16; 32],
 }
 extern "system" {
+    fn GdipAddPathLine(p: H, x: f32, y: f32, u: f32, v: f32) -> i32;
+    fn GdipAddPathBezier(p: H, x: f32, y: f32, a: f32, b: f32, c: f32, d: f32, u: f32, v: f32) -> i32;
+    fn GdipAddPathArc(p: H, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) -> i32;
+    fn GdipAddPathEllipse(p: H, x: f32, y: f32, w: f32, h: f32) -> i32;
+    fn GdipCreatePathGradientFromPath(p: H, out: &mut H) -> i32;
+    fn GdipSetPathGradientCenterColor(brush: H, color: u32) -> i32;
+    fn GdipSetPathGradientSurroundColorsWithCount(brush: H, colors: &u32, count: &mut i32) -> i32;
     fn EnumDisplayMonitors(
         dc: H,
         clip: H,
@@ -65,7 +74,7 @@ pub(super) fn choices() -> Vec<(String, String)> {
     }
     values
 }
-pub(super) fn material(d: &Value) -> i32 {
+pub(in crate::app) fn material(d: &Value) -> i32 {
     match d.num("Material", 2) {
         0 => 0,
         1 => 1,
@@ -135,13 +144,103 @@ impl Drop for Surface {
     }
 }
 #[derive(Default)]
-pub(super) struct Backdrop(Option<Box<Surface>>);
+pub(in crate::app) struct Backdrop(Option<Box<Surface>>);
+impl Backdrop {
+    pub(in crate::app) fn popup(&mut self, h: H, card: Rect, radius: i32, glass: bool) {
+        if glass {
+            self.0.get_or_insert_with(|| Box::new(Surface::new())).place(h, card.inset(1), radius);
+        } else {
+            self.0 = None;
+        }
+    }
+    pub(in crate::app) fn ready(&self) -> bool {
+        self.0.as_ref().is_some_and(|s| !s.failed)
+    }
+}
+
+// Replay the same outline used by DockPlate. Coordinates stay in the
+// unscaled Dock space until the final conversion to physical pixels.
+unsafe fn raised_path(p: H, b: Rect, dpi: f32, s: f32, lift: f32, finish: i32) {
+    let (w, h) = (b.w() as f64 / s as f64, b.h() as f64 / s as f64);
+    let half = if finish == 2 { 0.75 } else { 0.5 };
+    let mut segments = [outline::Segment::default(); 9];
+    let n = outline::qige_outline(
+        0,
+        w,
+        h,
+        w.min(h) / 2. - half,
+        half,
+        lift as f64,
+        90.,
+        segments.as_mut_ptr(),
+        9,
+    );
+    let x = |v: f64| (b.x as f32 + v as f32 * s) * dpi;
+    let y = |v: f64| (b.y as f32 + v as f32 * s) * dpi;
+    for pair in segments[..n as usize].windows(2) {
+        let (prev, t) = (pair[0], pair[1]);
+        match t.verb {
+            2 => {
+                GdipAddPathBezier(p, x(prev.x), y(prev.y), x(t.a), y(t.b), x(t.c), y(t.d), x(t.x), y(t.y));
+            }
+            1 => {
+                let right = t.y > prev.y;
+                let side = if right { t.x - t.a } else { t.x };
+                let d = 2. * t.a as f32 * s * dpi;
+                GdipAddPathArc(p, x(side), y(half), d, d, if right { 0. } else { 90. }, 90.);
+            }
+            _ => {
+                GdipAddPathLine(p, x(prev.x), y(prev.y), x(t.x), y(t.y));
+            }
+        }
+    }
+}
+unsafe fn glint(c: &Canvas, path: H, b: Rect, s: f32, lift: f32) {
+    let cx = (b.right as f32 - 36. * s) * c.dpi;
+    let cy = (b.y as f32 + (0.5 - lift) * s) * c.dpi;
+    for (stroke, rx, ry, alpha, rgb) in
+        [(false, 49., 32., 104., 0x6ac9ffu32), (true, 38., 21., 240., 0xdbf5ff)]
+    {
+        let (rx, ry) = (rx * s * c.dpi, ry * s * c.dpi);
+        let mut ellipse = 0;
+        if GdipCreatePath(0, &mut ellipse) != 0 {
+            continue;
+        }
+        let mut brush = 0;
+        if GdipAddPathEllipse(ellipse, cx - rx, cy - ry, 2. * rx, 2. * ry) == 0
+            && GdipCreatePathGradientFromPath(ellipse, &mut brush) == 0
+        {
+            let mut count = 1;
+            GdipSetPathGradientCenterColor(brush, ((alpha * lift / 16.).round() as u32) << 24 | rgb);
+            GdipSetPathGradientSurroundColorsWithCount(brush, &rgb, &mut count);
+            if stroke {
+                let mut pen = 0;
+                if GdipCreatePen2(brush, 1.8 * c.dpi * s, 2, &mut pen) == 0 {
+                    GdipDrawPath(c.graphics(), pen, path);
+                    GdipDeletePen(pen);
+                }
+            } else {
+                GdipFillPath(c.graphics(), brush, path);
+            }
+            GdipDeleteBrush(brush);
+        }
+        GdipDeletePath(ellipse);
+    }
+}
+pub(in crate::app) fn card(c: &Canvas, b: Rect, finish: i32, radius: i32) {
+    draw_plate(c, b, finish, false, Some(radius), 0., 1.);
+}
 
 pub(super) fn draw(c: &Canvas, b: Rect, finish: i32, preview: bool) {
+    draw_plate(c, b, finish, preview, None, 0., 1.);
+}
+fn draw_plate(c: &Canvas, b: Rect, finish: i32, preview: bool, corner: Option<i32>, lift: f32, s: f32) {
     if b.w() < 5 || b.h() < 5 {
         return;
     }
-    let radius = if finish == 3 {
+    let radius = if let Some(r) = corner {
+        r
+    } else if finish == 3 {
         scale(12, b.w() as f32 / 41.)
     } else if finish == 4 {
         scale(11, b.w() as f32 / 42.)
@@ -167,13 +266,17 @@ pub(super) fn draw(c: &Canvas, b: Rect, finish: i32, preview: bool) {
         if GdipCreatePath(0, &mut path) != 0 {
             return;
         }
-        for (x, y, a) in [
-            (line.x, line.y, 180.),
-            (line.right - d, line.y, 270.),
-            (line.right - d, line.bottom - d, 0.),
-            (line.x, line.bottom - d, 90.),
-        ] {
-            GdipAddPathArcI(path, x, y, d, d, a, 90.);
+        if lift > 0. {
+            raised_path(path, b, c.dpi, s, lift, finish);
+        } else {
+            for (x, y, a) in [
+                (line.x, line.y, 180.),
+                (line.right - d, line.y, 270.),
+                (line.right - d, line.bottom - d, 0.),
+                (line.x, line.bottom - d, 90.),
+            ] {
+                GdipAddPathArcI(path, x, y, d, d, a, 90.);
+            }
         }
         GdipClosePathFigure(path);
         let mut brush = 0;
@@ -211,6 +314,9 @@ pub(super) fn draw(c: &Canvas, b: Rect, finish: i32, preview: bool) {
                 GdipDeletePen(pen);
             }
             GdipDeleteBrush(brush);
+        }
+        if lift > 0. {
+            glint(c, path, b, s, lift);
         }
         GdipDeletePath(path);
     }
@@ -300,7 +406,15 @@ impl App {
         if finish == 0 && !self.testing && self.dock_editor.backdrop.0.as_ref().is_none_or(|s| s.failed) {
             finish = 1;
         }
-        draw(c, self.plate_rect(c.w, c.h), finish, false);
+        draw_plate(
+            c,
+            self.plate_rect(c.w, c.h),
+            finish,
+            false,
+            None,
+            self.running_lift(),
+            self.dock_scale() as f32 / 100.,
+        );
     }
 }
 

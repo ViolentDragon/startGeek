@@ -36,6 +36,62 @@ struct Style {
     success: u32,
     accent: u32,
 }
+// Settings.xaml SearchCue overlays the native EDIT without changing its
+// value, IME handling, selection or keyboard focus.
+pub(super) unsafe fn install_cue(edit: H, which: usize) -> bool {
+    type Subclass = unsafe extern "system" fn(H, u32, usize, H, usize, usize) -> H;
+    extern "system" {
+        fn SetWindowSubclass(hwnd: H, proc: Subclass, id: usize, data: usize) -> i32;
+        fn DefSubclassProc(hwnd: H, msg: u32, w: usize, l: H) -> H;
+        fn GetFocus() -> H;
+        fn SaveDC(dc: H) -> i32;
+        fn RestoreDC(dc: H, state: i32) -> i32;
+        fn DrawTextW(dc: H, text: *const u16, len: i32, b: &mut Rect, flags: u32) -> i32;
+        fn SetBkMode(dc: H, mode: i32) -> i32;
+        fn RoundRect(dc: H, l: i32, t: i32, r: i32, b: i32, rx: i32, ry: i32) -> i32;
+    }
+    unsafe extern "system" fn cue(hwnd: H, msg: u32, w: usize, l: H, id: usize, _: usize) -> H {
+        let result = DefSubclassProc(hwnd, msg, w, l);
+        if matches!(msg, 7 | 8) {
+            redraw(hwnd);
+        }
+        if !matches!(msg, 0xf | 0x318) || SendMessageW(hwnd, 0xe, 0, 0) != 0 {
+            return result;
+        }
+        let dc = if msg == 0xf { GetDC(hwnd) } else { w as H };
+        if dc == 0 {
+            return result;
+        }
+        let saved = SaveDC(dc);
+        let mut b = Rect::default();
+        if saved != 0 && GetClientRect(hwnd, &mut b) != 0 {
+            let s = Style::new(DARK_EDITOR.get() != 0);
+            SelectObject(dc, SendMessageW(hwnd, 0x31, 0, 0));
+            SetTextColor(dc, bgr(s.muted));
+            SetBkMode(dc, 1);
+            if id == 2 && GetFocus() != hwnd {
+                let px = |v| scale(v, b.h() as f32 / 22.);
+                let mut hint = rect(b.right - px(62), 0, px(62), b.h());
+                SelectObject(dc, GetStockObject(8));
+                SelectObject(dc, GetStockObject(18));
+                SetDCBrushColor(dc, bgr(s.soft));
+                RoundRect(dc, hint.x, 0, hint.right, hint.bottom, px(10), px(10));
+                DrawTextW(dc, wide("Ctrl + F").as_ptr(), -1, &mut hint, 0x825);
+                b.right = hint.x - px(5);
+            }
+            let label = if id == 1 { "搜索设置" } else { "名称、路径或分组" };
+            DrawTextW(dc, wide(label).as_ptr(), -1, &mut b, 0x8824);
+        }
+        if saved != 0 {
+            RestoreDC(dc, saved);
+        }
+        if msg == 0xf {
+            ReleaseDC(hwnd, dc);
+        }
+        result
+    }
+    SetWindowSubclass(edit, cue, which, 0) != 0
+}
 impl Style {
     // Settings.xaml merged dictionaries in light and dark resource order.
     fn new(dark: bool) -> Self {

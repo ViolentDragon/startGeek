@@ -257,7 +257,24 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
     0
 }
 
+#[derive(Default)]
+struct PanelIdle {
+    release_at: Option<Instant>,
+    trim_at: Option<Instant>,
+    last_trim: Option<Instant>,
+}
+impl PanelIdle {
+    fn cancel(&mut self) {
+        self.release_at = None;
+        self.trim_at = None;
+    }
+    fn arm(&mut self, now: Instant) {
+        self.cancel();
+        self.release_at = Some(now + std::time::Duration::from_secs(30));
+    }
+}
 pub(crate) struct App {
+    idle: PanelIdle,
     pub(crate) windows: [H; WINDOW_COUNT],
     inbox: inbox::Inbox,
     island: island::Island,
@@ -474,7 +491,10 @@ impl App {
                 if *h == 0 {
                     return Err("无法创建输入框".into());
                 }
-                SendMessageW(*h, 0xc5, if i == 3 { 128 } else { 512 }, 0);
+                SendMessageW(*h, 0xc5, [512, 200, 200, 128][i], 0);
+                if matches!(i, 1 | 2) && preferences::install_cue(*h, i) {
+                    continue;
+                }
                 let hint = wide(["搜索软件", "搜索设置", "名称、路径或分组", "请输入内容"][i]);
                 SendMessageW(*h, 0x1501, 1, hint.as_ptr() as H);
             }
@@ -483,10 +503,37 @@ impl App {
     }
     pub(crate) fn open(base: &Path, wake: H, testing: bool) -> Result<(Engine, Self), String> {
         let (mut windows, mut controls) = ([0; WINDOW_COUNT], [0; 4]);
-        // Only file IO and parsing leave the UI thread. The windows remain
-        // hidden and no shell hooks are installed until the profile succeeds.
+        // Build the initial view while USER32 creates the windows. No HWND,
+        // COM object or partially initialised App crosses the thread boundary.
         let prepared = std::thread::scope(|scope| {
-            let read = || Store::open(base).map_err(|e| e.to_string());
+            let read = || {
+                let (store, root) = Store::open(base).map_err(|e| e.to_string())?;
+                let mut initials = Vec::new();
+                index_initials(&root, &mut initials);
+                let (groups, counts) = root.groups_with_counts();
+                let group = root.default_group(&groups);
+                let all = root.matches("", None, 0, &initials);
+                // Filtering the sorted view is valid except for the special
+                // newest-first ordering of newly collected entries in 全部.
+                let (view, reserve) = if group == 0 {
+                    (all, None)
+                } else {
+                    let name = &groups[group - 1];
+                    let visible = if root.apps().iter().any(|row| row.flag("IsNew")) {
+                        root.matches("", Some(name), 0, &initials)
+                    } else {
+                        all.iter()
+                            .copied()
+                            .filter(|&i| {
+                                let row = &root.apps()[i];
+                                !row.flag("AllOnly") && crate::data::same_group(row.text("Category"), name)
+                            })
+                            .collect()
+                    };
+                    (visible, Some(all))
+                };
+                Ok::<_, String>((store, root, groups, counts, initials, group, view, reserve))
+            };
             if Store::large_library(base) {
                 if let Ok(worker) =
                     std::thread::Builder::new().name("library-load".into()).spawn_scoped(scope, read)
@@ -499,14 +546,15 @@ impl App {
             let library = read()?;
             Ok((Self::prepare_windows(&mut windows, &mut controls)?, library))
         });
-        let ((engine, logo), (store, root)) = prepared.map_err(|error| {
-            for &window in windows.iter().rev().filter(|&&h| h != 0) {
-                unsafe {
-                    DestroyWindow(window);
+        let ((engine, logo), (store, root, groups, group_counts, initials, group, view, all_apps)) = prepared
+            .map_err(|error| {
+                for &window in windows.iter().rev().filter(|&&h| h != 0) {
+                    unsafe {
+                        DestroyWindow(window);
+                    }
                 }
-            }
-            error
-        })?;
+                error
+            })?;
         let mut app = App {
             windows,
             controls,
@@ -514,6 +562,7 @@ impl App {
             input_visible: Cell::new(0),
             wake,
             testing,
+            idle: PanelIdle::default(),
             tray: 0,
             shell_ready: false,
             running: true,
@@ -551,9 +600,9 @@ impl App {
             bar_click: None,
             bar_middle: None,
 
-            group: 0,
-            groups: vec![],
-            initials: Vec::new(),
+            group,
+            groups,
+            initials,
             alphabet: [false; 28],
             letter: 0,
             query: String::new(),
@@ -561,10 +610,10 @@ impl App {
             composing: false,
             browsing: false,
             group_scroll: 0,
-            group_counts: vec![],
-            view: vec![],
-            all_apps: None,
-            unfiltered: false,
+            group_counts,
+            view,
+            all_apps,
+            unfiltered: group == 0,
             editor: Default::default(),
             dock_editor: Default::default(),
             bar_layout: Default::default(),
@@ -596,12 +645,7 @@ impl App {
             attention: HashSet::new(),
             index: Default::default(),
         };
-        app.rebuild();
-        let default_group = app.root.default_group(&app.groups);
-        if default_group != 0 {
-            app.group = default_group;
-            app.filter();
-        }
+        app.refresh_panel_letters();
         app.layout();
         if !testing {
             unsafe {
@@ -654,6 +698,7 @@ impl App {
         if workarea() != self.screen {
             self.layout();
         }
+        self.idle.cancel();
         self.configure_panel_layer();
         show(self.windows[PANEL], !self.testing);
         self.animate_panel();
@@ -664,9 +709,80 @@ impl App {
         }
     }
     fn hide_panel(&mut self) {
-        hide(self.windows[PANEL]);
+        // Withdraw only this window, without activating another window or
+        // changing the Z order. Release decoded pixels before USER hides it.
         self.reset_panel_view();
         self.release_list_icons();
+        let panel = self.windows[PANEL];
+        const HIDE_IN_PLACE: u32 = 0x80 | 0x10 | 0x04 | 0x02 | 0x01;
+        if unsafe { SetWindowPos(panel, 0, 0, 0, 0, 0, HIDE_IN_PLACE) } == 0 {
+            hide(panel);
+        }
+        self.idle.arm(Instant::now());
+    }
+    // Launcher.ReleasePanel: one release per hide. Keep the message HWND for
+    // hotkeys and the tray, but drop the hidden views' disposable storage.
+    fn release_idle_panel(&mut self, now: Instant) {
+        use std::time::Duration;
+        extern "system" {
+            fn GetCapture() -> H;
+            fn K32EmptyWorkingSet(process: H) -> i32;
+        }
+        let release = self.idle.release_at.is_some_and(|due| now >= due);
+        if !release && !self.idle.trim_at.is_some_and(|due| now >= due) {
+            return;
+        }
+        if visible(self.windows[PANEL]) || self.backup.is_some() {
+            self.idle.cancel();
+            return;
+        }
+        let busy = self.drag.is_some()
+            || self.expanded
+            || self.scanning
+            || self.library_busy()
+            || self.animation.active()
+            || self.worker.launching()
+            || self.updates.busy()
+            || self.write_history.borrow().is_some()
+            || unsafe { GetCapture() != 0 }
+            || self
+                .windows
+                .iter()
+                .enumerate()
+                .any(|(i, &h)| !matches!(i, DOCK | BAR | ISLAND | CARDS) && visible(h))
+            || [DOCK, BAR, ISLAND].iter().any(|&i| self.hover[i] != A::None);
+        self.idle.cancel();
+        if busy {
+            if release {
+                self.idle.arm(now);
+            }
+            return;
+        }
+        if release {
+            self.wall.clear();
+            self.gallery.clear();
+            self.release_list_icons();
+            for i in [PANEL, PREFS, ENTRY] {
+                self.hits[i] = Vec::new();
+            }
+            if self.index.items.is_empty() {
+                self.index.items = Vec::new();
+            }
+            if self
+                .idle
+                .last_trim
+                .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(300))
+            {
+                self.idle.trim_at = Some(now + Duration::from_millis(1200));
+            }
+        } else {
+            // Current process only. Never page out a busy window or trim on
+            // every tick. A new show cancels both stages.
+            self.idle.last_trim = Some(now);
+            unsafe {
+                K32EmptyWorkingSet(-1);
+            }
+        }
     }
     fn release_list_icons(&mut self) {
         self.worker.clear_images();
@@ -709,6 +825,7 @@ impl App {
             return;
         }
         let replace_panel = self.backup.is_none() && visible(self.windows[PANEL]);
+        self.idle.cancel();
         if self.backup.is_none() {
             // Clear the panel filter once, before building the settings view.
             let reset = self.group != 0 || self.letter != 0;
@@ -876,6 +993,7 @@ impl App {
         self.layout();
         self.taskbar_tick();
         self.release_list_icons();
+        self.idle.arm(Instant::now());
     }
     fn complete_history(&self) -> bool {
         self.write_history.borrow_mut().take().is_none_or(|job| matches!(job.join(), Ok(Ok(()))))
@@ -992,22 +1110,7 @@ impl App {
         self.all_apps = None;
         self.view.clear();
         self.effects.reset_icons();
-        // A redraw must not walk the entire library or call WideCharToMultiByte
-        // for every title. Keep one initial per entry and a constant-size mask.
-        self.alphabet.fill(false);
-        self.initials.clear();
-        self.initials.reserve(self.root.apps().len());
-        let mut previous = None;
-        for app in self.root.apps() {
-            let name = app.text("Name");
-            let first = name.trim().chars().next();
-            let letter = match previous {
-                Some((ch, b)) if ch == first => b,
-                _ => crate::data::initial(name) as u8,
-            };
-            previous = Some((first, letter));
-            self.initials.push(letter);
-        }
+        index_initials(&self.root, &mut self.initials);
         (self.groups, self.group_counts) = self.root.groups_with_counts();
         self.group_scroll = 0;
         if self.group > self.groups.len() {
@@ -1037,7 +1140,7 @@ impl App {
             let b = r.scaled(zoom);
             unsafe {
                 if resized {
-                    let font = self.fonts.get(scale(14, zoom), 400);
+                    let font = self.fonts.get(scale(if i == 1 { 13 } else { 14 }, zoom), 400);
                     if SendMessageW(h, 0x31, 0, 0) != font {
                         SendMessageW(h, 0x30, font as usize, 0);
                     }
@@ -1188,8 +1291,8 @@ impl App {
             return;
         }
         let fonts = self.fonts.clone();
-        let Some(c) = Canvas::create(h, self.dpi, &fonts, matches!(i, PET | ISLAND | BAR | DOCK | CARDS))
-        else {
+        let layered = matches!(i, PET | ISLAND | BAR | DOCK | CARDS) || (i == TOOLS && self.running_layer());
+        let Some(c) = Canvas::create(h, self.dpi, &fonts, layered) else {
             return;
         };
         let mut hits = std::mem::take(&mut self.hits[i]);
@@ -1389,6 +1492,7 @@ impl App {
         redraw(self.windows[PREFS]);
     }
     fn timer(&mut self) {
+        self.release_idle_panel(Instant::now());
         self.wall.start_pending();
         // Keep Explorer IPC, composition setup and Task Scheduler off the
         // initial window creation path. Also runs on a login without a panel.
@@ -1837,6 +1941,30 @@ impl App {
             }
             self.drain();
         }
+    }
+}
+// Cache the small, frequent ASCII and CJK initials on the stack. Collisions
+// only replace the last character in a slot, never its conversion result.
+fn index_initials(root: &Value, initials: &mut Vec<u8>) {
+    initials.clear();
+    initials.reserve(root.apps().len());
+    let mut cache = [None; 256];
+    for row in root.apps() {
+        let name = row.text("Name");
+        let Some(first) = name.trim_start().chars().next() else {
+            initials.push(27);
+            continue;
+        };
+        let slot = &mut cache[first as usize & 255];
+        let letter = match *slot {
+            Some((ch, letter)) if ch == first => letter,
+            _ => {
+                let n = crate::data::initial(name) as u8;
+                *slot = Some((first, n));
+                n
+            }
+        };
+        initials.push(letter);
     }
 }
 fn swap_windows(panel: H, prefs: H) -> bool {

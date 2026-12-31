@@ -81,6 +81,7 @@ pub struct Worker {
     tx: Sender<ResultItem>,
     request: Sender<Weak<str>>,
     initial_requests: Option<Receiver<Weak<str>>>,
+    launches: Arc<()>,
     panel: H,
     pending: HashSet<Arc<str>>,
     cache: VecDeque<(String, Icon)>,
@@ -103,6 +104,7 @@ impl Worker {
             rx,
             request,
             initial_requests: Some(requests),
+            launches: Arc::new(()),
             panel,
             pending: HashSet::new(),
             cache: VecDeque::new(),
@@ -130,7 +132,8 @@ impl Worker {
                 };
                 let name = wide(&path);
                 let mut link = None;
-                if path.to_ascii_lowercase().ends_with(".lnk") {
+                let suffix = path.get(path.len().saturating_sub(4)..).unwrap_or("");
+                if suffix.eq_ignore_ascii_case(".lnk") {
                     let mut buf = vec![0u16; 69632];
                     if crate::shortcut::qige_shortcut_read(name.as_ptr(), buf.as_mut_ptr(), 69632) == 1
                         && buf[0] != 0
@@ -143,7 +146,15 @@ impl Worker {
                 } else {
                     icons::qige_icon_read(name.as_ptr(), 0, 0)
                 };
-                if icon == 0 {
+                // Do not load shell extensions for a missing executable. Keep
+                // Shell fallback for existing files, namespaces and aliases.
+                if icon == 0
+                    && Arc::strong_count(&path) > 1
+                    && !(suffix.eq_ignore_ascii_case(".exe")
+                        && std::path::Path::new(path.as_ref()).is_absolute()
+                        && std::fs::metadata(path.as_ref())
+                            .is_err_and(|e| matches!(e.raw_os_error(), Some(2 | 3 | 15 | 21))))
+                {
                     icon = icons::qige_icon_read(name.as_ptr(), 0, 2);
                 }
                 let icon = Icon(icon as H);
@@ -218,7 +229,10 @@ impl Worker {
         (self.pending.len(), self.cache.len(), self.images.len())
     }
     pub fn clear_images(&mut self) {
-        self.images.clear();
+        self.images = VecDeque::new();
+    }
+    pub fn launching(&self) -> bool {
+        Arc::strong_count(&self.launches) > 1
     }
     pub fn retain_images(&mut self, keep: impl Fn(&str) -> bool) {
         self.images.retain(|(path, _)| keep(path));
@@ -253,7 +267,9 @@ impl Worker {
     }
     pub(crate) fn execute(&self, path: String, args: String) {
         let (panel, tx) = (self.panel, self.tx.clone());
+        let ticket = self.launches.clone();
         thread::spawn(move || {
+            let _ticket = ticket;
             let (cmd, target) = match path.strip_prefix("shell:AppsFolder\\") {
                 Some(id) => (3, id),
                 None => (0, path.as_str()),

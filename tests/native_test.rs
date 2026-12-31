@@ -284,6 +284,33 @@ unsafe fn suite(base: &Path, total: usize) {
             assert_eq!(tiles, 0);
             assert!(pending + cached <= app.root.pins().len() + app.tasks.len());
             log(&format!("hidden idle {}", memory()));
+            // Advance the monotonic clock only after the real idle sample,
+            // keeping comparisons with earlier builds independent of paging.
+            let due = app.idle.release_at.unwrap();
+            app.expanded = true;
+            app.release_idle_panel(due);
+            assert!(app.idle.trim_at.is_none() && app.idle.release_at.is_some());
+            app.expanded = false;
+            app.hover.fill(A::None);
+            let release = app.idle.release_at.unwrap();
+            app.release_idle_panel(release - Duration::from_millis(1));
+            assert!(app.idle.trim_at.is_none());
+            app.release_idle_panel(release);
+            assert_eq!(app.idle.trim_at, Some(release + Duration::from_millis(1200)));
+            assert_eq!(app.hits[PANEL].capacity(), 0);
+            app.show_panel();
+            assert!(app.idle.trim_at.is_none());
+            app.hide_panel();
+            let due = app.idle.release_at.unwrap();
+            app.release_idle_panel(due);
+            let trim = app.idle.trim_at.unwrap();
+            app.release_idle_panel(trim);
+            assert_eq!(app.idle.last_trim, Some(trim));
+            app.idle.arm(trim);
+            app.release_idle_panel(trim + Duration::from_secs(30));
+            assert!(app.idle.trim_at.is_none());
+            assert_eq!(app.root.apps().len(), total);
+            log(&format!("PASS idle release, cancellation, cooldown {}", memory()));
         }
     } else {
         capture(&mut app, base, PREFS, "library");
@@ -408,6 +435,30 @@ unsafe fn suite(base: &Path, total: usize) {
         let disk = fs::read_to_string(app.store.directory().join("library.json")).unwrap();
         assert!(!disk.contains("DraftOnly") && !disk.contains("独立保存"));
         log("PASS owned entry editor, cancel, direct persistence and independent preference draft");
+        let area = app.screen;
+        let path = app.root.apps()[0].text("Target").to_owned();
+        let long_path = format!("X:\\{}\\Editor.exe", "很长的应用文件夹\\".repeat(12));
+        app.root.entries()[0].set("Target", long_path.clone());
+        app.show_panel();
+        app.screen.bottom = app.screen.y + scale(465, app.dpi);
+        app.open_entry(0, PANEL);
+        assert_eq!(app.entry_note(), Some(long_path.as_str()));
+        let window = app.windows[ENTRY];
+        assert!(bounds(window).h() <= app.screen.h() - scale(12, app.dpi));
+        for _ in 0..10 {
+            app.entry_wheel(false);
+        }
+        capture(&mut app, base, ENTRY, "entry-small-screen");
+        assert!(app.hits[ENTRY].iter().any(|(b, a)| *a == A::Submit && b.h() > 0));
+        assert!(!visible(app.entry_fields()[0]));
+        for _ in 0..10 {
+            app.entry_wheel(true);
+        }
+        assert!(visible(app.entry_fields()[0]));
+        app.action(ENTRY, A::Cancel);
+        app.screen = area;
+        app.root.entries()[0].set("Target", path);
+        log("PASS scrollable entry fields, wrapped detail and persistent footer");
         let saved = app.root.clone();
         let long = "这是一个超过一行宽度的软件名称";
         assert_eq!(

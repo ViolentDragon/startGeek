@@ -1,6 +1,6 @@
 //! The native window occupies the full animation envelope. Its region and
 //! outline move together, so controls stay at native size and remain aligned
-//! with their pointer targets even when a transition reverses.
+//! with their pointer targets throughout the opening reveal.
 use super::*;
 use std::time::Duration;
 #[path = "../desktop.rs"]
@@ -200,6 +200,7 @@ impl Frame {
 fn relative(b: Rect, host: Rect) -> Rect {
     rect(b.x - host.x, b.y - host.y, b.w(), b.h())
 }
+#[cfg(native_test)]
 fn union(a: Rect, b: Rect) -> Rect {
     Rect { x: a.x.min(b.x), y: a.y.min(b.y), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
 }
@@ -264,19 +265,18 @@ impl Island {
             p.anchor == target.anchor && p.area == target.area && p.dpi == target.dpi && p.side == target.side
         });
         let current = self.now;
-        if animated && can_move && current != target.rect {
-            // Reverse from the last painted rect, without jumping back to a
-            // stale end point. Keep the larger layout until contraction ends.
-            if target.open || self.content.is_none() {
-                self.content = Some(target);
-            }
-            self.host = union(self.content.unwrap().rect, union(current, target.rect));
-            let distance = (current.h() - target.rect.h()).abs().max((current.w() - target.rect.w()).abs());
-            let full = self.host.h().max(self.host.w() / 2).max(1);
-            let ratio =
-                if self.tween.is_some() { (distance as f32 / full as f32).clamp(0.35, 1.) } else { 1. };
-            let seconds = if target.open { 0.205 } else { 0.17 } * ratio;
-            self.tween = Some(Tween { from: current, to: target.rect, start: time, seconds });
+        // IslandGlass.SetState records revealFrom only on a closed -> open
+        // transition. DesktopIsland already delayed collapse by 230 ms.
+        if animated
+            && can_move
+            && target.open
+            && previous.is_some_and(|p| !p.open)
+            && current.h() > 0
+            && current.h() < target.rect.h()
+        {
+            self.content = Some(target);
+            self.host = target.rect;
+            self.tween = Some(Tween { from: current, to: target.rect, start: time, seconds: 0.205 });
         } else {
             self.settle();
         }
@@ -789,10 +789,15 @@ pub(super) fn check() {
                 assert_ne!(mid, open.rect);
                 assert_eq!(union(mid, parked.rect), mid);
                 state.aim(parked, true, now);
-                assert_eq!(state.now, mid);
-                assert_eq!(state.content, Some(open));
-                state.sampled(now + Duration::from_millis(300));
+                assert_eq!(state.now, parked.rect);
+                assert_eq!(state.content, Some(parked));
                 assert_eq!(state.host, parked.rect);
+                assert!(!state.active());
+                state.aim(open, true, now);
+                state.sampled(now + Duration::from_millis(204));
+                assert!(state.active());
+                state.sampled(now + Duration::from_millis(205));
+                assert_eq!(state.now, b);
                 assert!(!state.active());
                 state.aim(open, false, start);
                 assert_eq!(state.now, b);

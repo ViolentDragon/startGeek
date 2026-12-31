@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::HashMap;
 #[path = "dock_plate.rs"]
-mod plate;
+pub(in crate::app) mod plate;
 
 extern "system" {
     fn GetFocus() -> H;
@@ -776,7 +776,7 @@ impl App {
                 }
                 let tile = preview_icon(j as i32, active);
                 let app = &self.root.apps()[i];
-                icon(c, &mut self.worker, tile, app.text("Target"), Some(app));
+                surfaces::software_icon(c, &mut self.worker, tile, app, f.s.soft, f.s.highlight);
                 animation::reflection(c, tile, d);
                 f.hits.push((r, a));
                 if active && drag.is_none() {
@@ -828,10 +828,7 @@ impl App {
             c.text(rect(285, y + 12, 61, 36), &format!("{} 个", b.rows.len()), 12, f.s.muted);
             c.box_at(rect(349, y + 12, 571, 36), 8, f.s.field, f.s.stroke);
             c.glyph(rect(351, y + 12, 33, 36), 0xe721, 15, f.s.muted);
-            if b.query.is_empty() {
-                c.fill(rect(861, y + 20, 52, 21), 5, f.s.soft);
-                c.center(rect(861, y + 20, 52, 21), "Ctrl + F", 12, f.s.muted);
-            } else {
+            if !b.query.is_empty() {
                 f.button(rect(868, y + 15, 46, 30), A::DockEditor(CLEAR), "清空", false);
             }
             if b.rows.is_empty() {
@@ -854,7 +851,7 @@ impl App {
                     c.fill(r, 10, f.s.soft);
                 }
                 let tile = rect(r.x + 30, r.y + 5, 34, 34);
-                icon(c, &mut self.worker, tile, app.text("Target"), Some(app));
+                surfaces::software_icon(c, &mut self.worker, tile, app, f.s.soft, f.s.highlight);
                 if saved || f.hot == a {
                     let badge = rect(r.x + 56, r.y + 26, 18, 18);
                     c.box_at(badge, 9, if saved { 0x03866d } else { 0x2064e5 }, 0xffffff);
@@ -900,7 +897,14 @@ impl App {
             let ghost = rect((p.at.x + 12).clamp(220, 768), (p.at.y + 10).clamp(60, 548), 179, 49);
             let app = &self.root.apps()[item(p.id).0];
             c.box_at(ghost, 12, f.s.card, if removing { 0xe35a4e } else { f.s.highlight });
-            icon(c, &mut self.worker, rect(ghost.x + 9, ghost.y + 8, 32, 32), app.text("Target"), Some(app));
+            surfaces::software_icon(
+                c,
+                &mut self.worker,
+                rect(ghost.x + 9, ghost.y + 8, 32, 32),
+                app,
+                f.s.soft,
+                f.s.highlight,
+            );
             c.bold(rect(ghost.x + 49, ghost.y, 120, 49), app.text("Name"), 13, f.s.text);
         }
     }

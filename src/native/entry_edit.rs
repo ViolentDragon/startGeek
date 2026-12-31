@@ -6,6 +6,7 @@ extern "system" {
     fn AdjustWindowRectEx(r: *mut Rect, style: u32, menu: i32, ex: u32) -> i32;
     fn GetFocus() -> H;
     fn IsChild(parent: H, child: H) -> i32;
+    fn DrawTextW(dc: H, s: *const u16, len: i32, rect: &mut Rect, flags: u32) -> i32;
 }
 const NAME_BOX: Rect = Rect { x: 50, y: 115, right: 456, bottom: 137 };
 const GROUP_BOX: Rect = Rect { x: 50, y: 187, right: 438, bottom: 209 };
@@ -18,6 +19,9 @@ pub(super) struct EntryEdit {
     focus: A,
     dropdown: Option<usize>,
     offset: usize,
+    scroll: i32,
+    overflow: i32,
+    note_height: i32,
     path: String,
     icon: Option<Arc<[u8]>>,
     picture: Option<Picture>,
@@ -25,6 +29,44 @@ pub(super) struct EntryEdit {
     status: String,
 }
 impl EntryEdit {
+    fn detail(path: &str) -> &str {
+        if path.get(..17).is_some_and(|v| v.eq_ignore_ascii_case("shell:AppsFolder\\")) {
+            "开始菜单"
+        } else {
+            path
+        }
+    }
+    fn note<'a>(&'a self, status: &'a str) -> &'a str {
+        if !self.message.is_empty() {
+            &self.message
+        } else if !status.is_empty() {
+            status
+        } else {
+            Self::detail(&self.path)
+        }
+    }
+    fn scroll_to(&mut self, y: i32, dpi: f32) {
+        let next = y.clamp(0, self.overflow);
+        if self.scroll == next {
+            return;
+        }
+        self.scroll = next;
+        for (field, b) in self.fields.into_iter().zip([NAME_BOX, GROUP_BOX]) {
+            let y = b.y - next;
+            let visible = y >= 78 && y + b.h() <= 447 - self.overflow;
+            unsafe {
+                SetWindowPos(
+                    field,
+                    0,
+                    scale(b.x, dpi),
+                    scale(y, dpi),
+                    0,
+                    0,
+                    0x15 | if visible { 0x40 } else { 0x80 },
+                );
+            }
+        }
+    }
     pub(super) fn replace(&mut self, bytes: Option<Arc<[u8]>>) {
         self.picture = bytes.as_deref().and_then(Picture::load);
         self.icon = bytes;
@@ -38,6 +80,9 @@ impl EntryEdit {
     }
 }
 impl App {
+    pub(crate) fn entry_note(&self) -> Option<&str> {
+        Some(self.editor.edit.as_ref()?.note(&self.status))
+    }
     pub(crate) fn entry_modal(&self) -> bool {
         if self.editor.edit.is_none() {
             return false;
@@ -75,14 +120,26 @@ impl App {
         let dpi = self.dpi;
         let px = |v| scale(v, dpi);
         let mut fields = [0; 2];
+        let note_height = unsafe {
+            let dc = GetDC(parent);
+            let old = SelectObject(dc, self.fonts.get(px(12), 400));
+            let mut b = rect(0, 0, px(458), 0);
+            let value = wide(EntryEdit::detail(item.text("Target")));
+            DrawTextW(dc, value.as_ptr(), -1, &mut b, 0x800 | 0x400 | 0x10);
+            SelectObject(dc, old);
+            ReleaseDC(parent, dc);
+            (b.h() as f32 / dpi).ceil().clamp(20., 46.) as i32
+        };
+        let overflow;
         let h = unsafe {
             let module = GetModuleHandleW(std::ptr::null());
             let style = 0x02c80000; // non-resizable owned window with native caption and close button
-            let mut outer = rect(0, 0, px(506), px(551));
+            let mut outer = rect(0, 0, px(506), px(531 + note_height));
             AdjustWindowRectEx(&mut outer, style, 0, 0);
             let area = self.screen;
             let anchor = if visible(parent) { bounds(parent) } else { area };
-            let (w, h) = (outer.w(), outer.h());
+            let (w, h) = (outer.w(), outer.h().min(area.h() - px(12)).max(px(260)));
+            overflow = ((outer.h() - h) as f32 / dpi).ceil().max(0.) as i32;
             let x = (anchor.x + (anchor.w() - w) / 2).clamp(area.x, (area.right - w).max(area.x));
             let y = (anchor.y + (anchor.h() - h) / 2).clamp(area.y, (area.bottom - h).max(area.y));
             let h = CreateWindowExW(
@@ -136,6 +193,9 @@ impl App {
             focus: A::None,
             dropdown: None,
             offset: 0,
+            scroll: 0,
+            overflow,
+            note_height,
             path: item.text("Target").to_owned(),
             icon: None,
             picture: None,
@@ -245,6 +305,16 @@ impl App {
                     2 + BUTTONS.iter().position(|a| *a == edit.focus).unwrap_or(0)
                 };
                 let next = (cur + if unsafe { GetKeyState(16) } < 0 { 6 } else { 1 }) % 7;
+                if next < 5 {
+                    edit.scroll_to(
+                        match next {
+                            0 | 1 => 0,
+                            4 => edit.overflow,
+                            _ => (edit.overflow - 155).max(0),
+                        },
+                        self.dpi,
+                    );
+                }
                 let dest = if next < 2 {
                     edit.focus = A::None;
                     edit.fields[next]
@@ -288,6 +358,10 @@ impl App {
     pub(crate) fn entry_wheel(&mut self, up: bool) {
         let Some(edit) = self.editor.edit.as_mut() else { return };
         if edit.dropdown.is_none() {
+            if edit.overflow > 0 {
+                edit.scroll_to(edit.scroll + if up { -48 } else { 48 }, self.dpi);
+                redraw(self.windows[ENTRY]);
+            }
             return;
         }
         let count = self.groups.iter().filter(|g| !g.is_empty()).count();
@@ -430,13 +504,13 @@ impl App {
         let s = Style::new(false);
         let mut f = Form { c, s, hot: self.hover[ENTRY], pressed: self.pressed_action(ENTRY), hits };
         c.fill(rect(0, 0, c.w, c.h), 0, s.bg);
-        c.fill(rect(22, 18, 36, 36), 10, 0xe6efff);
-        c.glyph(rect(22, 18, 36, 36), 0xe70f, 19, s.accent);
-        c.semibold(rect(69, 18, 360, 36), TITLES[ENTRY], 22, s.text);
-        c.box_at(rect(22, 68, 462, 389), 15, s.card, s.line);
+        let scroll = edit.scroll;
+        let bottom = 457 - edit.overflow;
+        c.box_at(rect(22, 68, 462, bottom - 68), 15, s.card, s.line);
         let focus = unsafe { GetFocus() };
         for (j, (y, label)) in [(84, "软件名称"), (156, "分组（可输入新名称）")].into_iter().enumerate()
         {
+            let y = y - scroll;
             c.text(rect(41, y, 424, 18), label, 13, if j == 0 { 0x405875 } else { s.text });
             let active = focus == edit.fields[j] || unsafe { IsChild(edit.fields[j], focus) } != 0;
             c.box_at(
@@ -452,21 +526,21 @@ impl App {
                 },
             );
         }
-        let arrow = rect(438, 180, 27, 36);
+        let arrow = rect(438, 180 - scroll, 27, 36);
         c.glyph(arrow, 0xe70d, 10, s.muted);
         f.hits.push((arrow, A::DefaultGroup));
-        let tile = rect(41, 232, 48, 48);
+        let tile = rect(41, 232 - scroll, 48, 48);
         if let Some(pic) = &edit.picture {
             c.picture(tile, pic, 1);
         } else {
             icon(c, &mut self.worker, tile, &edit.path, None);
         }
-        f.icon_button(rect(109, 238, 136, 36), A::Library(BROWSE), 0xe91b, "从文件选择…", false);
-        f.button(rect(253, 238, 118, 36), A::Library(RESTORE), "恢复软件图标", false);
-        c.text(rect(41, 291, 240, 18), "内置图标", 13, s.text);
+        f.icon_button(rect(109, 238 - scroll, 136, 36), A::Library(BROWSE), 0xe91b, "从文件选择…", false);
+        f.button(rect(253, 238 - scroll, 118, 36), A::Library(RESTORE), "恢复软件图标", false);
+        c.text(rect(41, 291 - scroll, 240, 18), "内置图标", 13, s.text);
         for (i, preset) in self.editor.previews.iter().enumerate() {
             let Some((bytes, pic)) = preset else { continue };
-            let b = rect(43 + i as i32 % 6 * 70, 313 + i as i32 / 6 * 67, 66, 63);
+            let b = rect(43 + i as i32 % 6 * 70, 313 - scroll + i as i32 / 6 * 67, 66, 63);
             let a = A::Library(PRESET + i);
             let checked = edit.icon.as_deref() == Some(bytes.as_slice());
             if checked {
@@ -483,18 +557,29 @@ impl App {
             );
             f.hits.push((b, a));
         }
-        let note = if !edit.message.is_empty() {
-            &edit.message
-        } else if !self.status.is_empty() {
-            &self.status
-        } else if edit.path.get(..17).is_some_and(|v| v.eq_ignore_ascii_case("shell:AppsFolder\\")) {
-            "开始菜单"
-        } else {
-            &edit.path
-        };
-        c.text(rect(24, 466, 458, 20), note, 12, s.muted);
-        f.button(rect(316, 499, 74, 36), A::Cancel, "取消", false);
-        f.button(rect(398, 499, 86, 36), A::Submit, "保存", true);
+        if edit.overflow > 0 {
+            f.hits.retain_mut(|(b, _)| {
+                b.y = b.y.max(78);
+                b.bottom = b.bottom.min(bottom - 10);
+                b.h() > 0
+            });
+            c.fill(rect(0, 0, c.w, 68), 0, s.bg);
+            c.fill(rect(0, bottom, c.w, c.h - bottom), 0, s.bg);
+            c.fill(rect(40, 69, 426, 9), 0, s.card);
+            c.fill(rect(40, bottom - 10, 426, 9), 0, s.card);
+            c.outline(rect(22, 68, 462, bottom - 68), 15, 1, s.line, 255);
+            let track = bottom - 88;
+            let thumb = (track * track / 369).max(16);
+            c.fill(rect(470, 78 + (track - thumb) * scroll / edit.overflow, 4, thumb), 2, s.muted);
+        }
+        c.fill(rect(22, 18, 36, 36), 10, 0xe6efff);
+        c.glyph(rect(22, 18, 36, 36), 0xe70f, 19, s.accent);
+        c.semibold(rect(69, 18, 360, 36), TITLES[ENTRY], 22, s.text);
+        let note = rect(24, bottom + 9, 458, edit.note_height);
+        c.paragraph(note, edit.note(&self.status), 12, s.muted);
+        f.hits.push((note, A::None));
+        f.button(rect(316, c.h - 52, 74, 36), A::Cancel, "取消", false);
+        f.button(rect(398, c.h - 52, 86, 36), A::Submit, "保存", true);
         if focus == self.windows[ENTRY] && edit.focus != A::None {
             if let Some((b, _)) = f.hits.iter().find(|(_, a)| *a == edit.focus) {
                 c.outline(b.inset(1), 9, 1, if edit.preset().is_some() { 0x104db6 } else { s.accent }, 255);
@@ -503,11 +588,12 @@ impl App {
         if let Some(selected) = edit.dropdown {
             let groups = self.groups.iter().filter(|g| !g.is_empty());
             let n = groups.clone().count();
-            let popup = rect(41, 216, 424, 10 + n.min(VISIBLE_GROUPS) as i32 * 34);
+            let height = 10 + n.min(VISIBLE_GROUPS) as i32 * 34;
+            let popup = rect(41, (216 - scroll).min(c.h - height).max(0), 424, height);
             c.box_at(popup, 11, s.card, s.stroke);
             f.hits.clear();
             for (row, (i, g)) in groups.enumerate().skip(edit.offset).take(VISIBLE_GROUPS).enumerate() {
-                let b = rect(46, 221 + 34 * row as i32, 414, 34);
+                let b = rect(46, popup.y + 5 + 34 * row as i32, 414, 34);
                 let a = A::Group(i);
                 if f.hot == a || selected == i {
                     c.fill(b, 7, if f.hot == a { s.hover } else { s.selected });
@@ -520,7 +606,7 @@ impl App {
                 c.fill(
                     rect(
                         457,
-                        221 + ((238 - size) * edit.offset / (n - VISIBLE_GROUPS)) as i32,
+                        popup.y + 5 + ((238 - size) * edit.offset / (n - VISIBLE_GROUPS)) as i32,
                         4,
                         size as i32,
                     ),
@@ -531,8 +617,11 @@ impl App {
         }
         #[cfg(native_test)]
         if check::capturing() {
-            c.draw_editor(edit.fields[0], NAME_BOX);
-            c.draw_editor(edit.fields[1], GROUP_BOX);
+            for (field, b) in edit.fields.into_iter().zip([NAME_BOX, GROUP_BOX]) {
+                if visible(field) {
+                    c.draw_editor(field, rect(b.x, b.y - scroll, b.w(), b.h()));
+                }
+            }
         }
     }
 }

@@ -210,6 +210,8 @@ impl RenderJob {
             } else {
                 None
             };
+            // A cancelled frame must not sit in a hidden window's mailbox.
+            let result = if stop.load(Ordering::Acquire) { None } else { result };
             if tx.send(result).is_ok() {
                 unsafe {
                     PostMessageW(window, crate::work::READY, 0, 0);
@@ -608,6 +610,10 @@ impl<'a> Canvas<'a> {
                 (g, image)
             })
             .0
+    }
+    pub fn layer_opacity(&self, alpha: u8) {
+        debug_assert!(self.transparent);
+        self.opacity.set(alpha);
     }
     // Only used for the first opaque layer, before any GDI commands.
     pub fn background(&self, frame: Option<&[u8]>, rgb: u32) {

@@ -3,7 +3,8 @@
 #[derive(Copy,Clone,Default)]
 #[repr(C)]
 pub struct Segment {
-    x:f64, y:f64, a:f64, b:f64, c:f64, d:f64, verb:i32, pad:i32
+    pub(crate) x:f64, pub(crate) y:f64, pub(crate) a:f64, pub(crate) b:f64,
+    pub(crate) c:f64, pub(crate) d:f64, pub(crate) verb:i32, pad:i32
 }
 
 fn line(x:f64,y:f64)->Segment {

@@ -37,6 +37,21 @@ thread_local! {
     static SCRATCH: RefCell<Vec<(Cow<'static, str>, Value)>> = const {RefCell::new(Vec::new())};
 }
 const SHORT: usize = 30;
+// Only the two UTF-8 constructors below can create an inline string.
+// Keep the length and payload private so reads never need to revalidate it.
+#[derive(Clone, Debug)]
+pub struct Inline {
+    len: u8,
+    bytes: [u8; SHORT],
+}
+impl Inline {
+    fn as_str(&self) -> &str {
+        let data = &self.bytes[..self.len as usize];
+        debug_assert!(std::str::from_utf8(data).is_ok());
+        // SAFETY: copied from &str or encoded a complete char at a time.
+        unsafe { std::str::from_utf8_unchecked(data) }
+    }
+}
 #[derive(Clone, Default, Debug)]
 pub enum Value {
     #[default]
@@ -45,7 +60,7 @@ pub enum Value {
     Int(i64),
     Real(String),
     Text(String),
-    Short(u8, [u8; SHORT]),
+    Short(Inline),
     Record(u32, Arc<[Value]>),
     Image(Arc<[u8]>),
     Obj(Vec<(Cow<'static, str>, Value)>),
@@ -106,7 +121,7 @@ impl From<&str> for Value {
         }
         let mut bytes = [0; SHORT];
         bytes[..x.len()].copy_from_slice(x.as_bytes());
-        Self::Short(x.len() as u8, bytes)
+        Self::Short(Inline { len: x.len() as u8, bytes })
     }
 }
 impl Value {
@@ -122,7 +137,7 @@ impl Value {
                 }
                 offset += ch.encode_utf8(&mut buf[offset..]).len();
             }
-            return Self::Short(offset as u8, buf);
+            return Self::Short(Inline { len: offset as u8, bytes: buf });
         }
         Self::Text(String::from_utf16_lossy(units))
     }
@@ -137,7 +152,18 @@ impl Value {
                 };
                 keys |= id << (4 * i);
             }
-            let record = Self::Record(keys, fields.drain(..).map(|(_, v)| v).collect());
+            // Build the common records directly in their final Arc. Keep the
+            // scratch field allocation for the next object in the stream.
+            let values: Arc<[Value]> = {
+                let mut items = fields.drain(..).map(|(_, v)| v);
+                match items.len() {
+                    3 => Arc::new(std::array::from_fn::<_, 3, _>(|_| items.next().unwrap())),
+                    4 => Arc::new(std::array::from_fn::<_, 4, _>(|_| items.next().unwrap())),
+                    5 => Arc::new(std::array::from_fn::<_, 5, _>(|_| items.next().unwrap())),
+                    _ => items.collect(),
+                }
+            };
+            let record = Self::Record(keys, values);
             if fields.capacity() <= KEYS.len() {
                 SCRATCH.with(|s| {
                     s.replace(std::mem::take(fields));
@@ -213,7 +239,7 @@ impl Value {
     pub fn string(&self) -> &str {
         match self {
             Self::Text(s) => s,
-            Self::Short(n, b) => std::str::from_utf8(&b[..*n as usize]).unwrap(),
+            Self::Short(s) => s.as_str(),
             _ => "",
         }
     }
@@ -266,7 +292,14 @@ impl Value {
         let mut folded = HashMap::new();
         let ordered = self.get("CategoryOrder").array().iter().map(|v| (v.string(), 0));
         let apps = self.apps().iter().filter(|a| !a.flag("AllOnly")).map(|a| (a.text("Category"), 1));
+        let mut previous = None;
         for (key, n) in ordered.chain(apps) {
+            if let Some((last, index)) = previous {
+                if last == key {
+                    counts[index] += n;
+                    continue;
+                }
+            }
             let index = *spellings.entry(key).or_insert_with(|| {
                 *folded.entry(key.to_lowercase()).or_insert_with(|| {
                     labels.push(key.to_owned());
@@ -275,6 +308,7 @@ impl Value {
                 })
             });
             counts[index] += n;
+            previous = Some((key, index));
         }
         (labels, counts)
     }
@@ -682,7 +716,10 @@ fn read_library(file: &File) -> io::Result<Value> {
     if ok == 1 {
         if let Some((_, v)) = parsed {
             if matches!(v.get("Entries"), Value::Array(_))
-                && v.apps().iter().all(|a| !a.text("Target").is_empty() && !a.text("Target").contains('\0'))
+                && v.apps().iter().all(|a| {
+                    let target = a.text("Target");
+                    !target.is_empty() && !target.contains('\0')
+                })
             {
                 return Ok(v);
             }
@@ -740,7 +777,9 @@ impl Store {
             let value = read_library(&source)?;
             source.rewind()?;
             store.commit(|mut out| {
-                if io::copy(&mut source, &mut out)? != source.metadata()?.len() {
+                let len = source.metadata()?.len();
+                let mut input = io::BufReader::with_capacity(len.min(256 * 1024) as usize, &mut source);
+                if io::copy(&mut input, &mut out)? != len {
                     return Err(io::Error::other("收纳库导入不完整。"));
                 }
                 Ok(())

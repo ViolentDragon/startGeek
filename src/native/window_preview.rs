@@ -602,6 +602,9 @@ impl App {
         assert!(!self.hits[DOCK].iter().any(|(_, a)| matches!(a, A::Task(_) | A::Panel | A::Settings)));
         self.action(DOCK, A::DockRunning);
         crate::app::check::capture(self, base, TOOLS, "dock-running");
+        assert_eq!(self.running_lift(), 16.);
+        crate::app::check::capture(self, base, DOCK, "dock-running-open");
+        self.check_reveal(base);
         assert!(self.preview_group(TOOLS, A::Task(0)));
         let s = self.preview.active.as_ref().unwrap();
         assert!(s.cards.iter().all(|card| card.owner.is_none() && card.image.is_none()));
@@ -625,6 +628,7 @@ impl App {
         assert!(!self.preview_group(TOOLS, A::Task(0)));
         self.action(DOCK, A::DockRunning);
         assert!(!visible(self.windows[TOOLS]));
+        assert_eq!(self.running_lift(), 0.);
         self.root.options().set("ShowTopBar", true);
         self.root.options().set("TopBarRunningApps", true);
         self.root.options().set("TopBarEdge", 2);

@@ -51,7 +51,14 @@ impl App {
             } else if f.hot == A::Entry(i) || f.hot == toggle {
                 c.fill(b, 8, f.s.hover);
             }
-            icon(c, &mut self.worker, rect(234, b.y + 9, 32, 32), entry.text("Target"), Some(entry));
+            surfaces::software_icon(
+                c,
+                &mut self.worker,
+                rect(234, b.y + 9, 32, 32),
+                entry,
+                f.s.soft,
+                f.s.highlight,
+            );
             if active {
                 let mark = rect(253, b.y + 27, 17, 17);
                 c.box_at(mark, 9, f.s.accent, 0xffffff);
@@ -127,8 +134,14 @@ impl App {
                 },
                 if on { f.s.stroke } else { f.s.line },
             );
+            let text = if action == A::EditSoftware {
+                c.glyph(rect(b.x + 8, b.y, 23, b.h()), 0xe70f, 14, f.s.off);
+                rect(b.x + 30, b.y, b.w() - 39, b.h())
+            } else {
+                b
+            };
             c.center(
-                b,
+                text,
                 label,
                 13,
                 if !on {

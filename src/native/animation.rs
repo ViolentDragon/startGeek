@@ -795,7 +795,7 @@ impl Animation {
             c.fill(b, 12, 0xf7faff);
         }
     }
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.pending.is_some()
             || !self.letters.is_empty()
             || !self.tiles.is_empty()

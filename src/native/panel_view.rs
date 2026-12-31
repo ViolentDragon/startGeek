@@ -419,6 +419,7 @@ impl App {
         }
         self.toolbar(c, hits, &p, &v, accent);
         self.alphabet_rail(c, hits, &v, accent);
+        self.worker.tile_limit(v.visible as usize);
         if self.tile_surface.as_ref().is_some_and(|s| s.dpi != c.dpi) {
             self.tile_surface = None;
         }
@@ -440,7 +441,7 @@ impl App {
             if let Value::Image(bytes) = item.get("IconPng") {
                 if let Some(pic) = self.worker.image(path, bytes) {
                     c.tile_surface(icon, plate, false);
-                    c.picture(icon.inset(5), pic, 1);
+                    c.picture(icon.inset(5), &pic.pic, 1);
                     drawn = true;
                 }
             }

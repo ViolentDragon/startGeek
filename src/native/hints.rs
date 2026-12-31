@@ -68,7 +68,17 @@ fn caption(app: &App, i: usize, a: Action) -> Option<&str> {
         (TOOLS, A::Page(3)) => "Dock 设置",
         (TOOLS, A::TrayItem(n)) => app.tray_hint(n)?,
         (TOOLS, A::Task(n)) => Path::new(&app.tasks.get(n)?.path).file_stem()?.to_str()?,
-        (DOCK, A::Pin(n)) => app.root.pins().get(n)?.string(),
+        (DOCK, A::Pin(n)) => {
+            let path = app.root.pins().get(n)?.string();
+            app.root
+                .apps()
+                .iter()
+                .find(|item| item.text("Target") == path)
+                .map(|item| item.text("Name"))
+                .filter(|name| !name.is_empty())
+                .or_else(|| Path::new(path).file_stem()?.to_str())
+                .unwrap_or(path)
+        }
         (ISLAND, A::Phone(0)) => "手机投屏",
         (ISLAND, A::Media(0 | 1)) => "打开播放器",
         (ISLAND, A::Media(2)) => "上一首",
@@ -92,7 +102,7 @@ impl Hints {
             self.text.clear();
         }
     }
-    fn bind(&mut self, owner: H, action: Action, bounds: Rect, label: &str, dpi: f32) {
+    fn bind(&mut self, owner: H, action: Action, bounds: Rect, label: &str, dpi: f32, dock: bool) {
         self.clear();
         if label.is_empty() {
             return;
@@ -134,12 +144,15 @@ impl Hints {
         };
         unsafe {
             let delay = match action {
+                _ if dock => 120,
                 A::TrayItem(_) => 450,
                 A::Task(_) => 300,
                 _ => 500,
             };
             SendMessageW(self.window, 0x403, 3, delay);
-            SendMessageW(self.window, MAX_WIDTH, 0, scale(440, dpi) as H);
+            SendMessageW(self.window, 0x403, 1, if dock { 250 } else { delay / 5 });
+            SendMessageW(self.window, 0x403, 2, if dock { 32767 } else { delay * 10 });
+            SendMessageW(self.window, MAX_WIDTH, 0, scale(if dock { 260 } else { 440 }, dpi) as H);
             if SendMessageW(self.window, ADD, 0, &mut tool as *mut _ as H) != 0 {
                 self.active = Some((owner, action, bounds));
             } else {
@@ -165,6 +178,10 @@ impl Hints {
             x: scale(msg.l as i16 as i32, 1. / app.dpi),
             y: scale((msg.l >> 16) as i16 as i32, 1. / app.dpi),
         };
+        if i == DOCK && app.running_layer() {
+            self.clear();
+            return;
+        }
         let Some(&(b, a)) = app.hits[i].iter().rev().find(|(b, _)| b.inside(p)) else {
             self.clear();
             return;
@@ -175,7 +192,7 @@ impl Hints {
                 self.clear();
                 return;
             };
-            self.bind(msg.hwnd, a, b, label, app.dpi);
+            self.bind(msg.hwnd, a, b, label, app.dpi, i == DOCK);
         }
         if self.active.is_some() {
             unsafe {
@@ -207,7 +224,7 @@ pub(super) fn check(app: &App) {
         (ISLAND, A::DownloadUpdate),
     ] {
         let label = caption(app, i, a).unwrap();
-        hints.bind(app.windows[i], a, rect(0, 0, 40, 30), label, app.dpi);
+        hints.bind(app.windows[i], a, rect(0, 0, 40, 30), label, app.dpi, i == DOCK);
         assert_ne!(hints.window, 0);
         assert_eq!(unsafe { SendMessageW(hints.window, 0x40d, 0, 0) }, 1, "hint {a:?}");
         assert_eq!(string(&hints.text), label);

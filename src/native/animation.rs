@@ -39,23 +39,6 @@ extern "system" {
     fn GdipRotateWorldTransform(g: H, degrees: f32, order: i32) -> i32;
     fn GdipTranslateWorldTransform(g: H, x: f32, y: f32, order: i32) -> i32;
     fn GdipResetWorldTransform(g: H) -> i32;
-    fn CreateCompatibleDC(dc: H) -> H;
-    fn CreateCompatibleBitmap(dc: H, w: i32, h: i32) -> H;
-    fn DeleteDC(dc: H) -> i32;
-    fn BitBlt(dc: H, x: i32, y: i32, w: i32, h: i32, src: H, sx: i32, sy: i32, op: u32) -> i32;
-    fn GdiAlphaBlend(
-        dst: H,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        src: H,
-        sx: i32,
-        sy: i32,
-        sw: i32,
-        sh: i32,
-        blend: u32,
-    ) -> i32;
 }
 pub(super) fn rotate(c: &Canvas, r: Rect, degrees: f32, paint: impl FnOnce()) {
     if degrees.abs() < 0.05 {
@@ -84,48 +67,18 @@ pub(super) fn reflection(c: &Canvas, r: Rect, settings: &Value) {
     }
     let strength = PARAMETERS[1].read(settings);
     let length = PARAMETERS[2].read(settings);
-    let r = r.scaled(c.dpi);
-    let h = (r.h() * length / 100).min(scale(c.h, c.dpi) - r.bottom - 1);
-    let source = (r.h() * 55 / 100).max(1);
-    if h < 1 || r.w() <= 0 {
-        return;
-    }
-    // Read the already painted art, excluding the later badges and lights.
-    unsafe {
-        let scratch = CreateCompatibleDC(c.dc);
-        if scratch == 0 {
-            return;
-        }
-        let bmp = CreateCompatibleBitmap(c.dc, r.w(), source);
-        if bmp != 0 {
-            let old = SelectObject(scratch, bmp);
-            if BitBlt(scratch, 0, 0, r.w(), source, c.dc, r.x, r.bottom - source, 0xcc0020) != 0 {
-                for i in 0..h {
-                    let alpha = (strength * 255 * (h - i) / (h * 100)) as u32;
-                    GdiAlphaBlend(
-                        c.dc,
-                        r.x,
-                        r.bottom + 1 + i,
-                        r.w(),
-                        1,
-                        scratch,
-                        0,
-                        source - 1 - i * source / h,
-                        r.w(),
-                        1,
-                        alpha << 16,
-                    );
-                }
-            }
-            SelectObject(scratch, old);
-            DeleteObject(bmp);
-        }
-        DeleteDC(scratch);
+    c.mirror(r, r.h(), length, strength);
+}
+pub(super) fn dock_reflection(c: &Canvas, r: Rect, base: i32, settings: &Value) {
+    if settings.flag("ShowReflection") {
+        c.mirror(r, base, PARAMETERS[2].read(settings), PARAMETERS[1].read(settings));
     }
 }
 
 #[derive(Default)]
 struct SpringPose {
+    offset: f64,
+    extra: f64,
     zoom: Spring,
     x: Spring,
     y: Spring,
@@ -707,8 +660,11 @@ mod artwork {
         }
     }
 }
+#[path = "dock_scroll.rs"]
+mod dock_scroll;
 #[derive(Default)]
 pub(super) struct Animation {
+    pub(super) scroll: dock_scroll::Scroll,
     focus: f32,
     spin: f32,
     tail: Spring,
@@ -721,8 +677,14 @@ pub(super) struct Animation {
     os_reduced: bool,
     pub(super) reduced: bool,
     poses: Vec<SpringPose>,
+    pub(super) slots: usize,
+    pad: i32,
+    plate_shift: Spring,
+    left: i32,
+    growth: i32,
     pending: Option<Instant>,
     pointer: Option<i32>,
+    next_pointer: Option<Option<i32>>,
     tracking: bool,
     style: usize,
     island: island_shape::Island,
@@ -736,6 +698,76 @@ pub(super) struct Animation {
     timer: u32,
 }
 impl Animation {
+    pub(super) fn viewport(&mut self, slots: usize, pad: i32) {
+        if (slots, pad) != (self.slots, self.pad) {
+            self.slots = slots;
+            self.pad = pad;
+            self.collapse_slots();
+        }
+    }
+    fn collapse_slots(&mut self) {
+        self.poses.clear();
+        self.left = self.pad;
+        self.growth = 0;
+        self.plate_shift = Spring::default();
+    }
+    pub(super) fn plate_span(&self, w: i32) -> (i32, i32) {
+        (self.left, w - 2 * self.pad + self.growth)
+    }
+    // DesktopDock.RestPointer maps the expanded hit area back to its resting pitch.
+    fn rest_pointer(&self, pointer: f64, pitch: f64) -> f64 {
+        if self.pad == 0 || self.style == 3 {
+            return pointer;
+        }
+        for (j, p) in self.poses.iter().enumerate() {
+            let rest = 8. + self.pad as f64 + j as f64 * pitch;
+            let delta = pointer - (rest + p.offset + p.x.value - p.extra / 2.);
+            if delta < 0. {
+                return rest + delta;
+            }
+            if delta < pitch + p.extra || j + 1 == self.poses.len() {
+                return rest + delta * pitch / (pitch + p.extra);
+            }
+        }
+        pointer
+    }
+    // DesktopDock.UpdateMagnifiedLayout keeps the HWND still while the plate expands.
+    fn expand_slots(&mut self, dt: f64, pitch: i32) -> bool {
+        let art = 41. * pitch as f64 / 57.;
+        let total: f64 = self.poses.iter().map(|p| (p.zoom.value - 1.).max(0.) * art).sum();
+        let pad = self.pad as f64;
+        let growth = total.min(2. * pad);
+        let ratio = if total > 0. { growth / total } else { 0. };
+        if dt <= 0. {
+            self.plate_shift = Spring::default();
+            self.plate_shift.value = -growth / 2.;
+        }
+        let moving = dt > 0.
+            && crate::motion::qige_spring(&mut self.plate_shift, -growth / 2., dt, 32., 0.85, 0.05) != 0;
+        let mut x = self.plate_shift.value.clamp(-pad, pad - growth);
+        self.left = (pad + x).round() as i32;
+        self.growth = ((pad + x + growth).round() as i32) - self.left;
+        for p in &mut self.poses {
+            p.extra = (p.zoom.value - 1.).max(0.) * art * ratio;
+            p.offset = x + p.extra / 2.;
+            x += p.extra;
+        }
+        moving
+    }
+    pub(super) fn dock_slot(&self, j: usize, mut b: Rect) -> Rect {
+        let x = b.x + self.pad;
+        let (shift, half, rise) = self.poses.get(j).map_or((0., 0., 0.), |p| {
+            (
+                p.offset + p.x.value,
+                p.extra / 2.,
+                (p.zoom.value - 1.).max(0.) * 41. * b.w() as f64 / 57. + (-p.y.value).max(0.),
+            )
+        });
+        b.right = x + b.w() + (shift + half).round() as i32;
+        b.x = x + (shift - half).round() as i32;
+        b.y = (b.y - rise.round() as i32).max(0);
+        b
+    }
     pub(super) fn finish_island_leave(&mut self) -> bool {
         std::mem::take(&mut self.island_leave) && !self.island.dragging()
     }
@@ -753,17 +785,17 @@ impl Animation {
     pub(super) fn dock_pose(&self, j: usize, b: Rect, reflection: bool) -> (Rect, f32) {
         let base = scale(41, b.w() as f32 / 57.).max(8);
         let mut n = base;
-        let (mut dx, mut dy, mut a) = (0, 0, 0.);
+        let (mut dy, mut a) = (0, 0.);
         if let Some(p) = self.poses.get(j) {
             n = scale(base, p.zoom.value as f32);
-            dx = p.x.value.round() as i32;
             dy = p.y.value.round() as i32;
             a = p.angle.value as f32;
         }
-        let mid = b.y + b.h() / 2 - if reflection { 4 } else { 1 };
-        let y = (mid - n / 2 + dy - (n - base) / 6).max(2);
+        let bottom = b.y + scale(if reflection { 48 } else { 52 }, b.w() as f32 / 57.);
+        let y = (bottom + dy - n).max(2);
         let size = n.min(b.bottom - y + 2);
-        (rect(b.x + (b.w() - size) / 2 + dx, y, size, size), a)
+        let slot = self.dock_slot(j, b);
+        (rect(slot.x + (slot.w() - size) / 2, y, size, size), a)
     }
     pub(super) fn dock_backdrop(&self, c: &Canvas, pitch: i32) {
         if self.style < 2 || self.style == 3 {
@@ -779,14 +811,18 @@ impl Animation {
         if total < 0.0003 {
             return;
         }
-        let center = self.focus.clamp(32., (c.w as f32 - 32.).max(32.));
+        let weighted: f64 = self
+            .poses
+            .iter()
+            .enumerate()
+            .map(|(j, p)| {
+                let center = 8. + self.pad as f64 + (j as f64 + 0.5) * pitch as f64 + p.offset + p.x.value;
+                center * (p.zoom.value - 1.).max(0.)
+            })
+            .sum();
+        let center = ((weighted / total) as f32).clamp(32., (c.w as f32 - 32.).max(32.));
         let delta = ((self.tail.value as f32 - center) * 52. / pitch as f32).clamp(-42., 42.);
         artwork::draw(c, self.style, center, pitch, (total / amount) as f32, delta, self.spin);
-    }
-    pub(super) fn decoration(&self, c: &Canvas, b: Rect, hot: bool) {
-        if hot && matches!(self.style, 0 | 1 | 3) {
-            c.fill(b, 12, 0xf7faff);
-        }
     }
     pub(super) fn active(&self) -> bool {
         self.pending.is_some()
@@ -1150,9 +1186,11 @@ impl App {
         }
     }
     fn retarget(&mut self, x: Option<i32>) {
+        self.animation.next_pointer = None;
         let pitch = self.pitch();
         let width = scale(client(self.windows[DOCK]).w(), 1. / self.dpi);
-        let count = ((width - 15) / pitch).max(0) as usize;
+        let count = self.animation.slots;
+        let x = x.filter(|_| !self.running_layer());
         let d = self.root.cfg().get("Dock");
         let anim = &mut self.animation;
         let enabled = !d.flag("DisableMagnification");
@@ -1172,19 +1210,21 @@ impl App {
         anim.pointer = if enabled { x } else { None };
         anim.poses.resize_with(count, SpringPose::new);
         if !enabled {
-            for item in &mut anim.poses {
-                *item = SpringPose::new();
-            }
+            anim.collapse_slots();
             anim.pending = None;
+            self.sync_dock_surface();
+            redraw(self.windows[DOCK]);
             return;
         }
+        let pointer = anim.pointer.map(|p| anim.rest_pointer(p as f64, pitch as f64));
         for (j, item) in anim.poses.iter_mut().enumerate() {
-            let center = 8. + (j as f64 + 0.5) * pitch as f64;
-            let distance = anim.pointer.map_or(3., |v| (center - v as f64) / pitch as f64);
+            let center =
+                8. + anim.pad as f64 + (j as f64 + 0.5) * pitch as f64 - (anim.scroll.x % pitch) as f64;
+            let distance = pointer.map_or(3., |v| (center - v) / pitch as f64);
             qige_hover(
                 anim.style as i32,
                 distance,
-                1,
+                i32::from(anim.pad == 0),
                 0.,
                 width as f64,
                 center,
@@ -1199,7 +1239,9 @@ impl App {
             }
         }
         if anim.reduced {
+            anim.expand_slots(0., pitch);
             anim.pending = None;
+            self.sync_dock_surface();
             redraw(self.windows[DOCK]);
         } else if anim.pending.is_none() {
             anim.pending = Some(Instant::now());
@@ -1207,12 +1249,16 @@ impl App {
         self.schedule();
     }
     fn frame(&mut self) {
+        if let Some(pointer) = self.animation.next_pointer.take() {
+            self.retarget(pointer);
+        }
         self.prompt_frame();
         self.effect_frame();
         self.cards_frame(Instant::now());
         self.dock_sample_frame();
         let now = Instant::now();
         let was_parked = self.island_parked();
+        let pitch = self.pitch();
         let anim = &mut self.animation;
         anim.transitions.tick(now);
         if !anim.tiles.is_empty() {
@@ -1236,7 +1282,12 @@ impl App {
             for item in &mut anim.poses {
                 active |= item.update(dt);
             }
+            let span = anim.plate_span(0);
+            active |= anim.expand_slots(dt, pitch);
             anim.pending = active.then_some(now);
+            if span != anim.plate_span(0) {
+                self.sync_dock_surface();
+            }
             redraw(self.windows[DOCK]);
         }
         if !was_parked && self.island_parked() && !self.root.cfg().flag("RustPet") {
@@ -1294,7 +1345,8 @@ impl App {
         if !visible(self.windows[DOCK]) {
             self.animation.pending = None;
             self.animation.pointer = None;
-            self.animation.poses.clear();
+            self.animation.next_pointer = None;
+            self.animation.collapse_slots();
         } else if self.animation.pointer.is_some() || self.animation.pending.is_some() {
             self.retarget(self.animation.pointer);
         }
@@ -1379,8 +1431,27 @@ impl App {
             }
         }
         if i == DOCK {
+            if self.scroll_dock(m, p) {
+                return true;
+            }
             match m.id {
-                0x200 if self.animation.pointer != Some(p.x) => self.retarget(Some(p.x)),
+                0x200 => {
+                    let pointer = (p.y <= scale(86, self.dock_scale() as f32 / 100.)
+                        && !self.running_layer())
+                    .then_some(p.x);
+                    if self.animation.next_pointer.unwrap_or(self.animation.pointer) != pointer {
+                        if self.animation.reduced {
+                            self.retarget(pointer);
+                        } else {
+                            // DesktopDock.MoveHover consumes at most one sample per rendered frame.
+                            self.animation.next_pointer = Some(pointer);
+                            if self.animation.pending.is_none() {
+                                self.animation.pending = Some(Instant::now());
+                                self.schedule();
+                            }
+                        }
+                    }
+                }
                 0x2a3 => {
                     self.animation.tracking = false;
                     self.running_hover(A::None);
@@ -1423,6 +1494,31 @@ impl App {
     }
     #[cfg(native_test)]
     pub(super) fn test_animation(&mut self, base: &Path) {
+        dock_scroll::check(self);
+        let mut anim = Animation::default();
+        anim.viewport(3, 70);
+        anim.poses.resize_with(3, SpringPose::new);
+        let middle = rect(65, 23, 57, 63);
+        let (before, _) = anim.dock_pose(1, middle, false);
+        anim.poses[1].zoom.value = 1.52;
+        anim.expand_slots(0., 57);
+        let (after, _) = anim.dock_pose(1, middle, false);
+        assert!(after.w() > before.w() && after.bottom == before.bottom);
+        assert!((anim.rest_pointer(163.5, 57.) - 163.5).abs() < 0.01);
+        assert_eq!(anim.dock_slot(0, rect(8, 23, 57, 63)).right, anim.dock_slot(1, middle).x);
+        for pad in [0, 4, 70] {
+            anim.viewport(3, pad);
+            anim.poses.resize_with(3, SpringPose::new);
+            for index in [0, 2, 1, 0] {
+                for (j, p) in anim.poses.iter_mut().enumerate() {
+                    p.zoom.value = if j == index { 1.52 } else { 1. };
+                }
+                anim.expand_slots(0.016, 57);
+                let w = 187 + 2 * pad;
+                let (x, width) = anim.plate_span(w);
+                assert!(x >= 0 && x + width <= w && width >= 187);
+            }
+        }
         assert!(self.testing);
         let old_hover = self.hover[PANEL];
         let reduced = self.animation.reduced;

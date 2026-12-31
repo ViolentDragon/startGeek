@@ -1,5 +1,12 @@
 //! Expensive Shell lookups and scans stay off the window thread.
-use crate::{automation, data::Value, draw::Picture, icons, win::*, windows};
+use crate::{
+    automation,
+    data::Value,
+    draw::{light_icon, TilePicture, TilePixels},
+    icons,
+    win::*,
+    windows,
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
@@ -13,7 +20,16 @@ use std::{
 };
 
 pub const READY: u32 = 0x8142;
-pub struct Icon(pub H);
+pub struct Icon(pub H, bool, std::time::Instant);
+pub struct Ticket {
+    bytes: Weak<[u8]>,
+}
+struct Image {
+    path: String,
+    ticket: Arc<Ticket>,
+    pending: bool,
+    tile: Option<TilePicture>,
+}
 impl Drop for Icon {
     fn drop(&mut self) {
         unsafe {
@@ -22,6 +38,7 @@ impl Drop for Icon {
     }
 }
 pub enum ResultItem {
+    Tiles(Vec<(Weak<Ticket>, Option<TilePixels>)>),
     Loaded(Arc<str>, Icon, Option<String>),
     Scanned(u64, Vec<Value>),
     Failed(String),
@@ -85,7 +102,9 @@ pub struct Worker {
     panel: H,
     pending: HashSet<Arc<str>>,
     cache: VecDeque<(String, Icon)>,
-    images: VecDeque<(String, Option<Picture>)>,
+    images: VecDeque<Image>,
+    decoding: bool,
+    tile_limit: usize,
     links: HashMap<String, String>,
 }
 fn deliver(panel: H, tx: &Sender<ResultItem>, result: ResultItem) {
@@ -109,12 +128,15 @@ impl Worker {
             pending: HashSet::new(),
             cache: VecDeque::new(),
             images: VecDeque::new(),
+            decoding: false,
+            tile_limit: 48,
             links: HashMap::new(),
         }
     }
     // Launch after the frame which first requested an icon. A launcher
     // with only embedded icons needs no idle COM thread.
     pub fn start_icons(&mut self) {
+        self.start_tiles();
         if self.pending.is_empty() {
             return;
         }
@@ -157,7 +179,7 @@ impl Worker {
                 {
                     icon = icons::qige_icon_read(name.as_ptr(), 0, 2);
                 }
-                let icon = Icon(icon as H);
+                let icon = Icon(icon as H, light_icon(icon as H), std::time::Instant::now());
                 if Arc::strong_count(&path) > 1 {
                     deliver(panel, &sender, ResultItem::Loaded(path, icon, link));
                 }
@@ -193,11 +215,16 @@ impl Worker {
         self.links.get(path).map(String::as_str).unwrap_or(path)
     }
     pub fn icon(&mut self, path: &str) -> H {
+        if self.images.iter().any(|im| im.pending && im.path == path) {
+            return 0;
+        }
         if let Some(i) = self.cache.iter().position(|(p, _)| p == path) {
             let item = self.cache.remove(i).unwrap();
             let h = item.1 .0;
-            self.cache.push_back(item);
-            return h;
+            if h != 0 || item.1 .2.elapsed().as_secs() < 10 {
+                self.cache.push_back(item);
+                return h;
+            }
         }
         if self.pending.len() < 96 && !self.pending.contains(path) {
             let key: Arc<str> = Arc::from(path);
@@ -212,17 +239,107 @@ impl Worker {
         }
         0
     }
-    pub fn image(&mut self, path: &str, bytes: &[u8]) -> Option<&Picture> {
-        if let Some(i) = self.images.iter().position(|(p, _)| p == path) {
-            let item = self.images.remove(i).unwrap();
-            self.images.push_back(item);
-        } else {
-            if self.images.len() >= 48 {
-                self.images.pop_front();
-            }
-            self.images.push_back((path.to_owned(), Picture::tile(bytes)));
+    pub fn light(&self, path: &str) -> bool {
+        self.cache.iter().any(|(p, icon)| p == path && icon.1)
+    }
+    pub fn tile_limit(&mut self, visible: usize) {
+        self.tile_limit = (visible + 12).max(48);
+        while self.images.len() > self.tile_limit {
+            self.images.pop_front();
         }
-        self.images.back()?.1.as_ref()
+    }
+    pub fn image(&mut self, path: &str, bytes: &Arc<[u8]>) -> Option<&TilePicture> {
+        if let Some(i) = self.images.iter().position(|im| im.path == path) {
+            let im = self.images.remove(i).unwrap();
+            if im.ticket.bytes.ptr_eq(&Arc::downgrade(bytes)) {
+                self.images.push_back(im);
+                return self.images.back()?.tile.as_ref();
+            }
+        }
+        if self.images.len() >= self.tile_limit {
+            self.images.pop_front();
+        }
+        self.images.push_back(Image {
+            path: path.into(),
+            ticket: Arc::new(Ticket { bytes: Arc::downgrade(bytes) }),
+            pending: true,
+            tile: None,
+        });
+        // Post once, so the first frame finishes before decoding begins.
+        if !self.decoding && self.images.iter().filter(|im| im.pending).take(2).count() == 1 {
+            if unsafe { PostMessageW(self.panel, READY, 0, 0) } == 0 {
+                self.start_tiles();
+            }
+        }
+        None
+    }
+    fn start_tiles(&mut self) {
+        if self.decoding || self.images.is_empty() {
+            return;
+        }
+        let jobs: Vec<_> = self
+            .images
+            .iter()
+            .filter(|im| im.pending)
+            .take(12)
+            .map(|im| Arc::downgrade(&im.ticket))
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let sender = self.tx.clone();
+        let panel = self.panel;
+        // Never serialize custom images behind an offline Shell path. This
+        // short-lived worker owns no HWND, stream or UI graphics object.
+        self.decoding = thread::Builder::new()
+            .name("tile-decode".into())
+            .spawn(move || {
+                background_priority();
+                let init = unsafe { CoInitializeEx(0, 0) } >= 0;
+                let mut done = Vec::new();
+                for key in jobs {
+                    let Some(job) = key.upgrade() else { continue };
+                    let pixels = if init {
+                        job.bytes.upgrade().and_then(|bytes| TilePixels::decode(&bytes))
+                    } else {
+                        None
+                    };
+                    if Arc::strong_count(&job) > 1 {
+                        done.push((key, pixels));
+                    }
+                }
+                if init {
+                    unsafe {
+                        CoUninitialize();
+                    }
+                }
+                deliver(panel, &sender, ResultItem::Tiles(done));
+            })
+            .is_ok();
+        if !self.decoding {
+            for im in &mut self.images {
+                im.pending = false;
+            }
+            redraw(self.panel);
+        }
+    }
+    pub fn accept_tiles(&mut self, done: Vec<(Weak<Ticket>, Option<TilePixels>)>) -> bool {
+        self.decoding = false;
+        let mut changed = false;
+        for (key, pixels) in done {
+            let Some(job) = key.upgrade() else { continue };
+            if let Some(im) = self.images.iter_mut().find(|im| Arc::ptr_eq(&im.ticket, &job)) {
+                im.pending = false;
+                im.tile = pixels.and_then(TilePixels::attach);
+                changed = true;
+            }
+        }
+        self.start_tiles();
+        changed
+    }
+    #[cfg(native_test)]
+    pub fn decoding(&self) -> bool {
+        self.decoding || self.images.iter().any(|im| im.pending)
     }
     #[cfg(native_test)]
     pub fn cached(&self) -> (usize, usize, usize) {
@@ -235,7 +352,7 @@ impl Worker {
         Arc::strong_count(&self.launches) > 1
     }
     pub fn retain_images(&mut self, keep: impl Fn(&str) -> bool) {
-        self.images.retain(|(path, _)| keep(path));
+        self.images.retain(|im| keep(&im.path));
     }
     pub fn scan(&self, id: u64, paths: Vec<PathBuf>, group: String, start: bool) {
         let (panel, tx) = (self.panel, self.tx.clone());

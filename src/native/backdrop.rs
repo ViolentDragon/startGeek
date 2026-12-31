@@ -20,6 +20,53 @@ fn blend(pixel: u32, bg: u32, pct: u32) -> u32 {
     channel(0) | channel(8) | channel(16)
 }
 
+// Keep decoder, stream and borrowed bytes alive through the last CopyPixels.
+fn with_source<T>(bytes: &[u8], read: impl FnOnce(&Com, &Com, u32, u32) -> Option<T>) -> Option<T> {
+    if bytes.is_empty() || bytes.len() > 64 * 1024 * 1024 {
+        return None;
+    }
+    let factory = Com::out(|out| unsafe { CoCreateInstance(&FACTORY, 0, 1, &INTERFACE, out) })?;
+    let stream = Com::out(|out| method!(factory.0,14,*mut H=>out))?;
+    if method!(stream.0,16,*const u8=>bytes.as_ptr(),u32=>bytes.len() as u32) < 0 {
+        return None;
+    }
+    let decoder = Com::out(|out| method!(factory.0,4,H=>stream.0,H=>0,u32=>0,*mut H=>out))?;
+    let frame = Com::out(|out| method!(decoder.0,13,u32=>0,*mut H=>out))?;
+    let (mut width, mut height) = (0u32, 0u32);
+    if method!(frame.0,3,*mut u32=>&mut width,*mut u32=>&mut height) < 0
+        || width == 0
+        || height == 0
+        || width as u64 * height as u64 > 40_000_000
+        || width.max(height) > 65535
+    {
+        return None;
+    }
+    read(&factory, &frame, width, height)
+}
+pub(super) fn icon_pixels(bytes: &[u8]) -> Option<(Vec<u32>, i32, i32)> {
+    const BGRA: Id = iid(0x6fddc3244e034bfeb1853d77768dc90f);
+    with_source(bytes, |factory, frame, width, height| {
+        let longest = width.max(height);
+        let side = |n: u32| ((n * longest.min(160) + longest / 2) / longest).max(1) as i32;
+        let (w, h) = (side(width), side(height));
+        let scaler;
+        let input = if longest > 160 {
+            scaler = Com::out(|out| method!(factory.0,11,*mut H=>out))?;
+            if method!(scaler.0,8,H=>frame.0,i32=>w,i32=>h,u32=>2) < 0 {
+                return None;
+            }
+            scaler.0
+        } else {
+            frame.0
+        };
+        let src = Com::out(|out| unsafe { WICConvertBitmapSource(&BGRA, input, out) })?;
+        let mut data = vec![0u32; (w * h) as usize];
+        if method!(src.0,7,H=>0,i32=>w*4,i32=>w*h*4,*mut u32=>data.as_mut_ptr()) < 0 {
+            return None;
+        }
+        Some((data, w, h))
+    })
+}
 pub(super) fn render(
     bytes: &[u8],
     w: i32,
@@ -39,87 +86,75 @@ pub(super) fn render(
     {
         return None;
     }
-    let factory = Com::out(|out| unsafe { CoCreateInstance(&FACTORY, 0, 1, &INTERFACE, out) })?;
-    let stream = Com::out(|out| method!(factory.0,14,*mut H=>out))?;
-    // WIC reads the caller's stable byte slice while the decoder is live.
-    if method!(stream.0,16,*const u8=>bytes.as_ptr(),u32=>bytes.len() as u32) < 0 {
-        return None;
-    }
-    let decoder = Com::out(|out| method!(factory.0,4,H=>stream.0,H=>0,u32=>0,*mut H=>out))?;
-    let frame = Com::out(|out| method!(decoder.0,13,u32=>0,*mut H=>out))?;
-    let (mut width, mut height) = (0u32, 0u32);
-    if method!(frame.0,3,*mut u32=>&mut width,*mut u32=>&mut height) < 0
-        || width == 0
-        || height == 0
-        || width as u64 * height as u64 > 40_000_000
-        || width.max(height) > 65535
-        || stopped()
-    {
-        return None;
-    }
-    let target = placement(width, height, rect(0, 0, w, h), fit);
-    if target.w() <= 0 || target.h() <= 0 || target.w().max(target.h()) > 65535 {
-        return None;
-    }
-    let scale = Com::out(|out| method!(factory.0,11,*mut H=>out))?;
-    if method!(scale.0,8,H=>frame.0,i32=>target.w(),i32=>target.h(),u32=>1) < 0 {
-        return None;
-    }
-    let source = Com::out(|out| unsafe { WICConvertBitmapSource(&PBGRA, scale.0, out) })?;
-    if stopped() {
-        return None;
-    }
-    // The composited frame is opaque. Store aligned BGR triples and keep
-    // alpha only in a small reusable WIC strip, never a second full frame.
-    let stride = (w as usize * 3 + 3) & !3;
-    let mut pixels = vec![0u8; stride * h as usize];
-    let x = target.x.max(0);
-    let span = target.right.min(w) - x;
-    let begin = target.y.max(0);
-    let end = target.bottom.min(h);
-    if span <= 0 || begin >= end {
-        return None;
-    }
-    let lines = 32.min(end - begin);
-    let mut strip = vec![0u32; span as usize * lines as usize];
-    let opacity = opacity.clamp(0, 100) as u32;
-    let bg_pixel = bg.to_le_bytes();
-    let fill = |data: &mut [u8]| {
-        for p in data.chunks_exact_mut(3) {
-            p.copy_from_slice(&bg_pixel[..3]);
-        }
-    };
-    if begin > 0 || end < h {
-        let (head, tail) = pixels.split_at_mut(end as usize * stride);
-        for row in head.chunks_exact_mut(stride).take(begin as usize).chain(tail.chunks_exact_mut(stride)) {
-            fill(&mut row[..w as usize * 3]);
-        }
-    }
-    for y in (begin..end).step_by(lines as usize) {
+    with_source(bytes, |factory, frame, width, height| {
         if stopped() {
             return None;
         }
-        let rows = lines.min(end - y);
-        let region = [x - target.x, y - target.y, span, rows];
-        let len = rows as usize * span as usize;
-        if method!(source.0,7,*const i32=>region.as_ptr(),i32=>4*span,u32=>4*len as u32,*mut u32=>strip.as_mut_ptr())
-            < 0
-        {
+        let target = placement(width, height, rect(0, 0, w, h), fit);
+        if target.w() <= 0 || target.h() <= 0 || target.w().max(target.h()) > 65535 {
             return None;
         }
-        for (n, source) in strip[..len].chunks_exact(span as usize).enumerate() {
-            let first = (y as usize + n) * stride;
-            let row = &mut pixels[first..first + w as usize * 3];
-            let (margin, row) = row.split_at_mut(x as usize * 3);
-            let (image, tail) = row.split_at_mut(span as usize * 3);
-            fill(margin);
-            fill(tail);
-            for (dst, &p) in image.chunks_exact_mut(3).zip(source) {
-                dst.copy_from_slice(&blend(p, bg, opacity).to_le_bytes()[..3]);
+        let scale = Com::out(|out| method!(factory.0,11,*mut H=>out))?;
+        if method!(scale.0,8,H=>frame.0,i32=>target.w(),i32=>target.h(),u32=>1) < 0 {
+            return None;
+        }
+        let source = Com::out(|out| unsafe { WICConvertBitmapSource(&PBGRA, scale.0, out) })?;
+        if stopped() {
+            return None;
+        }
+        // The composited frame is opaque. Store aligned BGR triples and keep
+        // alpha only in a small reusable WIC strip, never a second full frame.
+        let stride = (w as usize * 3 + 3) & !3;
+        let mut pixels = vec![0u8; stride * h as usize];
+        let x = target.x.max(0);
+        let span = target.right.min(w) - x;
+        let begin = target.y.max(0);
+        let end = target.bottom.min(h);
+        if span <= 0 || begin >= end {
+            return None;
+        }
+        let lines = 32.min(end - begin);
+        let mut strip = vec![0u32; span as usize * lines as usize];
+        let opacity = opacity.clamp(0, 100) as u32;
+        let bg_pixel = bg.to_le_bytes();
+        let fill = |data: &mut [u8]| {
+            for p in data.chunks_exact_mut(3) {
+                p.copy_from_slice(&bg_pixel[..3]);
+            }
+        };
+        if begin > 0 || end < h {
+            let (head, tail) = pixels.split_at_mut(end as usize * stride);
+            for row in head.chunks_exact_mut(stride).take(begin as usize).chain(tail.chunks_exact_mut(stride))
+            {
+                fill(&mut row[..w as usize * 3]);
             }
         }
-    }
-    Some(pixels)
+        for y in (begin..end).step_by(lines as usize) {
+            if stopped() {
+                return None;
+            }
+            let rows = lines.min(end - y);
+            let region = [x - target.x, y - target.y, span, rows];
+            let len = rows as usize * span as usize;
+            if method!(source.0,7,*const i32=>region.as_ptr(),i32=>4*span,u32=>4*len as u32,*mut u32=>strip.as_mut_ptr())
+                < 0
+            {
+                return None;
+            }
+            for (n, source) in strip[..len].chunks_exact(span as usize).enumerate() {
+                let first = (y as usize + n) * stride;
+                let row = &mut pixels[first..first + w as usize * 3];
+                let (margin, row) = row.split_at_mut(x as usize * 3);
+                let (image, tail) = row.split_at_mut(span as usize * 3);
+                fill(margin);
+                fill(tail);
+                for (dst, &p) in image.chunks_exact_mut(3).zip(source) {
+                    dst.copy_from_slice(&blend(p, bg, opacity).to_le_bytes()[..3]);
+                }
+            }
+        }
+        Some(pixels)
+    })
 }
 // Expand the opaque wallpaper straight into the canvas DIB. GDI's
 // 24-bit SetDIBitsToDevice can allocate a second 32-bit conversion buffer

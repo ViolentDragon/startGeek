@@ -190,6 +190,28 @@ impl Frame {
             0
         }
     }
+    fn radius(self) -> i32 {
+        if !self.open {
+            24
+        } else if self.side < 0 {
+            30
+        } else {
+            28
+        }
+    }
+    // IslandGlass.UpdateMaterial samples only the fully tinted body. The
+    // attached edge has no inset. Both shoulders stay outside the blur.
+    fn material(self) -> (Rect, i32) {
+        let trim = if self.open { 3 } else { 2 };
+        let inset = |side| scale(if self.side == side { 0 } else { trim }, self.dpi);
+        let shoulder = scale(self.shoulder(), self.dpi);
+        let mut b = self.rect;
+        b.x += shoulder + inset(LEFT);
+        b.y += inset(TOP);
+        b.right -= shoulder + inset(RIGHT);
+        b.bottom -= inset(BOTTOM);
+        (b, scale(self.radius() - trim, self.dpi))
+    }
     fn body(self, host: Rect) -> Rect {
         let b = relative(self.rect, host).scaled(1. / self.dpi);
         let gap = self.shoulder();
@@ -241,6 +263,7 @@ struct Drag {
 }
 #[derive(Default)]
 pub(super) struct Island {
+    glass: preferences::dock_editor::plate::Backdrop,
     target: Option<Frame>,
     content: Option<Frame>,
     host: Rect,
@@ -367,16 +390,7 @@ impl Contour {
             side = TOP;
         }
         let shoulder = scale(frame.shoulder(), frame.dpi).min(b.h() / 3).min(b.w() / 6);
-        let radius = scale(
-            if !frame.open {
-                24
-            } else if frame.side < 0 {
-                30
-            } else {
-                28
-            },
-            frame.dpi,
-        );
+        let radius = scale(frame.radius(), frame.dpi);
         let radius = radius.min((b.h() - shoulder) / 2).min((b.w() - 2 * shoulder) / 2);
         let d = inset.min(radius.saturating_sub(1).max(0));
         let r = radius - d;
@@ -446,8 +460,13 @@ impl Island {
         let depth = scale(if frame.open { 3 } else { 2 }, frame.dpi).min(b.w() / 3).min(b.h() / 3);
         let line = [b.x, b.y, b.w(), b.h()];
         let mut brush = 0;
+        let stops = if self.glass.ready() {
+            [0xd41f2e44u32, 0xd218263b, 0xdc0e192a]
+        } else {
+            [0xeb1d2b40u32, 0xea121d2d, 0xef0e1928]
+        };
         unsafe {
-            if GdipCreateLineBrushFromRectI(line.as_ptr(), 0xeb1d2b40, 0xef0e1928, 1, 1, &mut brush) != 0 {
+            if GdipCreateLineBrushFromRectI(line.as_ptr(), stops[0], stops[2], 1, 1, &mut brush) != 0 {
                 c.tint(b.scaled(1. / c.dpi), 0, 0x121d2d, 234);
                 return;
             }
@@ -462,7 +481,7 @@ impl Island {
                 }
                 let contour = Contour::shape(frame, b, d);
                 let opacity = levels[i];
-                let colors = [0xeb1d2b40u32, 0xea121d2d, 0xef0e1928].map(|color| {
+                let colors = stops.map(|color| {
                     let a = (color >> 24) * opacity / 255;
                     (color & 0xffffff) | (a << 24)
                 });
@@ -588,9 +607,18 @@ impl App {
         redraw(h);
         self.schedule();
     }
-    pub(crate) fn island_surface(&self, c: &Canvas) -> Option<Rect> {
-        let shape = &self.animation.island;
+    pub(crate) fn island_surface(&mut self, c: &Canvas) -> Option<Rect> {
+        let shape = &mut self.animation.island;
         let frame = shape.content?;
+        if self.shell_ready && !self.testing && !frame.parked && shape.tween.is_none() && shape.drag.is_none()
+        {
+            let (b, r) = frame.material();
+            shape.glass.island(self.windows[ISLAND], b, r, frame.side);
+        } else if shape.tween.is_some() || shape.drag.is_some() {
+            shape.glass.conceal();
+        } else {
+            shape.glass = Default::default();
+        }
         if frame.parked {
             let vertical = matches!(frame.side, LEFT | RIGHT);
             // Keep the whole six-pixel target interactive, including the
@@ -764,6 +792,13 @@ pub(super) fn check() {
                 let title = Frame::new(area, anchor, false, true, dpi, 420, 58);
                 assert_eq!(union(title.rect, parked.rect), title.rect);
                 let b = open.rect;
+                let (blur, r) = open.material();
+                assert_eq!(r, scale(25, dpi));
+                assert_eq!(blur.x == b.x, side == LEFT);
+                assert_eq!(blur.y == b.y, side == TOP);
+                assert_eq!(blur.right == b.right, side == RIGHT);
+                assert_eq!(blur.bottom == b.bottom, side == BOTTOM);
+                assert!(blur.w() > 0 && blur.h() > 0);
                 let edge = match side {
                     LEFT => Point { x: b.x, y: b.y + b.h() / 2 },
                     RIGHT => Point { x: b.right - 1, y: b.y + b.h() / 2 },

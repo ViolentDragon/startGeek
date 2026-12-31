@@ -116,6 +116,40 @@ fn memory() -> String {
         GetGuiResources(-1, 0)
     })
 }
+fn check_tile_queue(app: &mut App) {
+    use std::sync::Arc;
+    let original: Arc<[u8]> = Arc::from(WALLS[0].2);
+    let edited: Arc<[u8]> = Arc::from(WALLS[2].2);
+    let path = "X:\\CustomIcon.exe";
+    let wait = |app: &mut App| {
+        for _ in 0..500 {
+            flush(app);
+            if !app.worker.decoding() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("custom icons timed out");
+    };
+    app.worker.clear_images();
+    assert!(app.worker.image(path, &original).is_none());
+    app.worker.start_icons();
+    assert!(app.worker.image(path, &edited).is_none());
+    wait(app);
+    assert!(app.worker.image(path, &edited).is_some());
+    for i in 0..16 {
+        assert!(app.worker.image(&format!("icon-{i}"), &original).is_none());
+    }
+    app.worker.start_icons();
+    app.worker.clear_images();
+    wait(app);
+    assert_eq!(app.worker.cached().2, 0);
+    let bad: Arc<[u8]> = Arc::from([1, 2, 3]);
+    assert!(app.worker.image(path, &bad).is_none());
+    wait(app);
+    assert!(app.worker.image(path, &bad).is_none() && !app.worker.decoding());
+    app.worker.clear_images();
+}
 fn check_withdraw(app: &mut App, cycle: usize, log: &impl Fn(&str)) {
     let h = app.windows[PANEL];
     let b = bounds(h);
@@ -222,10 +256,12 @@ unsafe fn suite(base: &Path, total: usize) {
     assert!([INBOX, PHONE, WIDGETS, BAR, PET].iter().all(|&i| app.windows[i] == 0));
     assert_eq!(app.initials.len(), total);
     assert!(app.alphabet[crate::data::initial("测试") as usize]);
-    app.show_panel();
-    app.paint(PANEL);
+    app.present_panel(true);
     let panel = then.elapsed();
+    app.layout_desktop();
+    let desktop_ready = then.elapsed();
     log(&format!("count={total} init={open:?} panel={panel:?} {}", memory()));
+    log(&format!("desktop_ready={desktop_ready:?}"));
     assert!(app.hits[PANEL].iter().any(|(_, a)| *a == A::Entry(0)));
     assert_eq!(app.root.groups(), vec!["工具"]);
     let settings_start = Instant::now();
@@ -426,6 +462,8 @@ unsafe fn suite(base: &Path, total: usize) {
         }
         app.settings(0);
         Picture::tile_check();
+        check_tile_queue(&mut app);
+        log("PASS asynchronous custom icons, stale result rejection, cancellation and invalid data");
         app.inbox_check();
         app.phone_check();
         capture(&mut app, base, PHONE, "phone");
@@ -637,16 +675,17 @@ unsafe fn suite(base: &Path, total: usize) {
             click(&mut app, PREFS, A::Page(page));
             if page == 4 {
                 app.paint(PREFS);
-                for _ in 0..9 {
-                    for _ in 0..300 {
+                // The scene and swatches complete independently. A scene reply
+                // must not consume one of the nine expected thumbnail slots.
+                let deadline = Instant::now() + Duration::from_secs(14);
+                while app.gallery.loaded() < WALLS.len() && Instant::now() < deadline {
+                    if app.gallery.collect() {
+                        app.paint(PREFS);
+                    } else {
                         thread::sleep(Duration::from_millis(5));
-                        if app.gallery.collect() {
-                            break;
-                        }
                     }
-                    app.paint(PREFS);
                 }
-                assert_eq!(app.gallery.loaded(), 9);
+                assert_eq!(app.gallery.loaded(), WALLS.len());
             }
             capture(&mut app, base, PREFS, &format!("page-{page}"));
         }
@@ -760,6 +799,29 @@ unsafe fn suite(base: &Path, total: usize) {
         app.reorder(DOCK, A::Pin(0), A::Pin(1), Point::default());
         assert!(app.root.pins()[0].string().ends_with("notepad.exe"));
         capture(&mut app, base, DOCK, "dock");
+        let original = app.root.cfg().get("DockPins").clone();
+        let pins = (0..128).map(|n| Value::from(format!("X:\\Qige-Test\\pin{n}.exe"))).collect();
+        app.root.field("Settings").set("DockPins", Value::list(pins));
+        app.layout();
+        app.paint(DOCK);
+        assert!(app.animation.scroll.visible());
+        assert_eq!(app.hits[DOCK][0].1, A::Pin(0));
+        for _ in 0..3 {
+            app.dispatch(Msg {
+                hwnd: app.windows[DOCK],
+                id: 0x20a,
+                w: (-120i32 as u32 as usize) << 16,
+                ..Msg::default()
+            });
+        }
+        assert_eq!(app.hits[DOCK][0].1, A::Pin(2));
+        let (slot, item) = app.hits[DOCK][1];
+        assert_eq!(app.hit(DOCK, Point { x: slot.x + slot.w() / 2, y: slot.y + slot.h() / 2 }), item);
+        capture(&mut app, base, DOCK, "dock-scroll");
+        app.root.field("Settings").set("DockPins", original);
+        app.layout();
+        assert!(!app.animation.scroll.visible());
+        log("PASS Dock scroll overflow, hit testing and restoration");
         click(&mut app, PREFS, A::Page(2));
         click(&mut app, PREFS, A::Section(3));
         click(&mut app, PREFS, A::NewTodo);

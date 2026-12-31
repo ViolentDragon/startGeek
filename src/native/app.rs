@@ -673,7 +673,12 @@ impl App {
             index: Default::default(),
         };
         app.refresh_panel_letters();
-        app.layout();
+        // A normal launch paints the grid before secondary window placement,
+        // monitor enumeration and composition. Login starts with those surfaces.
+        app.layout_primary();
+        if startup {
+            app.layout_desktop();
+        }
         if !testing {
             unsafe {
                 let event = RegisterWindowMessageW(wide("SHELLHOOK").as_ptr());
@@ -715,6 +720,9 @@ impl App {
         }
     }
     fn show_panel(&mut self) {
+        self.present_panel(false);
+    }
+    fn present_panel(&mut self, first: bool) {
         if self.entry_modal() {
             return;
         }
@@ -734,6 +742,15 @@ impl App {
             show(h, false);
         }
         redraw(h);
+        // Commit the launcher before activation can block on another process
+        // or secondary surfaces start painting. Leave subsequent invalidations
+        // to the normal paint queue.
+        if first && visible(h) {
+            unsafe {
+                ValidateRect(h, 0);
+            }
+            self.paint(PANEL);
+        }
         if !self.testing {
             unsafe {
                 SetForegroundWindow(h);
@@ -1242,22 +1259,35 @@ impl App {
         position(self.windows[STATUS], self.bar_status_bounds(), scale(19, self.dpi), true);
     }
     fn layout(&mut self) {
+        self.layout_primary();
+        self.layout_desktop();
+        for i in [PANEL, PREFS, PHONE, INBOX, WIDGETS] {
+            if visible(self.windows[i]) {
+                redraw(self.windows[i]);
+            }
+        }
+    }
+    fn layout_primary(&mut self) {
         self.network_close();
         if self.root.cfg().flag("ShowTopBar") {
             self.ensure_window(BAR);
         }
         self.bar_reserve();
-        if self.root.cfg().flag("RustPet") {
-            self.ensure_window(PET);
-        }
         let area = workarea();
         self.screen = area;
         self.dpi = Self::layout_dpi(area);
+        self.layout_frame();
+        self.inputs();
+    }
+    fn layout_desktop(&mut self) {
+        if self.root.cfg().flag("RustPet") {
+            self.ensure_window(PET);
+        }
+        let area = self.screen;
         let zoom = self.dpi;
         let px = |n| scale(n, zoom);
         let center =
             |w, h| rect(area.x + (area.w() - px(w)) / 2, area.y + (area.h() - px(h)) / 2, px(w), px(h));
-        self.layout_frame();
         position(self.windows[PREFS], center(974, 674), px(16), false);
         position(self.windows[PHONE], center(620, 586), px(16), false);
         position(self.windows[INBOX], center(490, 608), px(20), false);
@@ -1267,13 +1297,14 @@ impl App {
             dock_area = self.bar_avoid(dock_area);
         }
         let dock_width = self.dock_width(scale(dock_area.w(), 1. / zoom));
-        let dock_height = scale(96, self.dock_scale() as f32 / 100.);
+        let dock_height =
+            scale(if self.animation.scroll.visible() { 98 } else { 96 }, self.dock_scale() as f32 / 100.);
         let dock = self.dock_bounds(dock_area, px(dock_width), px(dock_height));
         let cfg = self.root.cfg();
         let top = cfg.flag("ShowTopBar");
         let bar = self.bar_bounds(area);
         for (index, b, r, on) in
-            [(DOCK, dock, 0, !cfg.flag("HideDock") && !self.dock_actions().is_empty()), (BAR, bar, 0, top)]
+            [(DOCK, dock, 0, !cfg.flag("HideDock") && self.animation.slots > 0), (BAR, bar, 0, top)]
         {
             let h = self.windows[index];
             if on {
@@ -1296,20 +1327,8 @@ impl App {
                 hide(self.windows[STATUS]);
             }
         }
-        self.inputs();
         self.arrange_island();
         self.sync_animation();
-        for h in [
-            self.windows[PANEL],
-            self.windows[PREFS],
-            self.windows[PHONE],
-            self.windows[INBOX],
-            self.windows[WIDGETS],
-        ] {
-            if visible(h) {
-                redraw(h);
-            }
-        }
     }
     pub(crate) fn paint(&mut self, i: usize) {
         let h = self.windows[i];
@@ -1375,6 +1394,15 @@ impl App {
         let mut pins_changed = false;
         while let Ok(item) = self.worker.rx.try_recv() {
             match item {
+                ResultItem::Tiles(done) => {
+                    if self.worker.accept_tiles(done) {
+                        icons = true;
+                        list_icons = true;
+                        if visible(self.windows[TOOLS]) {
+                            redraw(self.windows[TOOLS]);
+                        }
+                    }
+                }
                 ResultItem::Loaded(path, icon, link) => {
                     let pinned = link.is_some() && self.pin(&path);
                     if !list_icons && self.backup.is_some() && self.page == 0 {
@@ -1832,7 +1860,7 @@ impl App {
             }
             0x201 => {
                 self.drag = Some((i, self.hit(i, p), p));
-                if matches!(i, PREFS | ENTRY) {
+                if matches!(i, PREFS | ENTRY | DOCK) {
                     redraw(m.hwnd);
                 }
                 if !self.testing {
@@ -1841,12 +1869,12 @@ impl App {
                     }
                 }
             }
-            0x215 if matches!(i, PREFS | ENTRY) && self.drag.is_some_and(|d| d.0 == i) => {
+            0x215 if matches!(i, PREFS | ENTRY | DOCK) && self.drag.is_some_and(|d| d.0 == i) => {
                 self.drag = None;
                 redraw(m.hwnd);
             }
             0x202 => {
-                if matches!(i, PREFS | ENTRY) {
+                if matches!(i, PREFS | ENTRY | DOCK) {
                     redraw(m.hwnd);
                 }
                 if !self.testing {
@@ -1925,7 +1953,8 @@ impl App {
     }
     fn pump(&mut self, startup: bool) {
         if !startup {
-            self.show_panel();
+            self.present_panel(true);
+            self.layout_desktop();
         }
         let mut m = Msg::default();
         let mut hints = hints::Hints::default();

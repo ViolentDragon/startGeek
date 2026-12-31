@@ -100,17 +100,27 @@ fn locate(area: Rect, w: i32, h: i32, d: &Value, dpi: f32, coexist: bool) -> Rec
 struct Surface {
     context: acrylic::Context,
     glass: acrylic::Glass,
-    previous: Option<(Rect, i32)>,
+    previous: Option<(Rect, i32, i32)>,
+    hidden: bool,
     failed: bool,
 }
 impl Surface {
     fn new() -> Self {
         // The ABI stores only pointer-sized handles, all initially null.
         unsafe {
-            Self { context: std::mem::zeroed(), glass: std::mem::zeroed(), previous: None, failed: false }
+            Self {
+                context: std::mem::zeroed(),
+                glass: std::mem::zeroed(),
+                previous: None,
+                hidden: false,
+                failed: false,
+            }
         }
     }
     fn place(&mut self, h: H, b: Rect, r: i32) {
+        self.place_edge(h, b, r, -1);
+    }
+    fn place_edge(&mut self, h: H, b: Rect, r: i32, side: i32) {
         if self.failed {
             return;
         }
@@ -121,16 +131,22 @@ impl Surface {
                 return;
             }
             let changed = match self.previous {
-                Some((pos, radius)) if pos == b && r == radius => 0,
-                Some((pos, radius)) if pos.w() == b.w() && pos.h() == b.h() && r == radius => 2,
+                _ if self.hidden => 3,
+                Some((pos, radius, edge)) if pos == b && r == radius && edge == side => 0,
+                Some((pos, radius, edge))
+                    if pos.w() == b.w() && pos.h() == b.h() && r == radius && edge == side =>
+                {
+                    2
+                }
                 _ => 3,
             };
-            if acrylic::qige_glass_place(&self.glass, h, b.x, b.y, b.w(), b.h(), r, -1, changed) == 0 {
+            if acrylic::qige_glass_place(&self.glass, h, b.x, b.y, b.w(), b.h(), r, side, changed) == 0 {
                 acrylic::qige_glass_close(&mut self.glass);
                 self.failed = true;
                 self.previous = None;
             } else {
-                self.previous = Some((b, r));
+                self.previous = Some((b, r, side));
+                self.hidden = false;
             }
         }
     }
@@ -146,6 +162,17 @@ impl Drop for Surface {
 #[derive(Default)]
 pub(in crate::app) struct Backdrop(Option<Box<Surface>>);
 impl Backdrop {
+    pub(in crate::app) fn conceal(&mut self) {
+        if let Some(s) = self.0.as_mut().filter(|s| !s.failed && !s.hidden) {
+            unsafe {
+                acrylic::qige_glass_hide(&s.glass);
+            }
+            s.hidden = true;
+        }
+    }
+    pub(in crate::app) fn island(&mut self, h: H, b: Rect, r: i32, side: i32) {
+        self.0.get_or_insert_with(|| Box::new(Surface::new())).place_edge(h, b, r, side);
+    }
     pub(in crate::app) fn popup(&mut self, h: H, card: Rect, radius: i32, glass: bool) {
         if glass {
             self.0.get_or_insert_with(|| Box::new(Surface::new())).place(h, card.inset(1), radius);
@@ -154,7 +181,7 @@ impl Backdrop {
         }
     }
     pub(in crate::app) fn ready(&self) -> bool {
-        self.0.as_ref().is_some_and(|s| !s.failed)
+        self.0.as_ref().is_some_and(|s| !s.failed && !s.hidden)
     }
 }
 
@@ -353,7 +380,8 @@ impl App {
     }
     fn plate_rect(&self, w: i32, h: i32) -> Rect {
         let scale_factor = self.dock_scale() as f32 / 100.;
-        rect(0, h - scale(73, scale_factor), w, scale(60, scale_factor))
+        let (left, width) = self.animation.plate_span(w);
+        rect(left, scale(25, scale_factor), width, scale(60, scale_factor).min(h))
     }
     pub(crate) fn dock_scale(&self) -> i32 {
         match self.root.cfg().get("Dock").num("Scale", 100) {
@@ -390,6 +418,9 @@ impl App {
         } else {
             self.dock_editor.bar_backdrop.0 = None;
         }
+        self.sync_dock_surface();
+    }
+    pub(crate) fn sync_dock_surface(&mut self) {
         let h = self.windows[DOCK];
         let window = bounds(h);
         let plate = self

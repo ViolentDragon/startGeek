@@ -8,6 +8,11 @@ use std::sync::{
 use std::{cell::RefCell, collections::HashMap};
 #[path = "backdrop.rs"]
 mod backdrop;
+#[path = "tile_pixels.rs"]
+mod tile_pixels;
+#[path = "../visual.rs"]
+mod visual;
+pub(crate) use tile_pixels::{light_icon, TilePicture, TilePixels};
 #[repr(C)]
 struct Startup {
     version: u32,
@@ -126,6 +131,7 @@ impl Picture {
     }
     #[cfg(native_test)]
     pub fn tile_check() {
+        tile_pixels::check();
         backdrop::check();
         let tile = Self::tile(WALLS[0].2).unwrap();
         assert_eq!(tile.w.max(tile.h), 160);
@@ -517,6 +523,10 @@ pub struct TileSurface {
     empty: Vec<u32>,
 }
 
+fn mix_pixel(src: u32, dst: u32, alpha: u32) -> u32 {
+    let mix = |s: u32, d: u32| (((s & 0xff00ff) * alpha + (d & 0xff00ff) * (256 - alpha)) >> 8) & 0xff00ff;
+    mix(src, dst) | (mix(src >> 8, dst >> 8) << 8)
+}
 fn over(src: u32, dst: u32) -> u32 {
     let k = 256 - (src >> 24);
     let scaled = |p: u32| (((p & 0xff00ff) * k) >> 8) & 0xff00ff;
@@ -854,6 +864,63 @@ impl<'a> Canvas<'a> {
                 GdipDeletePath(path);
             }
             GdipDeleteBrush(brush);
+        }
+    }
+    // The Dock already owns a top-down DIB. Reflect the bottom 55% in
+    // place, preserving premultiplied alpha without an extra DC per icon.
+    pub fn mirror(&self, r: Rect, base: i32, length: i32, strength: i32) {
+        let r = r.scaled(self.dpi);
+        let top = r.bottom + scale(1, self.dpi).max(1);
+        let height = scale(base, self.dpi * length as f32 / 100.);
+        let source = (r.h() * 55 / 100).max(1);
+        let start = r.x.max(0);
+        let end = r.right.min(self.width);
+        if height < 1 || top >= self.height || r.bottom < source || end <= start {
+            return;
+        }
+        let stride = self.width as usize;
+        unsafe {
+            GdiFlush();
+            let buf =
+                std::slice::from_raw_parts_mut(self.pixels.cast::<u32>(), stride * self.height as usize);
+            for i in 0..height.min(self.height - top) {
+                let alpha = (strength.clamp(0, 100) * 256 * (height - i) / (100 * height)) as u32;
+                let from = (r.bottom - 1 - i * source / height) as usize * stride;
+                let to = (top + i) as usize * stride;
+                for x in start as usize..end as usize {
+                    buf[to + x] = mix_pixel(buf[from + x], buf[to + x], alpha);
+                }
+            }
+        }
+    }
+    pub fn pressed_tile(&self, b: Rect, draw: impl FnOnce()) {
+        let r = b.scaled(self.dpi);
+        let (x, y) = (r.x.max(0), r.y.max(0));
+        let (w, h) = (r.right.min(self.width) - x, r.bottom.min(self.height) - y);
+        if w <= 0 || h <= 0 {
+            draw();
+            return;
+        }
+        let mut background = Vec::with_capacity((w * h) as usize);
+        let rows = || (y..y + h).map(|j| (j * self.width + x) as usize);
+        unsafe {
+            GdiFlush();
+            for i in rows() {
+                background.extend_from_slice(std::slice::from_raw_parts(
+                    self.pixels.cast::<u32>().add(i),
+                    w as usize,
+                ));
+            }
+        }
+        draw();
+        unsafe {
+            GdiFlush();
+            for (i, prev) in rows().zip(background.chunks_exact(w as usize)) {
+                let line = std::slice::from_raw_parts_mut(self.pixels.cast::<u32>().add(i), w as usize);
+                for (p, &back) in line.iter_mut().zip(prev) {
+                    *p = mix_pixel(*p, back, 184);
+                }
+            }
         }
     }
     pub fn tile_surface(&self, icon: Rect, surface: &TileSurface, empty: bool) {

@@ -51,15 +51,23 @@ fn paint_icon(
     app: Option<&Value>,
     mark: Option<(u32, u32)>,
 ) {
+    let plate = |light: bool| {
+        if light && mark.is_some_and(|(tint, _)| tint != 0) {
+            c.fill(b, 8, 0x203756);
+            b.inset(3)
+        } else {
+            b
+        }
+    };
     if let Some(Value::Image(bytes)) = app.map(|v| v.get("IconPng")) {
         if let Some(pic) = w.image(path, bytes) {
-            c.picture(b, pic, 1);
+            c.picture(plate(pic.light), &pic.pic, 1);
             return;
         }
     }
     let handle = if path.starts_with("pid:") { 0 } else { w.icon(path) };
     if handle != 0 {
-        c.icon(b, handle);
+        c.icon(plate(w.light(path)), handle);
     } else if let Some((tint, color)) = mark {
         if tint != 0 {
             c.fill(b, 8, tint);
@@ -84,24 +92,28 @@ impl App {
         scale(57, self.dock_scale() as f32 / 100.)
     }
     pub(super) fn dock_actions(&self) -> Vec<Action> {
+        let (pins, tools) = self.dock_items();
+        (0..pins).map(A::Pin).chain(tools.into_iter().flatten()).collect()
+    }
+    fn dock_items(&self) -> (usize, [Option<Action>; 3]) {
         let d = self.root.cfg().get("Dock");
         let hidden = u32::from(d.flag("HideSystemTray"))
             | 2 * u32::from(d.flag("HideQuickSettings"))
             | 4 * u32::from(d.flag("HideOpenApps"));
         let pins = self.root.pins().len();
-        let mut nodes = vec![0; pins + 3];
-        let count = unsafe {
-            crate::controls::qige_dock_nodes(pins as i32, hidden, nodes.as_mut_ptr(), nodes.len() as i32)
-        };
-        nodes[..count.max(0) as usize]
-            .iter()
-            .map(|&n| match n {
-                -1 => A::DockTray,
-                -2 => A::DockQuick,
-                -3 => A::DockRunning,
-                _ => A::Pin(n as usize),
-            })
-            .collect()
+        let mut nodes = [0; 3];
+        unsafe {
+            crate::controls::qige_dock_nodes(0, hidden, nodes.as_mut_ptr(), 3);
+        }
+        (
+            pins,
+            nodes.map(|n| match n {
+                -1 => Some(A::DockTray),
+                -2 => Some(A::DockQuick),
+                -3 => Some(A::DockRunning),
+                _ => None,
+            }),
+        )
     }
     pub(super) fn running_apps(&self) -> Vec<usize> {
         self.tasks
@@ -113,80 +125,103 @@ impl App {
             .map(|(i, _)| i)
             .collect()
     }
-    pub(super) fn dock_width(&self, width: i32) -> i32 {
+    pub(super) fn dock_width(&mut self, width: i32) -> i32 {
         let pitch = self.pitch();
-        16 + pitch * (self.dock_actions().len() as i32).min((width - 28) / pitch)
+        let (pins, tools) = self.dock_items();
+        let count = (pins + tools.iter().flatten().count()) as i32;
+        let s = self.dock_scale() as f32 / 100.;
+        let pad = if self.root.cfg().get("Dock").num("Alignment", 0) == 0 && count > 0 {
+            ((width - scale(57, s) - 16 - pitch * count) / 2).clamp(0, scale(70, s))
+        } else {
+            0
+        };
+        let extent = 16 + pitch * count + 2 * pad;
+        let page = extent.min((width - scale(55, s)).max(scale(64, s)));
+        self.animation.scroll.resize(extent, page);
+        self.animation.viewport(count.min(page / pitch + 2) as usize, pad);
+        page
     }
     pub(super) fn dock(&mut self, c: &Canvas, hits: &mut Hits) {
         let pitch = self.pitch();
-        let mut items = self.dock_actions();
-        let count = ((c.w - 15) / pitch) as usize;
-        if items.len() > count {
-            let end = items
-                .iter()
-                .position(|a| matches!(a, A::DockTray | A::DockQuick | A::DockRunning))
-                .unwrap_or(items.len());
-            let keep = (items.len() - end).min(count.saturating_sub(2));
-            let start = count.saturating_sub(keep + 1);
-            items.splice(start..items.len() - keep, [A::More]);
-        }
+        let offset = self.animation.scroll.x;
+        let (pins, tools) = self.dock_items();
+        let start = (offset / pitch) as usize;
+        let items = (start..pins)
+            .map(A::Pin)
+            .chain(tools.into_iter().flatten().skip(start.saturating_sub(pins)))
+            .take(self.animation.slots);
         self.dock_plate(c);
         self.animation.dock_backdrop(c, pitch);
         let mut badges = 0u128;
         let on_bar = self.on_bar();
-        for (j, action) in items.into_iter().enumerate() {
+        for (j, action) in items.enumerate() {
             let s = self.dock_scale() as f32 / 100.;
-            let b = rect(8 + j as i32 * pitch, scale(23, s), pitch, scale(63, s));
+            let b = rect(8 + j as i32 * pitch - offset % pitch, scale(23, s), pitch, scale(63, s));
+            if b.x >= c.w && self.animation.scroll.visible() {
+                break;
+            }
             let hover = self.hover[DOCK] == action;
             let settings = self.root.cfg().get("Dock");
             let (mut r, angle) = self.animation.dock_pose(j, b, settings.flag("ShowReflection"));
+            let b = self.animation.dock_slot(j, b);
             if action == A::DockRunning {
                 let rise = (self.running_lift() * s).round() as i32;
                 r.y -= rise;
                 r.bottom -= rise;
             }
-            self.animation.decoration(c, b, hover);
-            match action {
-                A::DockTray | A::DockQuick | A::DockRunning => {
-                    animation::rotate(c, r, angle, || self.dock_artwork(c, r, action))
+            let pressed = hover && self.drag.is_some_and(|(owner, a, _)| owner == DOCK && a == action);
+            let mut draw = || {
+                let settings = self.root.cfg().get("Dock");
+                match action {
+                    A::DockTray | A::DockQuick | A::DockRunning => {
+                        animation::rotate(c, r, angle, || self.dock_artwork(c, r, action))
+                    }
+                    A::Pin(_) | A::Task(_) => {
+                        let target = match action {
+                            A::Pin(i) => self.root.pins()[i].string(),
+                            A::Task(i) => &self.tasks[i].path,
+                            _ => "",
+                        };
+                        let resolved = self.worker.target(target);
+                        let task = self.tasks.iter().position(|t| t.path.eq_ignore_ascii_case(resolved));
+                        let unread = !on_bar && task.is_some_and(|idx| self.task_unread(idx));
+                        let mut r = r;
+                        if unread {
+                            badges |= 1u128 << j.min(127);
+                            let lift = self.effects.lift(j, r.w()).min((r.y - 2).max(0));
+                            r.y -= lift;
+                            r.bottom -= lift;
+                        }
+                        let app = self.effects.icon(self.root.apps(), target);
+                        animation::rotate(c, r, angle, || dock_icon(c, &mut self.worker, r, target, app));
+                        animation::dock_reflection(c, r, scale(41, s), settings);
+                        if unread {
+                            let size = if r.w() < 32 { 10 } else { 12 };
+                            let dot = rect(r.right + 2 - size, r.y - 2, size, size);
+                            c.fill(dot, size / 2, 0xffffff);
+                            c.fill(dot.inset(1), size / 2 - 1, 0xff364f);
+                        }
+                        if task.is_some() {
+                            let size = scale(7, s);
+                            let mark = rect(b.x + (b.w() - size) / 2, b.bottom - scale(10, s), size, size);
+                            c.tint(mark, size / 2, 0x0e1a2c, 145);
+                            c.fill(mark.inset(1), (size - 2) / 2, 0x22dd69);
+                        }
+                    }
+                    _ => {}
                 }
-                A::More => c.glyph(r, 0xe712, r.w() * 2 / 3, 0xffffff),
-                A::Pin(_) | A::Task(_) => {
-                    let target = match action {
-                        A::Pin(i) => self.root.pins()[i].string(),
-                        A::Task(i) => &self.tasks[i].path,
-                        _ => "",
-                    };
-                    let resolved = self.worker.target(target);
-                    let task = self.tasks.iter().position(|t| t.path.eq_ignore_ascii_case(resolved));
-                    let unread = !on_bar && task.is_some_and(|idx| self.task_unread(idx));
-                    let mut r = r;
-                    if unread {
-                        badges |= 1u128 << j.min(127);
-                        let lift = self.effects.lift(j, r.w()).min((r.y - 2).max(0));
-                        r.y -= lift;
-                        r.bottom -= lift;
-                    }
-                    let app = self.effects.icon(self.root.apps(), target);
-                    animation::rotate(c, r, angle, || dock_icon(c, &mut self.worker, r, target, app));
-                    animation::reflection(c, r, settings);
-                    if unread {
-                        let size = if r.w() < 32 { 10 } else { 12 };
-                        let dot = rect(r.right + 2 - size, r.y - 2, size, size);
-                        c.fill(dot, size / 2, 0xffffff);
-                        c.fill(dot.inset(1), size / 2 - 1, 0xff364f);
-                    }
-                    if task.is_some() {
-                        c.fill(rect(b.x + pitch / 2 - 2, b.bottom - 8, 5, 5), 2, 0xffffff);
-                    }
+                if !matches!(action, A::Pin(_) | A::Task(_)) {
+                    animation::dock_reflection(c, r, scale(41, s), settings);
                 }
-                _ => {}
-            }
-            if !matches!(action, A::Pin(_) | A::Task(_)) {
-                animation::reflection(c, r, settings);
+            };
+            if pressed {
+                c.pressed_tile(b.inset(-2), draw);
+            } else {
+                draw();
             }
             hits.push((b, action));
         }
+        self.animation.scroll.draw(c, self.dock_scale() as f32 / 100.);
         self.mark_cues(DOCK, badges);
     }
     pub(super) fn ordering(&self) -> [Vec<String>; 2] {

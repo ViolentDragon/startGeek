@@ -485,17 +485,17 @@ impl App {
         redraw(self.windows[ISLAND]);
     }
 
-    pub(super) fn media_preferences(&self, c: &Canvas, hits: &mut Hits) {
+    pub(super) fn media_preferences(&self, c: &Canvas, hits: &mut Hits, y: i32) {
         let (card, stroke, text, muted, soft, accent) = if self.dark_mode() {
-            (0x1c293a, 0x30415a, 0xf2f6ff, 0xb5c5db, 0x263d59, 0x89bdff)
+            (0x1c2839, 0x324157, 0xf2f6ff, 0xb5c5db, 0x263d59, 0x89bdff)
         } else {
             (0xffffff, 0xd4dfec, 0x182537, 0x536781, 0xe1ecff, 0x2361c3)
         };
         let target = self.root.cfg().text(TARGET);
-        c.box_at(rect(217, 530, 735, 72), 14, card, stroke);
-        c.bold(rect(237, 540, 208, 26), "音乐播放器", 15, text);
-        c.text(rect(237, 566, 210, 23), "在灵动岛展开音乐卡片", 13, muted);
-        for (id, b) in [(SELECT, rect(451, 547, 333, 38)), (BROWSE, rect(796, 547, 134, 38))] {
+        c.box_at(rect(217, y, 718, 72), 14, card, stroke);
+        c.bold(rect(237, y + 10, 208, 26), "音乐播放器", 15, text);
+        c.text(rect(237, y + 36, 210, 23), "在灵动岛展开音乐卡片", 13, muted);
+        for (id, b) in [(SELECT, rect(451, y + 17, 333, 38)), (BROWSE, rect(788, y + 17, 128, 38))] {
             let a = A::Media(id);
             let hot = self.hover[PREFS] == a;
             c.box_at(b, 9, if hot { soft } else { card }, if hot { accent } else { stroke });

@@ -3,6 +3,8 @@
 use super::*;
 use crate::notice;
 use std::{fs, thread, time::Duration};
+#[path = "message_cards.rs"]
+mod cards;
 #[path = "listener.rs"]
 mod listener;
 #[path = "notice_prompt.rs"]
@@ -24,6 +26,9 @@ const UPDATE: usize = 8;
 const CATEGORY: usize = 10;
 const ROW: usize = 512;
 const ACTION_MASK: usize = (1 << 24) - 1;
+pub(super) fn system_bell(id: usize) -> bool {
+    id & ACTION_MASK == prompts::SYSTEM_NOTICES
+}
 const CALENDAR_KEY: u64 = 1 << 33;
 
 extern "system" {
@@ -341,6 +346,7 @@ impl Entry {
 #[derive(Default)]
 pub(super) struct Inbox {
     banner: prompts::Banner,
+    cards: cards::Cards,
     inline_offset: usize,
     inline_filter: Option<String>,
     inline_category_start: usize,
@@ -795,7 +801,7 @@ impl App {
                     if self.inbox.request.is_some() { Access::Requesting } else { Access::Unavailable };
             }
             SYSTEM if !self.testing => self.worker.launch("ms-settings:privacy-notifications".to_owned()),
-            UPDATE if self.updates.available() => {
+            UPDATE if self.updates.available() || self.updates.percent().is_some() => {
                 hide(self.windows[INBOX]);
                 self.action(INBOX, A::Page(6));
             }
@@ -1029,6 +1035,7 @@ impl App {
         self.action(INBOX, A::Inbox(0));
         let images = self.store.directory().parent().unwrap().to_owned();
         super::check::capture(self, &images, INBOX, "inbox");
+        self.cards_check(&images);
         let id = self.inbox.generation + CATEGORY;
         assert!(self.hits[INBOX].iter().any(|(_, a)| *a == A::Inbox(id)));
         self.inbox_action(id);

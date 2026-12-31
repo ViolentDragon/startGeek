@@ -3,6 +3,16 @@ use super::*;
 // Keep the outlined news icon legible on builds of Segoe MDL2 Assets
 // that leave its private-use character blank.
 fn widget_icon(c: &Canvas, r: Rect, glyph: u32, size: i32, color: u32) {
+    if glyph == 0xe80a {
+        let x = r.x + (r.w() - 14) / 2;
+        let y = r.y + (r.h() - 14) / 2;
+        for dy in [0, 8] {
+            for dx in [0, 8] {
+                c.fill(rect(x + dx, y + dy, 6, 6), 0, color);
+            }
+        }
+        return;
+    }
     if glyph != 0xe900 {
         c.glyph(r, glyph, size, color);
         return;
@@ -127,7 +137,7 @@ impl App {
                     let mut r = r;
                     if unread {
                         badges |= 1u128 << j.min(127);
-                        let lift = self.effects.lift().min((r.y - 2).max(0));
+                        let lift = self.effects.lift(j, r.w()).min((r.y - 2).max(0));
                         r.y -= lift;
                         r.bottom -= lift;
                     }
@@ -135,7 +145,10 @@ impl App {
                     animation::rotate(c, r, angle, || icon(c, &mut self.worker, r, target, app));
                     animation::reflection(c, r, settings);
                     if unread {
-                        c.fill(rect(r.right - 8, r.y, 10, 10), 5, 0xf24962);
+                        let size = if r.w() < 32 { 10 } else { 12 };
+                        let dot = rect(r.right + 2 - size, r.y - 2, size, size);
+                        c.fill(dot, size / 2, 0xffffff);
+                        c.fill(dot.inset(1), size / 2 - 1, 0xff364f);
                     }
                     if task.is_some() {
                         c.fill(rect(b.x + pitch / 2 - 2, b.bottom - 8, 5, 5), 2, 0xffffff);

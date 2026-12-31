@@ -617,7 +617,7 @@ impl Gif {
 }
 enum Preview {
     Vector(Art),
-    Bitmap(Picture),
+    Bitmap(Gif, Instant),
 }
 #[derive(Default)]
 pub(super) struct Pet {
@@ -1217,6 +1217,24 @@ impl App {
         excessive.push(b';');
         assert!(gif_delays(&excessive).is_none());
         let old = self.root.clone();
+        let page = self.page;
+        let count = self.root.apps().len();
+        self.settings(2);
+        let gif = base.join("pet-drop.GIF");
+        std::fs::write(&gif, &data).unwrap();
+        assert!(self.drop_pet_gif(std::slice::from_ref(&gif)));
+        assert_eq!(self.root.cfg().num("IslandMascot", 0), 5);
+        assert_eq!(self.root.apps().len(), count);
+        let saved = self.root.cfg().get("IslandMascotGif").clone();
+        std::fs::write(&gif, b"not a GIF").unwrap();
+        assert!(self.drop_pet_gif(std::slice::from_ref(&gif)));
+        assert_eq!(self.root.cfg().get("IslandMascotGif"), &saved);
+        self.pet.sync(self.root.cfg(), false, true);
+        self.paint(PREFS);
+        assert!(matches!(*self.pet.preview.borrow(), Some(Preview::Bitmap(..))));
+        self.status.clear();
+        self.settings(page);
+        self.root = old.clone();
         let mut sample = Value::default();
         sample.set("RustOnlineWallpaper", true);
         assert_eq!(wall_source(&sample), 18);
@@ -1322,16 +1340,80 @@ impl App {
                 if id == 5 {
                     if let Value::Image(bytes) = cfg.get("IslandMascotGif") {
                         if let Some(gif) = Gif::load(bytes) {
-                            return Preview::Bitmap(gif.picture);
+                            let due = Instant::now() + gif.delays[0];
+                            return Preview::Bitmap(gif, due);
                         }
                     }
                 }
                 Preview::Vector(Art::new(if id == 5 { 0 } else { id }))
             }) {
                 Preview::Vector(art) => art.paint(c, b, 0.),
-                Preview::Bitmap(picture) => c.picture(b, picture, 1),
+                Preview::Bitmap(gif, _) => c.picture(b, &gif.picture, 1),
             }
         }
+    }
+    pub(crate) fn pet_preview_visible(&self) -> bool {
+        self.backup.is_some() && self.page == 2 && self.sections.y < 312 && visible(self.windows[PREFS])
+    }
+    pub(super) fn pet_preview_delay(&self) -> Option<u32> {
+        if self.animation.reduced || !self.pet_preview_visible() {
+            return None;
+        }
+        if let Some(Preview::Bitmap(gif, _)) = self.pet.preview.borrow().as_ref() {
+            if gif.delays.len() > 1 {
+                return Some(gif.delays[gif.frame].as_millis().max(10) as u32);
+            }
+        }
+        None
+    }
+    pub(super) fn pet_preview_tick(&mut self, now: Instant) {
+        if !self.pet_preview_visible() || self.animation.reduced {
+            return;
+        }
+        if let Some(Preview::Bitmap(gif, next)) = self.pet.preview.get_mut() {
+            if now >= *next && gif.delays.len() > 1 {
+                gif.next();
+                *next = now + gif.delays[gif.frame];
+                redraw(self.windows[PREFS]);
+            }
+        }
+    }
+    pub(super) fn discard_pet_preview(&mut self) {
+        self.pet.preview.get_mut().take();
+    }
+    fn set_pet_gif(&mut self, path: &Path) -> bool {
+        use std::io::Read;
+        let mut data = Vec::new();
+        let valid =
+            std::fs::File::open(path).and_then(|f| f.take(MAX_GIF as u64 + 1).read_to_end(&mut data)).is_ok()
+                && Gif::load(&data).is_some();
+        if !valid {
+            return false;
+        }
+        self.root.options().set("IslandMascotGif", Value::Image(data.into()));
+        self.root.options().set("IslandMascot", 5);
+        self.pet.selected = None;
+        true
+    }
+    pub(super) fn drop_pet_gif(&mut self, paths: &[PathBuf]) -> bool {
+        if self.page != 2
+            || self.backup.is_none()
+            || !paths.iter().any(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")))
+        {
+            return false;
+        }
+        if self.prompt != A::None {
+            return true;
+        }
+        if paths.len() == 1 && self.set_pet_gif(&paths[0]) {
+            self.status.clear();
+            self.jump_setting(1);
+            self.layout();
+        } else {
+            self.status = "请选择一个有效的 GIF，最大 2 MB、512 × 512、120 帧。".into();
+        }
+        redraw(self.windows[PREFS]);
+        true
     }
     pub(super) fn pet_name(&self) -> &'static str {
         NAMES.get(self.root.cfg().num("IslandMascot", 0) as usize).copied().unwrap_or(NAMES[0])
@@ -1486,19 +1568,10 @@ impl App {
                 let Some(path) = select_gif(owner) else {
                     return;
                 };
-                use std::io::Read;
-                let mut data = Vec::new();
-                let valid = std::fs::File::open(path)
-                    .and_then(|f| f.take(MAX_GIF as u64 + 1).read_to_end(&mut data))
-                    .is_ok()
-                    && Gif::load(&data).is_some();
-                if !valid {
+                if !self.set_pet_gif(Path::new(&path)) {
                     tip(owner, "请选择有效的 GIF，最大 2 MB、512 × 512、120 帧。");
                     return;
                 }
-                self.root.options().set("IslandMascotGif", Value::Image(data.into()));
-                self.root.options().set("IslandMascot", 5);
-                self.pet.selected = None;
             }
             4 => self.root.options().set("RustPet", !detached),
             5 | 6 => {

@@ -1,4 +1,5 @@
 use super::*;
+include!("tile_menu.rs");
 
 pub(super) fn next_window(windows: &[H], foreground: H) -> Option<H> {
     if !windows.contains(&foreground) {
@@ -162,6 +163,10 @@ impl App {
         redraw(self.windows[PREFS]);
     }
     fn submit(&mut self) {
+        if self.prompt == A::EditSoftware {
+            self.entry_edit_action(A::Submit);
+            return;
+        }
         let s = title(self.controls[3]);
         let text = s.trim();
         if text.is_empty() && !matches!(self.prompt, A::Instance | A::IslandCity) {
@@ -169,6 +174,12 @@ impl App {
         }
         match self.prompt {
             A::IslandCity => {
+                if text.encode_utf16().count() > 80 {
+                    self.status = "天气城市最多可输入 80 个字符。".into();
+                    redraw(self.windows[PREFS]);
+                    return;
+                }
+                self.status.clear();
                 self.root.options().set("IslandCity", text);
                 self.prompt = A::None;
                 self.inputs();
@@ -258,6 +269,16 @@ impl App {
         if self.updates.installing() {
             return;
         }
+        if self.prompt == A::EditSoftware {
+            if i == ENTRY {
+                self.entry_edit_action(a);
+            }
+            return;
+        }
+        if i == CARDS {
+            self.card_action(a);
+            return;
+        }
         if i == PREFS
             && self.prompt != A::None
             && !matches!(a, A::Submit | A::Cancel | A::Close | A::Save | A::Quit | A::Page(_))
@@ -274,7 +295,7 @@ impl App {
             self.tools_close();
         }
         match a {
-            A::None => {}
+            A::None | A::FoldNotice(_) => {}
             A::Close if i == WIFI_LIST => self.network_close(),
             A::Close if i == PREVIEW => self.preview_close(),
             A::Network(id) => self.network_action(id),
@@ -282,6 +303,19 @@ impl App {
             A::Login => self.change_login(),
             A::SearchResult(id) => self.finder_action(id),
             A::History(id) => self.history_action(id),
+            A::UpdateSource if !self.testing && !self.updates.busy() => {
+                let source = self.root.cfg().num("RustUpdateSource", 0);
+                let choices = preferences::SOURCES
+                    .iter()
+                    .map(|&(label, value)| {
+                        ((value + 1) as u32, format!("{}{}", if source == value { "✓  " } else { "" }, label))
+                    })
+                    .collect::<Vec<_>>();
+                let pick = menu(self.windows[PREFS], &choices);
+                if (1..=4).contains(&pick) {
+                    self.action(PREFS, A::Select("RustUpdateSource", pick as i32 - 1));
+                }
+            }
             A::ProjectHome => {
                 if !self.testing {
                     self.worker.launch("https://github.com/ViolentDragon/startGeek".into());
@@ -306,6 +340,7 @@ impl App {
                 if i == ISLAND {
                     self.island_tab = 3;
                     self.settings(2);
+                    self.jump_setting(2);
                 }
                 self.prompt(A::IslandCity, &self.root.cfg().text("IslandCity").to_owned());
             }
@@ -332,6 +367,9 @@ impl App {
             }
             A::Close if i == INBOX || i == STATUS => hide(self.windows[i]),
             A::Close if i == WIDGETS => hide(self.windows[WIDGETS]),
+            A::Widget(mode @ 0..=1) if i == BAR => self.open_bar_feed(mode),
+            A::Widget(2) if i == BAR => self.open_bar_calendar(),
+            A::Widget(id) if i == STATUS => self.calendar_command(id),
             A::Widget(id) => {
                 if id <= 2 && !self.open_auxiliary(WIDGETS) {
                     return;
@@ -363,12 +401,16 @@ impl App {
                 self.phone_action(id);
             }
             A::Pet(id) => self.pet_action(id),
+            A::DownloadUpdate if i == ISLAND && !self.testing && self.updates.can_download() => {
+                // Use the saved source. A click in the island must never install an
+                // already downloaded build or commit an open settings draft.
+                let source = self.backup.as_ref().unwrap_or(&self.root).cfg().num("RustUpdateSource", 0);
+                self.updates.begin(self.store.directory(), source, false);
+                self.arrange_island();
+                redraw(self.windows[ISLAND]);
+            }
             A::Update => self.start_update(),
             A::CancelUpdate => self.updates.cancel(),
-            A::IslandTab(tab) => {
-                self.island_tab = tab;
-                redraw(self.windows[PREFS]);
-            }
             A::Close if i == TOOLS => self.tools_close(),
             A::Close | A::Hide => {
                 if i == PREFS {
@@ -388,12 +430,38 @@ impl App {
             A::DockEditor(id) => self.dock_editor_action(id),
             A::Library(id) => self.library_action(id),
             A::Appearance(id) => self.appearance_action(id),
+            A::Section(id) => self.jump_setting(id),
+            A::EditSoftware => self.begin_entry_edit(),
             A::DefaultGroup => {
-                if let Some(label) = self.group.checked_sub(1).and_then(|i| self.groups.get(i)) {
-                    self.root.options().set("DisplayCategory", label.as_str());
-                } else {
-                    self.root.options().remove_key("DisplayCategory");
+                if !self.testing {
+                    let mut opts = vec![(1, "全部收纳".to_owned())];
+                    opts.extend(
+                        self.groups.iter().enumerate().map(|(i, g)| ((i + 2) as u32, name(g).to_owned())),
+                    );
+                    let chosen = menu(self.windows[PREFS], &opts);
+                    if chosen > 0 {
+                        self.action(PREFS, A::Select("DisplayCategory", chosen as i32 - 1));
+                    }
                 }
+            }
+            A::Select("DisplayCategory", index) => {
+                if index == 0 {
+                    self.root.options().remove_key("DisplayCategory");
+                } else if let Some(label) = self.groups.get((index - 1) as usize) {
+                    self.root.options().set("DisplayCategory", label.as_str());
+                }
+                redraw(self.windows[PREFS]);
+            }
+            A::Select("SettingsTheme", theme) => {
+                let options = self.root.options().field("Appearance");
+                match theme {
+                    1 => options.set("DarkSettings", false),
+                    2 => options.set("DarkSettings", true),
+                    _ => {
+                        options.remove_key("DarkSettings");
+                    }
+                }
+                self.inputs();
                 redraw(self.windows[PREFS]);
             }
             A::Page(page) => {
@@ -429,6 +497,9 @@ impl App {
                     self.root.options().set("HideWindowsTaskbar", false);
                     self.taskbar.release();
                 }
+                if key == "TopBarRunningApps" && value {
+                    self.root.options().set("TopBarSplitApps", false);
+                }
                 if key == "TopBarSplitApps" && !value {
                     self.root.options().set("TopBarRunningApps", true);
                     self.root.options().set("ShowTopBar", true);
@@ -436,6 +507,10 @@ impl App {
                 if matches!(key, "ShowTopBar" | "TopBarRunningApps" | "HideDock" | "HideOpenApps") {
                     self.tasks_dirty = true;
                 }
+                self.layout();
+            }
+            A::Select(key @ ("ClearTopBar" | "SearchEntireIndex"), value) => {
+                self.root.options().set(key, value == 1);
                 self.layout();
             }
             A::Select("LabelMode", value) => {
@@ -470,15 +545,7 @@ impl App {
                 self.layout();
             }
             A::Wallpaper(index) => self.appearance_preset(index),
-            A::Collect(id) if i == PANEL => {
-                if let Some(item) =
-                    id.checked_sub(self.root.apps().len()).and_then(|j| self.index.items.get(j)).cloned()
-                {
-                    if self.root.add(vec![item]) > 0 {
-                        self.changed();
-                    }
-                }
-            }
+            A::Collect(id) if i == PANEL => self.collect_result(id, None),
             A::Entry(id) if id < self.root.apps().len() => {
                 if i == PREFS {
                     self.library_select(id);
@@ -523,29 +590,12 @@ impl App {
                 set_text(self.controls[if i == PANEL { 0 } else { 2 }], "");
                 self.filter();
             }
-            A::Menu => self.groups_menu(i, None),
             A::EditName => {
                 if let Some(id) = self.selected {
                     self.prompt(a, &self.root.apps()[id].text("Name").to_owned());
                 }
             }
             A::EditGroup => self.prompt(A::EditGroup, ""),
-            A::EditGroupMove => self.library_move_menu(),
-            A::Remove => {
-                if let Some(id) = self.selected {
-                    self.delete(i, id);
-                }
-            }
-            A::TogglePin => {
-                if let Some(id) = self.selected {
-                    let path = self.root.apps()[id].text("Target").to_owned();
-                    self.root.toggle_pin(&path);
-                    self.layout();
-                    if self.backup.is_none() {
-                        self.persist();
-                    }
-                }
-            }
             A::Pin(_) | A::Task(_) if matches!(i, DOCK | BAR | TOOLS) && self.preview_group(i, a) => {}
             A::Task(j) if i == TOOLS => {
                 self.tools_close();
@@ -587,6 +637,7 @@ impl App {
                 self.island_tab = 1;
                 self.todo_start = 0;
                 self.settings(2);
+                self.jump_setting(3);
                 self.prompt(A::NewTodo, "");
             }
             A::Submit => self.submit(),
@@ -599,7 +650,7 @@ impl App {
         }
     }
     pub(super) fn context(&mut self, i: usize, a: Action) {
-        if self.testing {
+        if self.testing || self.prompt == A::EditSoftware {
             return;
         }
         let h = self.windows[i];
@@ -607,6 +658,7 @@ impl App {
             A::Pet(_) => self.pet_action(1),
             A::Task(_) | A::Pin(_) if i == BAR && self.split_bar() => self.split_context(a),
             A::Task(j) => self.task(j, true, false),
+            _ if i == BAR => self.bar_menu(a),
             A::Pin(j) if i == DOCK && j < self.root.pins().len() => {
                 let path = self.root.pins()[j].string().to_owned();
                 match menu(h, &[(1, "打开新窗口".into()), (2, "从 Dock 取消固定".into())]) {
@@ -618,6 +670,7 @@ impl App {
                     _ => {}
                 }
             }
+            A::Entry(id) if i == PANEL => self.tile_context(id),
             A::Entry(id) if id < self.root.apps().len() => {
                 let path = self.root.apps()[id].text("Target").to_owned();
                 let pin = if self.pin(&path) { "从 Dock 取消固定" } else { "固定到 Dock" };
@@ -626,8 +679,8 @@ impl App {
                     &[
                         (1, "打开".into()),
                         (2, pin.into()),
-                        (3, "移动到分组".into()),
-                        (4, "编辑名称".into()),
+                        (3, "加入分组".into()),
+                        (4, "编辑软件".into()),
                         (6, "更换图标".into()),
                         (7, "恢复原图标".into()),
                         (
@@ -649,28 +702,12 @@ impl App {
                     }
                     3 => self.groups_menu(i, Some(id)),
                     4 => {
-                        self.settings(0);
-                        self.selected = Some(id);
-                        self.action(PREFS, A::EditName);
+                        self.open_entry(id, i);
                     }
                     5 => self.delete(i, id),
                     8 => self.worker.reveal(&path),
                     n @ (6 | 7) => self.library_icon(i, id, n == 7),
                     _ => {}
-                }
-            }
-            A::Entry(id) if i == PANEL => {
-                if let Some(item) = self.index.items.get(id - self.root.apps().len()).cloned() {
-                    match menu(h, &[(1, "加入收纳库".into()), (2, "打开".into()), (3, "查看入口文件".into())])
-                    {
-                        1 => {
-                            self.root.add(vec![item]);
-                            self.changed();
-                        }
-                        2 => self.open_file(item.text("Target").to_owned()),
-                        3 => self.worker.reveal(item.text("Target")),
-                        _ => {}
-                    }
                 }
             }
             A::Todo(j) => {

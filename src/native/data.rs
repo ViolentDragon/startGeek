@@ -17,6 +17,25 @@ use std::{
 // Store them in source order, four bits per key, without per-entry key strings.
 const KEYS: [&str; 8] =
     ["Target", "Name", "Category", "IconPng", "KeepOnPanel", "IsNew", "AllOnly", "LastOpenedUtcTicks"];
+// Keep the compact representation in file order. Most reads use literal
+// keys, so the compiler can resolve the nibble without a string scan.
+fn key_id(name: &str) -> Option<u32> {
+    Some(match name {
+        "Target" => 1,
+        "Name" => 2,
+        "Category" => 3,
+        "IconPng" => 4,
+        "KeepOnPanel" => 5,
+        "IsNew" => 6,
+        "AllOnly" => 7,
+        "LastOpenedUtcTicks" => 8,
+        _ => return None,
+    })
+}
+thread_local! {
+    // One bounded, empty field buffer for the next sibling in this stream.
+    static SCRATCH: RefCell<Vec<(Cow<'static, str>, Value)>> = const {RefCell::new(Vec::new())};
+}
 const SHORT: usize = 30;
 #[derive(Clone, Default, Debug)]
 pub enum Value {
@@ -91,6 +110,7 @@ impl From<&str> for Value {
     }
 }
 impl Value {
+    #[cfg(native_test)]
     fn from_utf16(units: &[u16]) -> Self {
         if units.len() <= SHORT {
             let mut buf = [0; SHORT];
@@ -111,13 +131,19 @@ impl Value {
         if (1..=KEYS.len()).contains(&fields.len()) {
             let mut keys = 0;
             for (i, (name, _)) in fields.iter().enumerate() {
-                let Some(id) = KEYS.iter().position(|k| k == name) else {
+                let Some(id) = key_id(name) else {
                     fields.shrink_to_fit();
                     return;
                 };
-                keys |= ((id + 1) as u32) << (4 * i);
+                keys |= id << (4 * i);
             }
-            *self = Self::Record(keys, fields.drain(..).map(|(_, v)| v).collect());
+            let record = Self::Record(keys, fields.drain(..).map(|(_, v)| v).collect());
+            if fields.capacity() <= KEYS.len() {
+                SCRATCH.with(|s| {
+                    s.replace(std::mem::take(fields));
+                });
+            }
+            *self = record;
         } else {
             fields.shrink_to_fit();
         }
@@ -139,7 +165,15 @@ impl Value {
     }
     pub fn get(&self, k: &str) -> &Self {
         if let Self::Record(keys, values) = self {
-            return unpack(*keys, values).find(|(name, _)| *name == k).map_or(&NONE, |(_, v)| v);
+            let Some(id) = key_id(k) else { return &NONE };
+            let mut codes = *keys;
+            for value in values.iter() {
+                if codes & 15 == id {
+                    return value;
+                }
+                codes >>= 4;
+            }
+            return &NONE;
         }
         if let Self::Obj(fields) = self {
             if let Some((_, v)) = fields.iter().find(|(n, _)| n == k) {
@@ -286,7 +320,7 @@ impl Value {
             let mut list: Vec<usize> =
                 if all { (0..apps.len()).collect() } else { candidates.map(|(i, _)| i).collect() };
             if !self.cfg().flag("CustomTileOrder") {
-                let mut names = String::new();
+                let mut names = String::with_capacity(list.len().saturating_mul(16));
                 let mut keys = Vec::with_capacity(list.len());
                 for &i in &list {
                     let start = names.len();
@@ -406,7 +440,9 @@ pub fn same_group(a: &str, b: &str) -> bool {
             && a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase)))
 }
 fn append_lower(out: &mut String, text: &str) {
-    if text.is_ascii() {
+    if text.is_ascii()
+        || text.chars().all(|c| c.is_ascii() || matches!(c,'\u{3400}'..='\u{9fff}'|'\u{3000}'..='\u{303f}'))
+    {
         let start = out.len();
         out.push_str(text);
         out[start..].make_ascii_lowercase();
@@ -490,6 +526,9 @@ pub fn check_search() {
             }
         }
     }
+    assert!(parse(b"{\"Name\":\"\xff\"}").is_err());
+    assert!(parse(br#"{"Name":"\uD802"}"#).is_err());
+    assert_eq!(parse(br#"{"Name":"\u5de5\u5177\uD83D\uDCCD"}"#).unwrap().text("Name"), "工具📍");
     let root = parse(br#"{"Entries":[1,2,3,4,5,6,7,8,9]}"#).unwrap();
     let mut draft = root.clone();
     draft.entries().push(Value::Int(10));
@@ -583,9 +622,13 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             x
         } else {
             let value = match kind {
-                1 => Value::Obj(Vec::new()),
+                1 => Value::Obj(SCRATCH.with(RefCell::take)),
                 2 => Value::list(vec![]),
-                3 => Value::from_utf16(unsafe { slice::from_raw_parts(p.cast(), len as usize) }),
+                // parse_in_place validates each decoded UTF-8 slice, including
+                // escaped surrogate pairs, before invoking this callback.
+                3 => Value::from(unsafe {
+                    std::str::from_utf8_unchecked(slice::from_raw_parts(p, len as usize))
+                }),
                 4 => Value::Int(num),
                 5 => Value::Flag(num != 0),
                 6 => Value::Nil,
@@ -614,7 +657,7 @@ pub fn parse(bytes: &[u8]) -> io::Result<Value> {
         return Err(io::Error::other("JSON 数据过大"));
     }
     STACK.with(|s| s.borrow_mut().clear());
-    let ok = profile::parse_in_place(&mut bytes.to_vec(), read_token);
+    let ok = profile::parse_in_place(&mut bytes.to_vec(), read_token, true);
     let parsed = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()).pop());
     match (ok, parsed) {
         (1, Some((_, value))) => Ok(value),
@@ -633,7 +676,7 @@ fn read_library(file: &File) -> io::Result<Value> {
     if size > profile::MAX_PROFILE {
         return Err(io::Error::other("收纳库超过 256 MiB，已保留原文件。"));
     }
-    let ok = unsafe { profile::read_profile(file.as_raw_handle() as usize, size, read_token) }
+    let ok = unsafe { profile::read_profile(file.as_raw_handle() as usize, size, read_token, true) }
         .ok_or_else(|| io::Error::other("读取收纳库失败，请重试。"))?;
     let parsed = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()).pop());
     if ok == 1 {
@@ -653,6 +696,14 @@ pub struct Store {
     path: PathBuf,
 }
 impl Store {
+    // A worker only pays off for a substantial library. Respect the same
+    // primary/backup/preview precedence as open, without reading an entry.
+    pub fn large_library(base: &Path) -> bool {
+        ["QigeLauncher/library.json", "QigeLauncher/library.json.bak", "QigeLauncher-Rust/library.json"]
+            .iter()
+            .find_map(|file| fs::metadata(base.join(file)).ok())
+            .is_some_and(|m| m.len() >= 512 * 1024 && m.len() <= profile::MAX_PROFILE)
+    }
     fn import_calendar(&self, base: &Path) {
         let dest = self.directory().join("calendar.json");
         let source = base.join("QigeLauncher-Rust").join("calendar.json");

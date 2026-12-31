@@ -9,6 +9,9 @@ use std::sync::{
 mod brightness;
 #[path = "dock_inputs.rs"]
 mod inputs;
+pub(super) fn active_input_settings() -> &'static str {
+    inputs::settings(&AtomicBool::new(false)).unwrap_or(inputs::TYPING)
+}
 #[path = "dock_radio.rs"]
 mod radio;
 

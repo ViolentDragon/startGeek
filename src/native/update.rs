@@ -21,6 +21,9 @@ pub const VERSION: &str = include!("version.rs");
 const NAME: &str = "Qige.exe";
 const PART: u64 = 4 * 1024 * 1024;
 const MAX: u64 = 100 * 1024 * 1024;
+// Keep the persisted 1/2 assignments used by the existing Rust client.
+const MIRROR_MODE: i32 = 3;
+const MIRROR_SITE: usize = 2;
 const SITES: [(&str, &str); 2] = [
     ("raw.githubusercontent.com", "/ViolentDragon/startGeek/qige-updates/"),
     ("raw.giteeusercontent.com", "/silencedragon/start-geek/raw/qige-updates/"),
@@ -128,6 +131,20 @@ impl Source for Http {
         progress: &Progress,
         emit: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
+        // Never accept version or integrity metadata from the download proxy.
+        if site == MIRROR_SITE {
+            if !name.starts_with("Qige-Native-") || !name.ends_with(".bin") {
+                return Err(INVALID);
+            }
+            let (host, path) = SITES[0];
+            return self.request(
+                "gh-proxy.com",
+                &format!("/https://{host}{path}{name}"),
+                max,
+                progress,
+                emit,
+            );
+        }
         let (host, path) = SITES[site];
         self.request(host, &format!("{path}{name}"), max, progress, emit)
     }
@@ -290,7 +307,8 @@ fn check(src: &impl Source, mode: i32, progress: &Progress) -> Result<Option<Rel
     let mut best = None;
     let mut error = NETWORK;
     for site in 0..2 {
-        if mode > 0 && site + 1 != mode as usize {
+        let origin = if mode == MIRROR_MODE { 1 } else { mode };
+        if origin > 0 && site + 1 != origin as usize {
             continue;
         }
         progress.check()?;
@@ -304,6 +322,10 @@ fn check(src: &impl Source, mode: i32, progress: &Progress) -> Result<Option<Rel
         {
             Ok(release) => {
                 if version(&release.tag)? > version(&format!("v{VERSION}"))? {
+                    let mut release = release;
+                    if mode == MIRROR_MODE {
+                        release.source = MIRROR_SITE;
+                    }
                     return Ok(Some(release));
                 }
                 best = Some(());
@@ -411,12 +433,21 @@ fn fetch(src: &impl Source, r: &Release, dir: &Path, auto: bool, progress: &Prog
                 fs::remove_file(&file).map_err(|_| IO)?;
             }
             let mut last = Err(NETWORK);
-            for k in 0..if auto { 2 } else { 1 } {
+            let mirror = r.source == MIRROR_SITE;
+            for k in 0..if auto || mirror { 2 } else { 1 } {
                 progress.check()?;
                 let (temp, mut part) = fresh(dir.join(format!("{}-{i}.tmp", std::process::id())))?;
                 let mut done = 0;
                 let res = src.read(
-                    (r.source + k) % 2,
+                    if mirror {
+                        if k == 0 {
+                            MIRROR_SITE
+                        } else {
+                            0
+                        }
+                    } else {
+                        (r.source + k) % 2
+                    },
                     &format!("Qige-Native-{i:02}.bin"),
                     len as usize,
                     progress,
@@ -641,6 +672,15 @@ impl Drop for Service {
     }
 }
 impl Service {
+    pub fn latest(&self) -> &str {
+        match &self.state {
+            State::Current => VERSION,
+            State::Available(r) | State::Downloading(r) | State::Ready(r, _) => &r.tag,
+            State::Checking => "检查中…",
+            State::Installing => "正在安装",
+            State::Idle => "尚未检查",
+        }
+    }
     pub fn label(&self) -> &'static str {
         match self.state {
             State::Idle | State::Current => "检查更新",
@@ -670,6 +710,33 @@ impl Service {
     }
     pub fn available(&self) -> bool {
         matches!(self.state, State::Available(_) | State::Ready(..))
+    }
+    pub fn can_download(&self) -> bool {
+        matches!(self.state, State::Available(_)) && !self.busy()
+    }
+    pub fn update_title(&self) -> &'static str {
+        match self.state {
+            State::Ready(..) => "启格更新已就绪",
+            State::Downloading(_) => "启格正在后台下载",
+            State::Available(_) if self.error.is_some() => "启格更新失败",
+            _ => "启格有更新",
+        }
+    }
+    #[cfg(native_test)]
+    pub fn fixture_notice(&mut self, kind: usize) {
+        let r = Release {
+            tag: "v65000.0.0".into(),
+            size: 4096,
+            hash: String::new(),
+            parts: Vec::new(),
+            source: 0,
+        };
+        self.state = match kind {
+            1 => State::Available(r),
+            2 => State::Downloading(r),
+            3 => State::Ready(r, PathBuf::new()),
+            _ => State::Idle,
+        };
     }
     pub fn installing(&self) -> bool {
         matches!(self.state, State::Installing)
@@ -703,7 +770,7 @@ impl Service {
         }
         self.auto = auto;
         self.error = None;
-        let mode = mode.clamp(0, 2);
+        let mode = mode.clamp(0, MIRROR_MODE);
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.progress = Arc::default();
@@ -921,6 +988,8 @@ pub fn test(base: &Path, preview: &Path) {
     let p = Progress::default();
     let mut r = check(&src, 0, &p).unwrap().unwrap();
     assert_eq!(r.source, 1);
+    // The fixture rejects GitHub metadata. A working proxy must not bypass it.
+    assert!(matches!(check(&src, MIRROR_MODE, &p), Err(NETWORK)));
     assert_eq!(fetch(&src, &r, &dir, false, &p), Err(INVALID));
     src.bad = false;
     src.reads.set(0);

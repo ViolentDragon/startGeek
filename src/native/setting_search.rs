@@ -17,9 +17,9 @@ const ITEMS: &[Item] = &[
     (0, 0, "新建分组", "新增", A::EditGroup),
     (0, 0, "管理分组", "改名 删除 排序 上移 下移", A::Library(1)),
     (0, 0, "查找收纳项", "软件搜索 路径 拼音 首字母 软件筛选", A::None),
-    (0, 0, "编辑软件", "图标 恢复图标 名称 重命名", A::Library(13)),
-    (0, 0, "移动到分组", "多选 批量", A::EditGroupMove),
-    (0, 0, "移出收纳库", "删除软件 批量", A::Remove),
+    (0, 0, "编辑软件", "图标 恢复图标 名称 重命名", A::EditSoftware),
+    (0, 0, "移动到分组", "多选 批量", A::Library(9)),
+    (0, 0, "移出收纳库", "删除软件 批量", A::Library(11)),
     (1, 0, "全局呼出快捷键", "热键 面板快捷键", A::CaptureShortcut),
     (1, 0, "开机自启", "登录后启动 开机启动 自动启动", A::Login),
     (1, 0, "Everything 实例名", "全盘搜索 检索服务", A::Instance),
@@ -29,7 +29,7 @@ const ITEMS: &[Item] = &[
     (1, 0, "顶栏运行中的软件", "任务栏 运行软件 应用 图标排序 拖动 消息合并", A::Toggle("TopBarRunningApps")),
     (1, 0, "顶栏分区显示", "运行软件 固定软件 固定项 左侧 右侧", A::Toggle("TopBarSplitApps")),
     (1, 0, "自定义软件排序", "拖动 位置 名称", A::Toggle("CustomTileOrder")),
-    (1, 0, "默认检索范围", "同时搜索 Everything 默认全盘搜索", A::Toggle("SearchEntireIndex")),
+    (1, 0, "默认检索范围", "同时搜索 Everything 默认全盘搜索", A::Select("SearchEntireIndex", 0)),
     (2, 0, "启用灵动岛", "显示灵动岛 隐藏", A::Toggle("HideIsland")),
     (2, 0, "始终显示灵动岛", "常驻 贴边隐藏 悬停", A::Toggle("IslandAlwaysVisible")),
     (2, 0, "桌面消息提醒", "提示 闪烁 微信 QQ 通知", A::Toggle("DisableMessageReminders")),
@@ -37,7 +37,7 @@ const ITEMS: &[Item] = &[
     (2, 0, "连接手机自动投屏", "安卓 USB Android", A::Toggle("DisableAutoUsbMirror")),
     (2, 0, "手机互联", "手机投屏 蓝牙 配对 无线", A::Phone(0)),
     (2, 0, "音乐播放器", "网易云 Spotify 媒体", A::Media(5)),
-    (2, 2, "桌宠壁纸来源", "Wallpaper Engine 哲风在线壁纸 本地文件夹", A::Pet(8)),
+    (2, 2, "桌宠壁纸来源", "Wallpaper Engine 哲风在线壁纸 本地文件夹", A::Pet(18)),
     (2, 3, "灵动岛天气城市", "天气组件", A::IslandCity),
     (2, 0, "新闻", "IT之家", A::Widget(1)),
     (2, 0, "日历日程", "农历生日 纪念日 提醒", A::Widget(2)),
@@ -48,9 +48,9 @@ const ITEMS: &[Item] = &[
     (2, 3, "停靠边缘", "停靠位置 布局", A::Select("IslandSide", 0)),
     (2, 3, "展开内容", "默认内容 小组件 天气 待办 新闻", A::Select("IslandWidgetMode", 0)),
     (3, 0, "显示 Dock", "程序坞", A::Toggle("HideDock")),
-    (3, 0, "固定软件", "添加 搜索 拖动 排序 取消固定", A::DockEditor(0)),
+    (3, 0, "固定软件", "添加 搜索 拖动 排序 取消固定", A::Section(0)),
     (3, 0, "运行中的软件", "运行软件 运行区 未固定 浮条 叠窗 缩略图", A::Toggle("HideOpenApps")),
-    (3, 0, "隐藏 Windows 任务栏", "接管系统任务栏 全屏 最大化", A::Toggle("HideWindowsTaskbar")),
+    (1, 0, "隐藏 Windows 任务栏", "接管系统任务栏 全屏 最大化", A::Toggle("HideWindowsTaskbar")),
     (3, 1, "系统托盘", "托盘图标", A::DockEditor(10)),
     (3, 1, "快捷设置", "亮度 蓝牙 音量 Wi-Fi wifi 输入法", A::DockEditor(9)),
     (3, 1, "显示器", "主屏 副屏 多屏", A::DockEditor(8)),
@@ -59,15 +59,15 @@ const ITEMS: &[Item] = &[
     (3, 1, "图标大小", "缩放 尺寸", A::DockEditor(12)),
     (3, 1, "距离底边", "间距 偏移", A::DockEditor(13)),
     (3, 1, "图标倒影", "镜像 反射", A::DockEditor(11)),
-    (
-        3,
-        1,
-        "动画效果",
-        "悬停样式 悬停动效 倒影强度 倒影长度 窗口动画时长 神灯动画 应用打开动画 放大",
-        A::Pet(2),
-    ),
+    (3, 1, "动画效果", "悬停样式 悬停动效 放大", A::Pet(2)),
+    (3, 1, "倒影强度", "图标倒影", A::DockEditor(14)),
+    (3, 1, "倒影长度", "图标倒影", A::DockEditor(15)),
+    (4, 0, "窗口动画时长", "神灯动画", A::Select("AnimationDuration", -1)),
+    (4, 0, "窗口神灯动画", "窗口动画", A::Toggle("DisableGenie")),
+    (4, 0, "打开与还原动效", "应用打开动画", A::Toggle("DisableOpenAnimation")),
+    (4, 0, "系统最小化与还原", "窗口动画", A::Toggle("DisableGlobalGenie")),
     (3, 1, "重置 Dock 外观", "恢复默认", A::DockEditor(7)),
-    (4, 0, "设置背景", "主题 深色 夜间模式 跟随系统", A::Toggle("DarkSettings")),
+    (4, 0, "设置背景", "主题 深色 夜间模式 跟随系统", A::Select("SettingsTheme", 0)),
     (4, 0, "面板壁纸", "背景图片 壁纸与透明度", A::Wallpaper(0)),
     (4, 0, "导入本地图片", "壁纸 自定义背景", A::Appearance(0)),
     (4, 0, "玻璃底色", "面板背景颜色", A::Appearance(4)),
@@ -87,26 +87,26 @@ const ITEMS: &[Item] = &[
     (6, 0, "更新日志", "历史版本 更新记录", A::History(0)),
     (6, 0, "刷新版本信息", "最新版本", A::RefreshUpdate),
     (6, 0, "项目主页", "GitHub 源码", A::ProjectHome),
-    (6, 0, "更新源", "自动选择 镜像 Gitee GitHub 码云", A::Select("RustUpdateSource", 0)),
+    (6, 0, "更新源", "自动选择 镜像 Gitee GitHub 码云", A::UpdateSource),
     (6, 0, "自动检查更新", "自动升级", A::Toggle("DisableRustUpdate")),
     (6, 0, "自动下载更新", "自动升级", A::Toggle("RustDownloadUpdates")),
-    (7, 0, "显示顶栏", "顶部信息栏 开关", A::Toggle("ShowTopBar")),
-    (7, 0, "顶栏背景材质", "透明背景", A::Toggle("ClearTopBar")),
-    (7, 0, "顶栏预留空间", "信息栏 遮挡", A::Toggle("OverlayTopBar")),
-    (7, 0, "顶栏停靠位置", "拖动 信息栏", A::Select("TopBarEdge", 1)),
-    (7, 0, "日期与时间位置", "顶栏时间位置 时钟居中", A::Select("TopBarClock", 0)),
-    (7, 0, "顶栏应用", "启动台 应用入口", A::BarItem(1)),
-    (7, 0, "顶栏日期与日历", "日程 农历 公历 节气 提醒", A::BarItem(2)),
-    (7, 0, "顶栏时间", "时钟", A::BarItem(4)),
-    (7, 0, "顶栏输入法", "切换 键盘", A::BarItem(8)),
-    (7, 0, "顶栏网络与 Wi-Fi", "网络面板 IP WLAN wifi", A::BarItem(16)),
-    (7, 0, "顶栏音量", "声音", A::BarItem(32)),
-    (7, 0, "顶栏电池电量", "电源", A::BarItem(64)),
-    (7, 0, "顶栏 CPU 占用", "处理器 性能", A::BarItem(256)),
-    (7, 0, "顶栏内存占用", "性能 RAM", A::BarItem(512)),
-    (7, 0, "顶栏天气", "天气预报", A::BarItem(1024)),
-    (7, 0, "顶栏新闻", "IT之家", A::BarItem(2048)),
-    (7, 0, "设置天气城市", "顶栏天气城市", A::Widget(0)),
+    (1, 0, "显示顶栏", "顶部信息栏 开关", A::Toggle("ShowTopBar")),
+    (1, 0, "顶栏背景材质", "透明背景", A::Select("ClearTopBar", 0)),
+    (1, 0, "顶栏预留空间", "信息栏 遮挡", A::Toggle("OverlayTopBar")),
+    (1, 0, "顶栏停靠位置", "拖动 信息栏", A::Select("TopBarEdge", 1)),
+    (1, 0, "日期与时间位置", "顶栏时间位置 时钟居中", A::Select("TopBarClock", 0)),
+    (1, 0, "顶栏应用", "启动台 应用入口", A::BarItem(1)),
+    (1, 0, "顶栏日期与日历", "日程 农历 公历 节气 提醒", A::BarItem(2)),
+    (1, 0, "顶栏时间", "时钟", A::BarItem(4)),
+    (1, 0, "顶栏输入法", "切换 键盘", A::BarItem(8)),
+    (1, 0, "顶栏网络与 Wi-Fi", "网络面板 IP WLAN wifi", A::BarItem(16)),
+    (1, 0, "顶栏音量", "声音", A::BarItem(32)),
+    (1, 0, "顶栏电池电量", "电源", A::BarItem(64)),
+    (1, 0, "顶栏 CPU 占用", "处理器 性能", A::BarItem(256)),
+    (1, 0, "顶栏内存占用", "性能 RAM", A::BarItem(512)),
+    (1, 0, "顶栏天气", "天气预报", A::BarItem(1024)),
+    (1, 0, "顶栏新闻", "IT之家", A::BarItem(2048)),
+    (1, 0, "设置天气城市", "顶栏天气城市", A::Widget(0)),
 ];
 #[derive(Default)]
 pub(crate) struct Finder {
@@ -138,11 +138,26 @@ fn matches(q: &str) -> Vec<usize> {
     rows.sort_unstable();
     rows.into_iter().map(|(_, id)| id).collect()
 }
+fn ring_alpha(ms: u128, reduced: bool) -> u32 {
+    if ms < 950 {
+        255
+    } else if reduced || ms >= 1350 {
+        0
+    } else {
+        ((1350 - ms) * 255 / 400) as u32
+    }
+}
 impl App {
     pub(crate) fn finder_clear(&mut self) {
+        if self.finder.focus.is_some() {
+            unsafe {
+                KillTimer(self.windows[PREFS], 9);
+            }
+        }
         self.finder = Finder::default();
     }
     pub(crate) fn find_setting(&mut self, q: &str) {
+        self.finder_clear();
         if q.trim().is_empty() {
             self.finder.active = false;
             self.finder.rows.clear();
@@ -152,12 +167,20 @@ impl App {
         redraw(self.windows[PREFS]);
     }
     pub(crate) fn finder_tick(&mut self) {
-        if self
-            .finder
-            .focus
-            .is_some_and(|(id, t)| ITEMS[id].0 != self.page || t.elapsed().as_millis() >= 1700)
-        {
+        let Some((id, t)) = self.finder.focus else { return };
+        let ms = t.elapsed().as_millis();
+        if ITEMS[id].0 != self.page || ring_alpha(ms, self.animation.reduced) == 0 {
             self.finder.focus = None;
+            unsafe {
+                KillTimer(self.windows[PREFS], 9);
+            }
+            redraw(self.windows[PREFS]);
+        } else if ms >= 950 {
+            if !self.testing {
+                unsafe {
+                    SetTimer(self.windows[PREFS], 9, 16, 0);
+                }
+            }
             redraw(self.windows[PREFS]);
         }
     }
@@ -244,16 +267,20 @@ impl App {
         set_text(self.controls[1], "");
         if let Some(&(page, tab, _, _, _)) = ITEMS.get(id) {
             self.settings(page);
+            self.reveal_setting(ITEMS[id].4);
             if page == 2 {
                 self.island_tab = tab;
             }
-            if page == 3 {
-                self.dock_editor_action(tab);
-            }
+
             if page == 0 {
                 self.library_reset();
             }
             self.finder.focus = Some((id, Instant::now()));
+            if !self.testing {
+                unsafe {
+                    SetTimer(self.windows[PREFS], 9, 950, 0);
+                }
+            }
             if !self.testing {
                 unsafe {
                     SetFocus(self.windows[PREFS]);
@@ -265,12 +292,19 @@ impl App {
     pub(crate) fn finder_view(&self, c: &Canvas, hits: &mut Hits) {
         let dark = self.dark_mode();
         let (bg, ink, soft, accent, muted) = if dark {
-            (0x111a27, 0xf2f6ff, 0x263d59, 0x89bdff, 0xb5c5db)
+            (0x121a27, 0xf1f5fb, 0x263d5a, 0x8cbeff, 0xa9bbd3)
         } else {
-            (0xeef1f6, 0x182537, 0xe1ecff, 0x2361c3, 0x536781)
+            (0xf3f6fb, 0x162c49, 0xeaf2ff, 0x1d5fd2, 0x526983)
         };
-        if let Some((id, _)) = self.finder.focus {
+        if let Some((id, t)) = self.finder.focus {
             let (page, tab, _, _, target) = ITEMS[id];
+            let target = match target {
+                A::DockEditor(14 | 15) if !self.root.cfg().get("Dock").flag("ShowReflection") => {
+                    A::DockEditor(11)
+                }
+                A::IslandCity if self.default_widget() != 0 => A::Select("IslandWidgetMode", 0),
+                a => a,
+            };
             if page == self.page && (page != 2 || self.island_tab == tab) {
                 let mut bounds = None::<Rect>;
                 for &(b, a) in hits.iter() {
@@ -296,15 +330,8 @@ impl App {
                         _ if page == 0 => rect(217, 248, 735, 306),
                         _ => rect(217, 8, 210, 44),
                     })
-                    .inset(-3);
-                for edge in [
-                    rect(b.x, b.y, b.w(), 2),
-                    rect(b.x, b.bottom - 2, b.w(), 2),
-                    rect(b.x, b.y, 2, b.h()),
-                    rect(b.right - 2, b.y, 2, b.h()),
-                ] {
-                    c.fill(edge, 1, accent);
-                }
+                    .inset(-2);
+                c.outline(b, 8, 2, accent, ring_alpha(t.elapsed().as_millis(), self.animation.reduced));
             }
         }
         let f = &self.finder;
@@ -341,7 +368,7 @@ impl App {
             );
         }
         if total == 0 {
-            c.center(rect(6, 150, 181, 42), "没有匹配的设置", 13, muted);
+            c.paragraph(rect(18, 150, 163, 52), "未找到相关设置，请换个关键词。", 13, muted);
         }
         for (i, &id) in f.rows.iter().skip(start).take(COUNT).enumerate() {
             let (page, _, label, _, _) = ITEMS[id];
@@ -365,9 +392,10 @@ impl App {
                 }
             }
         }
-        for (i, &available) in enabled.iter().enumerate().skip(1) {
-            let text = if i == 27 { '#' } else { (64 + i as u8) as char };
-            let b = rect(232 + (i as i32 - 1) * 26, 285, 26, 24);
+        for (i, &available) in enabled.iter().enumerate().skip(1).take(26) {
+            let text = (64 + i as u8) as char;
+            let n = i as i32 - 1;
+            let b = rect(897 + n % 2 * 24, 288 + n / 2 * 20, 24, 20);
             let action = A::SearchResult(LETTER + i);
             let hover = available && self.hover[PREFS] == action;
             if hover {
@@ -375,8 +403,8 @@ impl App {
             }
             c.center(
                 b,
-                &text.to_string(),
-                12,
+                text.encode_utf8(&mut [0; 4]),
+                11,
                 if hover {
                     0xffffff
                 } else if available {
@@ -392,6 +420,8 @@ impl App {
     }
     #[cfg(native_test)]
     pub(crate) fn finder_check(&mut self, base: &Path) {
+        assert_eq!([949, 950, 1150, 1350].map(|ms| ring_alpha(ms, false)), [255, 255, 127, 0]);
+        assert_eq!(ring_alpha(950, true), 0);
         assert!(self.testing && self.backup.is_some());
         // Published search captions in the 3.2.206 settings finder.
         for caption in [
@@ -500,7 +530,9 @@ impl App {
         self.find_setting("顶栏 CPU");
         assert_eq!(self.finder.rows.len(), 1);
         self.finder_key(13);
-        assert_eq!(self.page, 7);
+        assert_eq!(self.page, 1);
+        self.paint(PREFS);
+        assert!(self.hits[PREFS].iter().any(|(_, a)| *a == A::BarItem(256)));
         assert!(self.finder.focus.is_some());
         self.find_setting("没有此选项 xxx");
         assert!(self.finder.rows.is_empty());
@@ -523,6 +555,30 @@ impl App {
             }
         }
         self.finder_clear();
+        // A caption match alone used to pass when its control was clipped or
+        // linked to the old page. Inspect the live hit map after navigation.
+        let draft = self.root.clone();
+        self.root.options().set("IslandWidgetMode", 0);
+        self.root.options().field("Dock").set("ShowReflection", true);
+        for page in 1..=4 {
+            self.settings(page);
+            for &(p, _, caption, _, target) in ITEMS {
+                if p != page {
+                    continue;
+                }
+                self.reveal_setting(target);
+                self.paint(PREFS);
+                assert!(
+                    self.hits[PREFS].iter().any(|(b, a)| b.x >= 195
+                        && b.y >= 0
+                        && b.bottom <= 602
+                        && (*a == target || matches!((*a,target),(A::Select(x,_),A::Select(y,_)) if x==y))),
+                    "unreachable {caption} on {page} at {}: {target:?}",
+                    self.sections.y
+                );
+            }
+        }
+        self.root = draft;
         self.island_tab = tab;
         self.settings(page);
     }

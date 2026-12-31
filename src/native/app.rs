@@ -31,6 +31,8 @@ mod deflate;
 mod dock_tools;
 #[path = "effects.rs"]
 mod effects;
+#[path = "hints.rs"]
+mod hints;
 #[path = "inbox.rs"]
 mod inbox;
 #[path = "indicators.rs"]
@@ -78,7 +80,9 @@ const STATUS: usize = 9;
 const TOOLS: usize = 10;
 const PREVIEW: usize = 11;
 const WIFI_LIST: usize = 12;
-const WINDOW_COUNT: usize = 13;
+const ENTRY: usize = 13;
+const CARDS: usize = 14;
+const WINDOW_COUNT: usize = 15;
 const TITLES: [&str; WINDOW_COUNT] = [
     "启格 · 软件收纳",
     "启格设置",
@@ -93,16 +97,17 @@ const TITLES: [&str; WINDOW_COUNT] = [
     "启格 · Dock 工具",
     "启格 · 窗口预览",
     "可用网络",
+    "编辑软件",
+    "启格消息提醒",
 ];
-const PAGES: [(&str, u32); 8] = [
-    ("软件管理", 0xe71d),
-    ("面板与启动", 0xe8a9),
+const PAGES: [(&str, u32); 7] = [
+    ("软件管理", 0xe8a9),
+    ("面板与启动", 0xe765),
     ("灵动岛", 0xe7f4),
-    ("Dock", 0xe7f8),
+    ("Dock", 0xeca5),
     ("外观", 0xe790),
     ("鼠标美化", 0xe962),
     ("关于", 0xe946),
-    ("顶栏显示", 0xe8c4),
 ];
 
 #[derive(Copy, Clone, PartialEq, Debug, Default)]
@@ -119,6 +124,8 @@ pub(crate) enum Action {
     TrayItem(usize),
     DockTool(usize),
     DefaultGroup,
+    Section(usize),
+    EditSoftware,
     Login,
     CaptureShortcut,
     StartIndex,
@@ -151,12 +158,8 @@ pub(crate) enum Action {
     Pin(usize),
     Task(usize),
     More,
-    Menu,
     EditGroup,
-    EditGroupMove,
     EditName,
-    Remove,
-    TogglePin,
     Submit,
     Cancel,
     Todo(usize),
@@ -167,6 +170,7 @@ pub(crate) enum Action {
     Media(usize),
     Drive(usize),
     Inbox(usize),
+    FoldNotice(usize),
     Phone(usize),
     Pet(usize),
     Widget(usize),
@@ -174,8 +178,9 @@ pub(crate) enum Action {
     Update,
     RefreshUpdate,
     ProjectHome,
+    UpdateSource,
     CancelUpdate,
-    IslandTab(usize),
+    DownloadUpdate,
     Clear,
 }
 use Action as A;
@@ -183,6 +188,7 @@ type Hits = Vec<(Rect, Action)>;
 thread_local! {
     static EVENTS:RefCell<VecDeque<Msg>>=const{RefCell::new(VecDeque::new())};
     static SHELL:Cell<u32>=const{Cell::new(0)};
+    static LIGHT_EDITOR:Cell<H>=const{Cell::new(0)};
     static DARK_EDITOR:Cell<H>=const{Cell::new(0)};
 }
 unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
@@ -193,9 +199,16 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
         0x14 => return 1,
         0x4a => return search::copy(hwnd, l),
         code if search::message(code) => {}
+        0x133 if LIGHT_EDITOR.get() == hwnd => {
+            let dc = w as H;
+            SetTextColor(dc, bgr(0x162c49));
+            SetBkColor(dc, bgr(0xf8fafe));
+            SetDCBrushColor(dc, bgr(0xf8fafe));
+            return GetStockObject(18);
+        }
         0x133 if DARK_EDITOR.get() == hwnd || phone::dark_editor(hwnd) => {
             let dc = w as H;
-            let bg = bgr(0x1c293a);
+            let bg = bgr(if DARK_EDITOR.get() == hwnd { 0x152031 } else { 0x1c2839 });
             SetTextColor(dc, bgr(0xf2f6ff));
             SetBkColor(dc, bg);
             SetDCBrushColor(dc, bg);
@@ -217,6 +230,7 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
         | 0x201
         | 0x202
         | 0x203
+        | 0x204
         | 0x205
         | 0x207
         | 0x208
@@ -315,6 +329,7 @@ pub(crate) struct App {
     offset: usize,
     focus: usize,
     page: usize,
+    sections: preferences::Sections,
     selected: Option<usize>,
     prompt: Action,
     status: String,
@@ -348,7 +363,12 @@ fn name(group: &str) -> &str {
 fn option<'a>(cfg: &'a Value, key: &str) -> &'a Value {
     match key {
         "DarkSettings" | "Opacity" | "Fit" | "LabelSize" | "DesktopTransparency" => cfg.get("Appearance"),
-        "HideOpenApps" | "Scale" | "DisableMagnification" => cfg.get("Dock"),
+        "HideOpenApps"
+        | "Scale"
+        | "DisableMagnification"
+        | "DisableGenie"
+        | "DisableOpenAnimation"
+        | "DisableGlobalGenie" => cfg.get("Dock"),
         _ => cfg,
     }
 }
@@ -357,14 +377,21 @@ fn change<'a>(root: &'a mut Value, key: &str) -> &'a mut Value {
         "DarkSettings" | "Opacity" | "Fit" | "LabelSize" | "DesktopTransparency" => {
             root.options().field("Appearance")
         }
-        "HideOpenApps" | "Scale" | "DisableMagnification" => root.options().field("Dock"),
+        "HideOpenApps"
+        | "Scale"
+        | "DisableMagnification"
+        | "DisableGenie"
+        | "DisableOpenAnimation"
+        | "DisableGlobalGenie" => root.options().field("Dock"),
         _ => root.options(),
     }
 }
 impl App {
-    pub(crate) fn open(base: &Path, wake: H, testing: bool) -> Result<Self, String> {
-        let (store, root) = Store::open(base).map_err(|e| e.to_string())?;
-        let (mut windows, mut controls) = ([0; WINDOW_COUNT], [0; 4]);
+    fn prepare_windows(
+        windows: &mut [H; WINDOW_COUNT],
+        controls: &mut [H; 4],
+    ) -> Result<(Engine, H), String> {
+        let engine = Engine::new().ok_or("无法初始化绘图引擎")?;
         let logo;
         unsafe {
             let module = GetModuleHandleW(std::ptr::null());
@@ -386,7 +413,20 @@ impl App {
                 return Err("无法注册窗口类".into());
             }
             for (i, title) in TITLES.iter().enumerate() {
-                if matches!(i, PHONE | INBOX | WIDGETS | BAR | PET | STATUS | TOOLS | PREVIEW | WIFI_LIST) {
+                if matches!(
+                    i,
+                    PHONE
+                        | INBOX
+                        | WIDGETS
+                        | BAR
+                        | PET
+                        | STATUS
+                        | TOOLS
+                        | PREVIEW
+                        | WIFI_LIST
+                        | ENTRY
+                        | CARDS
+                ) {
                     continue;
                 }
                 windows[i] = CreateWindowExW(
@@ -435,10 +475,38 @@ impl App {
                     return Err("无法创建输入框".into());
                 }
                 SendMessageW(*h, 0xc5, if i == 3 { 128 } else { 512 }, 0);
-                let hint = wide(["搜索软件", "搜索设置", "搜索软件、分组或路径", "请输入内容"][i]);
+                let hint = wide(["搜索软件", "搜索设置", "名称、路径或分组", "请输入内容"][i]);
                 SendMessageW(*h, 0x1501, 1, hint.as_ptr() as H);
             }
         }
+        Ok((engine, logo))
+    }
+    pub(crate) fn open(base: &Path, wake: H, testing: bool) -> Result<(Engine, Self), String> {
+        let (mut windows, mut controls) = ([0; WINDOW_COUNT], [0; 4]);
+        // Only file IO and parsing leave the UI thread. The windows remain
+        // hidden and no shell hooks are installed until the profile succeeds.
+        let prepared = std::thread::scope(|scope| {
+            let read = || Store::open(base).map_err(|e| e.to_string());
+            if Store::large_library(base) {
+                if let Ok(worker) =
+                    std::thread::Builder::new().name("library-load".into()).spawn_scoped(scope, read)
+                {
+                    let ui = Self::prepare_windows(&mut windows, &mut controls);
+                    let library = worker.join().map_err(|_| "无法读取收纳库")??;
+                    return Ok::<_, String>((ui?, library));
+                }
+            }
+            let library = read()?;
+            Ok((Self::prepare_windows(&mut windows, &mut controls)?, library))
+        });
+        let ((engine, logo), (store, root)) = prepared.map_err(|error| {
+            for &window in windows.iter().rev().filter(|&&h| h != 0) {
+                unsafe {
+                    DestroyWindow(window);
+                }
+            }
+            error
+        })?;
         let mut app = App {
             windows,
             controls,
@@ -511,6 +579,7 @@ impl App {
             offset: 0,
             focus: 0,
             page: 0,
+            sections: Default::default(),
             selected: None,
             prompt: A::None,
             status: String::new(),
@@ -546,7 +615,7 @@ impl App {
                 }
             }
         }
-        Ok(app)
+        Ok((engine, app))
     }
     fn hotkey(&mut self) -> bool {
         let key = launch_options::shortcut(self.root.cfg());
@@ -575,6 +644,9 @@ impl App {
         }
     }
     fn show_panel(&mut self) {
+        if self.entry_modal() {
+            return;
+        }
         if self.backup.is_some() {
             show(self.windows[PREFS], !self.testing);
             return;
@@ -592,7 +664,8 @@ impl App {
         }
     }
     fn hide_panel(&mut self) {
-        self.dismiss_panel();
+        hide(self.windows[PANEL]);
+        self.reset_panel_view();
         self.release_list_icons();
     }
     fn release_list_icons(&mut self) {
@@ -603,8 +676,7 @@ impl App {
             pins.iter().any(|p| p.string() == path) || tasks.iter().any(|t| t.path == path)
         });
     }
-    fn dismiss_panel(&mut self) {
-        hide(self.windows[PANEL]);
+    fn reset_panel_view(&mut self) {
         self.stop_panel_effects();
         self.hover[PANEL] = A::None;
         self.wall.clear();
@@ -623,6 +695,9 @@ impl App {
         }
     }
     fn toggle_panel(&mut self) {
+        if self.entry_modal() {
+            return;
+        }
         if visible(self.windows[PANEL]) {
             self.hide_panel();
         } else {
@@ -630,17 +705,21 @@ impl App {
         }
     }
     fn settings(&mut self, page: usize) {
+        if self.entry_modal() {
+            return;
+        }
+        let replace_panel = self.backup.is_none() && visible(self.windows[PANEL]);
         if self.backup.is_none() {
             // Clear the panel filter once, before building the settings view.
             let reset = self.group != 0 || self.letter != 0;
             let searching = !self.query.is_empty();
             self.group = 0;
             self.letter = 0;
-            if visible(self.windows[PANEL]) || searching {
-                self.dismiss_panel();
+            if replace_panel || searching {
+                self.reset_panel_view();
             }
             self.backup = Some(self.root.clone());
-            if reset && !searching {
+            if reset && !searching && !self.unfiltered {
                 self.filter();
             }
             self.offset = 0;
@@ -650,14 +729,13 @@ impl App {
             // Keep only the rows that are also visible in the default
             // settings page. Avoid decoding these icons twice on transition.
             let apps = self.root.apps();
-            let kept = |path: &str| {
-                page == 0
-                    && self
-                        .view
-                        .iter()
-                        .take(5)
-                        .any(|&i| apps.get(i).is_some_and(|a| a.text("Target") == path))
-            };
+            let rows: [Option<&str>; 5] = std::array::from_fn(|row| {
+                if page != 0 {
+                    return None;
+                }
+                self.view.get(row).and_then(|&id| apps.get(id)).map(|app| app.text("Target"))
+            });
+            let kept = |path: &str| rows.contains(&Some(path));
             self.worker.retain_images(kept);
             let pins = self.root.pins();
             self.worker.retain_icons(|path| {
@@ -665,6 +743,9 @@ impl App {
                     || pins.iter().any(|p| p.string() == path)
                     || self.tasks.iter().any(|t| t.path == path)
             });
+        }
+        if self.page == 2 && page != 2 {
+            self.discard_pet_preview();
         }
         if self.page == 5 && page != 5 {
             self.cursor_close();
@@ -674,6 +755,10 @@ impl App {
         }
         self.launch.listening = false;
         self.history = Default::default();
+        self.sections = Default::default();
+        if self.page != page || page == 3 {
+            self.input_scale.set(0.);
+        }
         self.page = page;
         if page == 1 {
             self.read_login();
@@ -683,9 +768,29 @@ impl App {
         }
         self.prompt = A::None;
         self.inputs();
-        show(self.windows[PREFS], !self.testing);
+        let prefs = self.windows[PREFS];
+        let panel = self.windows[PANEL];
+        // Hiding the sole visible app window first can block in USER32 for
+        // hundreds of milliseconds. Publish both visibility changes together.
+        if replace_panel && swap_windows(panel, prefs) {
+            if !self.testing {
+                unsafe {
+                    SetForegroundWindow(prefs);
+                    SetFocus(prefs);
+                }
+            }
+            redraw(prefs);
+        } else {
+            show(prefs, !self.testing);
+            if replace_panel && visible(prefs) {
+                hide(panel);
+            }
+        }
     }
     fn finish(&mut self, save: bool) {
+        if self.entry_modal() {
+            return;
+        }
         if save && (self.library_busy() || self.appearance_busy()) {
             self.status = "正在处理图片，请稍后保存。".into();
             redraw(self.windows[PREFS]);
@@ -719,6 +824,7 @@ impl App {
         self.reset_widget();
         self.appearance_reset();
         self.gallery.clear();
+        self.discard_pet_preview();
         let mut rebuild = false;
         if let Some(backup) = self.backup.take() {
             let same = |key: &str| match (backup.get(key), self.root.get(key)) {
@@ -920,19 +1026,21 @@ impl App {
         let resized = self.input_scale.replace(zoom) != zoom;
         let visible = 3
             | if self.page == 0 || self.dock_editor_search() { 4 } else { 0 }
-            | if self.prompt != A::None { 8 } else { 0 };
+            | if !matches!(self.prompt, A::None | A::EditSoftware) { 8 } else { 0 };
         let changed = self.input_visible.replace(visible) ^ visible;
         if !resized && changed == 0 {
             return;
         }
-        let edits =
-            [self.search_edit(), rect(29, 65, 135, 22), rect(262, 211, 253, 22), rect(243, 561, 424, 25)];
+        let edits = self.input_rects();
         for (i, r) in edits.into_iter().enumerate() {
             let h = self.controls[i];
             let b = r.scaled(zoom);
             unsafe {
                 if resized {
-                    SendMessageW(h, 0x30, self.fonts.get(scale(14, zoom), 400) as usize, 1);
+                    let font = self.fonts.get(scale(14, zoom), 400);
+                    if SendMessageW(h, 0x31, 0, 0) != font {
+                        SendMessageW(h, 0x30, font as usize, 0);
+                    }
                     SetWindowPos(h, 0, b.x, b.y, b.w(), b.h(), 0x14);
                 }
                 if changed & (1 << i) != 0 {
@@ -941,11 +1049,19 @@ impl App {
             }
         }
     }
+    fn input_rects(&self) -> [Rect; 4] {
+        [
+            self.search_edit(),
+            rect(42, 67, 111, 22),
+            if self.page == 3 { rect(385, 259 - self.sections.y, 469, 22) } else { rect(252, 207, 398, 22) },
+            rect(243, 561, 424, 25),
+        ]
+    }
     fn ensure_window(&mut self, i: usize) -> bool {
         if self.windows[i] == 0 {
             self.windows[i] = unsafe {
                 CreateWindowExW(
-                    if i == BAR {
+                    if matches!(i, BAR | CARDS) {
                         0x08080088
                     } else if matches!(i, PET | TOOLS | PREVIEW) {
                         0x08000088
@@ -990,7 +1106,7 @@ impl App {
         true
     }
     fn place_status(&self) {
-        position(self.windows[STATUS], self.bar_status_bounds(), scale(16, self.dpi), true);
+        position(self.windows[STATUS], self.bar_status_bounds(), scale(19, self.dpi), true);
     }
     fn layout(&mut self) {
         self.network_close();
@@ -1072,14 +1188,22 @@ impl App {
             return;
         }
         let fonts = self.fonts.clone();
-        let Some(c) = Canvas::create(h, self.dpi, &fonts, matches!(i, PET | ISLAND | BAR | DOCK)) else {
+        let Some(c) = Canvas::create(h, self.dpi, &fonts, matches!(i, PET | ISLAND | BAR | DOCK | CARDS))
+        else {
             return;
         };
         let mut hits = std::mem::take(&mut self.hits[i]);
         hits.clear();
         match i {
+            CARDS => self.cards_view(&c, &mut hits),
+            ENTRY => self.entry_edit_view(&c, &mut hits),
             PANEL => self.panel(&c, &mut hits),
-            PREFS => self.preferences(&c, &mut hits),
+            PREFS => {
+                self.preferences(&c, &mut hits);
+                if self.page == 2 {
+                    self.schedule();
+                }
+            }
             DOCK => self.dock(&c, &mut hits),
             ISLAND => self.island(&c, &mut hits),
             BAR => self.bar(&c, &mut hits),
@@ -1092,6 +1216,16 @@ impl App {
             WIDGETS => self.widget_view(&c, &mut hits),
             PET => self.pet_view(&c, &mut hits),
             _ => {}
+        }
+        // Child EDIT windows paint independently. Include their own WM_PRINTCLIENT
+        // output in isolated captures, just as the desktop compositor does.
+        #[cfg(native_test)]
+        if i == PREFS && check::capturing() {
+            for (n, b) in self.input_rects().into_iter().enumerate().skip(1) {
+                if visible(self.controls[n]) {
+                    c.draw_editor(self.controls[n], b);
+                }
+            }
         }
         self.hits[i] = hits;
     }
@@ -1158,12 +1292,15 @@ impl App {
             self.layout();
         }
         if icons {
+            if self.prompt == A::EditSoftware {
+                redraw(self.windows[ENTRY]);
+            }
             if self.expanded && self.has_inline_notices() {
                 redraw(self.windows[ISLAND]);
             }
             // E.g. an icon from the previously visible panel should not
             // repaint a preferences form or restart the island renderer.
-            for index in [DOCK, BAR, INBOX, PANEL, PREVIEW] {
+            for index in [DOCK, BAR, INBOX, PANEL, PREVIEW, CARDS] {
                 let h = self.windows[index];
                 if visible(h) {
                     redraw(h);
@@ -1212,8 +1349,13 @@ impl App {
             redraw(self.windows[INBOX]);
             redraw(self.windows[ISLAND]);
             redraw(self.windows[PREFS]);
-        } else if self.updates.percent().is_some() && visible(self.windows[PREFS]) && self.page == 6 {
-            redraw(self.windows[PREFS]);
+        } else if self.updates.percent().is_some() {
+            if visible(self.windows[PREFS]) && self.page == 6 {
+                redraw(self.windows[PREFS]);
+            }
+            if self.expanded && self.has_inline_notices() {
+                redraw(self.windows[ISLAND]);
+            }
         }
     }
     fn start_update(&mut self) {
@@ -1274,6 +1416,7 @@ impl App {
         self.drive_tick();
         let had_notices = self.has_inline_notices();
         self.inbox_tick();
+        self.cards_tick(Instant::now());
         if self.expanded && had_notices != self.has_inline_notices() {
             self.arrange_island();
         }
@@ -1282,7 +1425,9 @@ impl App {
         if self.gallery.collect() {
             redraw(self.windows[PREFS]);
         }
-        self.index_tick();
+        if self.prompt != A::EditSoftware {
+            self.index_tick();
+        }
         if self.wall.finished() {
             redraw(self.windows[PANEL]);
         }
@@ -1291,7 +1436,7 @@ impl App {
         }
         let p = cursor();
         for (i, &h) in self.windows.iter().enumerate() {
-            if self.hover[i] != A::None && !bounds(h).inside(p) {
+            if !matches!(i, TOOLS | CARDS) && self.hover[i] != A::None && !bounds(h).inside(p) {
                 self.hover[i] = A::None;
                 redraw(h);
             }
@@ -1341,6 +1486,19 @@ impl App {
             x: scale(m.l as i16 as i32, 1. / self.dpi),
             y: scale((m.l >> 16) as i16 as i32, 1. / self.dpi),
         };
+        if self.prompt == A::EditSoftware {
+            if m.id == 0x233 {
+                let _ = drop_paths(m.w as H);
+                return;
+            }
+            if i == ENTRY && m.id == 0x111 {
+                redraw(m.hwnd);
+                return;
+            }
+            if i != ENTRY && matches!(m.id, 0x10 | 0x201..=0x209 | 0x20a | 0x312 | 0x8119 | 0x111) {
+                return;
+            }
+        }
         if m.id == 0x203 {
             let hit = self.hit(i, p);
             if i == BAR && self.split_bar() && m.w & 12 == 0 && matches!(hit, A::Task(_) | A::Pin(_)) {
@@ -1378,6 +1536,10 @@ impl App {
             return;
         }
         if self.updates.installing() && !matches!(m.id, 0x0f | 0x113 | work::READY) {
+            return;
+        }
+
+        if i == PREFS && self.section_event(&m, p) {
             return;
         }
         if i == PREFS && self.dock_editor_event(&m, p) {
@@ -1424,8 +1586,18 @@ impl App {
             }
             0x10 => self.action(i, A::Close),
             0x7e => self.layout(),
+            0x113 if i == TOOLS && m.w == 2 => self.tool_frame(),
+            0x113 if i == PREFS && m.w == 9 => self.finder_tick(),
             0x113 if i == PANEL && m.w == 1 => self.timer(),
-            0x113 if i == TOOLS && m.w == 1 => self.tools_tick(),
+            0x113 if (i == TOOLS && m.w == 1) || (i == DOCK && m.w == 3) => self.tools_tick(),
+            0x113 if i == ISLAND && m.w == 3 => {
+                unsafe {
+                    KillTimer(m.hwnd, 3);
+                }
+                if self.animation.finish_island_leave() && visible(m.hwnd) {
+                    self.expand(self.island_contains(cursor()));
+                }
+            }
             0x219 if i == PANEL => {
                 self.phone_device_change(m.w);
                 self.drive_changed();
@@ -1440,6 +1612,9 @@ impl App {
             },
             work::READY => self.results(),
             0x111 if m.w >> 16 == 0x300 => {
+                if self.prompt == A::EditSoftware {
+                    return;
+                }
                 if m.l == self.controls[1] && self.backup.is_some() {
                     self.find_setting(&title(m.l));
                 } else if (m.l == self.controls[0] && self.backup.is_none())
@@ -1458,7 +1633,14 @@ impl App {
                 }
             }
             0x233 if i == ISLAND => self.drive_drop(drop_paths(m.w as H)),
-            0x233 => self.scan(drop_paths(m.w as H).into_iter().map(PathBuf::from).collect(), false),
+            0x233 => {
+                let paths: Vec<_> = drop_paths(m.w as H).into_iter().map(PathBuf::from).collect();
+                if i != PREFS
+                    || self.prompt == A::None && !self.drop_pet_gif(&paths) && !self.drop_wallpaper(&paths)
+                {
+                    self.scan(paths, false);
+                }
+            }
             0x200 => {
                 let a = self.hit(i, p);
                 if self.hover[i] != a {
@@ -1476,6 +1658,12 @@ impl App {
                             }
                             self.leave_query_editor();
                         }
+                    }
+                    if i == TOOLS {
+                        self.tool_hover(a);
+                    }
+                    if i == CARDS {
+                        self.card_leave(a);
                     }
                     self.hover[i] = a;
                     redraw(m.hwnd);
@@ -1497,13 +1685,23 @@ impl App {
             }
             0x201 => {
                 self.drag = Some((i, self.hit(i, p), p));
+                if matches!(i, PREFS | ENTRY) {
+                    redraw(m.hwnd);
+                }
                 if !self.testing {
                     unsafe {
                         SetCapture(m.hwnd);
                     }
                 }
             }
+            0x215 if matches!(i, PREFS | ENTRY) && self.drag.is_some_and(|d| d.0 == i) => {
+                self.drag = None;
+                redraw(m.hwnd);
+            }
             0x202 => {
+                if matches!(i, PREFS | ENTRY) {
+                    redraw(m.hwnd);
+                }
                 if !self.testing {
                     unsafe {
                         ReleaseCapture();
@@ -1531,7 +1729,13 @@ impl App {
                     }
                 }
             }
-            0x205 => self.context(i, self.hit(i, p)),
+            // TopBarMenus opens on press before the strip can become click-through.
+            0x204 if i == BAR && self.drag.is_none() => {
+                self.bar_click = None;
+                self.bar_middle = None;
+                self.context(i, self.hit(i, p));
+            }
+            0x205 if i != BAR => self.context(i, self.hit(i, p)),
             0x207 | 0x209 if i == BAR && self.split_bar() => {
                 self.bar_middle = self.bar_click_key(self.hit(i, p));
             }
@@ -1542,20 +1746,16 @@ impl App {
                     self.bar_modified_click(hit, 4);
                 }
             }
+            0x20a if i == ENTRY => self.entry_wheel((m.w >> 16) as i16 > 0),
             0x20a if i == ISLAND => self.island_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == INBOX => self.inbox_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
+            0x20a if i == STATUS => self.calendar_wheel(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == WIDGETS => self.widget_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 }),
             0x20a if i == PREFS && self.page == 6 => {
                 self.history_scroll(if (m.w >> 16) as i16 > 0 { -1 } else { 1 });
             }
             0x20a if i == PREFS && self.page == 5 => {
                 self.cursor_action(if (m.w >> 16) as i16 > 0 { 1 } else { 2 })
-            }
-            0x20a if i == PREFS && self.page == 2 && self.island_tab == 1 => {
-                let count = self.root.cfg().get("IslandTodos").array().len();
-                let step = if (m.w >> 16) as i16 > 0 { -1 } else { 1 };
-                self.todo_start = self.todo_start.saturating_add_signed(step).min(count.saturating_sub(6));
-                redraw(m.hwnd);
             }
             0x20a if i <= PREFS => {
                 let direction = if (m.w >> 16) as i16 > 0 { -1 } else { 1 };
@@ -1581,7 +1781,26 @@ impl App {
             self.show_panel();
         }
         let mut m = Msg::default();
+        let mut hints = hints::Hints::default();
         while self.running && unsafe { GetMessageW(&mut m, 0, 0, 0) } > 0 {
+            if self.prompt == A::EditSoftware && m.id == 0x20a {
+                self.entry_wheel((m.w >> 16) as i16 > 0);
+                continue;
+            }
+            if self.prompt == A::EditSoftware && matches!(m.id, 0x100 | 0x104) {
+                if !self.entry_key(&m) {
+                    unsafe {
+                        TranslateMessage(&m);
+                        DispatchMessageW(&m);
+                    }
+                }
+                self.drain();
+                continue;
+            }
+            hints.relay(self, &m);
+            if m.id == 0x100 && m.hwnd != 0 && m.hwnd == self.windows[STATUS] && self.calendar_key(m.w) {
+                continue;
+            }
             if m.id == 0x100 && m.w == 27 && m.hwnd == self.windows[STATUS] && m.hwnd != 0 {
                 hide(m.hwnd);
                 continue;
@@ -1620,8 +1839,29 @@ impl App {
         }
     }
 }
+fn swap_windows(panel: H, prefs: H) -> bool {
+    extern "system" {
+        fn BeginDeferWindowPos(n: i32) -> H;
+        fn DeferWindowPos(batch: H, window: H, after: H, x: i32, y: i32, w: i32, h: i32, flags: u32) -> H;
+        fn EndDeferWindowPos(batch: H) -> i32;
+    }
+    const STILL: u32 = 0x01 | 0x02 | 0x10; // NOSIZE | NOMOVE | NOACTIVATE
+    unsafe {
+        let mut batch = BeginDeferWindowPos(2);
+        for (window, flags) in [(prefs, STILL | 0x40), (panel, STILL | 0x04 | 0x80)] {
+            if batch == 0 {
+                return false;
+            }
+            batch = DeferWindowPos(batch, window, 0, 0, 0, 0, 0, flags);
+        }
+        batch != 0 && EndDeferWindowPos(batch) != 0 && visible(prefs) && !visible(panel)
+    }
+}
 impl Drop for App {
     fn drop(&mut self) {
+        if self.prompt == A::EditSoftware {
+            self.entry_edit_action(A::Cancel);
+        }
         self.taskbar.release();
         self.complete_history();
         self.cancel_island_editor();
@@ -1671,8 +1911,7 @@ pub(crate) fn run() -> i32 {
         let com = CoInitializeEx(0, 2) >= 0;
         let result = (|| {
             let base = std::env::var_os("LOCALAPPDATA").ok_or("缺少本地应用数据目录")?;
-            let _graphics = Engine::new().ok_or("无法初始化绘图引擎")?;
-            let mut app = App::open(Path::new(&base), wake as H, false)?;
+            let (_graphics, mut app) = App::open(Path::new(&base), wake as H, false)?;
             app.pump(startup);
             Ok::<(), String>(())
         })();

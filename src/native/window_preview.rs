@@ -385,7 +385,7 @@ impl App {
     }
     pub(super) fn preview_pointer(&mut self, i: usize, m: &Msg, p: Point) -> bool {
         if i != PREVIEW {
-            if matches!(m.id, 0x201 | 0x205 | 0x207 | 0x209 | 0x312 | 0x8119 | 0x7e) {
+            if matches!(m.id, 0x201 | 0x204 | 0x205 | 0x207 | 0x209 | 0x312 | 0x8119 | 0x7e) {
                 self.preview_close();
             } else if m.id == 0x200 && matches!(i, BAR | DOCK | TOOLS) && self.drag.is_none() && m.w & 19 == 0
             {

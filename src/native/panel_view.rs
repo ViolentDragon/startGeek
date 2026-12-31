@@ -220,13 +220,17 @@ impl App {
         let side = p.group_row == 1;
         let top = p.group_row == 0;
         let room = if side { c.h - 90 } else { c.w - 2 * p.group_inset - 2 };
+        let upright = |title: &str| title.chars().any(|ch| ('\u{2e80}'..='\u{9fff}').contains(&ch));
         let measure = |i: usize| {
             let title = name(&self.groups[i]);
             let count = self.group_counts.get(i).copied().unwrap_or(0);
+            let vertical = side && upright(title);
             let text = title
                 .chars()
                 .map(|ch| {
-                    if ch.is_ascii() {
+                    if vertical {
+                        16
+                    } else if ch.is_ascii() {
                         8
                     } else if side {
                         16
@@ -297,7 +301,7 @@ impl App {
             }
             let color = if selected { 0x174b9a } else { 0x24314a };
             let icon = if side { rect(b.x, b.y + 6, 30, 16) } else { rect(b.x + 9, b.y, 16, 30) };
-            c.glyph(icon, 0xe8b7, 14, accent);
+            c.folder_mark(icon, accent, selected, false);
             let count_box = if side {
                 rect(b.x + 2, b.bottom - 24, 26, 18)
             } else {
@@ -308,7 +312,11 @@ impl App {
                 c.center(count_box, &count.to_string(), 12, if selected { 0x174b9a } else { 0x405672 });
             }
             let title = name(&self.groups[i]);
-            if side {
+            if side && !upright(title) {
+                let length = (count_box.y - b.y - 31).max(1);
+                let area = rect(b.x + (b.w() - length) / 2, b.y + 26 + length / 2 - 10, length, 20);
+                animation::rotate(c, area, 90., || c.center(area, title, 13, color));
+            } else if side {
                 let mut y = b.y + 29;
                 for ch in title.chars() {
                     if y + 16 > count_box.y {
@@ -370,6 +378,8 @@ impl App {
         }
     }
     pub(super) fn panel(&mut self, c: &Canvas, hits: &mut Hits) {
+        let frame_time = Instant::now();
+        self.observe_selection(frame_time);
         let cfg = self.root.cfg();
         let theme = cfg.get("Appearance");
         let index = WALLS.iter().position(|w| w.1 == theme.text("WallpaperId")).unwrap_or(0);
@@ -414,12 +424,12 @@ impl App {
             let item =
                 if indexed { &self.index.items[id - self.root.apps().len()] } else { &self.root.apps()[id] };
             let (b, mut icon, text) = tile(k as i32);
-            let selected = self.focus == v.first as usize + k;
-            if selected {
-                icon.y -= 1;
-                icon.bottom -= 1;
-                c.box_at(icon.inset(-3), 20, 0xffffff, 0xffffff);
-                c.fill(icon.inset(-2), 19, accent);
+            let opacity = self.animation.tile_opacity(id, frame_time);
+            if opacity > 0. {
+                let lift = opacity.round() as i32;
+                icon.y -= lift;
+                icon.bottom -= lift;
+                c.selection_ring(icon.inset(-3), accent, opacity);
             }
             c.tint(rect(icon.x + 1, icon.y + 3, 58, 58), 16, 0x3e527f, 40);
             c.tint(icon.inset(1), 16, 0xffffff, 190);
@@ -454,7 +464,7 @@ impl App {
             } else if item.flag("IsNew") {
                 let badge = rect(icon.right - 24, icon.y, 36, 16);
                 c.box_at(badge, 8, 0xd42147, 0xffffff);
-                c.center(badge, "NEW", 10, 0xffffff);
+                c.center_bold(badge, "NEW", 10, 0xffffff);
             }
             c.app_label(text, item.text("Name"), size, fixed.unwrap_or_else(|| inks[k]));
         }

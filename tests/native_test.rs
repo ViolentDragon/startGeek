@@ -61,6 +61,9 @@ pub(crate) unsafe fn snapshot(bmp: H) {
     assert_eq!(GdipSaveImageToFile(image, wide(path.to_str().unwrap()).as_ptr(), png.as_ptr(), 0), 0);
     GdipDisposeImage(image);
 }
+pub(super) fn capturing() -> bool {
+    SHOT.with(|s| s.borrow().is_some())
+}
 pub(super) fn capture(app: &mut App, base: &Path, i: usize, file: &str) {
     let path = base.join(format!("{file}.png"));
     SHOT.with(|slot| *slot.borrow_mut() = Some(path.clone()));
@@ -150,10 +153,10 @@ unsafe fn suite(base: &Path, total: usize) {
     let then = Instant::now();
     SetProcessDpiAwarenessContext(-4);
     assert!(CoInitializeEx(0, 2) >= 0);
-    let engine = Engine::new().unwrap();
-    let mut app = App::open(base, 0, true).unwrap();
+    let (engine, mut app) = App::open(base, 0, true).unwrap();
     assert_eq!(fs::read(app.store.directory().join("calendar.json")).unwrap(), b"[]");
     let open = then.elapsed();
+    assert_eq!(Store::large_library(base), total == 10000);
     assert_eq!(app.root.apps().len(), total);
     assert!([INBOX, PHONE, WIDGETS, BAR, PET].iter().all(|&i| app.windows[i] == 0));
     assert_eq!(app.initials.len(), total);
@@ -292,11 +295,14 @@ unsafe fn suite(base: &Path, total: usize) {
         app.preview_check(base);
         log("PASS appearance, input, login preferences, settings search and thumbnail fixtures");
         app.settings(0);
-        app.action(PREFS, A::Group(1));
         click(&mut app, PREFS, A::DefaultGroup);
+        let prior = app.view.clone();
+        app.action(PREFS, A::Select("DisplayCategory", 1));
+        assert_eq!(app.view, prior);
+        assert_eq!(app.group, 0);
         assert_eq!(app.root.default_group(&app.groups), 1);
-        app.action(PREFS, A::Group(0));
         click(&mut app, PREFS, A::DefaultGroup);
+        app.action(PREFS, A::Select("DisplayCategory", 0));
         assert_eq!(app.root.default_group(&app.groups), 0);
         app.dock_editor_check(base);
         app.tray_check(base);
@@ -304,12 +310,15 @@ unsafe fn suite(base: &Path, total: usize) {
         log("PASS library editing, groups, icon round trips, Dock pins, quick settings and tray");
         crate::taskbar_guard::recovery::check(base);
         taskbar::check();
-        app.settings(3);
-        app.paint(PREFS);
+        app.settings(1);
+        click(&mut app, PREFS, A::Section(1));
         click(&mut app, PREFS, A::Toggle("HideWindowsTaskbar"));
+        app.settings(3);
         assert!(app.root.cfg().flag("HideWindowsTaskbar") && !app.root.cfg().flag("HideDock"));
         click(&mut app, PREFS, A::Toggle("HideDock"));
         assert!(!app.root.cfg().flag("HideWindowsTaskbar") && app.root.cfg().flag("HideDock"));
+        app.settings(1);
+        click(&mut app, PREFS, A::Section(1));
         click(&mut app, PREFS, A::Toggle("HideWindowsTaskbar"));
         assert!(visible(app.windows[DOCK]));
         app.finish(false);
@@ -318,8 +327,11 @@ unsafe fn suite(base: &Path, total: usize) {
         app.settings(0);
         log("PASS simulated dual-monitor taskbar, recovery, malformed journal and cancelled draft");
         app.settings(2);
-        app.island_tab = 2;
+        click(&mut app, PREFS, A::Section(1));
         for id in [17, 18, 8] {
+            if id == 8 {
+                click(&mut app, PREFS, A::Section(3));
+            }
             app.paint(PREFS);
             click(&mut app, PREFS, A::Pet(id));
             assert_eq!(pet::wall_source(app.root.cfg()), id as u32);
@@ -344,9 +356,9 @@ unsafe fn suite(base: &Path, total: usize) {
             assert_ne!(app.windows[i], 0);
         }
         app.settings(2);
-        app.action(PREFS, A::IslandTab(2));
+        click(&mut app, PREFS, A::Section(1));
         capture(&mut app, base, PREFS, "pet-settings");
-        app.action(PREFS, A::IslandTab(0));
+        click(&mut app, PREFS, A::Section(0));
         capture(&mut app, base, PREFS, "island-settings");
         log("PASS inbox, Android fixtures, animations, pet, cursor themes, weather, news and calendar");
         if let Some(path) = env::var_os("QIGE_VERIFY_PREVIEW") {
@@ -356,7 +368,9 @@ unsafe fn suite(base: &Path, total: usize) {
         app.settings(0);
         app.action(PREFS, A::Clear);
         click(&mut app, PREFS, A::Entry(0));
-        click(&mut app, PREFS, A::EditName);
+        app.paint(PREFS);
+        assert!(app.hits[PREFS].iter().any(|(_, a)| *a == A::EditSoftware));
+        assert!(app.library_key(PREFS, 113));
         set_text(app.controls[3], "新名称");
         click(&mut app, PREFS, A::Submit);
         assert_eq!(app.root.apps()[0].text("Name"), "新名称");
@@ -368,6 +382,32 @@ unsafe fn suite(base: &Path, total: usize) {
         capture(&mut app, base, PANEL, "panel");
         assert!(app.key(116) && app.backup.is_some());
         assert!(app.key(116) && app.backup.is_none());
+        // Launcher.Edit persists a single row without accepting pending preferences.
+        app.show_panel();
+        app.open_entry(0, PANEL);
+        assert!(visible(app.windows[ENTRY]) && !visible(app.windows[PREFS]));
+        let fields = app.entry_fields();
+        set_text(fields[0], "取消此项");
+        assert!(app.entry_key(&Msg { hwnd: fields[0], id: 0x100, w: 27, ..Msg::default() }));
+        assert!(visible(app.windows[PANEL]) && app.windows[ENTRY] == 0);
+        assert_eq!(app.root.apps()[0].text("Name"), "测试软件 0");
+        app.open_entry(0, PANEL);
+        let fields = app.entry_fields();
+        set_text(fields[0], "独立保存");
+        assert!(app.entry_key(&Msg { hwnd: fields[0], id: 0x100, w: 13, ..Msg::default() }));
+        assert_eq!(app.root.apps()[0].text("Name"), "独立保存");
+        app.settings(0);
+        app.root.options().set("DraftOnly", true);
+        app.library_select(0);
+        app.action(PREFS, A::EditSoftware);
+        set_text(app.entry_fields()[0], "测试软件 0");
+        app.action(ENTRY, A::Submit);
+        assert!(app.root.cfg().flag("DraftOnly"));
+        app.finish(false);
+        assert_eq!(app.root.apps()[0].text("Name"), "测试软件 0");
+        let disk = fs::read_to_string(app.store.directory().join("library.json")).unwrap();
+        assert!(!disk.contains("DraftOnly") && !disk.contains("独立保存"));
+        log("PASS owned entry editor, cancel, direct persistence and independent preference draft");
         let saved = app.root.clone();
         let long = "这是一个超过一行宽度的软件名称";
         assert_eq!(
@@ -482,11 +522,14 @@ unsafe fn suite(base: &Path, total: usize) {
         app.reorder(BAR, A::Task(0), A::None, Point { x: 4000, y: 12 });
         assert_eq!(app.ordering()[1], vec!["pid:0"]);
         capture(&mut app, base, BAR, "bar");
-        click(&mut app, PREFS, A::Page(7));
+        click(&mut app, PREFS, A::Section(0));
+        actions::tile_menu_check();
+        hints::check(&app);
         app.indicator_check();
         app.network_check(base);
         app.bar_layout_check(base);
         log("PASS four bar edges, vertical drag, overflow and reservation lifecycle");
+        app.reveal_setting(A::BarItem(256));
         let orig = app.bar_flags();
         for flag in [256, 512, 1024, 2048] {
             click(&mut app, PREFS, A::BarItem(flag));
@@ -577,7 +620,7 @@ unsafe fn suite(base: &Path, total: usize) {
         assert!(app.root.pins()[0].string().ends_with("notepad.exe"));
         capture(&mut app, base, DOCK, "dock");
         click(&mut app, PREFS, A::Page(2));
-        click(&mut app, PREFS, A::IslandTab(1));
+        click(&mut app, PREFS, A::Section(3));
         click(&mut app, PREFS, A::NewTodo);
         set_text(app.controls[3], "整理收纳库");
         click(&mut app, PREFS, A::Submit);
@@ -586,8 +629,10 @@ unsafe fn suite(base: &Path, total: usize) {
         assert!(app.root.cfg().get("IslandTodos").array()[0].flag("Done"));
         capture(&mut app, base, ISLAND, "island");
         click(&mut app, PREFS, A::Page(4));
+        click(&mut app, PREFS, A::Section(2));
         click(&mut app, PREFS, A::Wallpaper(1));
-        click(&mut app, PREFS, A::Toggle("DarkSettings"));
+        click(&mut app, PREFS, A::Section(0));
+        click(&mut app, PREFS, A::Select("SettingsTheme", 1));
         app.action(PREFS, A::Select("LabelMode", 2));
         app.action(PREFS, A::Select("TabMode", 1));
         app.settings(2);

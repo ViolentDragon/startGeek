@@ -54,7 +54,6 @@ impl App {
     pub(super) fn history_view(&mut self, f: &mut Form) -> bool {
         let state = &mut self.history;
         if !state.open {
-            f.button(rect(225, 561, 260, 38), A::History(OPEN), "更新日志", false);
             return false;
         }
         let c = f.c;

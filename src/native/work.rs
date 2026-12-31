@@ -251,7 +251,7 @@ impl Worker {
     pub fn launch(&self, path: String) {
         self.execute(path, String::new());
     }
-    fn execute(&self, path: String, args: String) {
+    pub(crate) fn execute(&self, path: String, args: String) {
         let (panel, tx) = (self.panel, self.tx.clone());
         thread::spawn(move || {
             let (cmd, target) = match path.strip_prefix("shell:AppsFolder\\") {

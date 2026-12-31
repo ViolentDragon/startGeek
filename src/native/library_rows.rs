@@ -8,7 +8,7 @@ fn scroll_mark(f: &Form, offset: usize, len: usize) {
     }
     let height = (254 * ROWS / len).max(18);
     let y = 290 + (254 - height) * offset.min(len - ROWS) / (len - ROWS);
-    f.c.fill(rect(939, y as i32, 5, height as i32), 3, f.s.muted);
+    f.c.fill(rect(887, y as i32, 5, height as i32), 3, f.s.muted);
 }
 fn header_button(f: &mut Form, b: Rect, id: usize, label: &str) {
     let a = A::Library(id);
@@ -19,6 +19,9 @@ fn header_button(f: &mut Form, b: Rect, id: usize, label: &str) {
     f.hits.push((b, a));
 }
 impl App {
+    pub(in super::super) fn selection_count(&self) -> usize {
+        self.chosen_len()
+    }
     pub(in super::super) fn library_rows(&mut self, f: &mut Form) {
         let c = f.c;
         c.box_at(rect(217, 248, 735, 306), 14, f.s.card, f.s.stroke);
@@ -32,82 +35,113 @@ impl App {
             return;
         }
         let n = self.chosen_len();
-        let caption = if n == 0 {
-            format!("名称与位置   ·   {} 项", self.view.len())
-        } else {
-            format!("已选 {n} / {} 项", self.view.len())
-        };
-        c.bold(rect(237, 249, 276, 35), &caption, 13, f.s.text);
-        if n > 0 {
-            header_button(f, rect(599, 251, 104, 31), CLEAR, "取消选择");
+        c.bold(rect(234, 249, 240, 35), "名称与位置", 12, f.s.body);
+        c.text(rect(790, 249, 155, 35), "可直接拖入软件或快捷方式", 12, f.s.muted);
+        if !self.view.is_empty() {
+            self.finder_letters(c, f.hits, f.s.body, f.s.muted, f.s.accent);
         }
-        if n < self.view.len() {
-            header_button(f, rect(704, 251, 120, 31), ALL, "全选当前结果");
-        }
-        header_button(f, rect(825, 251, 115, 31), MANAGE, "管理分组");
-        self.finder_letters(c, f.hits, f.s.highlight, f.s.muted, f.s.accent);
         let apps = self.root.apps();
         for (row, &i) in self.view.iter().skip(self.offset).take(ROWS).enumerate() {
             let Some(entry) = apps.get(i) else { continue };
-            let b = rect(223, 310 + row as i32 * 48, 714, 47);
+            let b = rect(223, 290 + row as i32 * 51, 660, 50);
             let toggle = A::Library(ITEM + i);
             let active = self.chosen(i);
-            if active || f.hot == A::Entry(i) || f.hot == toggle {
-                c.fill(b, 8, f.s.soft);
-            }
-            let tick = rect(236, b.y + 15, 17, 17);
             if active {
-                c.fill(tick, 5, f.s.accent);
-                c.glyph(tick, 0xe73e, 11, 0xffffff);
-            } else {
-                c.box_at(tick, 5, f.s.card, if f.hot == toggle { f.s.highlight } else { f.s.muted });
+                c.box_at(b, 8, f.s.selected, f.s.selection_line);
+            } else if f.hot == A::Entry(i) || f.hot == toggle {
+                c.fill(b, 8, f.s.hover);
             }
-            icon(c, &mut self.worker, rect(266, b.y + 7, 32, 32), entry.text("Target"), Some(entry));
-            c.bold(rect(309, b.y + 2, 430, 22), entry.text("Name"), 14, f.s.text);
-            c.text(rect(309, b.y + 24, 430, 20), entry.text("Target"), 12, f.s.muted);
-            if self.pin(entry.text("Target")) {
-                c.glyph(rect(749, b.y, 31, 47), 0xe718, 14, f.s.highlight);
+            icon(c, &mut self.worker, rect(234, b.y + 9, 32, 32), entry.text("Target"), Some(entry));
+            if active {
+                let mark = rect(253, b.y + 27, 17, 17);
+                c.box_at(mark, 9, f.s.accent, 0xffffff);
+                c.glyph(mark, 0xe73e, 11, 0xffffff);
             }
-            let badge = rect(787, b.y + 11, 135, 25);
             let label = if entry.flag("AllOnly") { "仅全部收纳" } else { name(entry.text("Category")) };
-            c.fill(badge, 7, if active { f.s.card } else { f.s.soft });
+            let w = (16 + label.chars().count() as i32 * 12).min(124);
+            let badge = rect(b.right - w - 10, b.y + 12, w, 25);
+            c.fill(badge, 6, f.s.soft);
             c.center(badge, label, 12, f.s.highlight);
-            f.hits.push((rect(b.x, b.y, 40, b.h()), toggle));
-            f.hits.push((rect(b.x + 40, b.y, b.w() - 40, b.h()), A::Entry(i)));
+            let line = badge.x - 286;
+            c.bold(rect(276, b.y + 3, line, 21), entry.text("Name"), 14, f.s.text);
+            let target = entry.text("Target");
+            let leaf = target.rsplit(['\\', '/']).next().unwrap_or(target);
+            let pos = target.len() - leaf.len();
+            let prefix = &target[..pos];
+            let width =
+                |text: &str| text.chars().take(128).map(|ch| if ch.is_ascii() { 7 } else { 12 }).sum::<i32>();
+            if width(target) <= line || prefix.is_empty() {
+                c.text(rect(276, b.y + 25, line, 20), target, 12, f.s.muted);
+            } else {
+                let tail = width(leaf).min(168);
+                c.text(rect(276, b.y + 25, line - tail, 20), prefix, 12, f.s.muted);
+                c.text(rect(276 + line - tail, b.y + 25, tail, 20), leaf, 12, f.s.muted);
+            }
+            f.hits.push((rect(b.x, b.y, 48, b.h()), toggle));
+            f.hits.push((rect(b.x + 48, b.y, b.w() - 48, b.h()), A::Entry(i)));
         }
         scroll_mark(f, self.offset, self.view.len());
         if self.view.is_empty() {
-            let message = if apps.is_empty() {
-                "暂无软件，可拖入快捷方式或从开始菜单添加"
-            } else {
-                "没有匹配的软件，试试清除筛选"
-            };
-            c.center(rect(221, 366, 724, 70), message, 15, f.s.muted);
-        }
-        if self.prompt != A::None {
-            return;
-        }
-        if n > 1 {
-            c.text(rect(218, 565, 148, 37), &format!("已选 {n} 项"), 14, f.s.highlight);
-            f.button(rect(385, 565, 132, 37), A::Library(PIN), "固定到 Dock", false);
-            f.button(rect(526, 565, 128, 37), A::Library(UNPIN), "取消固定", false);
-            f.button(rect(663, 565, 134, 37), A::Library(MOVE), "移动到分组", false);
-            f.button(rect(806, 565, 146, 37), A::Library(REMOVE), "移出收纳库", false);
-        } else if let Some(item) = self.selected.and_then(|i| apps.get(i)) {
-            let label =
-                if self.pin(item.text("Target")) { "从 Dock 取消固定" } else { "固定到 Dock" };
-            f.button(rect(217, 565, 145, 37), A::TogglePin, label, false);
-            f.button(rect(466, 565, 108, 37), A::Library(ICON), "编辑图标", false);
-            f.button(rect(583, 565, 108, 37), A::EditName, "编辑名称", false);
-            f.button(rect(700, 565, 120, 37), A::EditGroupMove, "移动到分组", false);
-            f.button(rect(829, 565, 123, 37), A::Remove, "移出收纳库", false);
-        } else {
-            c.text(
-                rect(218, 564, 716, 38),
-                "勾选软件进行批量操作    ·    Ctrl 多选    ·    Shift 连选    ·    Ctrl + A 全选",
-                13,
+            let empty = self.query.is_empty();
+            c.glyph(rect(559, 371, 50, 37), 0xe8b7, 32, f.s.highlight);
+            c.center_bold(
+                rect(221, 417, 724, 25),
+                if empty { "还没有收纳软件" } else { "未找到匹配的软件" },
+                16,
+                f.s.text,
+            );
+            c.center(
+                rect(221, 444, 724, 22),
+                if empty {
+                    "将软件拖到这里，或从上方选择添加方式"
+                } else {
+                    "换个关键词，或按 Esc 清空搜索"
+                },
+                12,
                 f.s.muted,
             );
+        }
+        if !matches!(self.prompt, A::None | A::EditSoftware) {
+            return;
+        }
+        for (x, w, label, action, on) in [
+            (217, 110, "全选当前结果", A::Library(ALL), n < self.view.len()),
+            (645, 103, "编辑软件", A::EditSoftware, n == 1),
+            (754, 96, "移动到分组", A::Library(MOVE), n != 0),
+            (856, 96, "移出收纳库", A::Library(REMOVE), n != 0),
+        ] {
+            let b = rect(x, 565, w, 37);
+            if on && action == A::EditSoftware {
+                f.icon_button(b, action, 0xe70f, label, false);
+                continue;
+            }
+            c.box_at(
+                b,
+                9,
+                if !on {
+                    f.s.field
+                } else if f.hot == action {
+                    f.s.hover
+                } else {
+                    f.s.card
+                },
+                if on { f.s.stroke } else { f.s.line },
+            );
+            c.center(
+                b,
+                label,
+                13,
+                if !on {
+                    f.s.off
+                } else if action == A::Library(REMOVE) {
+                    f.s.danger
+                } else {
+                    f.s.body
+                },
+            );
+            if on {
+                f.hits.push((b, action));
+            }
         }
     }
     fn library_groups(&self, f: &mut Form) {
@@ -136,7 +170,7 @@ impl App {
             f.hits.push((b, action));
         }
         scroll_mark(f, self.editor.scroll, count);
-        if self.prompt != A::None {
+        if !matches!(self.prompt, A::None | A::EditSoftware) {
             return;
         }
         f.button(rect(217, 565, 130, 37), A::EditGroup, "新建分组", false);
@@ -182,7 +216,7 @@ impl App {
             c.center(rect(b.x, b.y + 78, b.w(), 29), icons::label(idx), 13, f.s.text);
             f.hits.push((b, action));
         }
-        if self.prompt != A::None {
+        if !matches!(self.prompt, A::None | A::EditSoftware) {
             return;
         }
         if self.library_busy() {

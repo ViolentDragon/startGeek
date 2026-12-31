@@ -211,7 +211,7 @@ fn title(c: &Canvas, b: Rect, value: &str, size: i32, clear: bool) {
     if clear {
         c.center(shifted(b), value, size, 0x1e2c40);
     }
-    c.center(b, value, size, WHITE);
+    c.center_bold(b, value, size, WHITE);
 }
 impl App {
     pub(super) fn draw_bar(
@@ -233,7 +233,8 @@ impl App {
             }
         });
         let mut style = style;
-        if !side && style.news > 0 && !style.crowded && self.top_headline() != "新闻" {
+        let weather = if style.weather > 0 { self.weather_label() } else { String::new() };
+        if !side && !style.crowded && (style.weather > 0 || style.news > 0) {
             let available = axis.len
                 - 2 * GUTTER
                 - style.launch
@@ -242,7 +243,17 @@ impl App {
                 - style.time
                 - style.status
                 - count * 32;
-            style.news = available.clamp(style.news, 370);
+            let extra = if style.weather > 0 {
+                let target = (c.text_width(&weather, 13) + 38).clamp(style.weather, 196);
+                (available - style.news).clamp(0, target - style.weather)
+            } else {
+                0
+            };
+            style.weather += extra;
+            if style.news > 0 {
+                let target = (c.text_width(self.top_headline(), 13) + 38).clamp(style.news, 370);
+                style.news = (available - extra).clamp(style.news, target);
+            }
         }
         // Fully zero alpha would let mouse input pass to the desktop.
         // One alpha unit preserves the transparent drag target.
@@ -252,27 +263,37 @@ impl App {
         for (width, action, glyph, label) in [
             (style.launch, A::Panel, 0xe80a, "应用"),
             (style.weather, A::Widget(0), 0xe753, "天气"),
-            (style.news, A::Widget(1), 0xe900, if side { "新闻" } else { self.top_headline() }),
+            (
+                style.news,
+                A::Widget(1),
+                0xe900,
+                if side || style.news < 110 { "新闻" } else { self.top_headline() },
+            ),
         ] {
             if width <= 0 {
                 continue;
             }
             let b = axis.at(begin, width);
-            if self.hover[BAR] == action {
-                c.tint(b.inset(1), 8, WHITE, 46);
-            }
-            let text = b.w() >= 64;
+            self.bar_highlight(
+                c,
+                b,
+                action,
+                action == A::Panel && visible(self.windows[PANEL]) || self.widget_open(action),
+            );
+            let text = b.w() >= if action == A::Panel { 64 } else { 68 };
             let icon = if text { rect(b.x + 2, b.y, 29, b.h()) } else { b };
             if clear {
                 widget_icon(c, shifted(icon), glyph, 16, 0x1e2c40);
             }
             widget_icon(c, icon, glyph, 16, WHITE);
             if text {
-                let weather;
                 let label = if action == A::Widget(0) {
-                    weather = self.weather_label();
-                    if side {
-                        weather.split_whitespace().last().unwrap_or("天气").trim_end_matches('C')
+                    if side || b.w() < 110 {
+                        weather
+                            .split_whitespace()
+                            .find(|word| word.contains('°'))
+                            .unwrap_or("天气")
+                            .trim_end_matches('C')
                     } else {
                         &weather
                     }
@@ -284,7 +305,7 @@ impl App {
                 if clear {
                     c.text(shifted(r), label, size, 0x1e2c40);
                 }
-                c.text(r, label, size, WHITE);
+                c.semibold(r, label, size, WHITE);
             }
             hits.push((b, action));
             begin += width;
@@ -294,13 +315,12 @@ impl App {
         let split = self.split_bar();
         let at = self.bar_layout.place(axis, begin, end, clock, pos, &sides, split);
         if clock > 0 {
-            let b = axis.at(at, clock);
             let t = time();
-            let a = A::Widget(2);
-            if self.hover[BAR] == a {
-                c.tint(b.inset(1), 8, WHITE, 46);
-            }
             if style.date > 0 {
+                let b = axis.at(at, style.date);
+                let a = A::Widget(2);
+                self.bar_highlight(c, b, a, self.widget_open(a));
+                hits.push((b, a));
                 if side {
                     title(c, rect(1, at, c.w - 2, 17), &format!("{}年", t.year), 12, clear);
                     title(c, rect(1, at + 16, c.w - 2, 19), &format!("{}月{}日", t.month, t.day), 13, clear);
@@ -315,19 +335,28 @@ impl App {
                     let date = if style.compact {
                         format!("{}/{}", t.month, t.day)
                     } else {
-                        let mut date = format!("{}年{}月{}日", t.year, t.month, t.day);
-                        if !style.crowded {
-                            let lunar = self.lunar_label();
-                            if !lunar.is_empty() {
-                                date.push_str(&format!(" （{lunar}）"));
-                            }
-                        }
-                        date
+                        format!("{}年{}月{}日", t.year, t.month, t.day)
                     };
-                    title(c, axis.at(at, style.date), &date, 14, clear);
+                    let lunar = if style.crowded { String::new() } else { self.lunar_label() };
+                    if lunar.is_empty() {
+                        title(c, b, &date, 13, clear);
+                    } else {
+                        let day = rect(b.x, b.y, 118, b.h());
+                        title(c, day, &date, 13, clear);
+                        let moon = rect(day.right, b.y, b.right - day.right, b.h());
+                        let label = format!("（{lunar}）");
+                        if clear {
+                            c.text(shifted(moon), &label, 12, 0x091830);
+                        }
+                        c.text(moon, &label, 12, WHITE);
+                    }
                 }
             }
             if style.time > 0 {
+                let b = axis.at(at + style.date, style.time);
+                let a = A::Indicator(indicators::CLOCK);
+                self.bar_highlight(c, b, a, self.status_anchor() == a && visible(self.windows[STATUS]));
+                hits.push((b, a));
                 title(
                     c,
                     axis.at(at + style.date, style.time),
@@ -336,7 +365,6 @@ impl App {
                     clear,
                 );
             }
-            hits.push((b, a));
         }
         let mut badges = 0u128;
         let foreground = if split && !self.testing { unsafe { GetForegroundWindow() } } else { 0 };

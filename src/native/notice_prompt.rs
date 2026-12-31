@@ -10,7 +10,7 @@ const PAIR: u64 = 60_000_000;
 pub(super) const OPEN: usize = 9;
 pub(super) const CLEAR_ALL: usize = 510;
 pub(super) const FILTER: usize = 1 << 19;
-const SYSTEM_NOTICES: usize = FILTER + 1;
+pub(super) const SYSTEM_NOTICES: usize = FILTER + 1;
 const SOURCE: usize = FILTER + 2;
 const PREVIEW_LIMIT: usize = 16;
 const PREVIEW_ROWS: usize = 4;
@@ -401,17 +401,17 @@ impl App {
             - self.media_height()
             - self.drive_height()
             - 46
-            - self.inbox.filter_height(self.updates.available());
+            - self.inbox.filter_height(self.updates.available() || self.updates.percent().is_some());
         (available / ROW_HEIGHT).clamp(1, PREVIEW_ROWS as i32) as usize
     }
     pub(crate) fn island_notice_height(&self) -> i32 {
-        let update = self.updates.available();
+        let update = self.updates.available() || self.updates.percent().is_some();
         let count = self.inbox.inline_count(update);
         let filters = self.inbox.filter_height(update);
         46 + filters + if count == 0 { 32 } else { ROW_HEIGHT * count.min(self.preview_rows()) as i32 }
     }
     pub(crate) fn island_inbox_scroll(&mut self, step: i32) {
-        let update = self.updates.available();
+        let update = self.updates.available() || self.updates.percent().is_some();
         let count = self.inbox.inline_count(update).min(PREVIEW_LIMIT);
         if matches!(self.hover[ISLAND], A::Inbox(id) if (FILTER..INLINE).contains(&(id & ACTION_MASK))) {
             self.inbox.inline_category_start = self
@@ -478,13 +478,23 @@ impl App {
         self.inbox_action(self.inbox.generation + CLEAR_ALL);
         assert_eq!(self.inbox.selected().count(), 0);
         assert!(self.inbox.seen.is_empty());
+        let saved = std::mem::take(&mut self.updates);
+        for (step, name) in [(1, "island-update"), (2, "island-progress"), (3, "island-ready")] {
+            self.updates.fixture_notice(step);
+            self.arrange_island();
+            super::super::check::capture(self, base, ISLAND, name);
+            let hits = &self.hits[ISLAND];
+            assert_eq!(hits.iter().any(|(_, a)| *a == A::DownloadUpdate), step == 1);
+            assert!(hits.iter().any(|(_, a)| *a == A::Inbox(UPDATE)));
+        }
+        self.updates = saved;
         self.inbox = previous;
     }
     pub(crate) fn island_inbox(&mut self, c: &Canvas, hits: &mut Hits, slot: Rect) {
         let rows_per_page = self.preview_rows();
         let state = &mut self.inbox;
         let hot = self.hover[ISLAND];
-        let update = self.updates.available();
+        let update = self.updates.available() || self.updates.percent().is_some();
         let filters = state.filter_height(update);
         if filters == 0 {
             state.inline_filter = None;
@@ -576,14 +586,33 @@ impl App {
         let previous = state.seen.len();
         let mut index = usize::from(update && filter.is_none());
         if index == 1 && state.inline_offset == 0 {
-            let b = rect(rows.x + 2, rows.y + 1, rows.w() - 4, ROW_HEIGHT - 2);
-            if hot == A::Inbox(UPDATE) {
-                c.fill(b, 14, 0x263a52);
+            let b = rect(rows.x + 3, rows.y + 2, rows.w() - 6, ROW_HEIGHT - 4);
+            c.tint(b, 14, 0x84e9c2, 36);
+            let mut open = b;
+            if self.updates.can_download() {
+                let button = rect(b.right - 108, b.y + (b.h() - 30) / 2, 99, 30);
+                open.right = button.x - 4;
+                c.tint(button, 12, 0x84e9c2, if hot == A::DownloadUpdate { 68 } else { 36 });
+                c.center(button, "后台静默更新", 13, 0x84e9c2);
+                hits.push((button, A::DownloadUpdate));
             }
-            c.icon(rect(b.x + 9, b.y + 20, 34, 34), self.logo);
-            c.bold(rect(b.x + 53, b.y + 10, b.w() - 70, 22), "启格更新", 14, 0x84e9c2);
-            c.text(rect(b.x + 53, b.y + 35, b.w() - 70, 24), &self.updates.note(), 13, 0xbecadc);
-            hits.push((b, A::Inbox(UPDATE)));
+            if hot == A::Inbox(UPDATE) {
+                c.tint(open, 12, 0xffffff, 34);
+            }
+            let progress = self.updates.percent();
+            let action = if self.updates.ready() {
+                "立即安装"
+            } else if progress.is_some() {
+                "查看详情"
+            } else {
+                "立即更新"
+            };
+            let info =
+                if progress.is_some() { self.updates.note() } else { self.updates.latest().to_owned() };
+            c.center_bold(rect(open.right - 74, b.y, 70, b.h()), action, 13, 0x84e9c2);
+            c.bold(rect(b.x + 11, b.y + 10, open.w() - 88, 23), self.updates.update_title(), 14, 0xfafafc);
+            c.text(rect(b.x + 11, b.y + 34, open.w() - 88, 24), &info, 12, 0xbecadc);
+            hits.push((open, A::Inbox(UPDATE)));
         }
         for (i, entry) in state.entries.iter().enumerate() {
             if entry.done || filter.is_some_and(|f| f != &entry.source) {

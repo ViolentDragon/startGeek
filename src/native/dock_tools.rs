@@ -168,6 +168,23 @@ impl Session {
         Self { read, select }
     }
 }
+// DockRunningGrid and DockTrayPanel both use a 130 ms QuadraticEaseOut.
+struct HoverZoom {
+    action: A,
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+impl HoverZoom {
+    fn value(&self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / 0.130).min(1.);
+        self.to + (self.from - self.to) * (1. - t).powi(2)
+    }
+    fn moving(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) < Duration::from_millis(130)
+    }
+}
+const REFRESH: usize = usize::MAX - 1;
 #[derive(Default)]
 pub(super) struct Tools {
     mode: Action,
@@ -177,8 +194,57 @@ pub(super) struct Tools {
     opened: Option<Instant>,
     hover: Option<Instant>,
     leave: Option<Instant>,
+    zoom: Vec<HoverZoom>,
 }
 impl App {
+    pub(super) fn tray_hint(&self, i: usize) -> Option<&str> {
+        if i == REFRESH {
+            return Some("刷新");
+        }
+        self.tools.names.as_ref()?.get(i).map(String::as_str)
+    }
+    pub(super) fn tool_hover(&mut self, next: A) {
+        let now = Instant::now();
+        if self.animation.reduced
+            || self.tools.mode == A::DockQuick
+            || (self.tools.mode == A::DockRunning && self.root.cfg().get("Dock").flag("DisableMagnification"))
+        {
+            self.tools.zoom.clear();
+            return;
+        }
+        for z in &mut self.tools.zoom {
+            let target = if next == z.action { 1. } else { 0. };
+            if z.to != target {
+                z.from = z.value(now);
+                z.to = target;
+                z.start = now;
+            }
+        }
+        if matches!(next, A::Task(_) | A::TrayItem(_))
+            && next != A::TrayItem(REFRESH)
+            && !self.tools.zoom.iter().any(|z| z.action == next)
+        {
+            self.tools.zoom.push(HoverZoom { action: next, from: 0., to: 1., start: now });
+        }
+        if !self.testing && !self.tools.zoom.is_empty() {
+            unsafe {
+                SetTimer(self.windows[TOOLS], 2, 16, 0);
+            }
+        }
+    }
+    pub(super) fn tool_frame(&mut self) {
+        let now = Instant::now();
+        self.tools.zoom.retain(|z| z.to > 0. || z.moving(now));
+        if !self.tools.zoom.iter().any(|z| z.moving(now)) {
+            unsafe {
+                KillTimer(self.windows[TOOLS], 2);
+            }
+        }
+        redraw(self.windows[TOOLS]);
+    }
+    fn tool_scale(&self, a: A, amount: f32) -> f32 {
+        self.tools.zoom.iter().find(|z| z.action == a).map_or(1., |z| 1. + amount * z.value(Instant::now()))
+    }
     // DockRunningGrid.Render uses the anchor monitor and the current Dock scale.
     fn running_grid(&self, count: usize) -> (usize, usize, usize, i32) {
         let area = self.dock_workarea(self.screen);
@@ -193,9 +259,18 @@ impl App {
     }
     pub(super) fn running_hover(&mut self, a: Action) {
         if a == A::DockRunning && self.tools.mode == A::None {
-            self.tools.hover = Some(Instant::now());
-        } else {
-            self.tools.hover = None;
+            if self.tools.hover.is_none() {
+                self.tools.hover = Some(Instant::now());
+                if !self.testing {
+                    unsafe {
+                        SetTimer(self.windows[DOCK], 3, 200, 0);
+                    }
+                }
+            }
+        } else if self.tools.hover.take().is_some() && !self.testing {
+            unsafe {
+                KillTimer(self.windows[DOCK], 3);
+            }
         }
     }
     pub(super) fn toggle_tools(&mut self, mode: Action) {
@@ -220,7 +295,7 @@ impl App {
         }
     }
     pub(super) fn tools_close(&mut self) {
-        self.tools.hover = None;
+        self.running_hover(A::None);
         if self.tools.mode == A::None {
             return;
         }
@@ -230,6 +305,7 @@ impl App {
         if !self.testing {
             unsafe {
                 KillTimer(self.windows[TOOLS], 1);
+                KillTimer(self.windows[TOOLS], 2);
             }
         }
         self.tools = Tools::default();
@@ -273,6 +349,14 @@ impl App {
             redraw(self.windows[TOOLS]);
             return;
         }
+        if self.tools.mode == A::DockTray {
+            let count = self.tools.names.as_ref().map_or(0, Vec::len);
+            let w = px(294);
+            let h = px(75 + if count == 0 { 40 } else { count.div_ceil(5).min(4) as i32 * 52 });
+            let x = (center - w / 2).clamp(area.x, (area.right - w).max(area.x));
+            position(self.windows[TOOLS], rect(x, (dock.y - h - px(8)).max(area.y), w, h), px(22), true);
+            return;
+        }
         let w = px(330);
         let h = px(380);
         let x = (center - w / 2).clamp(area.x, (area.right - w).max(area.x));
@@ -281,7 +365,7 @@ impl App {
     pub(super) fn tools_tick(&mut self) {
         if self.tools.mode == A::None {
             if self.tools.hover.is_some_and(|start| start.elapsed() >= Duration::from_millis(200)) {
-                self.tools.hover = None;
+                self.running_hover(A::None);
                 if self.hover[DOCK] == A::DockRunning
                     && self.drag.is_none()
                     && (self.testing || bounds(self.windows[DOCK]).inside(cursor()))
@@ -290,6 +374,11 @@ impl App {
                 }
             }
             return;
+        }
+        if self.hover[TOOLS] != A::None && !self.testing && !bounds(self.windows[TOOLS]).inside(cursor()) {
+            self.tool_hover(A::None);
+            self.hover[TOOLS] = A::None;
+            redraw(self.windows[TOOLS]);
         }
         if !self.testing {
             let outside = unsafe { GetAsyncKeyState(1) < 0 || GetAsyncKeyState(2) < 0 };
@@ -333,6 +422,7 @@ impl App {
                     _ => Some(vec![]),
                 };
                 if self.tools.names.is_some() {
+                    self.place_tools();
                     redraw(self.windows[TOOLS]);
                 }
             }
@@ -360,12 +450,27 @@ impl App {
             .tools
             .offset
             .saturating_add_signed(if (m.w >> 16) as i16 > 0 { -1 } else { 1 })
-            .min(count.saturating_sub(7));
+            .min(count.div_ceil(5).saturating_sub(4));
+        self.tools.zoom.clear();
+        self.hover[TOOLS] = A::None;
         redraw(self.windows[TOOLS]);
         true
     }
     pub(super) fn tray_item(&mut self, id: usize) {
         if self.tools.mode != A::DockTray {
+            return;
+        }
+        if id == REFRESH {
+            if !self.testing {
+                self.tools.session = Some(Session::start(self.windows[PANEL]));
+                self.tools.opened = Some(Instant::now());
+                self.tools.names = None;
+                self.tools.offset = 0;
+                self.tools.zoom.clear();
+                self.hits[TOOLS].clear();
+                self.place_tools();
+                redraw(self.windows[TOOLS]);
+            }
             return;
         }
         if id == usize::MAX {
@@ -392,7 +497,8 @@ impl App {
                     c.fill(r, 12, 0x425b82);
                 }
                 let path = &self.tasks[id].path;
-                let tile = r.inset(scale(8, self.dock_scale() as f32 / 100.));
+                let size = scale(40, self.dock_scale() as f32 / 100. * self.tool_scale(a, 0.20));
+                let tile = rect(r.x + (cell - size) / 2, r.y + (cell - size) / 2, size, size);
                 let entry = self.effects.icon(self.root.apps(), path);
                 surfaces::icon(c, &mut self.worker, tile, path, entry);
                 if !self.on_bar() && self.task_unread(id) {
@@ -412,38 +518,67 @@ impl App {
             return;
         }
         c.background(None, 0x192638);
-        c.bold(rect(19, 9, 235, 36), "系统托盘", 16, 0xffffff);
-        c.glyph(rect(282, 9, 33, 36), 0xe711, 13, 0xeaf1ff);
-        hits.push((rect(282, 9, 33, 36), A::Close));
-        if let Some(list) = &self.tools.names {
-            if list.is_empty() {
-                c.center(rect(15, 140, 300, 40), "当前没有可访问的托盘图标", 14, 0xb9cbe4);
-            }
-            for (row, (i, s)) in list.iter().enumerate().skip(self.tools.offset).take(7).enumerate() {
-                let b = rect(13, 48 + row as i32 * 40, 303, 37);
-                let a = A::TrayItem(i);
-                c.fill(b, 9, if self.hover[TOOLS] == a { 0x476487 } else { 0x293d56 });
-                let label = s.lines().next().unwrap_or("");
-                c.fill(rect(21, b.y + 6, 25, 25), 7, 0x406397);
-                c.center(rect(21, b.y + 6, 25, 25), &label.chars().take(1).collect::<String>(), 13, 0xffffff);
-                c.text(rect(56, b.y, 244, 37), label, 14, 0xf3f6fc);
-                hits.push((b, a));
-            }
-            if list.len() > 7 {
-                let y = self.tools.offset * 244 / (list.len() - 7);
-                c.fill(rect(320, 48 + y as i32, 3, 34), 2, 0x98aecc);
-            }
-        } else {
-            c.center(rect(15, 140, 300, 40), "正在读取托盘图标…", 14, 0xb9cbe4);
+        let list = self.tools.names.as_deref().unwrap_or_default();
+        let label = |s: &str| s.lines().next().unwrap_or("").trim().to_owned();
+        let title = if let A::TrayItem(i) = self.hover[TOOLS] { list.get(i).map(|s| label(s)) } else { None };
+        let caption = title.as_deref().filter(|s| !s.is_empty()).unwrap_or("系统托盘");
+        let cw = c.text_width(caption, 14).min(155);
+        c.text(rect(22, 13, cw + 1, 30), caption, 14, 0xf6faff);
+        if self.tools.names.is_some() {
+            c.text(rect(31 + cw, 13, 216 - 31 - cw, 30), &list.len().to_string(), 12, 0xaac7eb);
         }
-        for (x, w, title, a) in [
-            (14, 94, "打开启格", A::Panel),
-            (109, 102, "Dock 设置", A::Page(3)),
-            (212, 104, "任务栏设置", A::TrayItem(usize::MAX)),
-        ] {
-            let r = rect(x, 335, w, 34);
-            c.center(r, title, 13, 0x9fc7ff);
-            hits.push((r, a));
+        for (x, a, g, n) in [(217, A::TrayItem(REFRESH), 0xe72c, 14), (247, A::Page(3), 0xe713, 16)] {
+            let b = rect(x, 13, 30, 30);
+            if self.hover[TOOLS] == a {
+                c.tint(b, 12, 0xcfeaff, 48);
+            }
+            c.glyph(b, g, n, 0xeaf4ff);
+            hits.push((b, a));
+        }
+        c.tint(rect(21, 51, 252, 1), 0, 0xd3e5ff, 37);
+        if list.is_empty() {
+            c.center(
+                rect(17, 60, 260, 40),
+                if self.tools.names.is_some() { "暂无托盘应用" } else { "正在读取托盘图标…" },
+                12,
+                0xf6faff,
+            );
+        }
+        for (slot, (i, s)) in list.iter().enumerate().skip(self.tools.offset * 5).take(20).enumerate() {
+            let b = rect(19 + slot as i32 % 5 * 52, 61 + slot as i32 / 5 * 52, 48, 48);
+            let a = A::TrayItem(i);
+            if self.hover[TOOLS] == a {
+                c.tint(b, 12, 0xcfeaff, 48);
+                c.outline(b.inset(1), 12, 1, 0xe3f2ff, 64);
+            }
+            let zoom = self.tool_scale(a, 0.13);
+            let text = s.lines().next().unwrap_or("").trim();
+            let text = if text.is_empty() { "托盘应用" } else { text };
+            let path = self.tasks.iter().map(|t| &t.path).find(|path| {
+                Path::new(path)
+                    .file_stem()
+                    .and_then(|f| f.to_str())
+                    .is_some_and(|f| f.eq_ignore_ascii_case(text))
+            });
+            let art = b.inset(24 - scale(if path.is_some() { 14 } else { 15 }, zoom));
+            if let Some(path) = path {
+                surfaces::icon(c, &mut self.worker, art, path, None);
+            } else {
+                c.fill(art, scale(9, zoom), 0x436291);
+                c.center(
+                    art,
+                    text.chars().next().unwrap().encode_utf8(&mut [0; 4]),
+                    scale(15, zoom),
+                    0xffffff,
+                );
+            }
+            hits.push((b, a));
+        }
+        let rows = list.len().div_ceil(5);
+        if rows > 4 {
+            let height = (208 * 4 / rows).max(18);
+            let y = self.tools.offset * (208 - height) / (rows - 4);
+            c.fill(rect(282, 59 + y as i32, 4, height as i32), 2, 0x98aecc);
         }
     }
     #[cfg(native_test)]
@@ -456,8 +591,17 @@ impl App {
         assert!(self.hits[DOCK].iter().any(|(_, a)| *a == A::DockTray));
         self.action(DOCK, A::DockTray);
         assert!(self.tools.session.is_none());
-        self.tools.names = Some((1..=12).map(|n| format!("运行软件 {n}")).collect());
+        self.tools.names = Some((1..=27).map(|n| format!("运行软件 {n}")).collect());
+        self.place_tools();
         self.paint(TOOLS);
+        assert_eq!(
+            self.hits[TOOLS].iter().filter(|(_, a)| matches!(a,A::TrayItem(id) if *id!=REFRESH)).count(),
+            20
+        );
+        let start = Instant::now();
+        let zoom = HoverZoom { action: A::Task(0), from: 0., to: 1., start };
+        assert_eq!(zoom.value(start + Duration::from_millis(65)), 0.75);
+        assert_eq!(zoom.value(start + Duration::from_millis(130)), 1.);
         self.tools_pointer(&Msg { id: 0x20a, w: 120usize << 16, ..Msg::default() }, Point::default());
         assert_eq!(self.tools.offset, 0);
         self.tools_pointer(&Msg { id: 0x20a, w: 0xff88usize << 16, ..Msg::default() }, Point::default());

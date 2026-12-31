@@ -23,14 +23,17 @@ const TRAY: usize = 10;
 const REFLECT: usize = 11;
 const SIZE: usize = 12;
 const GAP: usize = 13;
+const STRENGTH: usize = 14;
+const LENGTH: usize = 15;
 const ALIGN: usize = 20;
 const MATERIAL: usize = 23;
 const CELL: usize = 100;
 const APP: usize = 0;
 const FIXED: usize = 1;
 const UNPIN: usize = 2;
-const COLUMNS: usize = 4;
-const ROWS: usize = 3;
+// SettingsEngine.DockColumns(988, 688) => floor((688-18)/84).
+const COLUMNS: usize = 7;
+const ROWS: usize = 2;
 const SLOTS: usize = COLUMNS * ROWS;
 
 fn cell(i: usize, kind: usize) -> Action {
@@ -39,23 +42,30 @@ fn cell(i: usize, kind: usize) -> Action {
 fn item(id: usize) -> (usize, usize) {
     ((id - CELL) / 3, (id - CELL) % 3)
 }
-fn shelf() -> Rect {
-    rect(217, 61, 735, 123)
+fn shelf(offset: i32) -> Rect {
+    rect(217, 101 - offset, 718, 126)
 }
-fn library() -> Rect {
-    rect(217, 194, 735, 304)
+fn library(offset: i32) -> Rect {
+    rect(217, 239 - offset, 718, 259)
 }
 fn track(id: usize) -> Rect {
-    rect(if id == SIZE { 239 } else { 599 }, 346, 315, 24)
+    match id {
+        SIZE => rect(239, 728, 315, 24),
+        GAP => rect(593, 728, 315, 24),
+        STRENGTH => rect(551, 946, 357, 24),
+        _ => rect(551, 1005, 357, 24),
+    }
 }
 fn adjust(id: usize, x: i32) -> i32 {
     let b = track(id);
     let step = (x - b.x).clamp(0, b.w());
-    if id == SIZE {
-        65 + (70 * step + b.w() / 2) / b.w()
-    } else {
-        (80 * step + b.w() / 2) / b.w()
-    }
+    let (min, count, snap) = match id {
+        SIZE => (65, 14, 5),
+        GAP => (0, 40, 2),
+        STRENGTH => (10, 70, 1),
+        _ => (10, 20, 1),
+    };
+    min + snap * ((count * step + b.w() / 2) / b.w())
 }
 fn eligible(path: &str) -> bool {
     let prefix = r"shell:AppsFolder\";
@@ -81,7 +91,6 @@ struct Press {
 }
 #[derive(Default)]
 struct Board {
-    style: bool,
     query: String,
     valid: Vec<bool>,
     rows: Vec<usize>,
@@ -94,6 +103,34 @@ struct Board {
     confirm: Option<usize>,
     press: Option<Press>,
     display_label: String,
+    samples: [Option<Picture>; 3],
+    sample_x: i32,
+    sample_frame: Option<Instant>,
+    poses: [Sample; 3],
+}
+#[derive(Default)]
+struct Sample {
+    zoom: crate::motion::Spring,
+    x: crate::motion::Spring,
+    y: crate::motion::Spring,
+    angle: crate::motion::Spring,
+}
+impl Sample {
+    fn step(&mut self, d: &Value, i: usize, focus: i32, dt: f64) -> bool {
+        use crate::motion::*;
+        let mut t = Target::default();
+        let center = 47. + i as f64 * 63.;
+        let distance = if d.flag("DisableMagnification") { 3. } else { (center - f64::from(focus)) / 63. };
+        qige_hover(d.num("HoverStyle", 0).clamp(0, 9), distance, 1, 0., 220., center, 40., &mut t);
+        if dt == 0. || self.zoom.value == 0. {
+            self.zoom.value = t.zoom;
+            self.x.value = t.x;
+            self.y.value = t.y;
+            self.angle.value = t.angle;
+            return false;
+        }
+        qige_step(&mut self.zoom, &mut self.x, &mut self.y, &mut self.angle, &t, dt) != 0
+    }
 }
 fn signature(root: &Value) -> (usize, usize, usize, usize) {
     let (apps, pins) = (root.apps(), root.pins());
@@ -101,7 +138,7 @@ fn signature(root: &Value) -> (usize, usize, usize, usize) {
 }
 
 impl Board {
-    fn load(&mut self, root: &Value, initials: &[u8]) {
+    fn load(&mut self, root: &Value, initials: &[u8], ordered: Option<&[usize]>) {
         let mut paths = HashMap::with_capacity(root.apps().len());
         self.valid = root
             .apps()
@@ -126,10 +163,19 @@ impl Board {
         self.press = None;
         self.confirm = None;
         self.selected = self.selected.filter(|&i| self.saved(i).is_some());
-        self.filter(root, initials);
+        drop(paths);
+        self.filter(root, initials, ordered);
     }
-    fn filter(&mut self, root: &Value, initials: &[u8]) {
-        self.rows = root.matches(&self.query, None, 0, initials);
+    fn filter(&mut self, root: &Value, initials: &[u8], ordered: Option<&[usize]>) {
+        // The unfiltered panel and the Dock picker share the same order.
+        // Never reuse filtered results after a group or search transition.
+        if let Some(ids) = ordered.filter(|ids| self.query.trim().is_empty() && ids.len() == self.valid.len())
+        {
+            self.rows.clear();
+            self.rows.extend_from_slice(ids);
+        } else {
+            self.rows = root.matches(&self.query, None, 0, initials);
+        }
         self.rows.retain(|&i| self.valid.get(i) == Some(&true));
         self.offset = 0;
         self.confirm = None;
@@ -227,12 +273,13 @@ impl Shelf {
         if !d.flag("HideOpenApps") {
             tools.push(0xe7f4);
         }
-        let width = 658;
+        let width = 641;
         let extras = tools.len() as i32;
         let visible = ((width - 16) / pitch - extras).max(1) as usize;
         let cells = count.min(visible).max(if count == 0 { 3 } else { 1 }) as i32;
         let w = 16 + (cells + extras) * pitch;
-        let area = rect(255 + plate::alignment(d, width - w), 111 - plate::offset(d) / 6, w, 61);
+        let area =
+            rect(255 + plate::alignment(d, width - w), 156 - app.sections.y - plate::offset(d) / 6, w, 61);
         Self { area, pitch, visible, tools }
     }
     fn slot(&self, index: i32) -> Rect {
@@ -246,15 +293,82 @@ impl Shelf {
 }
 
 impl App {
+    pub(crate) fn dock_sample_active(&self) -> bool {
+        self.dock_editor.board.as_ref().is_some_and(|b| b.sample_frame.is_some())
+    }
+    pub(crate) fn dock_sample_frame(&mut self) {
+        let Some(b) = self.dock_editor.board.as_mut() else {
+            return;
+        };
+        let Some(last) = b.sample_frame else {
+            return;
+        };
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(last).as_secs_f64().min(0.05);
+        let d = self.root.cfg().get("Dock");
+        let mut active = false;
+        for (i, pose) in b.poses.iter_mut().enumerate() {
+            active |= pose.step(d, i, b.sample_x, dt);
+        }
+        b.sample_frame = active.then_some(now);
+        redraw(self.windows[PREFS]);
+    }
     pub(crate) fn dock_editor_search(&self) -> bool {
-        self.page == 3 && self.prompt == A::None && self.dock_editor.board.as_ref().is_some_and(|b| !b.style)
+        self.page == 3 && self.prompt == A::None && self.dock_editor.board.is_some() && self.sections.y <= 155
+    }
+    pub(super) fn dock_scroll_changed(&self) {
+        self.input_scale.set(0.);
+        self.inputs();
+    }
+    pub(super) fn dock_inner_scroll(&mut self, m: &Msg, p: Point) -> bool {
+        let Some(b) = self.dock_editor.board.as_mut() else { return false };
+        if b.press.is_some() {
+            return true;
+        }
+        let win = bounds(self.windows[PREFS]);
+        let x = p.x - scale(win.x, 1. / self.dpi);
+        let y = p.y - scale(win.y, 1. / self.dpi);
+        if !(217..935).contains(&x) || !(101..602).contains(&y) {
+            return false;
+        }
+        let up = (m.w >> 16) as i16 > 0;
+        let y = y + self.sections.y;
+        let (pos, max, step) = if (291..464).contains(&y) {
+            let max = b.last_row();
+            (&mut b.offset, max, COLUMNS)
+        } else if (101..227).contains(&y) {
+            let count = b.pins.len();
+            let max = count.saturating_sub(Shelf::new(self, count).visible);
+            let b = self.dock_editor.board.as_mut().unwrap();
+            (&mut b.first, max, 1)
+        } else {
+            return false;
+        };
+        let old = *pos;
+        *pos = if up { old.saturating_sub(step) } else { (old + step).min(max) };
+        if *pos == old {
+            return false;
+        }
+        redraw(self.windows[PREFS]);
+        true
     }
     pub(crate) fn dock_editor_enter(&mut self) {
         if self.dock_editor.board.is_some() {
             return;
         }
         let mut board = Box::<Board>::default();
-        board.load(&self.root, &self.initials);
+        board.load(&self.root, &self.initials, self.unfiltered.then_some(self.view.as_slice()));
+        board.sample_x = 110;
+        board.samples = [3, 4, 8].map(library_editor::preview_icon);
+        let selected = self.root.cfg().get("Dock").text("Monitor");
+        board.display_label = if selected.is_empty() {
+            "主显示器".into()
+        } else {
+            plate::choices()
+                .into_iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(selected))
+                .map_or_else(|| "已选显示器（未连接）".into(), |(_, name)| name)
+        };
         self.dock_editor.board = Some(board);
         set_text(self.controls[2], "");
     }
@@ -287,7 +401,7 @@ impl App {
                         != self.root.apps()[i].text("Target").to_lowercase()
             })
         {
-            b.load(&self.root, &self.initials);
+            b.load(&self.root, &self.initials, self.unfiltered.then_some(self.view.as_slice()));
         }
     }
     fn refresh_pins(&mut self, changed: bool) {
@@ -318,14 +432,19 @@ impl App {
         };
         if b.query != q {
             b.query = q;
-            b.filter(&self.root, &self.initials);
+            b.filter(&self.root, &self.initials, self.unfiltered.then_some(self.view.as_slice()));
             self.hover[PREFS] = A::None;
             redraw(self.windows[PREFS]);
         }
     }
     fn dock_adjust(&mut self, id: usize, x: i32) {
         let value = adjust(id, x);
-        let key = if id == SIZE { "Scale" } else { "BottomOffset" };
+        let key = match id {
+            SIZE => "Scale",
+            GAP => "BottomOffset",
+            STRENGTH => "ReflectionOpacity",
+            _ => "ReflectionLength",
+        };
         let d = self.root.options().field("Dock");
         if d.num(key, -1) != value {
             d.set(key, value);
@@ -348,15 +467,7 @@ impl App {
         }
         match id {
             PINS | STYLE => {
-                b.style = id == STYLE;
-                if b.style {
-                    let selected = self.root.cfg().get("Dock").text("Monitor");
-                    b.display_label = plate::choices()
-                        .into_iter()
-                        .find(|(key, _)| key.eq_ignore_ascii_case(selected))
-                        .map_or_else(|| "已选显示器（未连接）".into(), |(_, name)| name);
-                }
-                self.inputs();
+                self.jump_setting(id);
             }
             CLEAR => {
                 self.dock_query(String::new());
@@ -481,8 +592,8 @@ impl App {
                 self.dock_editor_action(PINS);
                 self.focus_dock_search();
             }
-            27 if !b.style && !b.query.is_empty() => self.dock_editor_action(CLEAR),
-            13 if !b.style && search => {
+            27 if self.sections.y <= 155 && !b.query.is_empty() => self.dock_editor_action(CLEAR),
+            13 if self.sections.y <= 155 && search => {
                 if let Some(&i) = b.rows.first() {
                     let changed = if b.saved(i).is_none() {
                         b.drop_at(&mut self.root, i, b.pins.len())
@@ -517,6 +628,20 @@ impl App {
         if self.page != 3 || self.backup.is_none() || self.dock_editor.board.is_none() {
             return false;
         }
+        if matches!(m.id, 0x200 | 0x2a3) {
+            let b = self.dock_editor.board.as_mut().unwrap();
+            let sample = rect(685, 780 - self.sections.y, 220, 84);
+            let x = if m.id == 0x200 && sample.inside(p) { (p.x - 685).clamp(47, 173) } else { 110 };
+            if b.sample_x != x {
+                b.sample_x = x;
+                if !self.testing && !self.animation.reduced {
+                    b.sample_frame = Some(Instant::now());
+                    self.schedule();
+                } else {
+                    redraw(self.windows[PREFS]);
+                }
+            }
+        }
         if m.id == 0x111 && m.l == self.controls[2] && m.w >> 16 == 0x300 {
             self.dock_query(title(m.l));
             return true;
@@ -527,10 +652,10 @@ impl App {
         match m.id {
             0x201 => {
                 if let A::DockEditor(id) = self.hit(PREFS, p) {
-                    if matches!(id, SIZE | GAP) || id >= CELL && item(id).1 != UNPIN {
+                    if matches!(id, SIZE | GAP | STRENGTH | LENGTH) || id >= CELL && item(id).1 != UNPIN {
                         let b = self.dock_editor.board.as_mut().unwrap();
                         b.press = Some(Press { id, start: p, at: p, moving: false });
-                        if matches!(id, SIZE | GAP) {
+                        if matches!(id, SIZE | GAP | STRENGTH | LENGTH) {
                             self.dock_adjust(id, p.x);
                         }
                     }
@@ -541,7 +666,7 @@ impl App {
                     return false;
                 };
                 let released = m.id == 0x202;
-                let slider = matches!(drag.id, SIZE | GAP);
+                let slider = matches!(drag.id, SIZE | GAP | STRENGTH | LENGTH);
                 drag.at = p;
                 drag.moving |= slider || (p.x - drag.start.x).abs().max((p.y - drag.start.y).abs()) >= 4;
                 self.dock_editor.board.as_mut().unwrap().press = (!released).then_some(drag);
@@ -559,15 +684,15 @@ impl App {
                     let b = self.dock_editor.board.as_mut().unwrap();
                     let (i, kind) = item(drag.id);
                     if released {
-                        let changed = if shelf().inside(p) {
+                        let changed = if shelf(self.sections.y).inside(p) {
                             b.drop_at(&mut self.root, i, strip.gap(b, p))
-                        } else if kind == FIXED && library().inside(p) && !b.style {
+                        } else if kind == FIXED && library(self.sections.y).inside(p) {
                             b.remove(&mut self.root, i)
                         } else {
                             false
                         };
                         self.refresh_pins(changed);
-                    } else if shelf().inside(p) && count > strip.visible {
+                    } else if shelf(self.sections.y).inside(p) && count > strip.visible {
                         if p.x < strip.area.x + 18 {
                             b.first = b.first.saturating_sub(1);
                         }
@@ -581,23 +706,6 @@ impl App {
                 return !released;
             }
             0x215 | 0x1f => self.cancel_dock_drag(),
-            0x20a => {
-                let b = self.dock_editor.board.as_mut().unwrap();
-                let up = (m.w >> 16) as i16 > 0;
-                // WM_MOUSEWHEEL carries screen coordinates, unlike WM_MOUSEMOVE.
-                let y = p.y - scale(bounds(self.windows[PREFS]).y, 1. / self.dpi);
-                if b.style || y < library().y {
-                    b.first = if up { b.first.saturating_sub(1) } else { b.first + 1 };
-                } else {
-                    b.offset = if up {
-                        b.offset.saturating_sub(COLUMNS)
-                    } else {
-                        (b.offset + COLUMNS).min(b.last_row())
-                    };
-                }
-                redraw(self.windows[PREFS]);
-                return true;
-            }
             _ => {}
         }
         false
@@ -610,217 +718,183 @@ impl App {
         self.check_dock_board();
         let board = self.dock_editor.board.as_ref().unwrap();
         let strip = Shelf::new(self, board.pins.len());
-        let style = board.style;
+        let offset = self.sections.y;
         let scale = self.dock_scale();
         let motion = self.motion_name();
         let cfg = self.root.cfg();
         let d = cfg.get("Dock");
         let c = f.c;
-        f.button(rect(510, 12, 126, 35), A::DockEditor(PINS), "固定软件", !style);
-        f.button(rect(644, 12, 140, 35), A::DockEditor(STYLE), "显示与外观", style);
-        f.button(rect(792, 12, 160, 35), A::Pet(2), "动画效果  ▾", false);
-
         let b = self.dock_editor.board.as_mut().unwrap();
         b.first = b.first.min(b.pins.len().saturating_sub(strip.visible));
         let drag = b.press.filter(|p| p.moving && p.id >= CELL);
-        let dropping = drag.is_some_and(|p| shelf().inside(p.at));
-        let removing = !style && drag.is_some_and(|p| item(p.id).1 == FIXED && library().inside(p.at));
-        c.box_at(shelf(), 16, 0x2b4565, if dropping { 0x77dabf } else { 0x47688b });
-        c.bold(rect(237, 68, 182, 27), &format!("已固定   {} 个", b.pins.len()), 15, 0xf5f9ff);
-        let hint = if dropping {
-            "松开鼠标，放在指示线处"
-        } else if removing {
-            "松开鼠标，取消固定"
-        } else if drag.is_some() {
-            "拖到上方固定，拖回软件库取消固定"
-        } else if style {
-            "预览   ·   调整后立即显示效果"
-        } else if b.pins.is_empty() {
-            "把软件拖到这里"
-        } else {
-            "拖动排序，拖回软件库取消固定"
-        };
-        c.center(rect(419, 68, 359, 27), hint, 13, if drag.is_some() { 0x9bf9cb } else { 0xdcecff });
-        if !b.pins.is_empty() {
-            let end = (b.first + strip.visible).min(b.pins.len());
-            c.center(
-                rect(797, 68, 136, 27),
-                &format!("{} – {} / {}", b.first + 1, end, b.pins.len()),
-                12,
-                0xdcecff,
-            );
-        }
-        plate::draw(c, strip.area, plate::material(d), true);
-        let fixed_len = b.pins.len().min(strip.visible);
-        let size = (strip.pitch - 14).clamp(25, 42);
-        let preview_icon = |j: i32, hot: bool| {
-            let r = strip.slot(j);
-            let n = if hot && !d.flag("DisableMagnification") { (size + 5).min(46) } else { size };
-            rect(
-                r.x + (r.w() - n) / 2,
-                r.y + (r.h() - n) / 2 - if d.flag("ShowReflection") { 4 } else { 0 },
-                n,
-                n,
-            )
-        };
-        let tone = if plate::material(d) == 0 { 0x15283d } else { 0xe7f0ff };
-        if b.pins.is_empty() {
-            c.center(
-                rect(strip.slot(0).x, strip.area.y, strip.pitch * 3, strip.area.h()),
-                "暂无固定软件",
-                13,
-                tone,
-            );
-        }
-        for (j, &(_, i)) in b.pins.iter().skip(b.first).take(strip.visible).enumerate() {
-            let a = cell(i, FIXED);
-            let r = strip.slot(j as i32);
-            let active = f.hot == a || f.hot == cell(i, UNPIN) || b.selected == Some(i);
-            if active {
-                c.tint(r.inset(1), 12, 0xffffff, 58);
-            }
-            let tile = preview_icon(j as i32, active);
-            let app = &self.root.apps()[i];
-            icon(c, &mut self.worker, tile, app.text("Target"), Some(app));
-            animation::reflection(c, tile, d);
-            f.hits.push((r, a));
-            if active && drag.is_none() {
-                let remove = rect(r.right - 16, r.y, 17, 17);
-                c.fill(remove, 9, if f.hot == cell(i, UNPIN) { 0xe6535a } else { 0x21354c });
-                c.glyph(remove, 0xe711, 9, 0xffffff);
-                f.hits.push((remove.inset(-1), cell(i, UNPIN)));
-            }
-            if drag.is_some_and(|p| item(p.id) == (i, FIXED)) {
-                c.tint(r, 10, 0x21354c, 152);
-            }
-        }
-        let end = if fixed_len == 0 { 3 } else { fixed_len as i32 };
-        for (j, &glyph) in strip.tools.iter().enumerate() {
-            let r = preview_icon(end + j as i32, false);
-            plate::artwork(
-                c,
-                r,
-                match glyph {
-                    0xe70e => A::DockTray,
-                    0xe9e9 => A::DockQuick,
-                    _ => A::DockRunning,
-                },
-            );
-            animation::reflection(c, r, d);
-        }
-        for (x, id, glyph, visible) in
-            [(221, PREV, 0xe76b, b.first > 0), (916, NEXT, 0xe76c, b.first + strip.visible < b.pins.len())]
-        {
-            if visible {
-                let r = rect(x, 118, 32, 38);
-                if f.hot == A::DockEditor(id) {
-                    c.tint(r, 10, 0xffffff, 38);
-                }
-                c.glyph(r, glyph, 16, 0xe8f4ff);
-                f.hits.push((r, A::DockEditor(id)));
-            }
-        }
-        if let Some(p) = drag.filter(|_| dropping) {
-            let pos = strip.gap(b, p.at).saturating_sub(b.first);
-            c.fill(rect(strip.slot(pos as i32).x - 2, strip.area.y + 4, 4, 53), 2, 0x78ffd3);
-        }
-
-        c.box_at(library(), 14, f.s.card, if removing { 0xe35a4e } else { f.s.stroke });
-        if style {
-            style_view(f, b, d, scale, motion);
-        } else {
-            c.box_at(rect(229, 201, 304, 36), 8, f.s.card, f.s.stroke);
-            c.glyph(rect(230, 201, 33, 36), 0xe721, 15, f.s.muted);
-            c.text(rect(549, 201, 121, 36), &format!("{} 个软件", b.rows.len()), 13, f.s.muted);
-            if b.query.is_empty() {
-                c.center(rect(664, 201, 112, 36), "Ctrl + F 搜索", 13, f.s.highlight);
+        let dropping = drag.is_some_and(|p| shelf(offset).inside(p.at));
+        let removing = drag.is_some_and(|p| item(p.id).1 == FIXED && library(offset).inside(p.at));
+        if offset < 126 {
+            let scene = shelf(offset);
+            c.fill(scene, 16, 0x2b4565);
+            self.gallery.scenic(c, scene);
+            c.tint(scene, 16, 0x071c3c, 62);
+            c.bold(rect(232, 108 - offset, 101, 27), "固定在 Dock", 15, 0xffffff);
+            c.tint(rect(330, 112 - offset, 40, 19), 8, 0x0b2340, 135);
+            c.center(rect(330, 112 - offset, 40, 19), &format!("{} 个", b.pins.len()), 12, 0xffffff);
+            let hint = if dropping {
+                "松开鼠标，放在指示线处"
+            } else if removing {
+                "松开鼠标，取消固定"
             } else {
-                f.button(rect(661, 201, 112, 36), A::DockEditor(CLEAR), "清空搜索", false);
+                "拖动排序，拖回软件库取消固定"
+            };
+            c.center(rect(740, 108 - offset, 188, 27), hint, 12, 0xffffff);
+            plate::draw(c, strip.area, plate::material(d), true);
+            let fixed_len = b.pins.len().min(strip.visible);
+            let size = (strip.pitch - 14).clamp(25, 42);
+            let preview_icon = |j: i32, hot: bool| {
+                let r = strip.slot(j);
+                let n = if hot && !d.flag("DisableMagnification") { (size + 5).min(46) } else { size };
+                rect(
+                    r.x + (r.w() - n) / 2,
+                    r.y + (r.h() - n) / 2 - if d.flag("ShowReflection") { 4 } else { 0 },
+                    n,
+                    n,
+                )
+            };
+            let tone = if plate::material(d) == 0 { 0x15283d } else { 0xe7f0ff };
+            if b.pins.is_empty() {
+                c.center(
+                    rect(strip.slot(0).x, strip.area.y, strip.pitch * 3, strip.area.h()),
+                    "把软件拖到这里",
+                    13,
+                    tone,
+                );
             }
-            f.button(rect(784, 201, 150, 36), A::Page(0), "软件管理", false);
-            c.fill(rect(232, 246, 701, 1), 0, f.s.stroke);
+            for (j, &(_, i)) in b.pins.iter().skip(b.first).take(strip.visible).enumerate() {
+                let a = cell(i, FIXED);
+                let r = strip.slot(j as i32);
+                let active = f.hot == a || f.hot == cell(i, UNPIN) || b.selected == Some(i);
+                if active {
+                    c.tint(r.inset(1), 12, 0xffffff, 58);
+                }
+                let tile = preview_icon(j as i32, active);
+                let app = &self.root.apps()[i];
+                icon(c, &mut self.worker, tile, app.text("Target"), Some(app));
+                animation::reflection(c, tile, d);
+                f.hits.push((r, a));
+                if active && drag.is_none() {
+                    let remove = rect(r.right - 16, r.y, 17, 17);
+                    c.fill(remove, 9, if f.hot == cell(i, UNPIN) { 0xe6535a } else { 0x21354c });
+                    c.glyph(remove, 0xe711, 9, 0xffffff);
+                    f.hits.push((remove.inset(-1), cell(i, UNPIN)));
+                }
+                if drag.is_some_and(|p| item(p.id) == (i, FIXED)) {
+                    c.tint(r, 10, 0x21354c, 152);
+                }
+            }
+            let end = if fixed_len == 0 { 3 } else { fixed_len as i32 };
+            for (j, &glyph) in strip.tools.iter().enumerate() {
+                let r = preview_icon(end + j as i32, false);
+                plate::artwork(
+                    c,
+                    r,
+                    match glyph {
+                        0xe70e => A::DockTray,
+                        0xe9e9 => A::DockQuick,
+                        _ => A::DockRunning,
+                    },
+                );
+                animation::reflection(c, r, d);
+            }
+            for (x, id, glyph, visible) in [
+                (221, PREV, 0xe76b, b.first > 0),
+                (900, NEXT, 0xe76c, b.first + strip.visible < b.pins.len()),
+            ] {
+                if visible {
+                    let r = rect(x, 165 - offset, 32, 38);
+                    if f.hot == A::DockEditor(id) {
+                        c.tint(r, 10, 0xffffff, 38);
+                    }
+                    c.glyph(r, glyph, 16, 0xe8f4ff);
+                    f.hits.push((r, A::DockEditor(id)));
+                }
+            }
+            if let Some(p) = drag.filter(|_| dropping) {
+                let pos = strip.gap(b, p.at).saturating_sub(b.first);
+                c.fill(rect(strip.slot(pos as i32).x - 2, strip.area.y + 4, 4, 53), 2, 0x78ffd3);
+            }
+        }
+        if offset < 397 {
+            let y = 239 - offset;
+            c.box_at(library(offset), 14, f.s.card, if removing { f.s.danger } else { f.s.stroke });
+            c.bold(rect(232, y + 12, 51, 36), "软件库", 14, f.s.text);
+            c.text(rect(285, y + 12, 61, 36), &format!("{} 个", b.rows.len()), 12, f.s.muted);
+            c.box_at(rect(349, y + 12, 571, 36), 8, f.s.field, f.s.stroke);
+            c.glyph(rect(351, y + 12, 33, 36), 0xe721, 15, f.s.muted);
+            if b.query.is_empty() {
+                c.fill(rect(861, y + 20, 52, 21), 5, f.s.soft);
+                c.center(rect(861, y + 20, 52, 21), "Ctrl + F", 12, f.s.muted);
+            } else {
+                f.button(rect(868, y + 15, 46, 30), A::DockEditor(CLEAR), "清空", false);
+            }
             if b.rows.is_empty() {
-                let empty = if b.valid.iter().any(|v| *v) {
+                let message = if b.valid.iter().any(|v| *v) {
                     "没有匹配的软件，试试其他关键词"
                 } else {
                     "请先在软件管理中收纳软件"
                 };
-                c.center(rect(234, 308, 700, 62), empty, 15, f.s.muted);
+                c.center(rect(234, y + 110, 688, 62), message, 13, f.s.muted);
             }
             for (j, &i) in b.rows.iter().skip(b.offset).take(SLOTS).enumerate() {
-                let r = rect(228 + (j % COLUMNS) as i32 * 177, 252 + (j / COLUMNS) as i32 * 64, 173, 60);
+                let r = rect(232 + (j % COLUMNS) as i32 * 95, y + 59 + (j / COLUMNS) as i32 * 84, 95, 84);
+                if r.bottom <= 101 {
+                    continue;
+                }
                 let app = &self.root.apps()[i];
                 let saved = b.saved(i).is_some();
                 let a = cell(i, APP);
                 if f.hot == a || b.confirm == Some(i) {
-                    c.fill(r, 11, f.s.soft);
+                    c.fill(r, 10, f.s.soft);
                 }
-                let tile = rect(r.x + 9, r.y + 13, 34, 34);
+                let tile = rect(r.x + 30, r.y + 5, 34, 34);
                 icon(c, &mut self.worker, tile, app.text("Target"), Some(app));
-                c.bold(rect(r.x + 52, r.y + 5, 114, 27), app.text("Name"), 14, f.s.text);
-                let line = rect(r.x + 52, r.y + 31, 114, 23);
-                if saved {
-                    c.glyph(rect(line.x, line.y, 15, 23), 0xe73e, 12, f.s.highlight);
-                    c.text(rect(line.x + 18, line.y, line.w() - 18, 23), "已固定", 12, f.s.highlight);
-                } else {
-                    c.text(
-                        line,
-                        if f.hot == a { "+ 固定到 Dock" } else { name(app.text("Category")) },
-                        12,
-                        if f.hot == a { f.s.highlight } else { f.s.muted },
-                    );
+                if saved || f.hot == a {
+                    let badge = rect(r.x + 56, r.y + 26, 18, 18);
+                    c.box_at(badge, 9, if saved { 0x03866d } else { 0x2064e5 }, 0xffffff);
+                    c.glyph(badge, if saved { 0xe73e } else { 0xe710 }, 10, 0xffffff);
                 }
+                c.app_label(rect(r.x + 4, r.y + 47, 87, 32), app.text("Name"), 12, f.s.text);
                 if drag.is_some_and(|p| item(p.id) == (i, APP)) {
                     c.tint(r, 10, f.s.card, 151);
                 }
                 f.hits.push((r, a));
             }
             if b.rows.len() > SLOTS {
-                let height = (186 * SLOTS / b.rows.len()).max(16) as i32;
-                let y = 252 + (186 - height) * b.offset as i32 / b.last_row() as i32;
-                c.fill(rect(939, y, 4, height), 2, f.s.muted);
+                let h = (168 * SLOTS / b.rows.len()).max(16) as i32;
+                let top = y + 59 + (168 - h) * b.offset as i32 / b.last_row() as i32;
+                c.fill(rect(914, top, 4, h), 2, f.s.off);
             }
-            c.fill(rect(232, 449, 701, 1), 0, f.s.stroke);
-            if let Some(i) = b.confirm {
-                c.text(
-                    rect(235, 453, 478, 40),
-                    &format!("从 Dock 移除「{}」？软件仍保留在软件库。", self.root.apps()[i].text("Name")),
-                    13,
-                    f.s.text,
-                );
-                f.button(rect(719, 456, 88, 34), A::DockEditor(CANCEL), "取消", false);
-                f.button(rect(815, 456, 119, 34), A::DockEditor(REMOVE), "取消固定", true);
-            } else {
-                let hovered = match f.hot {
-                    A::DockEditor(id) if id >= CELL => Some(item(id).0),
-                    _ => None,
-                };
-                if let Some(app) = hovered.or(b.selected).and_then(|i| self.root.apps().get(i)) {
-                    c.bold(rect(234, 454, 190, 37), app.text("Name"), 13, f.s.text);
-                    c.text(rect(426, 454, 503, 37), app.text("Target"), 12, f.s.muted);
-                } else {
-                    c.text(rect(234,454,698,37),"点击软件固定到末尾，拖到预览栏可指定位置。选中固定项后按 Ctrl + ← / → 排序，Delete 移除。",12,f.s.muted);
-                }
-            }
+            c.text(
+                rect(232, y + 230, 538, 22),
+                "点击 ＋ 添加，点击 ✓ 移除，或拖到上方指定位置",
+                12,
+                f.s.muted,
+            );
+            c.glyph(rect(861, y + 230, 18, 22), 0xe73e, 12, f.s.success);
+            c.text(rect(882, y + 230, 46, 22), "已固定", 12, f.s.muted);
         }
-        c.box_at(rect(217, 508, 735, 91), 14, f.s.card, f.s.stroke);
-        if self.prompt == A::None {
-            for (x, key, label, on) in [
-                (237, "HideDock", "显示 Dock", !cfg.flag("HideDock")),
-                (451, "HideOpenApps", "运行中的软件", !d.flag("HideOpenApps")),
-                (680, "HideWindowsTaskbar", "接管系统任务栏", cfg.flag("HideWindowsTaskbar")),
-            ] {
-                c.bold(rect(x, 518, 150, 33), label, 14, f.s.text);
-                f.toggle(x + 152, 524, key, on);
-            }
-            c.text(rect(237, 556, 695, 31), self.taskbar.note(self.alongside), 13, f.s.muted);
-        } else {
-            let label = match self.prompt {
-                A::Pet(20) => "窗口动画时长（毫秒）",
-                A::Pet(21) => "倒影强度（%）",
-                _ => "倒影长度（%）",
-            };
-            c.bold(rect(237, 516, 570, 27), label, 15, f.s.text);
+        style_view(f, b, d, scale, motion, offset);
+        if let Some(i) = b.confirm {
+            f.hits.retain(|(r, _)| r.x < 195);
+            c.tint(rect(195, 101, 777, 501), 0, 0x000000, 70);
+            c.box_at(rect(363, 248, 441, 201), 16, f.s.card, f.s.stroke);
+            c.bold(rect(391, 266, 380, 30), "从 Dock 移除", 18, f.s.text);
+            c.text(
+                rect(391, 308, 386, 31),
+                &format!("是否从 Dock 中移除「{}」？", self.root.apps()[i].text("Name")),
+                14,
+                f.s.body,
+            );
+            c.text(rect(391, 343, 380, 26), "仅取消固定，软件仍保留在软件库中。", 12, f.s.muted);
+            f.button(rect(592, 391, 86, 35), A::DockEditor(CANCEL), "取消", false);
+            f.button(rect(688, 391, 86, 35), A::DockEditor(REMOVE), "移除", true);
         }
         if let Some(p) = drag {
             let ghost = rect((p.at.x + 12).clamp(220, 768), (p.at.y + 10).clamp(60, 548), 179, 49);
@@ -844,6 +918,12 @@ impl App {
         self.paint(PREFS);
         assert!(self.dock_editor_search());
         assert!(self.hits[PREFS].iter().any(|(_, a)| *a == A::Toggle("HideDock")));
+        let started = Instant::now();
+        while !self.gallery.scenic_ready() && started.elapsed() < std::time::Duration::from_secs(4) {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            self.paint(PREFS);
+        }
+        assert!(self.gallery.scenic_ready());
         check::capture(self, base, PREFS, "dock-pins");
         let path = self.root.apps()[2].text("Target").to_owned();
         let q = self.root.apps()[2].text("Name").to_owned();
@@ -910,6 +990,28 @@ impl App {
         self.dock_editor_action(RESET);
         assert_eq!(self.dock_scale(), 100);
         check::capture(self, base, PREFS, "dock-style");
+        self.action(PREFS, A::Section(3));
+        self.paint(PREFS);
+        assert!(self.hits[PREFS].iter().any(|(_, a)| *a == A::DockEditor(REFLECT)));
+        assert!(!self.hits[PREFS].iter().any(|(_, a)| *a == A::DockEditor(STRENGTH)));
+        self.dock_editor_action(REFLECT);
+        self.paint(PREFS);
+        for (id, key, max) in [(STRENGTH, "ReflectionOpacity", 80), (LENGTH, "ReflectionLength", 30)] {
+            let b = self.hits[PREFS].iter().find(|(_, a)| *a == A::DockEditor(id)).unwrap().0;
+            assert!(b.y >= 101 && b.bottom <= 602);
+            for msg in [0x201, 0x202] {
+                self.dock_editor_event(
+                    &Msg { id: msg, ..Msg::default() },
+                    Point { x: b.right - 2, y: b.y + 8 },
+                );
+            }
+            assert_eq!(self.root.cfg().get("Dock").num(key, 0), max);
+        }
+        check::capture(self, base, PREFS, "dock-reflections");
+        for x in 0..320 {
+            assert_eq!(adjust(SIZE, track(SIZE).x + x) % 5, 0);
+            assert_eq!(adjust(GAP, track(GAP).x + x) % 2, 0);
+        }
         assert!(self.dock_shortcut(70, true, false));
         assert!(self.dock_editor_search());
         assert_eq!(self.root.apps().len(), was);
@@ -920,64 +1022,95 @@ impl App {
     }
 }
 
-fn style_view(f: &mut Form, b: &Board, d: &Value, scale: i32, motion: &str) {
+fn style_view(f: &mut Form, b: &mut Board, d: &Value, scale: i32, motion: &str, offset: i32) {
     let c = f.c;
-    c.bold(rect(237, 202, 95, 35), "显示器", 14, f.s.text);
-    f.button(rect(317, 202, 246, 35), A::DockEditor(DISPLAY), &format!("{}  ▾", b.display_label), false);
-    c.bold(rect(593, 202, 76, 35), "底部对齐", 14, f.s.text);
-    for (x, y, base, labels, current) in [
-        (671, 202, ALIGN, ["居中", "靠左", "靠右"], d.num("Alignment", 0).clamp(0, 2)),
-        (317, 254, MATERIAL, ["毛玻璃", "实色", "透明"], plate::material(d)),
+    let y = 510 - offset;
+    c.box_at(rect(217, y, 718, 261), 14, f.s.card, f.s.line);
+    f.heading(y + 16, 0xe7f4, "位置与外观");
+    f.button(rect(848, y + 16, 68, 29), A::DockEditor(RESET), "重置外观", false);
+    if y + 55 > 602 {
+        return;
+    }
+    c.text(rect(236, y + 52, 220, 23), "显示器", 13, f.s.body);
+    f.dropdown(rect(236, y + 77, 331, 36), A::DockEditor(DISPLAY), &b.display_label);
+    c.text(rect(584, y + 52, 222, 23), "底部对齐", 13, f.s.body);
+    c.text(rect(236, y + 125, 140, 37), "背景材质", 14, f.s.body);
+    for (x, top, width, base, labels, current) in [
+        (584, y + 77, 332, ALIGN, ["居中", "靠左", "靠右"], d.num("Alignment", 0).clamp(0, 2)),
+        (365, y + 125, 551, MATERIAL, ["毛玻璃", "实色", "透明"], plate::material(d)),
     ] {
-        c.fill(rect(x, y, 246, 37), 10, f.s.bg);
+        c.fill(rect(x, top, width, 37), 10, f.s.track);
         for (j, label) in labels.iter().enumerate() {
-            let action = A::DockEditor(base + j);
-            let r = rect(x + 3 + 80 * j as i32, y + 3, 80, 31);
+            let a = A::DockEditor(base + j);
+            let w = (width - 6) / 3;
+            let r = rect(x + 3 + w * j as i32, top + 3, w, 31);
             let active = current == j as i32;
-            if active || f.hot == action {
-                c.box_at(r, 8, f.s.card, if active { f.s.highlight } else { f.s.stroke });
+            if active || f.hot == a {
+                c.box_at(r, 8, f.s.card, if active { f.s.selection_line } else { f.s.stroke });
             }
-            c.center(r, label, 13, if active { f.s.highlight } else { f.s.text });
-            f.hits.push((r, action));
+            c.center(r, label, 13, if active { f.s.highlight } else { f.s.body });
+            f.hits.push((r, a));
         }
     }
-    c.bold(rect(237, 254, 78, 37), "背景材质", 14, f.s.text);
-    c.bold(rect(593, 254, 86, 37), "悬停动效", 14, f.s.text);
-    c.text(rect(687, 254, 146, 37), motion, 13, f.s.muted);
-    f.toggle(875, 261, "DisableMagnification", !d.flag("DisableMagnification"));
-    c.fill(rect(234, 307, 700, 1), 0, f.s.stroke);
-    for (id, label, value, min, max, unit) in
-        [(SIZE, "图标大小", scale, 65, 135, "%"), (GAP, "底部间距", plate::offset(d), 0, 80, " px")]
-    {
-        let r = track(id);
-        c.bold(rect(r.x, 316, 170, 30), label, 14, f.s.text);
-        c.center(rect(r.right - 66, 316, 66, 30), &format!("{value}{unit}"), 13, f.s.highlight);
-        let active = f.hot == A::DockEditor(id) || b.press.is_some_and(|p| p.id == id);
-        let w = (value - min) * r.w() / (max - min);
+    let reflect = d.flag("ShowReflection");
+    if y + 268 < 602 {
+        c.box_at(rect(217, y + 269, 718, 283), 14, f.s.card, f.s.line);
+        c.bold(rect(236, y + 291, 107, 36), "悬停动效", 14, f.s.text);
+        f.toggle(350, y + 298, "DisableMagnification", !d.flag("DisableMagnification"));
+        f.dropdown(rect(451, y + 291, 156, 36), A::Pet(2), motion);
+        c.fill(rect(236, y + 363, 680, 1), 0, f.s.line);
+        c.bold(rect(236, y + 378, 160, 31), "图标倒影", 14, f.s.text);
+        f.switch(875, y + 382, A::DockEditor(REFLECT), reflect);
+        for (i, pose) in b.poses.iter_mut().enumerate() {
+            if b.sample_frame.is_none() {
+                pose.step(d, i, b.sample_x, 0.);
+            }
+            let Some(pic) = b.samples[i].as_ref() else {
+                continue;
+            };
+            let size = (40. * pose.zoom.value).round() as i32;
+            let tile = rect(
+                732 + i as i32 * 63 + pose.x.value.round() as i32 - size / 2,
+                y + 322 + pose.y.value.round() as i32 - size / 2,
+                size,
+                size,
+            );
+            animation::rotate(c, tile, pose.angle.value as f32, || c.picture(tile, pic, 1));
+            if d.flag("DisableMagnification") {
+                c.tint(tile, 6, f.s.card, 115);
+            }
+            let tile = rect(315 + 40 * i as i32, y + 449, 32, 32);
+            c.picture(tile, pic, 1);
+            animation::reflection(c, tile, d);
+        }
+    }
+    for (id, label, value, min, max, unit) in [
+        (SIZE, "图标大小", scale, 65, 135, "%"),
+        (GAP, "距离底边", plate::offset(d), 0, 80, " px"),
+        (STRENGTH, "倒影强度", d.num("ReflectionOpacity", 50), 10, 80, "%"),
+        (LENGTH, "倒影长度", d.num("ReflectionLength", 24), 10, 30, "%"),
+    ] {
+        let mut r = track(id);
+        r.y -= offset;
+        r.bottom -= offset;
+        if r.y > 632 {
+            continue;
+        }
+        let enabled = id <= GAP || reflect;
+        let color = if enabled { f.s.accent } else { f.s.off };
+        c.text(rect(r.x, r.y - 27, 170, 27), label, 14, if enabled { f.s.body } else { f.s.muted });
+        c.center(rect(r.right - 65, r.y - 27, 65, 27), &format!("{value}{unit}"), 13, f.s.highlight);
+        let w = (value.clamp(min, max) - min) * r.w() / (max - min);
         c.fill(rect(r.x, r.y + 10, r.w(), 4), 2, f.s.stroke);
-        c.fill(rect(r.x, r.y + 10, w, 4), 2, f.s.accent);
+        c.fill(rect(r.x, r.y + 10, w, 4), 2, color);
         let thumb = rect(r.x + w - 8, r.y + 4, 16, 16);
-        if active {
+        if f.hot == A::DockEditor(id) || b.press.is_some_and(|p| p.id == id) {
             c.fill(thumb.inset(-4), 12, f.s.soft);
         }
-        c.fill(thumb, 8, f.s.accent);
+        c.fill(thumb, 8, color);
         c.fill(thumb.inset(5), 3, 0xffffff);
-        f.hits.push((r.inset(-6), A::DockEditor(id)));
+        if enabled {
+            f.hits.push((r.inset(-6), A::DockEditor(id)));
+        }
     }
-    for (x, label, id, active) in [
-        (237, "快捷设置", QUICK, !d.flag("HideQuickSettings")),
-        (451, "系统托盘", TRAY, !d.flag("HideSystemTray")),
-        (680, "图标倒影", REFLECT, d.flag("ShowReflection")),
-    ] {
-        c.bold(rect(x, 384, 150, 36), label, 14, f.s.text);
-        f.switch(x + 152, 391, A::DockEditor(id), active);
-    }
-    c.fill(rect(234, 433, 700, 1), 0, f.s.stroke);
-    c.text(
-        rect(237, 445, 548, 39),
-        "可在「动画效果」中调整悬停样式、倒影强度和窗口动画时长。",
-        13,
-        f.s.muted,
-    );
-    f.button(rect(806, 447, 120, 35), A::DockEditor(RESET), "重置外观", false);
 }

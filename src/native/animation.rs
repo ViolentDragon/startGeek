@@ -729,10 +729,28 @@ pub(super) struct Animation {
     panel: Option<Instant>,
     glass: bool,
     letters: Vec<(i32, Instant, f32, bool)>,
+    selected: Option<usize>,
+    tiles: Vec<(usize, Instant, f32, bool)>,
+    island_leave: bool,
     music_start: Option<Instant>,
+    music_bars: [i32; 5],
     timer: u32,
 }
 impl Animation {
+    pub(super) fn finish_island_leave(&mut self) -> bool {
+        std::mem::take(&mut self.island_leave) && !self.island.dragging()
+    }
+    pub(super) fn tile_opacity(&self, id: usize, now: Instant) -> f32 {
+        if let Some(&(_, start, value, enter)) = self.tiles.iter().find(|v| v.0 == id) {
+            let t = now.saturating_duration_since(start).as_secs_f32() / 0.12;
+            let target = if enter { 1. } else { 0. };
+            target + (value - target) * (1. - t).max(0.).powi(3)
+        } else if self.selected == Some(id) {
+            1.
+        } else {
+            0.
+        }
+    }
     pub(super) fn dock_pose(&self, j: usize, b: Rect, reflection: bool) -> (Rect, f32) {
         let base = scale(41, b.w() as f32 / 57.).max(8);
         let mut n = base;
@@ -780,6 +798,7 @@ impl Animation {
     fn active(&self) -> bool {
         self.pending.is_some()
             || !self.letters.is_empty()
+            || !self.tiles.is_empty()
             || self.island.active()
             || self.panel.is_some()
             || self.bounce.is_some()
@@ -787,6 +806,28 @@ impl Animation {
     }
 }
 impl App {
+    pub(super) fn observe_selection(&mut self, now: Instant) {
+        let selected = self.view.get(self.focus).copied();
+        let anim = &mut self.animation;
+        if selected == anim.selected {
+            return;
+        }
+        if anim.reduced || self.testing || anim.selected.is_none() {
+            anim.tiles.clear();
+        } else {
+            for (item, enter) in [(anim.selected, false), (selected, true)] {
+                if let Some(id) = item {
+                    let opacity = anim.tile_opacity(id, now);
+                    anim.tiles.retain(|v| v.0 != id);
+                    anim.tiles.push((id, now, opacity, enter));
+                }
+            }
+        }
+        anim.selected = selected;
+        if !anim.tiles.is_empty() {
+            self.schedule();
+        }
+    }
     pub(super) fn animate_letter(&mut self, next: Action) {
         let previous = self.hover[PANEL];
         if self.animation.reduced || !matches!(previous, A::Letter(_)) && !matches!(next, A::Letter(_)) {
@@ -1049,27 +1090,52 @@ impl App {
     pub(super) fn update_frame_timer(&mut self) {
         self.schedule();
     }
-    pub(super) fn music_bar_height(&self, index: usize, height: i32) -> i32 {
-        let Some(start) = self.animation.music_start else { return height };
-        // DesktopIsland.AnimateMusicIcon: SineEase, EaseInOut, AutoReverse.
-        let period = (340 + 53 * index) as u128;
-        let ms = start.elapsed().as_millis() % (2 * period);
-        let t = ms as f32 / period as f32;
-        scale(height, 0.715 - 0.285 * (std::f32::consts::PI * t).cos())
+    pub(super) fn music_bars(&self) -> [i32; 5] {
+        if self.animation.music_start.is_none() {
+            [8, 15, 21, 13, 9]
+        } else {
+            self.animation.music_bars
+        }
     }
-    fn schedule(&mut self) {
+    fn pulse(ms: u128) -> [i32; 5] {
+        let mut heights = [8, 15, 21, 13, 9];
+        for (index, h) in heights.iter_mut().enumerate() {
+            let period = 340 + 53 * index as u128;
+            let t = (ms % (2 * period)) as f32 / period as f32;
+            *h = scale(*h, 0.715 - 0.285 * (std::f32::consts::PI * t).cos());
+        }
+        heights
+    }
+    pub(super) fn schedule(&mut self) {
         if !self.testing && !self.animation.reduced && !self.island_parked() && visible(self.windows[ISLAND])
         {
-            self.animation.music_start.get_or_insert_with(Instant::now);
+            if self.animation.music_start.is_none() {
+                self.animation.music_start = Some(Instant::now());
+                self.animation.music_bars = Self::pulse(0);
+            }
         } else {
             self.animation.music_start = None;
         }
-        let interval = if self.animation.active() || self.prompt_animating() || self.effect_animating() {
+        let interval = if self.animation.active()
+            || self.dock_sample_active()
+            || self.prompt_animating()
+            || self.cards_moving()
+        {
             16
         } else if self.animation.music_start.is_some() {
             self.pet.interval().unwrap_or(40).min(40)
         } else {
             self.pet.interval().unwrap_or(0)
+        };
+        let interval = match self.effect_interval() {
+            Some(ms) if interval == 0 => ms,
+            Some(ms) => ms.min(interval),
+            None => interval,
+        };
+        let interval = match self.pet_preview_delay() {
+            Some(ms) if interval == 0 => ms,
+            Some(ms) => ms.min(interval),
+            None => interval,
         };
         if self.testing || interval == self.animation.timer {
             return;
@@ -1088,6 +1154,7 @@ impl App {
                 a.bounce = None;
                 a.poses.clear();
                 a.letters.clear();
+                a.tiles.clear();
                 a.island.snap(self.windows[ISLAND]);
                 if a.panel.take().is_some() && !a.glass {
                     let h = self.windows[PANEL];
@@ -1157,10 +1224,16 @@ impl App {
     fn frame(&mut self) {
         self.prompt_frame();
         self.effect_frame();
+        self.cards_frame(Instant::now());
+        self.dock_sample_frame();
         let now = Instant::now();
         let was_parked = self.island_parked();
         let anim = &mut self.animation;
         anim.transitions.tick(now);
+        if !anim.tiles.is_empty() {
+            anim.tiles.retain(|&(_, start, _, _)| now.saturating_duration_since(start).as_millis() < 120);
+            redraw(self.windows[PANEL]);
+        }
         if !anim.letters.is_empty() {
             anim.letters.retain(|&(_, start, _, enter)| {
                 now.saturating_duration_since(start).as_millis() < if enter { 100 } else { 80 }
@@ -1209,10 +1282,18 @@ impl App {
         if !was_parked && self.island_parked() && !self.root.cfg().flag("RustPet") {
             self.pet_sync(!self.animation.reduced);
         }
-        if self.animation.music_start.is_some() {
-            redraw(self.windows[ISLAND]);
+        if let Some(start) = self.animation.music_start {
+            let next = Self::pulse(now.saturating_duration_since(start).as_millis());
+            if self.animation.music_bars != next {
+                self.animation.music_bars = next;
+                redraw(self.windows[ISLAND]);
+            }
         }
+        self.pet_preview_tick(now);
         if self.pet.tick(now) {
+            if self.pet_preview_visible() {
+                redraw(self.windows[PREFS]);
+            }
             let h = self.windows[if self.root.cfg().flag("RustPet") { PET } else { ISLAND }];
             if visible(h) {
                 redraw(h);
@@ -1282,6 +1363,8 @@ impl App {
         )
     }
     pub(super) fn stop_panel_effects(&mut self) {
+        self.animation.tiles.clear();
+        self.animation.selected = None;
         self.animation.letters.clear();
         if self.animation.panel.take().is_some() && !self.animation.glass {
             let h = self.windows[PANEL];
@@ -1400,6 +1483,17 @@ impl App {
             if i == ISLAND && matches!(m.id, 0x200 | 0x201 | 0x202) {
                 self.pet.retain_hit(&mut self.hits[i], p);
             }
+            if i == ISLAND && !self.testing {
+                if m.id == 0x2a3 && self.expanded {
+                    self.last_inside = Instant::now();
+                    self.animation.island_leave = unsafe { SetTimer(m.hwnd, 3, 230, 0) } != 0;
+                } else if m.id == 0x200 && self.animation.island_leave {
+                    unsafe {
+                        KillTimer(m.hwnd, 3);
+                    }
+                    self.animation.island_leave = false;
+                }
+            }
             if i == ISLAND && self.island_pointer(m.id, p) {
                 self.schedule();
                 return true;
@@ -1469,6 +1563,19 @@ impl App {
         }
         use std::time::Duration;
         island_shape::check();
+        for (i, h) in [8, 15, 21, 13, 9].into_iter().enumerate() {
+            let period = 340 + 53 * i as u128;
+            assert_eq!(Self::pulse(period)[i], h);
+            assert_eq!(Self::pulse(2 * period)[i], scale(h, 0.43));
+        }
+        self.animation.selected = Some(2);
+        let now = Instant::now();
+        self.animation.tiles.push((2, now, 0., true));
+        assert_eq!(self.animation.tile_opacity(2, now), 0.);
+        assert_eq!(self.animation.tile_opacity(2, now + Duration::from_millis(60)), 0.875);
+        assert_eq!(self.animation.tile_opacity(2, now + Duration::from_millis(120)), 1.);
+        self.animation.tiles.clear();
+        self.animation.selected = None;
         let window = rect(-900, -60, 1024, 839);
         for icon in [rect(-12, 950, 34, 34), rect(-1083, -170, 32, 25)] {
             for pct in 0..=100 {

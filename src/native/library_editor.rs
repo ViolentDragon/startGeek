@@ -6,6 +6,11 @@ use std::{collections::HashSet, sync::Arc, thread};
 #[path = "library_icons.rs"]
 mod icons;
 pub(crate) use icons::import_scaled;
+pub(super) fn preview_icon(index: usize) -> Option<Picture> {
+    Picture::load(&icons::preset(index)?)
+}
+#[path = "entry_edit.rs"]
+mod entry_edit;
 #[path = "library_rows.rs"]
 mod rows;
 #[cfg(native_test)]
@@ -50,6 +55,7 @@ pub(crate) struct Editor {
     scroll: usize,
     resume: Option<usize>,
     palette: Option<usize>,
+    edit: Option<entry_edit::EntryEdit>,
     previews: Vec<Option<(Vec<u8>, Picture)>>,
     pending: Option<Pending>,
 }
@@ -83,6 +89,9 @@ fn confirm(owner: H, message: &str) -> bool {
 
 impl App {
     pub(crate) fn library_reset(&mut self) {
+        if self.editor.edit.is_some() {
+            return;
+        }
         let pending = if self.backup.is_some() { self.editor.pending.take() } else { None };
         let resume = self.editor.resume.take();
         // Assigning categories keeps entry indices intact. Reuse the
@@ -119,6 +128,9 @@ impl App {
     }
     fn library_status(&mut self, message: &str) {
         self.status = message.into();
+        if self.editor.edit.is_some() {
+            redraw(self.windows[ENTRY]);
+        }
         redraw(self.windows[PREFS]);
     }
     fn chosen(&self, i: usize) -> bool {
@@ -554,7 +566,13 @@ impl App {
             return;
         }
         let filter = "图标与图片\0*.ico;*.png;*.jpg;*.jpeg;*.bmp\0";
-        let Some(file) = pick(self.windows[PREFS], filter, false).into_iter().next() else { return };
+        let Some(file) =
+            pick(self.windows[if self.editor.edit.is_some() { ENTRY } else { PREFS }], filter, false)
+                .into_iter()
+                .next()
+        else {
+            return;
+        };
         let target = self.root.apps()[id].text("Target").to_owned();
         let Ok(worker) =
             thread::Builder::new().name("library-icon".into()).spawn(move || icons::import(Path::new(&file)))
@@ -566,14 +584,14 @@ impl App {
         self.library_status(IMPORTING);
     }
     pub(crate) fn library_tick(&mut self) {
-        if self.page != 0 && !self.editor.previews.is_empty() {
+        if self.page != 0 && self.editor.edit.is_none() && !self.editor.previews.is_empty() {
             self.editor.previews = Vec::new();
         }
         if !self.editor.pending.as_ref().is_some_and(|job| job.worker.is_finished()) {
             return;
         }
         let Some(job) = self.editor.pending.take() else { return };
-        if self.backup.is_none() {
+        if self.backup.is_none() && self.editor.edit.is_none() {
             return;
         }
         if !self.root.apps().get(job.item).is_some_and(|v| v.text("Target") == job.target) {
@@ -581,7 +599,14 @@ impl App {
             return;
         }
         match job.worker.join() {
-            Ok(Some(bytes)) => self.apply_icon(job.item, Some(bytes)),
+            Ok(Some(bytes)) => {
+                if let Some(edit) = self.editor.edit.as_mut() {
+                    edit.replace(Some(Arc::from(bytes)));
+                    self.library_status("");
+                } else {
+                    self.apply_icon(job.item, Some(bytes));
+                }
+            }
             _ => self.library_status("无法读取图标，请选择有效的 ICO、PNG、JPG 或 BMP 图片。"),
         }
     }

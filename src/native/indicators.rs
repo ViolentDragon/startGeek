@@ -1,6 +1,8 @@
 //! Top-bar device and performance status. Nothing on the paint path opens
 //! a device or enters COM. A single worker exists only for a visible bar.
 use super::*;
+#[path = "bar_menu.rs"]
+mod bar_menu;
 #[path = "dock_quick.rs"]
 pub(super) mod dock_quick;
 #[path = "wifi_list.rs"]
@@ -8,6 +10,42 @@ mod wifi_list;
 use crate::com::*;
 use std::{net::Ipv4Addr, sync::mpsc, thread, time::Duration};
 
+pub(super) const CLOCK: i32 = 4;
+const OPEN_CLOCK: i32 = -10;
+const DATE: i32 = 2;
+const WEATHER: i32 = 1024;
+const NEWS: i32 = 2048;
+extern "system" {
+    fn RegGetValueW(
+        key: H,
+        sub: *const u16,
+        name: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut u32,
+        n: *mut u32,
+    ) -> i32;
+}
+// DesktopTopBar.SystemPage checks registration in HKCR before invoking a URI.
+fn system_page(protocols: &[&str]) -> Option<String> {
+    let name = wide("URL Protocol");
+    protocols.iter().find_map(|p| {
+        let sub = wide(p);
+        let mut length = 0;
+        let ok = unsafe {
+            RegGetValueW(
+                -2147483648,
+                sub.as_ptr(),
+                name.as_ptr(),
+                0xffff,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut length,
+            )
+        };
+        (ok == 0).then(|| format!("{p}:"))
+    })
+}
 const INPUT: i32 = 8;
 const NETWORK: i32 = 16;
 const VOLUME: i32 = 32;
@@ -27,7 +65,7 @@ const WIFI: i32 = -7;
 const MONITOR: i32 = -8;
 const POWER: i32 = -9;
 const START: i32 = 67;
-const END: i32 = 300;
+const END: i32 = 290;
 
 #[repr(C)]
 #[derive(Default)]
@@ -425,6 +463,16 @@ impl Indicators {
     }
 }
 impl App {
+    pub(super) fn bar_highlight(&self, c: &Canvas, b: Rect, a: Action, open: bool) {
+        let r = rect(b.x + 1, b.y + 3, b.w() - 2, b.h() - 6);
+        if open {
+            c.tint(r, 7, 0x9cd5ff, 135);
+            c.tint(r.inset(1), 6, 0x2c496c, 181);
+        } else if self.hover[BAR] == a {
+            let pressed = self.drag.is_some_and(|(i, action, _)| i == BAR && action == a);
+            c.tint(r, 7, 0x132640, if pressed { 104 } else { 56 });
+        }
+    }
     pub(super) fn indicator_tick(&mut self) {
         if self.testing {
             return;
@@ -435,16 +483,21 @@ impl App {
         let popup = self.windows[STATUS];
         if self.indicators.popup != 0
             && (!shown
-                || self.indicators.popup & flags == 0
+                || self.indicators.popup & self.bar_flags() == 0
                 || !visible(popup)
                 || unsafe { GetForegroundWindow() } != popup)
         {
             self.close_status();
         }
         let view = &mut self.indicators;
+        if view.popup == CLOCK && self.tick % 5 == 0 {
+            redraw(popup);
+        }
         if flags == 0 || !shown {
             if view.reader.is_some() {
+                let popup = view.popup;
                 *view = Indicators::default();
+                view.popup = popup;
             }
             return;
         }
@@ -484,7 +537,25 @@ impl App {
         self.indicators.items(flags, false).count() as i32
     }
     pub(super) fn status_anchor(&self) -> Action {
-        A::Indicator(self.indicators.popup)
+        match self.indicators.popup {
+            WEATHER => A::Widget(0),
+            NEWS => A::Widget(1),
+            DATE => A::Widget(2),
+            id => A::Indicator(id),
+        }
+    }
+    pub(super) fn toggle_bar_calendar(&mut self) {
+        self.network_close();
+        self.show_status(DATE);
+    }
+    pub(super) fn close_bar_calendar(&mut self) {
+        if self.indicators.popup == DATE {
+            self.close_status();
+        }
+    }
+    pub(super) fn open_bar_feed(&mut self, mode: usize) {
+        self.network_close();
+        self.show_status(if mode == 0 { WEATHER } else { NEWS });
     }
     pub(super) fn indicators(
         &self,
@@ -504,7 +575,7 @@ impl App {
             if clear {
                 c.center(shadow(b), s, size, 0x1e2c40);
             }
-            c.center(b, s, size, color);
+            c.center_bold(b, s, size, color);
         };
         let symbol = |b: Rect, icon: u32, size: i32, color: u32| {
             if clear {
@@ -519,12 +590,12 @@ impl App {
             let b = if side { rect(0, end, c.w, rail_step) } else { rect(end, 0, width, c.h) };
             let x = b.x + (b.w() - width) / 2;
             let a = A::Indicator(id);
-            if self.hover[BAR] == a
-                || id == self.indicators.popup
-                || id == NETWORK && self.indicators.wifi.is_some()
-            {
-                c.tint(b.inset(1), 8, 0xffffff, 48);
-            }
+            self.bar_highlight(
+                c,
+                b,
+                a,
+                id == self.indicators.popup || id == NETWORK && self.indicators.wifi.is_some(),
+            );
             hits.push((b, a));
             match id {
                 INPUT => {
@@ -604,6 +675,8 @@ impl App {
         self.hover[STATUS] = A::None;
         if !self.open_auxiliary(STATUS) {
             self.indicators.popup = 0;
+        } else {
+            redraw(self.windows[STATUS]);
         }
         redraw(self.windows[BAR]);
     }
@@ -651,6 +724,22 @@ impl App {
         match (kind, id) {
             (_, DISMISS) => self.close_status(),
             (NETWORK, AVAILABLE) if !self.testing => self.network_open(),
+            (WEATHER | NEWS, SETTINGS) | (CLOCK, OPEN_CLOCK) if !self.testing => {
+                self.close_status();
+                let uri = match kind {
+                    WEATHER | NEWS => bar_menu::feed_page(kind),
+                    _ => system_page(&["ms-clock"]).or_else(|| Some("ms-settings:dateandtime".to_owned())),
+                };
+                if let Some(uri) = uri {
+                    self.worker.launch(uri);
+                }
+            }
+            (BATTERY, POWER) if !self.testing => {
+                self.close_status();
+                if let Some(path) = bar_menu::system_file("powercfg.cpl") {
+                    self.worker.launch(path);
+                }
+            }
             (VOLUME, MUTE) => {
                 if let Some(s) = self.indicators.sound() {
                     self.adjust_sound(Command::Mute(!s.muted));
@@ -674,6 +763,15 @@ impl App {
             _ => {}
         }
     }
+    pub(super) fn status_height(&self) -> i32 {
+        match self.indicators.popup {
+            DATE => self.calendar_height(),
+            WEATHER | NEWS => 180,
+            NETWORK => 246,
+            CPU | MEMORY | BATTERY => 178,
+            _ => 198,
+        }
+    }
     pub(super) fn status_view(&mut self, c: &Canvas, hits: &mut Hits) {
         const FG: u32 = 0xffffff;
         const SOFT: u32 = 0xdbe7f7;
@@ -684,6 +782,13 @@ impl App {
         let kind = view.popup;
         let mut progress = None;
         let (name, icon, value) = match kind {
+            DATE => ("日期", 0xe787, self.calendar_state()),
+            WEATHER => ("天气", 0xe753, String::new()),
+            NEWS => ("新闻", 0xe8a5, String::new()),
+            CLOCK => {
+                let now = time();
+                ("时间", 0xe823, format!("{:02}:{:02}:{:02}", now.hour, now.minute, now.second))
+            }
             VOLUME => {
                 let text = match view.sound() {
                     Some(v) if v.muted => format!("已静音   {}%", v.level),
@@ -709,79 +814,104 @@ impl App {
             }
             _ => return,
         };
-        c.box_at(rect(0, 0, c.w, c.h), 16, 0x344862, 0x637993);
-        c.glyph(rect(12, 10, 29, 30), icon, 18, FG);
-        c.bold(rect(47, 10, 112, 30), name, 15, FG);
-        c.center(
-            rect(161, 10, 119, 30),
-            &value,
-            14,
-            if kind == NETWORK && s.network.connected { ACTIVE } else { SOFT },
-        );
-        let close = rect(285, 9, 32, 32);
+        // TopBarFlyout.xaml shares one header and a vertical list of 39 DIP commands.
+        c.box_at(rect(0, 0, c.w, c.h), 19, 0x344862, 0x637993);
+        let badge = rect(15, 13, 34, 34);
+        c.tint(badge, 11, FG, 0x22);
+        c.glyph(badge, icon, 18, FG);
+        let close = rect(c.w - 42, 15, 30, 30);
+        let state_width = c.text_width(&value, 13) + 3;
+        let state = rect(close.x - 8 - state_width, 13, state_width, 34);
+        c.semibold(rect(59, 13, state.x - 62, 34), name, 16, FG);
+        c.semibold(state, &value, 13, if kind == NETWORK && s.network.connected { ACTIVE } else { FG });
         if hot == A::Indicator(DISMISS) {
             c.fill(close, 10, 0x526984);
         }
         c.glyph(close, 0xe711, 12, FG);
         hits.push((close, A::Indicator(DISMISS)));
-        if kind == VOLUME {
+        if kind == DATE {
+            self.calendar_card(c, hits);
+        } else if matches!(kind, WEATHER | NEWS) {
+            let (text, size) = if kind == WEATHER {
+                (self.weather_label(), 21)
+            } else {
+                (self.top_headline().to_owned(), 15)
+            };
+            c.paragraph(rect(17, 60, c.w - 34, c.h - 122), &text, size, FG);
+        } else if kind == VOLUME {
             if let Some(sound) = view.sound() {
                 let mute = rect(14, 51, 37, 37);
                 c.fill(mute, 12, if hot == A::Indicator(MUTE) { 0x657d99 } else { 0x475e79 });
                 c.glyph(mute, glyph(Some(sound)), 18, FG);
                 hits.push((mute, A::Indicator(MUTE)));
                 let x = knob(sound.level);
-                let accent = if sound.muted { 0xa8b9cc } else { 0x9ed7ff };
-                c.fill(rect(START, 67, END - START, 6), 3, 0x70849c);
+                let accent = FG;
+                c.fill(rect(START, 67, END - START, 5), 3, 0x70849c);
                 if x > START {
-                    c.fill(rect(START, 67, x - START, 6), 3, accent);
+                    c.fill(rect(START, 67, x - START, 5), 3, accent);
                 }
-                let r = if view.dragging || hot == A::Indicator(SLIDER) { 10 } else { 8 };
-                c.fill(rect(x - r, 70 - r, r * 2, r * 2), r, FG);
-                c.fill(rect(x - 4, 66, 8, 8), 4, 0x3674ba);
-                hits.push((rect(55, 50, 258, 40), A::Indicator(SLIDER)));
+                c.fill(rect(x - 7, 62, 15, 15), 8, FG);
+                hits.push((rect(55, 50, c.w - 65, 40), A::Indicator(SLIDER)));
             } else {
                 c.text(rect(19, 49, 292, 40), "请在声音设置中选择输出设备", 13, SOFT);
             }
         } else if kind == NETWORK {
             let n = &s.network;
             if n.connected {
-                c.bold(rect(19, 46, 292, 22), if n.name.is_empty() { "当前网络" } else { &n.name }, 14, FG);
-                let mut info = n.address.map(|v| v.to_string()).unwrap_or_default();
-                if n.speed > 0 {
-                    if !info.is_empty() {
-                        info.push_str("   ·   ");
-                    }
-                    info.push_str(&format!("{} Mbps", n.speed));
+                c.semibold(
+                    rect(17, 59, 282, 24),
+                    if n.name.is_empty() { "当前网络" } else { &n.name },
+                    16,
+                    FG,
+                );
+                if let Some(ip) = n.address {
+                    c.text(rect(17, 88, 173, 20), &format!("IPv4  {ip}"), 13, FG);
                 }
-                c.text(rect(19, 68, 292, 22), &info, 13, SOFT);
-            } else {
-                c.text(rect(19, 50, 292, 36), "打开可用网络，选择要连接的网络", 13, SOFT);
+                if n.speed > 0 {
+                    let rate = format!("{} Mbps", n.speed);
+                    let width = c.text_width(&rate, 13) + 3;
+                    c.text(rect(c.w - 17 - width, 88, width, 20), &rate, 13, SOFT);
+                }
             }
+        } else if kind == CLOCK {
+            let now = time();
+            let mut line = format!("{}年{}月{}日", now.year, now.month, now.day);
+            let lunar = self.lunar_label();
+            if !lunar.is_empty() {
+                line.push_str(&format!("（{lunar}）"));
+            }
+            c.text(rect(17, 60, 282, 25), &line, 14, FG);
         } else if let Some(n) = progress {
-            c.fill(rect(20, 66, 290, 7), 4, 0x6d839b);
+            c.fill(rect(18, 63, 280, 6), 3, 0x6d839b);
             if n > 0 {
-                c.fill(rect(20, 66, 290 * n.min(100) / 100, 7), 4, 0x9ed7ff);
+                c.fill(rect(18, 63, 280 * n.min(100) / 100, 6), 3, FG);
             }
         }
-        c.fill(rect(17, 96, 296, 1), 0, 0x566b85);
         let options: &[(i32, u32, &str)] = match kind {
+            DATE => &[(SETTINGS, 0xe787, "日期和时间设置")],
+            WEATHER => &[(SETTINGS, 0xe753, "打开天气")],
+            NEWS => &[(SETTINGS, 0xe8a5, "打开新闻")],
+            CLOCK => &[(OPEN_CLOCK, 0xe823, "打开时钟"), (SETTINGS, 0xe713, "日期和时间设置")],
             VOLUME => &[(SETTINGS, 0xe713, "声音设置"), (MIXER, 0xe9e9, "音量合成器")],
             NETWORK => &[
                 (AVAILABLE, 0xe774, "可用网络"),
                 (WIFI, 0xe701, "Wi-Fi 设置"),
-                (SETTINGS, 0xe713, "网络设置"),
+                (SETTINGS, 0xe713, "网络和 Internet 设置"),
             ],
             CPU | MEMORY => &[(SETTINGS, 0xe9d9, "任务管理器"), (MONITOR, 0xe9f9, "资源监视器")],
-            _ => &[(SETTINGS, 0xe713, "电源和电池"), (POWER, 0xe945, "节电设置")],
+            _ => &[(SETTINGS, 0xe850, "电源和电池设置"), (POWER, 0xe945, "电源选项")],
         };
-        let w = 308 / options.len() as i32;
+        let y = c.h - 9 - options.len() as i32 * 39;
+        c.tint(rect(18, y - 6, c.w - 36, 1), 0, 0xcee2ff, 0x29);
         for (j, &(id, icon, text)) in options.iter().enumerate() {
-            let b = rect(11 + j as i32 * w, 105, w - 3, 39);
+            let b = rect(10, y + j as i32 * 39, c.w - 20, 39);
             let a = A::Indicator(id);
-            c.fill(b, 10, if hot == a { 0x577493 } else { 0x405671 });
-            c.glyph(rect(b.x + 3, b.y, 28, b.h()), icon, 15, SOFT);
-            c.text(rect(b.x + 32, b.y, b.w() - 35, b.h()), text, 13, FG);
+            if hot == a {
+                c.tint(b, 10, FG, 0x1f);
+            }
+            c.glyph(rect(b.x + 1, b.y, 39, 39), icon, 16, 0xf2f4ff);
+            c.text(rect(b.x + 42, b.y, b.w() - 73, 39), text, 13, FG);
+            c.glyph(rect(b.right - 30, b.y, 22, 39), 0xe76c, 11, 0xd3d6e4);
             hits.push((b, a));
         }
     }
@@ -790,7 +920,7 @@ impl App {
             self.status_action(id);
             return;
         }
-        if self.testing || !ORDER.contains(&id) || self.bar_flags() & id == 0 {
+        if self.testing || (id != CLOCK && !ORDER.contains(&id)) || self.bar_flags() & id == 0 {
             return;
         }
         self.network_close();
@@ -831,6 +961,7 @@ impl App {
     #[cfg(native_test)]
     pub(super) fn indicator_check(&mut self) {
         assert!(self.testing);
+        bar_menu::check();
         check();
         let old = std::mem::take(&mut self.indicators);
         self.indicators.state.battery = Some((83, true));
@@ -844,6 +975,26 @@ impl App {
         // The harness owns an isolated desktop. Seed the popup directly,
         // never starting the reader or changing the machine's mixer.
         self.indicators.state.sound = Some(Sound { level: 30, muted: true });
+        for kind in [WEATHER, NEWS, NETWORK, VOLUME, CPU, MEMORY, BATTERY] {
+            self.show_status(kind);
+            self.paint(STATUS);
+            let rows = &self.hits[STATUS];
+            assert!(rows.iter().any(|(_, a)| *a == A::Indicator(DISMISS)));
+            assert!(rows.iter().any(|(_, a)| *a == A::Indicator(SETTINGS)));
+            assert!(rows
+                .iter()
+                .all(|(b, _)| b.x >= 0 && b.right <= 316 && b.y >= 0 && b.bottom <= self.status_height()));
+            for (i, (row, _)) in rows.iter().enumerate() {
+                assert!(rows[..i].iter().all(|(b, _)| b.right <= row.x
+                    || row.right <= b.x
+                    || b.bottom <= row.y
+                    || row.bottom <= b.y));
+            }
+        }
+        self.show_status(CLOCK);
+        self.paint(STATUS);
+        assert!(self.hits[STATUS].iter().any(|(_, a)| *a == A::Indicator(OPEN_CLOCK)));
+        assert_eq!(page(CLOCK, SETTINGS), Some("ms-settings:dateandtime"));
         self.show_status(VOLUME);
         self.paint(STATUS);
         assert!(self.status_pointer(STATUS, 0x201, Point { x: START, y: 70 }));
@@ -866,13 +1017,13 @@ impl App {
 }
 fn page(id: i32, n: i32) -> Option<&'static str> {
     match (id, n) {
+        (CLOCK | DATE, SETTINGS) => Some("ms-settings:dateandtime"),
         (NETWORK, SETTINGS) => Some("ms-settings:network-status"),
         (NETWORK, AVAILABLE) => Some("ms-availablenetworks:"),
         (NETWORK, WIFI) => Some("ms-settings:network-wifi"),
         (VOLUME, SETTINGS) => Some("ms-settings:sound"),
         (VOLUME, MIXER) => Some("ms-settings:apps-volume"),
         (BATTERY, SETTINGS) => Some("ms-settings:powersleep"),
-        (BATTERY, POWER) => Some("ms-settings:batterysaver"),
         _ => None,
     }
 }

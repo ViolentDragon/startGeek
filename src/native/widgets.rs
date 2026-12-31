@@ -3,6 +3,7 @@
 use super::*;
 use std::{fs, thread, time::Duration};
 
+include!("bar_calendar.rs");
 const WEATHER: usize = 0;
 const NEWS: usize = 1;
 const CALENDAR: usize = 2;
@@ -39,6 +40,7 @@ const SELECTED: u32 = 0x284648;
 #[derive(Default)]
 pub(super) struct Widgets {
     island: IslandWeather,
+    bar_calendar: BarCalendar,
     mode: usize,
     date: Date,
     today: Date,
@@ -55,6 +57,8 @@ pub(super) struct Widgets {
     confirm: bool,
     forecast: Option<Forecast>,
     feed: Vec<Headline>,
+    headline: usize,
+    rotate_at: Option<Instant>,
     city: String,
     pending_city: String,
     weather: Fetch<Forecast>,
@@ -622,13 +626,40 @@ fn save_calendar(file: &Path, events: &[Event]) -> bool {
 }
 impl App {
     pub(super) fn weather_label(&self) -> String {
-        self.widgets
-            .forecast
-            .as_ref()
-            .map_or_else(|| "天气".into(), |f| format!("{} {}°C", f.summary, f.temperature))
+        let w = &self.widgets;
+        if let Some(f) = &w.forecast {
+            return format!("{}  {}°C  {}", f.location, f.temperature, f.summary);
+        }
+        if w.city.is_empty() {
+            return "请设置城市".into();
+        }
+        if w.weather.job.is_some() || w.weather.status.is_empty() {
+            return format!("{}  查询中…", w.city);
+        }
+        if w.weather.status.starts_with("未找到城市") {
+            "未找到该城市".into()
+        } else {
+            "天气暂不可用".into()
+        }
+    }
+    pub(super) fn widget_open(&self, action: Action) -> bool {
+        if matches!(action, A::Widget(WEATHER | NEWS | CALENDAR)) {
+            return self.status_anchor() == action && visible(self.windows[STATUS]);
+        }
+        action == A::Widget(self.widgets.mode) && visible(self.windows[WIDGETS])
     }
     pub(super) fn top_headline(&self) -> &str {
-        self.widgets.feed.first().map_or("新闻", |item| item.title.as_str())
+        let w = &self.widgets;
+        if let Some(item) = w.feed.get(w.headline) {
+            return &item.title;
+        }
+        if w.news.job.is_some() || w.news.next.is_none() {
+            "正在获取新闻…"
+        } else if w.news.status.is_empty() {
+            "暂无新闻"
+        } else {
+            "新闻暂不可用"
+        }
     }
     pub(super) fn lunar_label(&self) -> String {
         let now = time();
@@ -935,15 +966,50 @@ impl App {
         self.widget_action(REFRESH);
         assert!(self.widgets.weather.job.is_none());
         self.widgets.forecast = Some(forecast);
-        assert_eq!(self.weather_label(), "多云 18°C");
+        assert_eq!(self.weather_label(), "杭州 · 浙江  18°C  多云");
         super::check::capture(self, &dir, WIDGETS, "weather");
         self.action(WIDGETS, A::Widget(NEWS));
-        self.widgets.feed = feed;
+        let now = Instant::now();
+        self.widgets.set_headlines(feed, now);
+        assert!(!self.widgets.rotate_news(now + Duration::from_secs(29), false));
+        assert!(!self.widgets.rotate_news(now + Duration::from_secs(30), true));
+        assert!(self.widgets.rotate_news(now + Duration::from_secs(30), false));
+        assert_eq!(self.top_headline(), self.widgets.feed[1].title);
+        for i in 2..=4 {
+            assert!(self.widgets.rotate_news(now + Duration::from_secs(30 * i), false));
+        }
+        assert_eq!(self.top_headline(), self.widgets.feed[0].title);
+        for (mode, name) in [(WEATHER, "top-weather"), (NEWS, "top-news")] {
+            let button = A::Widget(mode);
+            self.action(BAR, button);
+            assert!(self.widget_open(button));
+            super::check::capture(self, &dir, STATUS, name);
+            self.action(BAR, button);
+            assert!(!self.widget_open(button));
+        }
         self.widget_action(REFRESH);
         assert!(self.widgets.news.job.is_none());
         super::check::capture(self, &dir, WIDGETS, "news");
-        self.action(WIDGETS, A::Widget(CALENDAR));
+        self.action(BAR, A::Widget(CALENDAR));
+        assert!(self.widget_open(A::Widget(CALENDAR)));
         let today = self.widgets.today;
+        super::check::capture(self, &dir, STATUS, "top-calendar");
+        assert!(self.hits[STATUS].iter().any(|(_, a)| *a == A::Widget(NEW)));
+        self.action(STATUS, A::Widget(YEAR));
+        super::check::capture(self, &dir, STATUS, "top-years");
+        self.action(STATUS, A::Widget(CHOICE + ((today.year - 1901) % 12) as usize));
+        assert_eq!(self.widgets.bar_calendar.mode, MONTH);
+        self.action(STATUS, A::Widget(CHOICE + (today.month - 1) as usize));
+        assert_eq!(self.widgets.bar_calendar.date, today);
+        assert!(self.calendar_key(37));
+        assert_eq!(self.widgets.bar_calendar.date.index(), today.index() - 1);
+        assert!(self.calendar_key(36));
+        assert_eq!(self.widgets.bar_calendar.date, today);
+        self.action(STATUS, A::Widget(NEW));
+        assert!(!self.widget_open(A::Widget(CALENDAR)));
+        assert_eq!(self.widgets.draft.as_ref().unwrap().start, today);
+        self.widget_action(CANCEL);
+        self.action(WIDGETS, A::Widget(CALENDAR));
         self.widget_action(YEAR);
         self.widget_action(CHOICE + ((today.year - 1901) % 12) as usize);
         self.widget_action(CHOICE + today.month as usize - 1);
@@ -1249,6 +1315,19 @@ impl Widgets {
         self.last_minute = None;
         Ok(())
     }
+    fn set_headlines(&mut self, items: Vec<Headline>, now: Instant) {
+        self.feed = items;
+        self.headline = 0;
+        self.rotate_at = Some(now + Duration::from_secs(30));
+    }
+    fn rotate_news(&mut self, now: Instant, reading: bool) -> bool {
+        if reading || self.feed.len() < 2 || !self.rotate_at.is_some_and(|at| now >= at) {
+            return false;
+        }
+        self.headline = (self.headline + 1) % self.feed.len();
+        self.rotate_at = Some(now + Duration::from_secs(30));
+        true
+    }
     fn start(&mut self, mode: usize) {
         if mode == NEWS {
             self.news.start(|| {
@@ -1290,6 +1369,10 @@ impl App {
         }
         let path = self.store.directory().join("calendar.json");
         let refresh = state.today != today || state.last_minute.is_none();
+        if state.today != today && state.bar_calendar.date == state.today && state.bar_calendar.mode == 0 {
+            state.bar_calendar.select(today);
+            redraw(self.windows[STATUS]);
+        }
         if state.today != today && state.date == state.today && state.draft.is_none() {
             state.select(today)
         }
@@ -1401,6 +1484,13 @@ impl App {
             self.calendar_tick();
             let cfg = self.root.cfg();
             let bar = cfg.flag("ShowTopBar") && self.bar_flags() & 1024 != 0;
+            let news_visible = cfg.flag("ShowTopBar") && self.bar_flags() & 2048 != 0;
+            if news_visible {
+                let reading = self.hover[BAR] == A::Widget(NEWS) || self.widget_open(A::Widget(NEWS));
+                if self.widgets.rotate_news(Instant::now(), reading) {
+                    redraw(self.windows[BAR]);
+                }
+            }
             if island && mode == 0 && self.backup.is_none() {
                 self.widgets.island.start(cfg.text("IslandCity"));
             }
@@ -1411,16 +1501,14 @@ impl App {
                     state.forecast = None;
                     state.city = city;
                     state.weather.status = "";
-                    state.weather.next = None;
+                    state.weather.next = Some(Instant::now() + Duration::from_secs(1));
+                    redraw(self.windows[BAR]);
                 }
                 if self.backup.is_none() {
                     state.start(WEATHER)
                 }
             }
-            if (open && self.widgets.mode == NEWS)
-                || (island && mode == 2)
-                || (cfg.flag("ShowTopBar") && self.bar_flags() & 2048 != 0)
-            {
+            if (open && self.widgets.mode == NEWS) || (island && mode == 2) || news_visible {
                 self.widgets.start(NEWS);
             }
             if open {
@@ -1430,6 +1518,8 @@ impl App {
                 redraw(self.windows[WIDGETS]);
             }
         }
+        let feed_card =
+            visible(self.windows[STATUS]) && matches!(self.status_anchor(), A::Widget(WEATHER | NEWS));
         let state = &mut self.widgets;
         if let Some(result) = state.island.weather.poll(900) {
             if state.island.pending != state.island.city {
@@ -1445,11 +1535,16 @@ impl App {
             if island && mode == 0 {
                 redraw(self.windows[ISLAND]);
             }
+            if feed_card {
+                redraw(self.windows[STATUS]);
+            }
             if state.city != state.pending_city {
                 state.weather.next = None;
                 state.weather.status = "";
             } else if let Some(f) = result {
                 state.forecast = Some(f)
+            } else {
+                state.forecast = None;
             }
             if visible(self.windows[BAR]) {
                 redraw(self.windows[BAR]);
@@ -1463,10 +1558,13 @@ impl App {
                 redraw(self.windows[ISLAND]);
             }
             if let Some(headlines) = result {
-                state.feed = headlines;
-                if visible(self.windows[BAR]) {
-                    redraw(self.windows[BAR]);
-                }
+                state.set_headlines(headlines, Instant::now());
+            }
+            if visible(self.windows[BAR]) {
+                redraw(self.windows[BAR]);
+            }
+            if feed_card {
+                redraw(self.windows[STATUS]);
             }
             if open {
                 redraw(self.windows[WIDGETS]);

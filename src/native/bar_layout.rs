@@ -78,9 +78,13 @@ fn exclude(mut area: Rect, bar: Rect, edge: i32) -> Rect {
     }
     area
 }
+#[cfg(native_test)]
 fn attach(area: Rect, edge: i32, anchor: Rect, dpi: f32) -> Rect {
+    attach_card(area, edge, anchor, dpi, 316, 246)
+}
+fn attach_card(area: Rect, edge: i32, anchor: Rect, dpi: f32, width: i32, height: i32) -> Rect {
     let px = |v| scale(v, dpi);
-    let (w, h, g) = (px(330), px(156), px(6));
+    let (w, h, g) = (px(width), px(height), px(7));
     let cx = anchor.x + (anchor.w() - w) / 2;
     let cy = anchor.y + (anchor.h() - h) / 2;
     let (x, y) = match edge {
@@ -253,7 +257,7 @@ impl App {
                 rect(b.x + r.x, b.y + r.y, r.w(), r.h())
             })
             .unwrap_or(b);
-        attach(self.screen, self.bar_edge(), target, self.dpi)
+        attach_card(self.screen, self.bar_edge(), target, self.dpi, 316, self.status_height())
     }
     pub(super) fn bar_overflow(&self) -> Vec<Action> {
         self.bar_layout.hidden.iter().copied().filter(|&a| self.bar_app(a).is_some()).collect()

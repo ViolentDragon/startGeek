@@ -322,6 +322,7 @@ impl Backdrop {
 /// Like the main wallpaper, a thumbnail never keeps its source bitmap alive.
 #[derive(Default)]
 pub struct Gallery {
+    scene: Backdrop,
     next: Option<RenderJob>,
     photos: Vec<Option<Vec<u8>>>,
     discarded: bool,
@@ -329,6 +330,7 @@ pub struct Gallery {
 impl Gallery {
     pub fn clear(&mut self) {
         self.photos.clear();
+        self.scene.clear();
         if let Some(job) = &self.next {
             job.cancelled.store(true, Ordering::Release);
         }
@@ -340,13 +342,62 @@ impl Gallery {
         self.photos.iter().filter(|p| p.is_some()).count()
     }
     pub fn collect(&mut self) -> bool {
+        let ready = self.scene.finished();
         let Some(photo) = RenderJob::take(&mut self.next) else {
-            return false;
+            return ready;
         };
         if !self.discarded {
             self.photos.push(photo);
         }
         true
+    }
+    #[cfg(native_test)]
+    pub fn scenic_ready(&self) -> bool {
+        self.scene.ready()
+    }
+    pub fn scenic(&mut self, c: &Canvas, b: Rect) {
+        let r = b.scaled(c.dpi);
+        let (w, h) = (r.w(), r.h());
+        let scene = &mut self.scene;
+        if scene.size != (w, h) {
+            scene.clear();
+            scene.size = (w, h);
+        }
+        scene.finished();
+        if let Some(pic) = scene.frame.as_ref() {
+            let stride = (w as usize * 3 + 3) & !3;
+            if pic.len() != stride * h as usize {
+                return;
+            }
+            unsafe {
+                GdiFlush();
+            }
+            let dst = unsafe {
+                std::slice::from_raw_parts_mut(c.pixels.cast::<u32>(), c.width as usize * c.height as usize)
+            };
+            let radius = scale(15, c.dpi).min(w / 2).min(h / 2);
+            for y in r.y.max(0)..r.bottom.min(c.height) {
+                let dy = (radius - (y - r.y).min(r.bottom - y - 1)).max(0);
+                let margin = radius - ((radius * radius - dy * dy) as f32).sqrt().round() as i32;
+                let start = (r.x + margin).max(0);
+                let stop = (r.right - margin).min(c.width);
+                if stop <= start {
+                    continue;
+                }
+                let len = (stop - start) as usize;
+                let from = (y - r.y) as usize * stride + (start - r.x) as usize * 3;
+                let to = (y * c.width + start) as usize;
+                for (p, color) in dst[to..to + len].iter_mut().zip(pic[from..from + 3 * len].chunks_exact(3))
+                {
+                    *p = u32::from_le_bytes([color[0], color[1], color[2], 0]);
+                }
+            }
+        } else if scene.stale && scene.job.is_none() {
+            scene.stale = false;
+            scene.job = Some(RenderJob::start(c.window, move |stop| {
+                backdrop::render(WALLS[0].2, w, h, 0, 0, 100, stop)
+            }));
+        }
     }
     pub fn prepare(&mut self, window: H) {
         self.collect();
@@ -702,7 +753,7 @@ impl<'a> Canvas<'a> {
         }
     }
     pub fn tint(&self, r: Rect, radius: i32, rgb: u32, alpha: u32) {
-        if r.w() <= 0 || r.h() <= 0 {
+        if r.w() <= 0 || r.h() <= 0 || r.bottom <= 0 || r.y >= self.h || r.right <= 0 || r.x >= self.w {
             return;
         }
         let b = r.scaled(self.dpi);
@@ -744,6 +795,81 @@ impl<'a> Canvas<'a> {
             GdipDeleteBrush(brush);
         }
     }
+    // Main.xaml SelectionRing. Composite the white backing, Accent and
+    // diagonal gradient as a single group so the 120 ms fade applies once.
+    pub fn selection_ring(&self, b: Rect, accent: u32, opacity: f32) {
+        let b = b.scaled(self.dpi);
+        let radius = 20. * self.dpi;
+        let mix = |a: u32, b: u32, t: f32| -> u32 {
+            let channel = |s: u32| {
+                let x = ((a >> s) & 255) as f32;
+                let y = ((b >> s) & 255) as f32;
+                ((x + (y - x) * t).round() as u32) << s
+            };
+            channel(16) | channel(8) | channel(0)
+        };
+        unsafe {
+            GdiFlush();
+        }
+        let stride = self.width as usize;
+        let pixels = unsafe {
+            std::slice::from_raw_parts_mut(self.pixels.cast::<u32>(), stride * self.height as usize)
+        };
+        for y in b.y.max(0)..b.bottom.min(self.height) {
+            let dy = (radius - (y - b.y).min(b.bottom - 1 - y) as f32 - 0.5).max(0.);
+            for x in b.x.max(0)..b.right.min(self.width) {
+                let dx = (radius - (x - b.x).min(b.right - 1 - x) as f32 - 0.5).max(0.);
+                let depth = radius - (dx * dx + dy * dy).sqrt();
+                if depth <= -0.5 {
+                    continue;
+                }
+                let edge = (depth + 0.5).min(1.);
+                let band = (depth - self.dpi + 0.5).min(3. * self.dpi - depth + 0.5).clamp(0., 1.);
+                let mut color = 0xffffff;
+                if band > 0. {
+                    let t = ((x - b.x + y - b.y + 1) as f32) / (b.w() + b.h()) as f32;
+                    let line = mix(accent, mix(0x426de9, 0x694acd, t), (186. + 19. * t) / 255.);
+                    color = mix(color, line, band);
+                }
+                let alpha = if depth < self.dpi { 245. } else { 235. + 20. * band };
+                let dst = &mut pixels[y as usize * stride + x as usize];
+                *dst = mix(*dst, color, opacity * edge * alpha / 255.);
+            }
+        }
+    }
+    pub fn outline(&self, r: Rect, radius: i32, width: i32, rgb: u32, alpha: u32) {
+        extern "system" {
+            fn GdipDrawPath(g: H, pen: H, p: H) -> i32;
+            fn GdipCreatePen1(color: u32, width: f32, unit: i32, pen: &mut H) -> i32;
+            fn GdipDeletePen(pen: H) -> i32;
+        }
+        if alpha == 0 || r.w() <= 0 || r.h() <= 0 {
+            return;
+        }
+        let b = r.scaled(self.dpi);
+        let d = scale(radius * 2, self.dpi).min(b.w()).min(b.h());
+        unsafe {
+            GdiFlush();
+            let (mut path, mut pen) = (0, 0);
+            if GdipCreatePath(0, &mut path) != 0 {
+                return;
+            }
+            for (x, y, a) in [
+                (b.x, b.y, 180.),
+                (b.right - d, b.y, 270.),
+                (b.right - d, b.bottom - d, 0.),
+                (b.x, b.bottom - d, 90.),
+            ] {
+                GdipAddPathArcI(path, x, y, d, d, a, 90.);
+            }
+            GdipClosePathFigure(path);
+            if GdipCreatePen1((alpha << 24) | (rgb & 0xffffff), width as f32 * self.dpi, 2, &mut pen) == 0 {
+                GdipDrawPath(self.graphics(), pen, path);
+                GdipDeletePen(pen);
+            }
+            GdipDeletePath(path);
+        }
+    }
     pub fn box_at(&self, b: Rect, r: i32, bg: u32, stroke: u32) {
         // Leave the middle to the opaque inner fill. Keep the complete
         // stroke under the antialiased corners at fractional scales.
@@ -776,8 +902,19 @@ impl<'a> Canvas<'a> {
         self.fill(b, r, stroke);
         self.fill(b.inset(1), r - 1, bg);
     }
+    pub fn text_width(&self, s: &str, size: i32) -> i32 {
+        let font = self.fonts.get(scale(size, self.dpi), 400);
+        let mut area = rect(0, 0, 0, 0);
+        let units = wide(s);
+        unsafe {
+            let prev = SelectObject(self.dc, font);
+            DrawTextW(self.dc, units.as_ptr(), -1, &mut area, 0x800 | 0x400 | 0x20);
+            SelectObject(self.dc, prev);
+        }
+        (area.w() as f32 / self.dpi).ceil() as i32
+    }
     fn label(&self, r: Rect, s: &str, size: i32, weight: i32, rgb: u32, align: u32) {
-        if s.is_empty() || r.w() <= 0 {
+        if s.is_empty() || r.w() <= 0 || r.bottom <= 0 || r.y >= self.h || r.right <= 0 || r.x >= self.w {
             return;
         }
         let font = self.fonts.get(scale(size, self.dpi), weight);
@@ -800,7 +937,41 @@ impl<'a> Canvas<'a> {
         unsafe {
             let prev = SelectObject(self.dc, font);
             SetTextColor(self.dc, bgr(rgb));
-            DrawTextW(self.dc, units.as_ptr(), units.len() as i32, &mut area, 0x800 | 0x8000 | align);
+            // Common single-line labels need neither DrawText's line breaking
+            // nor trimming. Measure in the selected font and clip to the same
+            // device rectangle. Keep DrawText for ellipses and complex scripts.
+            extern "system" {
+                fn GetTextExtentPoint32W(dc: H, s: *const u16, n: i32, size: *mut Point) -> i32;
+                fn ExtTextOutW(
+                    dc: H,
+                    x: i32,
+                    y: i32,
+                    options: u32,
+                    clip: *const Rect,
+                    s: *const u16,
+                    n: u32,
+                    dx: *const i32,
+                ) -> i32;
+            }
+            let mut extent = Point::default();
+            let simple=matches!(align,0x24|0x25) && units.len()<=64 &&
+                units.iter().all(|&ch|matches!(ch,0x20..=0x7e|0x3000..=0x303f|0x4e00..=0x9fff|0xe000..=0xf8ff|0xff01..=0xff60));
+            if !simple
+                || GetTextExtentPoint32W(self.dc, units.as_ptr(), units.len() as i32, &mut extent) == 0
+                || extent.x > area.w()
+                || ExtTextOutW(
+                    self.dc,
+                    area.x + if align == 0x25 { (area.w() - extent.x) / 2 } else { 0 },
+                    area.y + (area.h() - extent.y) / 2,
+                    4,
+                    &area,
+                    units.as_ptr(),
+                    units.len() as u32,
+                    std::ptr::null(),
+                ) == 0
+            {
+                DrawTextW(self.dc, units.as_ptr(), units.len() as i32, &mut area, 0x800 | 0x8000 | align);
+            }
             SelectObject(self.dc, prev);
         }
     }
@@ -816,6 +987,29 @@ impl<'a> Canvas<'a> {
     pub fn bold(&self, b: Rect, s: &str, size: i32, rgb: u32) {
         self.label(b, s, size, 700, rgb, 0x24)
     }
+    // Main.xaml CategoryIcon and Settings.xaml FolderMark differ by one DIP.
+    pub fn folder_mark(&self, b: Rect, ink: u32, selected: bool, settings: bool) {
+        let h = if settings { 10 } else { 9 };
+        let x = b.x + (b.w() - 15) / 2;
+        let y = b.y + (b.h() - h - 1) / 2;
+        if selected {
+            self.tint(rect(x + 1, y + 3, 13, h - 3), 0, 0x5380ed, 53);
+        }
+        for (dx, dy, w, height) in [
+            (0, 0, 6, 1),
+            (0, 0, 1, h),
+            (5, 0, 1, 1),
+            (6, 1, 1, 1),
+            (7, 2, 8, 1),
+            (14, 2, 1, h - 2),
+            (0, h, 15, 1),
+        ] {
+            self.fill(rect(x + dx, y + dy, w, height), 0, ink);
+        }
+    }
+    pub fn semibold(&self, b: Rect, s: &str, size: i32, rgb: u32) {
+        self.label(b, s, size, 600, rgb, 0x24)
+    }
     pub fn center_bold(&self, b: Rect, s: &str, size: i32, rgb: u32) {
         self.label(b, s, size, 600, rgb, 0x25)
     }
@@ -829,7 +1023,7 @@ impl<'a> Canvas<'a> {
         }
     }
     pub fn glyph(&self, b: Rect, id: u32, size: i32, rgb: u32) {
-        self.label(b, &char::from_u32(id).unwrap_or(' ').to_string(), size, 0, rgb, 0x25)
+        self.label(b, char::from_u32(id).unwrap_or(' ').encode_utf8(&mut [0; 4]), size, 0, rgb, 0x25)
     }
     pub fn icon(&self, r: Rect, icon: H) {
         let b = r.scaled(self.dpi);

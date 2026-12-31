@@ -11,8 +11,8 @@ pub(super) struct Island {
     invalid: bool,
 }
 
-const LIGHT: u32 = 0xf3f7ff;
-const MUTED: u32 = 0xbccbe6;
+const LIGHT: u32 = 0xf9fafc;
+const MUTED: u32 = 0xbecadc;
 const AQUA: u32 = 0x84e9c2;
 const HOT: u32 = 0x273950;
 const ROWS: usize = 4;
@@ -83,22 +83,17 @@ impl App {
             if expanded {
                 let b = rect(actions, header.y + 6, 36, 36);
                 if self.hover[ISLAND] == A::Phone(0) {
-                    c.fill(b, 12, HOT);
+                    c.tint(b, 12, 0xffffff, 34);
                 }
                 self.island_glyph(c, b, A::Phone(0), 0xe8ea, 18, LIGHT);
                 hits.push((b, A::Phone(0)));
             }
             let b = rect(actions + if expanded { 36 } else { 0 }, header.y + 6, 36, 36);
             if self.hover[ISLAND] == A::Media(0) {
-                c.fill(b, 12, HOT);
+                c.tint(b, 12, 0xffffff, 34);
             }
-            for (i, h) in [8, 15, 21, 13, 9].into_iter().enumerate() {
-                let h = self.music_bar_height(i, h);
-                c.fill(
-                    rect(b.x + 6 + i as i32 * 5, b.y + (36 - h) / 2, 3, h),
-                    2,
-                    if self.media_height() > 0 { AQUA } else { LIGHT },
-                );
+            for (i, h) in self.music_bars().into_iter().enumerate() {
+                c.fill(rect(b.x + 6 + i as i32 * 5, b.y + (36 - h) / 2, 3, h), 2, AQUA);
             }
             hits.push((b, A::Media(0)));
             let drives = self.drive_count();
@@ -386,7 +381,7 @@ impl App {
         let old = self.root.clone();
         let expanded = self.expanded;
         self.settings(2);
-        self.action(PREFS, A::IslandTab(3));
+        self.action(PREFS, A::Section(2));
         self.reset_widget();
         self.action(PREFS, A::Select("IslandSide", 3));
         self.action(PREFS, A::Select("IslandWidgetMode", 3));

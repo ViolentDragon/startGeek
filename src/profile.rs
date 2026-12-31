@@ -64,7 +64,7 @@ fn decode(bytes:&mut [u8])->Option<usize> {
 
 type Visit=extern "system" fn(*const u8,i32,i32,*const u8,i32,i64)->i32;
 struct Parser<'a> {
-    bytes:&'a mut [u8], at:usize, visit:Visit, text:[u16;512],
+    bytes:&'a mut [u8], at:usize, visit:Visit, text:[u16;512], native:bool,
 }
 fn emit(visit:Visit,key:&[u8],kind:i32,data:*const u8,len:usize,value:i64)->Option<()> {
     // Negative keys intern the hot row members without allocating a managed
@@ -170,6 +170,12 @@ impl Parser<'_> {
                     let n=decode(v)?;
                     return emit(visit,key,IMAGE,v.as_ptr(),n,0);
                 }
+                // The Rust consumer copies UTF-8 before returning. Keep the
+                // exported JSON reader's UTF-16 callback contract unchanged.
+                if self.native {
+                    core::str::from_utf8(v).ok()?;
+                    return emit(visit,key,TEXT,v.as_ptr(),v.len(),0);
+                }
                 let large=if v.len()>self.text.len() {Some(Buffer::alloc(2*v.len())?)} else {None};
                 let dst=large.as_ref().map_or(self.text.as_mut_ptr(),|b|b.0.cast::<u16>());
                 let n=unsafe{MultiByteToWideChar(65001,8,v.as_ptr(),v.len() as i32,dst,v.len() as i32)};
@@ -213,24 +219,24 @@ fn number(s:&[u8])->Option<(usize,bool)> {
 #[no_mangle]
 pub unsafe extern "system" fn qige_json_read(file:Handle,len:i64,visit:Visit)->i32 {
     if !(1..=64*1024*1024).contains(&len) {return 0;}
-    read_profile(file,len as u64,visit).unwrap_or(0)
+    read_profile(file,len as u64,visit,false).unwrap_or(0)
 }
 
 // Read failures are transient. Only malformed files warrant trying a backup.
 pub const MAX_PROFILE:u64=256*1024*1024;
-pub(crate) unsafe fn read_profile(file:Handle,len:u64,visit:Visit)->Option<i32> {
+pub(crate) unsafe fn read_profile(file:Handle,len:u64,visit:Visit,native:bool)->Option<i32> {
     if len==0 {return Some(0);}
     if len>MAX_PROFILE {return None;}
     let input=Buffer::alloc(len as usize)?;
     let mut read=0;
     if ReadFile(file,input.0,len as u32,&mut read,0)==0 || read!=len as u32 {return None;}
     let bytes=slice::from_raw_parts_mut(input.0,len as usize);
-    Some(parse_in_place(bytes,visit))
+    Some(parse_in_place(bytes,visit,native))
 }
 
-pub(crate) fn parse_in_place(bytes:&mut [u8],visit:Visit)->i32 {
+pub(crate) fn parse_in_place(bytes:&mut [u8],visit:Visit,native:bool)->i32 {
     let at=if bytes.starts_with(&[239,187,191]) {3} else {0};
-    let mut p=Parser{bytes,at,visit,text:[0;512]};
+    let mut p=Parser{bytes,at,visit,text:[0;512],native};
     if p.value(&[],0).is_none(){return 0;}
     p.skip();
     (p.at==p.bytes.len()) as i32

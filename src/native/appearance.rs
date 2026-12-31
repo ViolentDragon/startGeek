@@ -95,6 +95,25 @@ impl App {
         self.status.clear();
         self.appearance_changed();
     }
+    pub(crate) fn drop_wallpaper(&mut self, paths: &[PathBuf]) -> bool {
+        if self.backup.is_none()
+            || self.page != 4
+            || !paths.iter().any(|p| {
+                p.extension().is_some_and(|e| {
+                    ["png", "jpg", "jpeg", "bmp"].iter().any(|ext| e.eq_ignore_ascii_case(ext))
+                })
+            })
+        {
+            return false;
+        }
+        if paths.len() != 1 {
+            self.status = "请一次拖入一张壁纸。".into();
+            redraw(self.windows[PREFS]);
+        } else if !self.appearance_busy() {
+            self.begin_image(paths[0].to_string_lossy().into_owned());
+        }
+        true
+    }
     fn begin_image(&mut self, file: String) {
         let worker = thread::Builder::new()
             .name("panel-wallpaper".into())
@@ -200,7 +219,10 @@ impl App {
         }
         if m.id == 0x201 {
             self.appearance.slider = None;
-            if let A::Select(key @ ("DesktopTransparency" | "Opacity" | "LabelSize"), -1) = self.hit(PREFS, p)
+            if let A::Select(
+                key @ ("DesktopTransparency" | "Opacity" | "LabelSize" | "AnimationDuration"),
+                -1,
+            ) = self.hit(PREFS, p)
             {
                 self.drag = None;
                 self.appearance.slider = Some(key);
@@ -217,10 +239,20 @@ impl App {
         if !matches!(m.id, 0x200..=0x202) {
             return false;
         }
-        let percent = ((p.x - 456).clamp(0, 400) + 2) / 4;
-        let value = if key == "LabelSize" { 10 + (percent + 5) / 10 } else { percent };
-        if self.root.cfg().get("Appearance").num(key, -1) != value {
-            change(&mut self.root, key).set(key, value);
+        let x = (p.x - 326).clamp(0, 545);
+        let value = match key {
+            "LabelSize" => 10 + (x * 10 + 272) / 545,
+            "AnimationDuration" => 50 + (x * 1950 + 272) / 545,
+            _ => (x * 100 + 272) / 545,
+        };
+        let section = if key == "AnimationDuration" { "Dock" } else { "Appearance" };
+        if self.root.cfg().get(section).num(key, -1) != value {
+            let options = self.root.options().field(section);
+            if key == "LabelSize" && value == 14 {
+                options.remove_key(key);
+            } else {
+                options.set(key, value);
+            }
             self.appearance_changed();
         }
         if m.id == 0x202 {
@@ -245,14 +277,18 @@ impl App {
             self.action(PREFS, a);
             assert_eq!(self.root.cfg().get("Appearance").text("LabelColor"), want);
         }
-        for (key, y, x, expected) in
-            [("DesktopTransparency", 468, 640, 46), ("LabelSize", 578, 736, 17), ("Opacity", 414, 776, 80)]
+        for (key, section, x, expected) in
+            [("DesktopTransparency", 2, 577, 46), ("LabelSize", 1, 708, 17), ("Opacity", 2, 762, 80)]
         {
+            self.jump_setting(section);
+            self.paint(PREFS);
+            let b = self.hits[PREFS].iter().find(|(_, a)| *a == A::Select(key, -1)).unwrap().0;
+            let y = b.y + b.h() / 2;
             for id in [0x201, 0x200, 0x202] {
                 self.dispatch(Msg {
                     hwnd: self.windows[PREFS],
                     id,
-                    l: (scale(if id == 0x201 { 456 } else { x }, self.dpi) | (scale(y, self.dpi) << 16)) as H,
+                    l: (scale(if id == 0x201 { 326 } else { x }, self.dpi) | (scale(y, self.dpi) << 16)) as H,
                     ..Msg::default()
                 });
             }
@@ -283,7 +319,8 @@ impl App {
             }
             panic!("wallpaper import did not complete");
         };
-        self.begin_image(path.to_string_lossy().into_owned());
+        assert!(!self.drop_wallpaper(&[base.join("entry.exe")]));
+        assert!(self.drop_wallpaper(std::slice::from_ref(&path)));
         assert!(self.appearance_busy());
         self.finish(true);
         assert!(self.backup.is_some());
@@ -326,111 +363,197 @@ impl App {
     }
     pub(super) fn appearance_view(&mut self, f: &mut Form) {
         self.gallery.prepare(self.windows[PREFS]);
+        let y = 101 - self.sections.y;
         let c = f.c;
-        let theme = self.root.cfg().get("Appearance");
+        let s = f.s;
+        let cfg = self.root.cfg();
+        let theme = cfg.get("Appearance");
         let custom = local(theme);
         let selected = theme.text("WallpaperId");
         let active = custom && selected.is_empty();
         let preset = WALLS.iter().position(|w| w.1 == selected).unwrap_or(0);
-        f.button(rect(842, 13, 110, 34), A::Appearance(RESET), "恢复默认", false);
-        f.button(rect(657, 13, 174, 34), A::Appearance(RESET_LABELS), "恢复字号和文字颜色", false);
-        c.box_at(rect(217, 65, 735, 51), 12, f.s.card, f.s.stroke);
-        c.bold(rect(237, 65, 180, 51), "深色设置界面", 15, f.s.text);
-        f.toggle(886, 80, "DarkSettings", self.dark_mode());
-        c.bold(rect(217, 121, 216, 44), "面板壁纸", 16, f.s.text);
+        let size = match theme.num("LabelSize", 14) {
+            n @ 10..=20 => n,
+            _ => 14,
+        };
+        if y + 228 > 101 {
+            c.box_at(rect(217, y, 718, 63), 14, s.card, s.line);
+            f.heading(y + 17, 0xe706, "设置背景");
+            let setting = match theme.get("DarkSettings") {
+                Value::Flag(false) => 1,
+                Value::Flag(true) => 2,
+                _ => 0,
+            };
+            f.choices(
+                rect(652, y + 13, 264, 37),
+                "SettingsTheme",
+                setting,
+                &[("跟随系统", 0), ("浅色", 1), ("暗色", 2)],
+            );
+            let scene = rect(217, y + 75, 718, 152);
+            c.fill(scene, 14, 0x172f50);
+            self.gallery.scenic(c, scene);
+            let frame = rect(356, y + 91, 440, 120);
+            c.tint(
+                frame,
+                12,
+                swatch(theme, 0),
+                ((100 - theme.num("Opacity", 32).clamp(0, 100)) * 255 / 100) as u32,
+            );
+            let label = match theme.text("LabelColor") {
+                "" => c.ink(frame, 0),
+                _ => swatch(theme, 1),
+            };
+            for (i, (caption, glyph, rgb)) in [
+                ("终端", 0xe756, 0x155b71),
+                ("浏览器", 0xe774, 0x145dbb),
+                ("文件夹", 0xe8b7, 0xb55d12),
+                ("笔记", 0xe70b, 0x6745a8),
+                ("音乐", 0xe8d6, 0xb22c97),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let b = rect(395 + i as i32 * 81, y + 105, 35, 35);
+                c.fill(b, 8, rgb);
+                c.glyph(b, glyph, 22, 0xffffff);
+                c.center(rect(b.x - 20, b.bottom + 2, 75, 24), caption, size, label);
+            }
+            c.fill(rect(543, y + 173, 67, 24), 12, 0xffffff);
+            c.center_bold(rect(543, y + 173, 67, 24), "启格", 12, swatch(theme, 2));
+        }
+        let t = y + 239;
+        if t + 155 > 101 {
+            c.box_at(rect(217, t, 718, 155), 14, s.card, s.line);
+            f.heading(t + 19, 0xe8d2, "软件名称");
+            f.button(rect(834, t + 16, 82, 36), A::Appearance(RESET_LABELS), "恢复默认", false);
+            self.theme_slider(f, t + 76, "LabelSize", "字号", size, 10, 20);
+            c.text(rect(236, t + 102, 90, 37), "文字颜色", 13, s.body);
+            let mode = match theme.text("LabelColor").to_ascii_uppercase().as_str() {
+                "" => 0,
+                "#000000" | "#FF000000" => 1,
+                "#FFFFFF" | "#FFFFFFFF" => 2,
+                _ => -1,
+            };
+            f.choices(
+                rect(326, t + 102, 473, 37),
+                "LabelMode",
+                mode,
+                &[("自动", 0), ("黑色", 1), ("白色", 2)],
+            );
+            f.button(rect(809, t + 102, 107, 37), A::Appearance(COLOR + 1), "    自选颜色", false);
+            c.fill(rect(823, t + 113, 14, 14), 4, swatch(theme, 1));
+        }
+        let t = y + 405;
+        c.box_at(rect(217, t, 718, 525), 14, s.card, s.line);
+        f.heading(t + 20, 0xe91b, "壁纸与透明度");
         if custom {
             f.button(
-                rect(602, 126, 112, 34),
+                rect(566, t + 16, 128, 36),
                 A::Appearance(LOCAL),
                 if active { "正在使用本地" } else { "使用本地" },
                 active,
             );
-            f.button(rect(722, 126, 98, 34), A::Appearance(CLEAR), "清除本地", false);
+            f.button(rect(702, t + 16, 105, 36), A::Appearance(CLEAR), "清除本地", false);
         }
-        f.button(
-            rect(828, 126, 124, 34),
+        f.icon_button(
+            rect(815, t + 16, 101, 36),
             A::Appearance(IMPORT),
-            if self.appearance_busy() { "处理中…" } else { "选择图片…" },
+            0xe91b,
+            if self.appearance_busy() { "处理中…" } else { "本地图片" },
             false,
         );
-        for (i, &(caption, _, _)) in WALLS.iter().enumerate() {
-            let b = rect(217 + (i as i32 % 3) * 248, 170 + (i as i32 / 3) * 52, 239, 46);
-            let on = !active && i == preset;
-            let a = A::Wallpaper(i);
-            c.box_at(
-                b,
-                10,
-                if on || f.hot == a { f.s.soft } else { f.s.card },
-                if on { f.s.highlight } else { f.s.stroke },
-            );
-            c.fill(
-                rect(b.x + 11, b.y + 9, 28, 28),
-                7,
-                [0x4173ba, 0xeea75b, 0x588781, 0x67749c, 0xcc7882, 0x8eb1da, 0xdb7d62, 0x48896e, 0x7474b5][i],
-            );
-            self.gallery.draw(c, i, rect(b.x + 10, b.y + 6, 58, 34));
-            c.text(rect(b.x + 81, b.y, 106, b.h()), caption, 14, f.s.text);
+        for (slot, index) in [1, 2, 3, 4, 0, 5, 6, 7, 8].into_iter().enumerate() {
+            let b = rect(236 + (slot % 5) as i32 * 138, t + 66 + (slot / 5) as i32 * 89, 127, 77);
+            if b.bottom < 101 || b.y >= 602 {
+                continue;
+            }
+            let a = A::Wallpaper(index);
+            let on = !active && index == preset;
+            c.box_at(b, 10, s.field, if on || f.hot == a { s.highlight } else { s.line });
+            self.gallery.draw(c, index, b.inset(3));
+            f.hits.push((b, a));
             if on {
-                c.glyph(rect(b.right - 40, b.y, 34, b.h()), 0xe73e, 16, f.s.highlight);
+                let tick = rect(b.right - 25, b.y + 6, 18, 18);
+                c.box_at(tick, 9, s.accent, 0xffffff);
+                c.glyph(tick, 0xe73e, 12, 0xffffff);
             }
-            f.hits.push((b, a));
         }
-        for (i, (label, _, _)) in COLORS.iter().enumerate() {
-            let a = A::Appearance(COLOR + i);
-            let b = rect(217 + i as i32 * 248, 330, 239, 55);
-            let rgb = swatch(theme, i);
-            c.box_at(b, 12, if a == f.hot { f.s.soft } else { f.s.card }, f.s.stroke);
-            if i == 1 {
-                let mode = match theme.text("LabelColor").to_ascii_uppercase().as_str() {
-                    "" => 0,
-                    "#000000" | "#FF000000" => 1,
-                    "#FFFFFF" | "#FFFFFFFF" => 2,
-                    _ => -1,
-                };
-                f.choices(
-                    rect(b.x + 5, b.y + 9, 178, 37),
-                    "LabelMode",
-                    mode,
-                    &[("自动", 0), ("黑色", 1), ("白色", 2)],
-                );
-                let custom = rect(b.right - 47, b.y + 8, 40, 39);
-                c.box_at(custom.inset(5), 7, rgb, f.s.stroke);
-                c.glyph(custom, 0xe70f, 13, if rgb > 0x888888 { 0x142036 } else { 0xffffff });
-                f.hits.push((custom, a));
-                continue;
-            }
-            c.box_at(rect(b.x + 14, b.y + 14, 27, 27), 7, rgb, f.s.stroke);
-            c.bold(rect(b.x + 53, b.y, 68, b.h()), label, 14, f.s.text);
-            c.text(rect(b.x + 119, b.y, 88, b.h()), &format!("#{rgb:06X}"), 13, f.s.muted);
-            c.glyph(rect(b.right - 31, b.y, 22, b.h()), 0xe70f, 13, f.s.muted);
-            f.hits.push((b, a));
+        c.text(rect(236, t + 249, 86, 37), "壁纸适配", 13, s.body);
+        f.choices(
+            rect(326, t + 249, 590, 37),
+            "Fit",
+            theme.num("Fit", 0),
+            &[("填充", 0), ("适应", 1), ("拉伸", 2)],
+        );
+        self.theme_slider(f, t + 313, "Opacity", "壁纸不透明度", theme.num("Opacity", 32), 0, 100);
+        self.theme_slider(
+            f,
+            t + 363,
+            "DesktopTransparency",
+            "桌面透视度",
+            theme.num("DesktopTransparency", 0),
+            0,
+            100,
+        );
+        for (j, id) in [0, 2].into_iter().enumerate() {
+            let x = 236 + j as i32 * 345;
+            let rgb = swatch(theme, id);
+            c.text(rect(x, t + 410, 112, 36), if id == 0 { "玻璃底色" } else { "强调色" }, 14, s.body);
+            f.button(
+                rect(x + 112, t + 410, 190, 36),
+                A::Appearance(COLOR + id),
+                &format!("#{rgb:06X}"),
+                false,
+            );
+            c.fill(rect(x + 123, t + 418, 20, 20), 6, rgb);
         }
-        let size = match theme.num("LabelSize", 14) {
-            0 => 14,
-            n => n,
-        };
-        for (y, key, label, value) in [
-            (390, "Opacity", "壁纸不透明度", theme.num("Opacity", 32).clamp(0, 100)),
-            (445, "DesktopTransparency", "桌面透视度", theme.num("DesktopTransparency", 0).clamp(0, 100)),
-            (500, "Fit", "壁纸适配", theme.num("Fit", 0)),
-            (555, "LabelSize", "名称字号", size.clamp(10, 20)),
-        ] {
-            c.box_at(rect(217, y, 735, 50), 12, f.s.card, f.s.stroke);
-            c.bold(rect(237, y, 200, 50), label, 15, f.s.text);
-            if key == "Fit" {
-                f.choices(rect(446, y + 7, 484, 36), key, value, &[("填充", 0), ("适应", 1), ("拉伸", 2)]);
-                continue;
-            }
-            let label = if key == "LabelSize" { format!("{value} px") } else { format!("{value}%") };
-            let x = 456 + if key == "LabelSize" { (value - 10) * 40 } else { value * 4 };
-            let action = A::Select(key, -1);
-            c.fill(rect(456, y + 23, 400, 4), 2, f.s.stroke);
-            c.fill(rect(456, y + 23, x - 456, 4), 2, f.s.accent);
-            c.box_at(rect(x - 9, y + 16, 18, 18), 9, 0xffffff, f.s.stroke);
-            let r = if f.hot == action || self.appearance.slider == Some(key) { 7 } else { 5 };
-            c.fill(rect(x - r, y + 25 - r, 2 * r, 2 * r), r, f.s.accent);
-            c.center(rect(870, y, 68, 50), &label, 14, f.s.highlight);
-            f.hits.push((rect(445, y + 5, 422, 40), action));
+        c.text(rect(236, t + 465, 672, 34), "也可以把图片直接拖到上方预览区", 13, s.muted);
+        let t = y + 943;
+        if t >= 602 {
+            return;
         }
+        let d = cfg.get("Dock");
+        c.box_at(rect(217, t, 718, 188), 14, s.card, s.line);
+        f.heading(t + 16, 0xe7c4, "窗口动画");
+        c.text(rect(742, t + 12, 134, 34), "启用神灯动画", 14, s.body);
+        f.toggle(876, t + 18, "DisableGenie", !d.flag("DisableGenie"));
+        self.theme_slider(
+            f,
+            t + 74,
+            "AnimationDuration",
+            "动画时长",
+            d.num("AnimationDuration", 400),
+            50,
+            2000,
+        );
+        c.text(rect(236, t + 107, 614, 28), "打开与还原动效", 14, s.body);
+        f.toggle(876, t + 110, "DisableOpenAnimation", !d.flag("DisableOpenAnimation"));
+        c.text(rect(236, t + 146, 614, 28), "系统最小化与还原", 14, s.body);
+        f.toggle(876, t + 149, "DisableGlobalGenie", !d.flag("DisableGlobalGenie"));
+    }
+    fn theme_slider(
+        &self,
+        f: &mut Form,
+        y: i32,
+        key: &'static str,
+        title: &str,
+        value: i32,
+        min: i32,
+        max: i32,
+    ) {
+        let c = f.c;
+        let s = f.s;
+        c.text(rect(236, y - 16, 90, 32), title, 13, s.body);
+        let x = 326 + 545 * (value.clamp(min, max) - min) / (max - min);
+        c.fill(rect(326, y - 2, 545, 4), 2, s.track);
+        c.fill(rect(326, y - 2, x - 326, 4), 2, s.highlight);
+        let a = A::Select(key, -1);
+        let d = if self.appearance.slider == Some(key) || f.hot == a { 10 } else { 8 };
+        c.fill(rect(x - d, y - d, d * 2, d * 2), d, s.highlight);
+        c.fill(rect(x - 4, y - 4, 8, 8), 4, 0xffffff);
+        let label = if max == 100 { format!("{value}%") } else { value.to_string() };
+        c.center(rect(874, y - 14, 47, 28), &label, 13, s.highlight);
+        f.hits.push((rect(317, y - 14, 563, 28), a));
     }
 }

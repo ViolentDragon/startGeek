@@ -907,6 +907,9 @@ impl App {
         if !visible(h) {
             return false;
         }
+        if i == PREFS && self.preference_key(key) {
+            return true;
+        }
         if i == PREFS && self.dock_editor_key(key) {
             return true;
         }

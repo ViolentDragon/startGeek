@@ -508,6 +508,61 @@ impl Drop for Fonts {
         }
     }
 }
+// Main.xaml icon background and Placeholder. Rasterize once per visible grid,
+// irrespective of the number of library entries. Pixels are premultiplied.
+pub struct TileSurface {
+    pub dpi: f32,
+    side: usize,
+    normal: Vec<u32>,
+    empty: Vec<u32>,
+}
+
+fn over(src: u32, dst: u32) -> u32 {
+    let k = 256 - (src >> 24);
+    let scaled = |p: u32| (((p & 0xff00ff) * k) >> 8) & 0xff00ff;
+    src.saturating_add(scaled(dst) | (scaled(dst >> 8) << 8))
+}
+
+impl TileSurface {
+    pub fn new(dpi: f32) -> Self {
+        let side = scale(80, dpi).max(1) as usize;
+        let mut normal = Vec::with_capacity(side * side);
+        let mut empty = Vec::with_capacity(side * side);
+        let depth = |x: f32, y: f32, half: f32| {
+            let corner = half - 16.;
+            let dx = (x.abs() - corner).max(0.);
+            let dy = (y.abs() - corner).max(0.);
+            16. - (dx * dx + dy * dy).sqrt()
+        };
+        let pixel = |rgb: u32, alpha: f32| {
+            let a = alpha.round().clamp(0., 255.) as u32;
+            let channel = |s: u32| ((((rgb >> s) & 255) * a + 127) / 255) << s;
+            (a << 24) | channel(16) | channel(8) | channel(0)
+        };
+        let border = |distance: f32, bg: u32, a: f32, stroke: f32| {
+            let outer = (distance * dpi + 0.5).clamp(0., 1.);
+            let inner = ((distance - 1.) * dpi + 0.5).clamp(0., 1.);
+            let edge = outer - inner;
+            // The stroke and interior occupy disjoint fractions of a pixel.
+            pixel(0xffffff, stroke * edge) + pixel(bg, a * inner)
+        };
+        let offset = std::f32::consts::SQRT_2; // ShadowDepth 2 at 315 degrees
+        for y in 0..side {
+            let y = (y as f32 + 0.5 - side as f32 * 0.5) / dpi;
+            for x in 0..side {
+                let x = (x as f32 + 0.5 - side as f32 * 0.5) / dpi;
+                // Approximate the Gaussian edge of the 9 DIP drop shadow.
+                let t = (depth(x - offset, y - offset, 29.) / 9.).clamp(-1., 1.);
+                let blur = 0.5 + 0.5 * t * (1.5 - 0.5 * t * t);
+                let shadow = pixel(0x3e527f, 190. * 0.16 * blur);
+                let plate = over(border(depth(x, y, 29.), 0xffffff, 190., 221.), shadow);
+                normal.push(plate);
+                empty.push(over(border(depth(x, y, 30.), 0xe6ebfb, 223., 189.), plate));
+            }
+        }
+        Self { dpi, side, normal, empty }
+    }
+}
 pub struct Canvas<'a> {
     window: H,
     pub dc: H,
@@ -799,6 +854,35 @@ impl<'a> Canvas<'a> {
                 GdipDeletePath(path);
             }
             GdipDeleteBrush(brush);
+        }
+    }
+    pub fn tile_surface(&self, icon: Rect, surface: &TileSurface, empty: bool) {
+        let x = scale(icon.x - 10, self.dpi);
+        let y = scale(icon.y - 10, self.dpi);
+        let src = if empty { &surface.empty } else { &surface.normal };
+        let start = (-x).max(0) as usize;
+        let end = ((self.width - x).max(0) as usize).min(surface.side);
+        if start >= end {
+            return;
+        }
+        unsafe {
+            GdiFlush();
+        }
+        let stride = self.width as usize;
+        let pixels = unsafe {
+            std::slice::from_raw_parts_mut(self.pixels.cast::<u32>(), stride * self.height as usize)
+        };
+        for (i, row) in src.chunks_exact(surface.side).enumerate() {
+            let line = y + i as i32;
+            if line < 0 || line >= self.height {
+                continue;
+            }
+            let at = line as usize * stride + (x + start as i32) as usize;
+            for (dst, &s) in pixels[at..at + end - start].iter_mut().zip(&row[start..end]) {
+                if s != 0 {
+                    *dst = over(s, if *dst >> 24 == 0 { *dst | 0xff000000 } else { *dst });
+                }
+            }
         }
     }
     // Main.xaml SelectionRing. Composite the white backing, Accent and

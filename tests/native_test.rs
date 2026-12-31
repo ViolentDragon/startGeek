@@ -104,13 +104,74 @@ fn click(app: &mut App, i: usize, a: Action) {
         app.dispatch(Msg { hwnd: app.windows[i], id, l: ((y << 16) | x) as H, ..Msg::default() });
     }
 }
-fn memory() -> String {
+fn memory_counters() -> [usize; 10] {
     let mut v = [0usize; 10];
     v[0] = 80;
     assert_ne!(unsafe { K32GetProcessMemoryInfo(-1, v.as_mut_ptr(), 80) }, 0);
+    v
+}
+fn memory() -> String {
+    let v = memory_counters();
     format!("working_set={} KiB private_commit={} KiB GDI={}", v[2] / 1024, v[9] / 1024, unsafe {
         GetGuiResources(-1, 0)
     })
+}
+fn check_withdraw(app: &mut App, cycle: usize, log: &impl Fn(&str)) {
+    let h = app.windows[PANEL];
+    let b = bounds(h);
+    assert!(visible(h));
+    let before = memory_counters()[9] as i64;
+    let start = Instant::now();
+    app.hide_panel();
+    let elapsed = start.elapsed();
+    let change = (memory_counters()[9] as i64 - before) / 1024;
+    assert!(app.tile_surface.is_none());
+    assert!(!visible(h));
+    assert_eq!(bounds(h), b);
+    assert_eq!(app.worker.cached().2, 0);
+    log(&format!("withdraw cycle={cycle} elapsed={elapsed:?} delta={change} KiB"));
+}
+fn check_frame(app: &mut App, base: &Path) {
+    app.show_panel();
+    app.paint(PANEL);
+    let h = app.windows[PANEL];
+    let b = bounds(h);
+    let dpi = app.dpi;
+    let px = |n| scale(n, dpi);
+    let send = |app: &mut App, id, x: i32, y: i32| {
+        app.dispatch(Msg { hwnd: h, id, l: ((y as u16 as H) << 16) | x as u16 as H, ..Default::default() })
+    };
+    let caption = |a: &App| px((24..500).find(|&x| a.hit(PANEL, Point { x, y: 16 }) == A::None).unwrap());
+    let x = caption(app);
+    send(app, 0x201, x, px(16));
+    send(app, 0x200, x + 5, px(16) + 5);
+    send(app, 0x202, x, px(16));
+    assert_eq!(bounds(h), rect(b.x + 5, b.y + 5, b.w(), b.h()));
+    app.set_search_visible(true);
+    send(app, 0x201, b.w() - px(3), b.h() / 2);
+    send(app, 0x200, px(600), b.h() / 2);
+    send(app, 0x202, px(600), b.h() / 2);
+    assert_eq!(bounds(h).w(), px(720));
+    send(app, 0x201, px(300), b.h() - px(3));
+    send(app, 0x200, px(300), px(400));
+    send(app, 0x202, px(300), px(400));
+    let resized = bounds(h);
+    assert_eq!(resized.h(), px(510));
+    assert_eq!(client(app.controls[0]).w(), app.search_edit().scaled(dpi).w());
+    capture(app, base, PANEL, "panel-resized");
+    app.hide_panel();
+    app.show_panel();
+    app.paint(PANEL);
+    assert_eq!(bounds(h), resized);
+    send(app, 0x203, caption(app), px(16));
+    assert_eq!(bounds(h), app.screen);
+    app.paint(PANEL);
+    send(app, 0x203, caption(app), px(16));
+    assert_eq!(bounds(h), resized);
+    app.frame = Default::default();
+    app.layout_frame();
+    assert_eq!(bounds(h), b);
+    app.hide_panel();
 }
 unsafe fn suite(base: &Path, total: usize) {
     for dll in [
@@ -153,10 +214,10 @@ unsafe fn suite(base: &Path, total: usize) {
     let then = Instant::now();
     SetProcessDpiAwarenessContext(-4);
     assert!(CoInitializeEx(0, 2) >= 0);
-    let (engine, mut app) = App::open(base, 0, true).unwrap();
+    let (engine, mut app) = App::open(base, 0, true, false).unwrap();
     assert_eq!(fs::read(app.store.directory().join("calendar.json")).unwrap(), b"[]");
     let open = then.elapsed();
-    assert_eq!(Store::large_library(base), total == 10000);
+    assert!(app.tile_surface.is_some());
     assert_eq!(app.root.apps().len(), total);
     assert!([INBOX, PHONE, WIDGETS, BAR, PET].iter().all(|&i| app.windows[i] == 0));
     assert_eq!(app.initials.len(), total);
@@ -266,7 +327,7 @@ unsafe fn suite(base: &Path, total: usize) {
                 app.show_panel();
                 app.offset = cycle * 400;
                 app.paint(PANEL);
-                app.hide_panel();
+                check_withdraw(&mut app, cycle, &log);
                 flush(&mut app);
                 assert!(!app.wall.ready());
                 if cycle % 5 == 0 {
@@ -435,6 +496,16 @@ unsafe fn suite(base: &Path, total: usize) {
         let disk = fs::read_to_string(app.store.directory().join("library.json")).unwrap();
         assert!(!disk.contains("DraftOnly") && !disk.contains("独立保存"));
         log("PASS owned entry editor, cancel, direct persistence and independent preference draft");
+        check_frame(&mut app, base);
+        if env::var_os("QIGE_NATIVE_SOAK").is_some() {
+            for cycle in 1..=20 {
+                app.show_panel();
+                app.paint(PANEL);
+                check_withdraw(&mut app, cycle, &log);
+                flush(&mut app);
+            }
+        }
+        log("PASS panel chrome and restored bounds");
         let area = app.screen;
         let path = app.root.apps()[0].text("Target").to_owned();
         let long_path = format!("X:\\{}\\Editor.exe", "很长的应用文件夹\\".repeat(12));
@@ -474,6 +545,10 @@ unsafe fn suite(base: &Path, total: usize) {
         assert!(app.glass_opacity().is_some());
         assert_eq!(app.view[..2], [21, 20]);
         capture(&mut app, base, PANEL, "panel-new");
+        check_withdraw(&mut app, 0, &log);
+        app.show_panel();
+        app.paint(PANEL);
+        assert_eq!(app.glass_opacity(), Some(255));
         app.record_open("X:\\NEW2.exe");
         assert!(app.complete_history());
         assert_eq!(app.view[0], 20);
@@ -548,6 +623,16 @@ unsafe fn suite(base: &Path, total: usize) {
         assert!(!app.searching);
         log("PASS Main.xaml search toggle, group rail, five tab layouts and stable tile grid");
         click(&mut app, PANEL, A::Settings);
+        app.paint(PREFS);
+        app.pref_focus = A::Page(0);
+        assert!(app.key(38));
+        assert_eq!(app.page, 6);
+        capture(&mut app, base, PREFS, "settings-focus");
+        assert!(app.key(40));
+        assert_eq!(app.page, 0);
+        app.paint(PREFS);
+        assert!(app.key(9));
+        assert_eq!(app.pref_focus, A::Hide);
         for page in 1..7 {
             click(&mut app, PREFS, A::Page(page));
             if page == 4 {
@@ -599,6 +684,11 @@ unsafe fn suite(base: &Path, total: usize) {
             assert!(boxes.windows(2).all(|pair| pair[0].right <= pair[1].x));
         }
         capture(&mut app, base, BAR, "bar-all");
+        let targets = app.hits[BAR].clone();
+        app.animation.bar_colors = Some((0xffffff, 0));
+        capture(&mut app, base, BAR, "bar-contrast");
+        assert_eq!(app.hits[BAR], targets);
+        app.animation.bar_colors = None;
         for flag in [1, 2, 4, 8, 16, 32, 64, 256, 512, 1024, 2048] {
             if app.bar_flags() & flag != 0 {
                 click(&mut app, PREFS, A::BarItem(flag));
@@ -737,6 +827,7 @@ unsafe fn suite(base: &Path, total: usize) {
         assert_ne!(PostMessageW(app.windows[PANEL], 0x10, 0, 0), 0);
         assert_ne!(PostMessageW(0, 0x12, 0, 0), 0);
         app.pump(false);
+        assert!(!app.running);
         assert!(!visible(app.windows[PANEL]));
     }
     for dll in [

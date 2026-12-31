@@ -63,7 +63,7 @@ extern "system" {
 }
 
 /// Read only. Leave Windows' own animation and accessibility settings intact.
-pub(super) fn preferences() -> (bool, bool) {
+pub(super) fn preferences() -> (bool, bool, Option<(u32, u32)>) {
     let mut enabled = 1i32;
     let mut contrast = HighContrast { size: size_of::<HighContrast>() as u32, flags: 0, scheme: 0 };
     let mut windows = WindowEffects { size: size_of::<WindowEffects>() as u32, enabled: 1 };
@@ -74,7 +74,14 @@ pub(super) fn preferences() -> (bool, bool) {
         SystemParametersInfoW(0x48, windows.size, (&raw mut windows).cast(), 0);
         DwmIsCompositionEnabled(&mut composition);
     }
-    (enabled == 0 || contrast.flags & 1 != 0, windows.enabled != 0 && composition != 0)
+    let colors = (contrast.flags & 1 != 0).then(|| {
+        extern "system" {
+            fn GetSysColor(i: i32) -> u32;
+        }
+        let rgb = |i| unsafe { GetSysColor(i).swap_bytes() >> 8 };
+        (rgb(5), rgb(8)) // COLOR_WINDOW and COLOR_WINDOWTEXT
+    });
+    (enabled == 0 || colors.is_some(), windows.enabled != 0 && composition != 0, colors)
 }
 
 pub(super) fn permits(dock: &Value, system: bool, restore: bool) -> bool {

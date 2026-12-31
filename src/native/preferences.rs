@@ -259,6 +259,72 @@ impl App {
             _ => self.dark,
         }
     }
+    // SettingsNavigation uses a single selected radio stop and cycles the
+    // seven pages with arrow keys. Native edit controls keep their own keys.
+    pub(super) fn preference_key(&mut self, key: i32) -> bool {
+        if self.prompt != A::None || self.launch.listening || self.drag.is_some() {
+            return false;
+        }
+        let focused = self.pref_focus;
+        if key == 9 {
+            extern "system" {
+                fn GetFocus() -> H;
+            }
+            let current = unsafe { GetFocus() };
+            let backwards = !self.testing && unsafe { GetKeyState(16) } < 0;
+            let mut stops = vec![(self.controls[1], A::None)];
+            let parent = self.windows[PREFS];
+            let mut search = visible(self.controls[2]);
+            let edit = self.input_rects()[2];
+            for &(b, a) in &self.hits[PREFS] {
+                if b.h() < 1 || b.w() < 1 || a == A::None || matches!(a,A::Page(n) if n!=self.page) {
+                    continue;
+                }
+                if search && b.x >= 194 && b.y >= edit.y - 8 {
+                    stops.push((self.controls[2], A::None));
+                    search = false;
+                }
+                if !stops.contains(&(parent, a)) {
+                    stops.push((parent, a));
+                }
+            }
+            let n = stops.len();
+            let at = stops.iter().position(|&(h, a)| a == focused && (a != A::None || h == current));
+            let next = if backwards { (at.unwrap_or(0) + n - 1) % n } else { at.map_or(0, |i| (i + 1) % n) };
+            let (h, a) = stops[next];
+            self.pref_focus = a;
+            if !self.testing {
+                unsafe {
+                    SetFocus(h);
+                }
+            }
+            redraw(parent);
+            return true;
+        }
+        if focused == A::None {
+            return false;
+        }
+        if !self.hits[PREFS].iter().any(|&(_, a)| a == focused) {
+            self.pref_focus = A::None;
+            return false;
+        }
+        if let A::Page(page) = focused {
+            if matches!(key, 37..=40) {
+                let n = PAGES.len();
+                let next = (page + if key <= 38 { n - 1 } else { 1 }) % n;
+                self.settings(next);
+                self.pref_focus = A::Page(next);
+                return true;
+            }
+        }
+        if matches!(key, 13 | 32) {
+            if !matches!(focused, A::Page(_)) {
+                self.action(PREFS, focused);
+            }
+            return true;
+        }
+        false
+    }
     pub(super) fn preferences(&mut self, c: &Canvas, hits: &mut Hits) {
         let s = Style::new(self.dark_mode());
         c.background(None, s.bg);
@@ -283,7 +349,7 @@ impl App {
                 8 => 633,
                 _ => 107 + i as i32 * 44,
             };
-            let r = rect(13, y, 168, if i >= 7 { 35 } else { 39 });
+            let r = rect(12, y, 170, if i >= 7 { 35 } else { 40 });
             let on = self.page == i;
             if on || a == self.hover[PREFS] || a == pressed {
                 c.fill(
@@ -299,11 +365,11 @@ impl App {
                 );
             }
             let fg = if on || a == pressed { 0xffffff } else { s.body };
-            c.glyph(rect(17, y, 30, 39), g, 14, fg);
+            c.glyph(rect(24, y, 17, r.h()), g, 15, fg);
             if on {
-                c.semibold(rect(50, y, 126, 39), text, 14, fg);
+                c.semibold(rect(51, y, 125, r.h()), text, 14, fg);
             } else {
-                c.text(rect(50, y, 126, 39), text, 14, fg);
+                c.text(rect(51, y, 125, r.h()), text, 14, fg);
             }
             if i == 6 && self.updates.available() {
                 c.box_at(rect(157, y + 14, 10, 10), 5, 0xff5056, 0xffffff);
@@ -408,6 +474,13 @@ impl App {
             f.button(rect(828, 556, 105, 36), A::Submit, "确定", true);
         }
         self.finder_view(c, hits);
+        if self.pref_focus != A::None {
+            if let Some(&(b, a)) = hits.iter().find(|&&(_, a)| a == self.pref_focus) {
+                c.outline(b, if matches!(a, A::Page(_)) { 10 } else { 8 }, 1, 0x6093e6, 255);
+            } else {
+                self.pref_focus = A::None;
+            }
+        }
     }
     fn library(&mut self, f: &mut Form) {
         let c = f.c;

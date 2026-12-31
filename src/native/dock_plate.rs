@@ -376,7 +376,12 @@ impl App {
     }
     pub(crate) fn sync_dock_plate(&mut self) {
         let bar = self.windows[BAR];
-        if self.shell_ready && !self.testing && visible(bar) && !self.root.cfg().flag("ClearTopBar") {
+        if self.shell_ready
+            && !self.testing
+            && visible(bar)
+            && self.animation.bar_colors.is_none()
+            && !self.root.cfg().flag("ClearTopBar")
+        {
             self.dock_editor.bar_backdrop.0.get_or_insert_with(|| Box::new(Surface::new())).place(
                 bar,
                 bounds(bar),

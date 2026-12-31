@@ -569,19 +569,19 @@ impl App {
         let state = &self.indicators.state;
         const FG: u32 = 0xffffff;
         const DIM: u32 = 0xc1d0e0;
-        let clear = self.root.cfg().flag("ClearTopBar");
+        let clear = self.animation.bar_colors.is_none() && self.root.cfg().flag("ClearTopBar");
         let shadow = |b: Rect| rect(b.x + 1, b.y + 1, b.w(), b.h());
         let label = |b: Rect, s: &str, size: i32, color: u32| {
             if clear {
                 c.center(shadow(b), s, size, 0x1e2c40);
             }
-            c.center_bold(b, s, size, color);
+            c.center_bold(b, s, size, self.animation.bar_colors.map_or(color, |(_, fg)| fg));
         };
         let symbol = |b: Rect, icon: u32, size: i32, color: u32| {
             if clear {
                 c.glyph(shadow(b), icon, size, 0x1e2c40);
             }
-            c.glyph(b, icon, size, color);
+            c.glyph(b, icon, size, self.animation.bar_colors.map_or(color, |(_, fg)| fg));
         };
         let side = rail_step > 0;
         let compact = compact && !side;

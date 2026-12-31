@@ -48,6 +48,8 @@ use indicators::dock_quick;
 mod island;
 #[path = "media.rs"]
 mod media;
+#[path = "panel_frame.rs"]
+mod panel_frame;
 #[path = "panel_view.rs"]
 mod panel_view;
 #[path = "pet.rs"]
@@ -274,6 +276,9 @@ impl PanelIdle {
     }
 }
 pub(crate) struct App {
+    frame: panel_frame::Frame,
+    tile_surface: Option<TileSurface>,
+    pref_focus: Action,
     idle: PanelIdle,
     pub(crate) windows: [H; WINDOW_COUNT],
     inbox: inbox::Inbox,
@@ -501,8 +506,23 @@ impl App {
         }
         Ok((engine, logo))
     }
-    pub(crate) fn open(base: &Path, wake: H, testing: bool) -> Result<(Engine, Self), String> {
+    fn layout_dpi(area: Rect) -> f32 {
+        (unsafe { GetDpiForSystem() } as f32 / 96.)
+            .min((area.w() - 16) as f32 / 980.)
+            .min((area.h() - 16) as f32 / 690.)
+            .max(0.45)
+    }
+    pub(crate) fn open(base: &Path, wake: H, testing: bool, startup: bool) -> Result<(Engine, Self), String> {
         let (mut windows, mut controls) = ([0; WINDOW_COUNT], [0; 4]);
+        // Let whichever side finishes first precompute the shared icon plate.
+        // A tray-only startup should allocate nothing for the hidden grid.
+        let plate = std::sync::OnceLock::new();
+        let scale = (!startup).then(|| Self::layout_dpi(workarea()));
+        let warm = || {
+            if let Some(dpi) = scale {
+                plate.get_or_init(|| TileSurface::new(dpi));
+            }
+        };
         // Build the initial view while USER32 creates the windows. No HWND,
         // COM object or partially initialised App crosses the thread boundary.
         let prepared = std::thread::scope(|scope| {
@@ -532,16 +552,20 @@ impl App {
                     };
                     (visible, Some(all))
                 };
+                if !view.is_empty() {
+                    warm();
+                }
                 Ok::<_, String>((store, root, groups, counts, initials, group, view, reserve))
             };
-            if Store::large_library(base) {
-                if let Ok(worker) =
-                    std::thread::Builder::new().name("library-load".into()).spawn_scoped(scope, read)
-                {
-                    let ui = Self::prepare_windows(&mut windows, &mut controls);
-                    let library = worker.join().map_err(|_| "无法读取收纳库")??;
-                    return Ok::<_, String>((ui?, library));
+            if let Ok(worker) =
+                std::thread::Builder::new().name("library-load".into()).spawn_scoped(scope, read)
+            {
+                let ui = Self::prepare_windows(&mut windows, &mut controls);
+                if !worker.is_finished() {
+                    warm();
                 }
+                let library = worker.join().map_err(|_| "无法读取收纳库")??;
+                return Ok::<_, String>((ui?, library));
             }
             let library = read()?;
             Ok((Self::prepare_windows(&mut windows, &mut controls)?, library))
@@ -556,6 +580,9 @@ impl App {
                 error
             })?;
         let mut app = App {
+            frame: Default::default(),
+            tile_surface: if view.is_empty() { None } else { plate.into_inner() },
+            pref_focus: A::None,
             windows,
             controls,
             input_scale: Cell::new(0.),
@@ -700,24 +727,24 @@ impl App {
         }
         self.idle.cancel();
         self.configure_panel_layer();
-        show(self.windows[PANEL], !self.testing);
-        self.animate_panel();
+        let h = self.windows[PANEL];
+        // Publish the panel in one no-activate position transaction, as for
+        // the settings switch. Foreground activation belongs to Launcher.Show.
+        if !visible(h) && unsafe { SetWindowPos(h, 0, 0, 0, 0, 0, 0x53) } == 0 {
+            show(h, false);
+        }
+        redraw(h);
         if !self.testing {
             unsafe {
+                SetForegroundWindow(h);
                 SetFocus(self.controls[0]);
             }
         }
     }
     fn hide_panel(&mut self) {
-        // Withdraw only this window, without activating another window or
-        // changing the Z order. Release decoded pixels before USER hides it.
         self.reset_panel_view();
         self.release_list_icons();
-        let panel = self.windows[PANEL];
-        const HIDE_IN_PLACE: u32 = 0x80 | 0x10 | 0x04 | 0x02 | 0x01;
-        if unsafe { SetWindowPos(panel, 0, 0, 0, 0, 0, HIDE_IN_PLACE) } == 0 {
-            hide(panel);
-        }
+        withdraw(self.windows[PANEL]);
         self.idle.arm(Instant::now());
     }
     // Launcher.ReleasePanel: one release per hide. Keep the message HWND for
@@ -793,6 +820,8 @@ impl App {
         });
     }
     fn reset_panel_view(&mut self) {
+        self.end_frame_drag();
+        self.tile_surface = None;
         self.stop_panel_effects();
         self.hover[PANEL] = A::None;
         self.wall.clear();
@@ -821,6 +850,7 @@ impl App {
         }
     }
     fn settings(&mut self, page: usize) {
+        self.pref_focus = A::None;
         if self.entry_modal() {
             return;
         }
@@ -900,7 +930,7 @@ impl App {
         } else {
             show(prefs, !self.testing);
             if replace_panel && visible(prefs) {
-                hide(panel);
+                withdraw(panel);
             }
         }
     }
@@ -963,7 +993,7 @@ impl App {
         self.library_reset();
         self.scanning = false;
         self.hotkey();
-        hide(self.windows[PREFS]);
+        withdraw(self.windows[PREFS]);
         self.cursor_close();
         let filtered = !self.query.is_empty() || self.group != 0 || self.letter != 0;
         self.group = 0;
@@ -1222,16 +1252,12 @@ impl App {
         }
         let area = workarea();
         self.screen = area;
-        self.dpi = (unsafe { GetDpiForSystem() } as f32 / 96.)
-            .min((area.w() - 16) as f32 / 980.)
-            .min((area.h() - 16) as f32 / 690.)
-            .max(0.45);
+        self.dpi = Self::layout_dpi(area);
         let zoom = self.dpi;
         let px = |n| scale(n, zoom);
-        let width = scale(area.w(), 1. / zoom);
         let center =
             |w, h| rect(area.x + (area.w() - px(w)) / 2, area.y + (area.h() - px(h)) / 2, px(w), px(h));
-        position(self.windows[PANEL], center(1180.min(width - 16), 686), px(22), false);
+        self.layout_frame();
         position(self.windows[PREFS], center(974, 674), px(16), false);
         position(self.windows[PHONE], center(620, 586), px(16), false);
         position(self.windows[INBOX], center(490, 608), px(20), false);
@@ -1291,7 +1317,9 @@ impl App {
             return;
         }
         let fonts = self.fonts.clone();
-        let layered = matches!(i, PET | ISLAND | BAR | DOCK | CARDS) || (i == TOOLS && self.running_layer());
+        let layered = matches!(i, PET | ISLAND | DOCK | CARDS)
+            || (i == BAR && self.animation.bar_colors.is_none())
+            || (i == TOOLS && self.running_layer());
         let Some(c) = Canvas::create(h, self.dpi, &fonts, layered) else {
             return;
         };
@@ -1603,6 +1631,9 @@ impl App {
                 return;
             }
         }
+        if i == PANEL && !self.updates.installing() && self.frame_event(&m, p) {
+            return;
+        }
         if m.id == 0x203 {
             let hit = self.hit(i, p);
             if i == BAR && self.split_bar() && m.w & 12 == 0 && matches!(hit, A::Task(_) | A::Pin(_)) {
@@ -1643,6 +1674,13 @@ impl App {
             return;
         }
 
+        if i == PREFS
+            && (matches!(m.id, 0x201 | 0x204 | 0x207) || m.id == 0x111 && m.w >> 16 == 0x100)
+            && self.pref_focus != A::None
+        {
+            self.pref_focus = A::None;
+            redraw(m.hwnd);
+        }
         if i == PREFS && self.section_event(&m, p) {
             return;
         }
@@ -1687,6 +1725,11 @@ impl App {
                 } else if self.split_bar() && matches!(m.w, 4 | 0x8004) {
                     redraw(self.windows[BAR]);
                 }
+            }
+            // Launcher.CreatePanel: system close exits. The toolbar × only hides.
+            0x10 if i == PANEL => {
+                self.hide_panel();
+                self.running = false;
             }
             0x10 => self.action(i, A::Close),
             0x7e => self.layout(),
@@ -1967,6 +2010,27 @@ fn index_initials(root: &Value, initials: &mut Vec<u8>) {
         initials.push(letter);
     }
 }
+// Do not let USER take a full-size transition snapshot of a large popup.
+// Shrink its backing surface without painting, then withdraw and restore its
+// exact physical size while hidden. Combining the first two calls still
+// captures the original size on Windows. No focus or Z-order changes here.
+fn withdraw(h: H) {
+    const STILL: u32 = 0x02 | 0x04 | 0x10; // NOMOVE | NOZORDER | NOACTIVATE
+    const RESIZE: u32 = STILL | 0x08 | 0x100; // NOREDRAW | NOCOPYBITS
+    if !visible(h) {
+        return;
+    }
+    let b = bounds(h);
+    unsafe {
+        let shrunk = b.w() > 1 && b.h() > 1 && SetWindowPos(h, 0, 0, 0, 1, 1, RESIZE) != 0;
+        if SetWindowPos(h, 0, 0, 0, 0, 0, STILL | 0x01 | 0x80) == 0 {
+            hide(h);
+        }
+        if shrunk && SetWindowPos(h, 0, 0, 0, b.w(), b.h(), RESIZE) == 0 {
+            SetWindowPos(h, 0, 0, 0, b.w(), b.h(), STILL);
+        }
+    }
+}
 fn swap_windows(panel: H, prefs: H) -> bool {
     extern "system" {
         fn BeginDeferWindowPos(n: i32) -> H;
@@ -2039,7 +2103,7 @@ pub(crate) fn run() -> i32 {
         let com = CoInitializeEx(0, 2) >= 0;
         let result = (|| {
             let base = std::env::var_os("LOCALAPPDATA").ok_or("缺少本地应用数据目录")?;
-            let (_graphics, mut app) = App::open(Path::new(&base), wake as H, false)?;
+            let (_graphics, mut app) = App::open(Path::new(&base), wake as H, false, startup)?;
             app.pump(startup);
             Ok::<(), String>(())
         })();

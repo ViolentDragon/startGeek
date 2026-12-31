@@ -716,17 +716,16 @@ pub(super) struct Animation {
     listener: global::Listener,
     openings: global::Openings,
     os_windows: bool,
+    pub(super) bar_colors: Option<(u32, u32)>,
     checked: bool,
     os_reduced: bool,
     pub(super) reduced: bool,
     poses: Vec<SpringPose>,
     pending: Option<Instant>,
-    bounce: Option<(usize, Instant)>,
     pointer: Option<i32>,
     tracking: bool,
     style: usize,
     island: island_shape::Island,
-    panel: Option<Instant>,
     glass: bool,
     letters: Vec<(i32, Instant, f32, bool)>,
     selected: Option<usize>,
@@ -761,12 +760,6 @@ impl Animation {
             dy = p.y.value.round() as i32;
             a = p.angle.value as f32;
         }
-        if let Some((id, start)) = self.bounce {
-            if j == id {
-                let t = (start.elapsed().as_secs_f32() / 0.5).min(1.);
-                dy -= scale(13, (t * std::f32::consts::TAU).sin().abs() * (1. - t));
-            }
-        }
         let mid = b.y + b.h() / 2 - if reflection { 4 } else { 1 };
         let y = (mid - n / 2 + dy - (n - base) / 6).max(2);
         let size = n.min(b.bottom - y + 2);
@@ -800,8 +793,6 @@ impl Animation {
             || !self.letters.is_empty()
             || !self.tiles.is_empty()
             || self.island.active()
-            || self.panel.is_some()
-            || self.bounce.is_some()
             || self.transitions.active()
     }
 }
@@ -1151,16 +1142,10 @@ impl App {
                 a.timer = 0;
                 a.transitions.clear();
                 a.pending = None;
-                a.bounce = None;
                 a.poses.clear();
                 a.letters.clear();
                 a.tiles.clear();
                 a.island.snap(self.windows[ISLAND]);
-                if a.panel.take().is_some() && !a.glass {
-                    let h = self.windows[PANEL];
-                    SetWindowLongW(h, -20, GetWindowLongW(h, -20) & !WS_EX_LAYERED);
-                    redraw(h);
-                }
             }
         }
     }
@@ -1240,32 +1225,7 @@ impl App {
             });
             redraw(self.windows[PANEL]);
         }
-        if let Some(start) = anim.panel {
-            let t = now.saturating_duration_since(start).as_secs_f32() / 0.14;
-            let h = self.windows[PANEL];
-            unsafe {
-                if anim.glass {
-                    if t >= 1. {
-                        anim.panel = None;
-                    }
-                    redraw(h);
-                } else if t >= 1. || !visible(h) {
-                    SetLayeredWindowAttributes(h, 0, 255, 2);
-                    SetWindowLongW(h, -20, GetWindowLongW(h, -20) & !WS_EX_LAYERED);
-                    redraw(h);
-                    anim.panel = None;
-                } else {
-                    SetLayeredWindowAttributes(h, 0, (126. + 129. * ease(t)) as u8, 2);
-                }
-            }
-        }
         anim.island.tick(self.windows[ISLAND], now);
-        if let Some((_, from)) = anim.bounce {
-            if now.saturating_duration_since(from).as_millis() >= 500 {
-                anim.bounce = None;
-            }
-            redraw(self.windows[DOCK]);
-        }
         if let Some(prev) = anim.pending {
             let dt = now.saturating_duration_since(prev).as_secs_f64().min(0.05);
             let mut active = false;
@@ -1304,7 +1264,8 @@ impl App {
     pub(super) fn sync_animation(&mut self) {
         if !self.animation.checked {
             if !self.testing {
-                (self.animation.os_reduced, self.animation.os_windows) = global::preferences();
+                (self.animation.os_reduced, self.animation.os_windows, self.animation.bar_colors) =
+                    global::preferences();
             }
             self.animation.checked = true;
         }
@@ -1333,7 +1294,6 @@ impl App {
         if !visible(self.windows[DOCK]) {
             self.animation.pending = None;
             self.animation.pointer = None;
-            self.animation.bounce = None;
             self.animation.poses.clear();
         } else if self.animation.pointer.is_some() || self.animation.pending.is_some() {
             self.retarget(self.animation.pointer);
@@ -1353,50 +1313,12 @@ impl App {
         }
     }
     pub(super) fn glass_opacity(&self) -> Option<u8> {
-        if !self.animation.glass {
-            return None;
-        }
-        Some(
-            self.animation.panel.map_or(255, |start| {
-                (126. + 129. * ease((start.elapsed().as_secs_f32() / 0.14).min(1.))) as u8
-            }),
-        )
+        self.animation.glass.then_some(255)
     }
     pub(super) fn stop_panel_effects(&mut self) {
         self.animation.tiles.clear();
         self.animation.selected = None;
         self.animation.letters.clear();
-        if self.animation.panel.take().is_some() && !self.animation.glass {
-            let h = self.windows[PANEL];
-            unsafe {
-                SetWindowLongW(h, -20, GetWindowLongW(h, -20) & !WS_EX_LAYERED);
-            }
-        }
-    }
-    pub(super) fn animate_panel(&mut self) {
-        if self.testing || self.animation.reduced || self.root.cfg().get("Dock").flag("DisableOpenAnimation")
-        {
-            return;
-        }
-        if self.animation.glass {
-            self.animation.panel = Some(Instant::now());
-            self.schedule();
-            return;
-        }
-        let h = self.windows[PANEL];
-        unsafe {
-            let style = GetWindowLongW(h, -20);
-            if style & WS_EX_LAYERED != 0 {
-                return;
-            }
-            SetWindowLongW(h, -20, style | WS_EX_LAYERED);
-            if SetLayeredWindowAttributes(h, 0, 126, 2) == 0 {
-                SetWindowLongW(h, -20, style);
-                return;
-            }
-        }
-        self.animation.panel = Some(Instant::now());
-        self.schedule();
     }
     pub(super) fn animate_event(&mut self, i: usize, m: &Msg, p: Point) -> bool {
         if i == PANEL {
@@ -1420,6 +1342,10 @@ impl App {
                 0x1a | 0x31a | 0x31e => {
                     self.animation.checked = false;
                     self.sync_animation();
+                    if visible(self.windows[BAR]) {
+                        self.sync_dock_plate();
+                        redraw(self.windows[BAR]);
+                    }
                     return true;
                 }
                 _ => {}
@@ -1461,21 +1387,6 @@ impl App {
                     self.hover[i] = A::None;
                     self.retarget(None);
                     redraw(m.hwnd);
-                }
-                0x202
-                    if !self.animation.reduced
-                        && !self.root.cfg().get("Dock").flag("DisableOpenAnimation") =>
-                {
-                    if let Some((DOCK, action, from)) = self.drag {
-                        if action == self.hit(i, p)
-                            && action != A::None
-                            && (from.x - p.x).abs() + (from.y - p.y).abs() <= 6
-                        {
-                            self.animation.bounce =
-                                Some((((p.x - 8) / self.pitch()).max(0) as usize, Instant::now()));
-                            self.schedule();
-                        }
-                    }
                 }
                 _ => {}
             }

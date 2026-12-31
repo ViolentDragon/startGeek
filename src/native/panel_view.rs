@@ -419,6 +419,9 @@ impl App {
         }
         self.toolbar(c, hits, &p, &v, accent);
         self.alphabet_rail(c, hits, &v, accent);
+        if self.tile_surface.as_ref().is_some_and(|s| s.dpi != c.dpi) {
+            self.tile_surface = None;
+        }
         for (k, &id) in self.view.iter().skip(v.first as usize).take(v.visible as usize).enumerate() {
             let indexed = id >= self.root.apps().len();
             let item =
@@ -431,24 +434,30 @@ impl App {
                 icon.bottom -= lift;
                 c.selection_ring(icon.inset(-3), accent, opacity);
             }
-            c.tint(rect(icon.x + 1, icon.y + 3, 58, 58), 16, 0x3e527f, 40);
-            c.tint(icon.inset(1), 16, 0xffffff, 190);
+            let plate = self.tile_surface.get_or_insert_with(|| TileSurface::new(c.dpi));
             let path = item.text("Target");
             let mut drawn = false;
             if let Value::Image(bytes) = item.get("IconPng") {
                 if let Some(pic) = self.worker.image(path, bytes) {
+                    c.tile_surface(icon, plate, false);
                     c.picture(icon.inset(5), pic, 1);
                     drawn = true;
                 }
             }
             if !drawn {
                 let handle = self.worker.icon(path);
+                c.tile_surface(icon, plate, handle == 0);
                 if handle != 0 {
                     c.icon(icon.inset(5), handle);
                 } else {
-                    c.box_at(icon, 16, 0xe6ebfb, 0xffffff);
                     let r = icon.inset(17);
-                    c.box_at(rect(r.x, r.y + 2, 26, 22), 1, 0xe6ebfb, accent);
+                    let glyph = rect(r.x, r.y + 2, 26, 22);
+                    for x in [glyph.x, glyph.right - 2] {
+                        c.fill(rect(x, glyph.y, 2, glyph.h()), 1, accent);
+                    }
+                    for y in [glyph.y, glyph.bottom - 2] {
+                        c.fill(rect(glyph.x, y, glyph.w(), 2), 1, accent);
+                    }
                     c.fill(rect(r.x, r.y + 8, 26, 2), 0, accent);
                     for dx in [4, 9] {
                         c.fill(rect(r.x + dx, r.y + 5, 3, 1), 0, accent);

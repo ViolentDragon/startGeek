@@ -733,14 +733,6 @@ pub struct Store {
     path: PathBuf,
 }
 impl Store {
-    // A worker only pays off for a substantial library. Respect the same
-    // primary/backup/preview precedence as open, without reading an entry.
-    pub fn large_library(base: &Path) -> bool {
-        ["QigeLauncher/library.json", "QigeLauncher/library.json.bak", "QigeLauncher-Rust/library.json"]
-            .iter()
-            .find_map(|file| fs::metadata(base.join(file)).ok())
-            .is_some_and(|m| m.len() >= 512 * 1024 && m.len() <= profile::MAX_PROFILE)
-    }
     fn import_calendar(&self, base: &Path) {
         let dest = self.directory().join("calendar.json");
         let source = base.join("QigeLauncher-Rust").join("calendar.json");
@@ -758,15 +750,20 @@ impl Store {
     }
     pub fn open(base: &Path) -> io::Result<(Store, Value)> {
         let store = Store { path: base.join("QigeLauncher").join("library.json") };
-        let backup = store.path.with_file_name("library.json.bak");
-        if store.path.try_exists()? || backup.try_exists()? {
-            // Legacy installations can have a recoverable library even when
-            // library.json is missing. Do not replace either file on open.
-            let data = read(&store.path).or_else(|original| match original.kind() {
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidData => read(&backup).map_err(|_| original),
-                _ => Err(original),
-            })?;
-            return Ok((store, data));
+        // The common installed path needs only one open. Never import a
+        // preview over an unreadable primary or an existing recovery file.
+        match read(&store.path) {
+            Ok(data) => return Ok((store, data)),
+            Err(original)
+                if matches!(original.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) =>
+            {
+                let backup = store.path.with_file_name("library.json.bak");
+                if original.kind() == io::ErrorKind::InvalidData || backup.try_exists()? {
+                    let data = read(&backup).map_err(|_| original)?;
+                    return Ok((store, data));
+                }
+            }
+            Err(error) => return Err(error),
         }
         let old = base.join("QigeLauncher-Rust").join("library.json");
         let data = if old.try_exists()? {

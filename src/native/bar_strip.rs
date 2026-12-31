@@ -207,12 +207,6 @@ impl BarLayout {
 fn shifted(b: Rect) -> Rect {
     rect(b.x + 1, b.y + 1, b.w(), b.h())
 }
-fn title(c: &Canvas, b: Rect, value: &str, size: i32, clear: bool) {
-    if clear {
-        c.center(shifted(b), value, size, 0x1e2c40);
-    }
-    c.center_bold(b, value, size, WHITE);
-}
 impl App {
     pub(super) fn draw_bar(
         &mut self,
@@ -221,7 +215,15 @@ impl App {
         widget_icon: fn(&Canvas, Rect, u32, i32, u32),
     ) {
         let side = vertical(self.bar_edge());
-        let clear = self.root.cfg().flag("ClearTopBar");
+        let colors = self.animation.bar_colors;
+        let fg = colors.map_or(WHITE, |(_, fg)| fg);
+        let clear = colors.is_none() && self.root.cfg().flag("ClearTopBar");
+        let title = |c: &Canvas, b: Rect, value: &str, size: i32, clear: bool| {
+            if clear {
+                c.center(shifted(b), value, size, 0x1e2c40);
+            }
+            c.center_bold(b, value, size, fg);
+        };
         let axis = Axis::new(side, c.w, c.h);
         let sides = self.bar_items();
         let count = sides.iter().map(Vec::len).sum::<usize>() as i32;
@@ -257,7 +259,12 @@ impl App {
         }
         // Fully zero alpha would let mouse input pass to the desktop.
         // One alpha unit preserves the transparent drag target.
-        c.tint(rect(0, 0, c.w, c.h), 0, WHITE, if clear { 1 } else { 22 });
+        if let Some((bg, _)) = colors {
+            c.background(None, bg);
+            c.mark_backdrop(0, 255);
+        } else {
+            c.tint(rect(0, 0, c.w, c.h), 0, WHITE, if clear { 1 } else { 22 });
+        }
         let end = self.indicators(c, hits, style.flags, axis.len - GUTTER, style.compact, style.step);
         let mut begin = GUTTER;
         for (width, action, glyph, label) in [
@@ -285,7 +292,7 @@ impl App {
             if clear {
                 widget_icon(c, shifted(icon), glyph, 16, 0x1e2c40);
             }
-            widget_icon(c, icon, glyph, 16, WHITE);
+            widget_icon(c, icon, glyph, 16, fg);
             if text {
                 let label = if action == A::Widget(0) {
                     if side || b.w() < 110 {
@@ -305,7 +312,7 @@ impl App {
                 if clear {
                     c.text(shifted(r), label, size, 0x1e2c40);
                 }
-                c.semibold(r, label, size, WHITE);
+                c.semibold(r, label, size, fg);
             }
             hits.push((b, action));
             begin += width;
@@ -348,7 +355,7 @@ impl App {
                         if clear {
                             c.text(shifted(moon), &label, 12, 0x091830);
                         }
-                        c.text(moon, &label, 12, WHITE);
+                        c.text(moon, &label, 12, fg);
                     }
                 }
             }
@@ -378,7 +385,7 @@ impl App {
                 if h {
                     c.tint(b.inset(1), 8, WHITE, 46);
                 }
-                c.glyph(b, 0xe712, 17, WHITE);
+                c.glyph(b, 0xe712, 17, fg);
                 if self
                     .bar_layout
                     .hidden

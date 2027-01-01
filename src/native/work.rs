@@ -21,6 +21,11 @@ use std::{
 
 pub const READY: u32 = 0x8142;
 pub struct Icon(pub H, bool, std::time::Instant);
+struct CachedIcon {
+    icon: Icon,
+    target: Option<String>,
+    used: u64,
+}
 pub struct Ticket {
     bytes: Weak<[u8]>,
 }
@@ -101,11 +106,12 @@ pub struct Worker {
     launches: Arc<()>,
     panel: H,
     pending: HashSet<Arc<str>>,
-    cache: VecDeque<(String, Icon)>,
+    cache: HashMap<Arc<str>, CachedIcon>,
+    icon_limit: usize,
+    clock: u64,
     images: VecDeque<Image>,
     decoding: bool,
     tile_limit: usize,
-    links: HashMap<String, String>,
 }
 fn deliver(panel: H, tx: &Sender<ResultItem>, result: ResultItem) {
     if tx.send(result).is_ok() {
@@ -126,11 +132,12 @@ impl Worker {
             launches: Arc::new(()),
             panel,
             pending: HashSet::new(),
-            cache: VecDeque::new(),
+            cache: HashMap::new(),
+            icon_limit: 128,
+            clock: 0,
             images: VecDeque::new(),
             decoding: false,
             tile_limit: 48,
-            links: HashMap::new(),
         }
     }
     // Launch after the frame which first requested an icon. A launcher
@@ -194,37 +201,46 @@ impl Worker {
             return false;
         }
         self.pending.remove(&path);
-        let path = path.to_string();
-        if self.cache.len() >= 128 {
-            if let Some((old, _)) = self.cache.pop_front() {
-                self.links.remove(&old);
-            }
-        }
-        if let Some(link) = link {
-            self.links.insert(path.clone(), link);
-        }
-        self.cache.push_back((path, icon));
+        self.clock += 1;
+        self.cache.insert(path, CachedIcon { icon, target: link, used: self.clock });
+        self.trim_icons();
         true
+    }
+    fn trim_icons(&mut self) {
+        // Only misses and viewport changes need eviction. A frame of hits
+        // performs one keyed lookup per icon, without rotating the cache.
+        while self.cache.len() > self.icon_limit {
+            let Some((key, _)) = self.cache.iter().min_by_key(|(_, v)| v.used) else { break };
+            let stale = key.clone();
+            self.cache.remove(&stale);
+        }
     }
     pub fn retain_icons(&mut self, keep: impl Fn(&str) -> bool) {
         self.pending.retain(|path| keep(path));
-        self.cache.retain(|(path, _)| keep(path));
-        self.links.retain(|path, _| keep(path));
+        self.cache.retain(|path, _| keep(path));
+        self.tile_limit(0);
+        if self.cache.capacity() > 256 {
+            self.cache.shrink_to_fit();
+        }
     }
     pub fn target<'a>(&'a self, path: &'a str) -> &'a str {
-        self.links.get(path).map(String::as_str).unwrap_or(path)
+        self.cache.get(path).and_then(|item| item.target.as_deref()).unwrap_or(path)
     }
     pub fn icon(&mut self, path: &str) -> H {
+        self.icon_info(path).0
+    }
+    pub fn icon_info(&mut self, path: &str) -> (H, bool) {
         if self.images.iter().any(|im| im.pending && im.path == path) {
-            return 0;
+            return (0, false);
         }
-        if let Some(i) = self.cache.iter().position(|(p, _)| p == path) {
-            let item = self.cache.remove(i).unwrap();
-            let h = item.1 .0;
-            if h != 0 || item.1 .2.elapsed().as_secs() < 10 {
-                self.cache.push_back(item);
-                return h;
+        if let Some(item) = self.cache.get_mut(path) {
+            if item.icon.0 != 0 || item.icon.2.elapsed().as_secs() < 10 {
+                self.clock += 1;
+                item.used = self.clock;
+                return (item.icon.0, item.icon.1);
             }
+            // The shortcut target expires with its negative cache entry.
+            self.cache.remove(path);
         }
         if self.pending.len() < 96 && !self.pending.contains(path) {
             let key: Arc<str> = Arc::from(path);
@@ -237,12 +253,13 @@ impl Worker {
                 }
             }
         }
-        0
-    }
-    pub fn light(&self, path: &str) -> bool {
-        self.cache.iter().any(|(p, icon)| p == path && icon.1)
+        (0, false)
     }
     pub fn tile_limit(&mut self, visible: usize) {
+        // Leave room for Dock and top bar icons even on a maximized grid.
+        // A smaller cache than a single page causes endless load/paint cycles.
+        self.icon_limit = (visible + 64).max(128);
+        self.trim_icons();
         self.tile_limit = (visible + 12).max(48);
         while self.images.len() > self.tile_limit {
             self.images.pop_front();
@@ -344,6 +361,31 @@ impl Worker {
     #[cfg(native_test)]
     pub fn cached(&self) -> (usize, usize, usize) {
         (self.pending.len(), self.cache.len(), self.images.len())
+    }
+    #[cfg(native_test)]
+    pub fn check_large_grid(panel: H) {
+        let mut w = Worker::new(panel);
+        w.tile_limit(200);
+        let paths: Vec<Arc<str>> = (0..200).map(|i| Arc::from(format!("test-{i}.lnk"))).collect();
+        for key in &paths {
+            w.pending.insert(key.clone());
+            assert!(w.accept(key.clone(), Icon(0, false, std::time::Instant::now()), Some("app.exe".into())));
+        }
+        for _ in 0..3 {
+            for key in &paths {
+                assert_eq!(w.icon(key), 0);
+                assert_eq!(w.target(key), "app.exe");
+            }
+            assert_eq!(w.cached(), (0, 200, 0));
+        }
+        w.cache.get_mut(&paths[0]).unwrap().icon.2 -= std::time::Duration::from_secs(11);
+        w.icon(&paths[0]);
+        assert_eq!(w.target(&paths[0]), paths[0].as_ref());
+        assert_eq!(w.cached(), (1, 199, 0));
+        w.retain_icons(|path| path == paths[1].as_ref());
+        assert_eq!(w.cached(), (0, 1, 0));
+        assert_eq!(w.icon_limit, 128);
+        assert!(!w.accept(paths[0].clone(), Icon(0, false, std::time::Instant::now()), None));
     }
     pub fn clear_images(&mut self) {
         self.images = VecDeque::new();

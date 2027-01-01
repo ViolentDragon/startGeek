@@ -4,6 +4,61 @@ use super::*;
 use crate::app::check::capture;
 
 impl App {
+    fn check_list_rail(&mut self) {
+        self.paint(PREFS);
+        let groups = self.editor.groups;
+        let count = if groups { self.groups.len() } else { self.view.len() };
+        let max = count - ROWS;
+        let offset = |app: &App| if groups { app.editor.scroll } else { app.offset };
+        assert_eq!(offset(self), 0);
+        let rail = self.hits[PREFS].iter().find(|(_, a)| *a == A::Rail).unwrap().0;
+        assert_eq!(rail, rail_geometry(groups, 0, count).unwrap().0);
+        if groups {
+            assert!(self.hits[PREFS]
+                .iter()
+                .filter(|(_, a)| matches!(a, A::Library(n) if *n >= ITEM))
+                .all(|(b, _)| b.right <= rail.x));
+        } else {
+            assert!(rail.right <= 897);
+        }
+        let send = |app: &mut App, id, y| {
+            let x = scale(rail.x + rail.w() / 2, app.dpi);
+            let y = scale(y, app.dpi);
+            let l = ((y as H) << 16) | x as H;
+            app.dispatch(Msg { hwnd: app.windows[PREFS], id, l, ..Msg::default() });
+        };
+        send(self, 0x201, rail.bottom - 5);
+        send(self, 0x202, rail.bottom - 5);
+        assert_eq!(offset(self), max.min(ROWS));
+        send(self, 0x201, rail.y + 5);
+        send(self, 0x202, rail.y + 5);
+        assert_eq!(offset(self), 0);
+        send(self, 0x201, rail.y + 7);
+        assert!(matches!(self.drag, Some((PREFS, A::Rail, _))));
+        send(self, 0x200, rail.bottom + 20);
+        assert_eq!(offset(self), max);
+        send(self, 0x215, 0);
+        assert!(self.drag.is_none());
+        send(self, 0x200, rail.y);
+        assert_eq!(offset(self), max);
+        send(self, 0x201, rail.bottom - 7);
+        send(self, 0x202, rail.y - 20);
+        assert!(self.drag.is_none());
+        assert_eq!(offset(self), 0);
+        send(self, 0x201, rail.y + 5);
+        assert!(self.library_key(PREFS, 27));
+        assert!(self.drag.is_none());
+        for (key, target) in [(35, count - 1), (33, count - 1 - ROWS), (36, 0), (34, ROWS), (36, 0)] {
+            assert!(self.library_key(PREFS, key));
+            if groups {
+                assert_eq!(self.editor.group, target);
+            } else {
+                assert_eq!(self.selected, Some(self.view[target]));
+            }
+            assert!((offset(self)..offset(self) + ROWS).contains(&target));
+            assert_eq!(offset(self), if matches!(key, 34 | 35) { max } else { 0 });
+        }
+    }
     pub(crate) fn library_editor_check(&mut self, base: &Path) {
         assert!(self.testing && self.backup.is_some());
         icons::check(base);
@@ -39,6 +94,28 @@ impl App {
         self.rebuild();
         self.paint(PREFS);
         assert!(self.hits[PREFS].iter().any(|(_, a)| *a == A::Library(MANAGE)));
+        self.check_list_rail();
+        self.library_action(MANAGE);
+        self.check_list_rail();
+        self.library_action(BACK);
+        self.group = 3;
+        self.filter();
+        assert!(self.view.is_empty());
+        capture(self, base, PREFS, "library-empty-group");
+        let clear = Point { x: 583, y: 493 };
+        assert_eq!(self.hit(PREFS, clear), A::Clear);
+        assert!(!self.hits[PREFS].iter().any(|(_, a)| *a == A::Rail));
+        self.action(PREFS, A::Clear);
+        assert_eq!(self.view.len(), names.len());
+        self.query = "不存在的软件".into();
+        set_text(self.controls[2], &self.query);
+        self.filter();
+        capture(self, base, PREFS, "library-empty-search");
+        assert!(self.view.is_empty());
+        assert_eq!(self.hit(PREFS, clear), A::Clear);
+        self.action(PREFS, A::Clear);
+        assert!(self.query.is_empty() && title(self.controls[2]).is_empty());
+        assert_eq!(self.view.len(), names.len());
         let previous = self.root.clone();
         self.library_select(1);
         self.action(PREFS, A::EditSoftware);

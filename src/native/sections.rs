@@ -21,10 +21,16 @@ impl App {
             _ => ([""; 4], [0; 4], HEIGHT),
         }
     }
-    pub(crate) fn jump_setting(&mut self, id: usize) {
+    fn section_stops(&self) -> [i32; 4] {
         let (_, anchors, content) = self.section_layout();
-        if let Some(&to) = anchors.get(id) {
-            self.sections.y = to.min(content - HEIGHT);
+        // Short cards near the bottom share the last viewport. Leave a
+        // little preceding context so their shortcuts remain distinct.
+        let limit = content - HEIGHT;
+        [0, anchors[1].min((limit - 112).max(0)), anchors[2].min((limit - 56).max(0)), limit]
+    }
+    pub(crate) fn jump_setting(&mut self, id: usize) {
+        if let Some(&to) = self.section_stops().get(id) {
+            self.sections.y = to;
             if self.page == 3 {
                 self.dock_scroll_changed();
             }
@@ -179,12 +185,25 @@ impl App {
         } else if self.page == 4 {
             f.icon_button(rect(821, 12, 131, 36), A::Appearance(3), 0xe7a7, "恢复默认外观", false);
         }
+        let stops = self.section_stops();
+        let selected = (0..4).min_by_key(|&i| (stops[i] - self.sections.y).abs()).unwrap_or(0);
         for (j, label) in labels.iter().enumerate() {
             let b = rect(217 + j as i32 * 185, 61, 178, 30);
             let a = A::Section(j);
-            c.fill(b, 8, if f.hot == a { f.s.selected } else { f.s.soft });
-            c.center(b, label, 13, f.s.highlight);
+            if j == selected {
+                c.box_at(b, 8, f.s.selected, f.s.selection_line);
+                c.center_bold(b, label, 13, f.s.highlight);
+            } else {
+                c.fill(b, 8, if f.hot == a { f.s.hover } else { f.s.soft });
+                c.center(b, label, 13, f.s.body);
+            }
             f.hits.push((b, a));
+        }
+        // Highlight the matching card when several sections fit on screen.
+        let (_, anchors, _) = self.section_layout();
+        let mark = y + anchors[selected] + 16;
+        if (START..=END - 24).contains(&mark) {
+            c.fill(rect(218, mark, 3, 24), 1, f.s.accent);
         }
         let h = HEIGHT * HEIGHT / content;
         c.fill(rect(956, START, 2, HEIGHT), 1, f.s.line);

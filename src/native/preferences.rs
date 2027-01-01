@@ -277,7 +277,7 @@ impl App {
             let mut search = visible(self.controls[2]);
             let edit = self.input_rects()[2];
             for &(b, a) in &self.hits[PREFS] {
-                if b.h() < 1 || b.w() < 1 || a == A::None || matches!(a,A::Page(n) if n!=self.page) {
+                if b.h() < 1 || b.w() < 1 || matches!(a, A::None | A::Rail) || matches!(a,A::Page(n) if n!=self.page) {
                     continue;
                 }
                 if search && b.x >= 194 && b.y >= edit.y - 8 {
@@ -307,6 +307,14 @@ impl App {
         if !self.hits[PREFS].iter().any(|&(_, a)| a == focused) {
             self.pref_focus = A::None;
             return false;
+        }
+        if let A::Section(section) = focused {
+            if matches!(key, 37 | 39) {
+                let next = (section + if key == 37 { 3 } else { 1 }) % 4;
+                self.jump_setting(next);
+                self.pref_focus = A::Section(next);
+                return true;
+            }
         }
         if let A::Page(page) = focused {
             if matches!(key, 37..=40) {

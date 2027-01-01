@@ -3,6 +3,12 @@
 use super::*;
 use crate::panel::{self, Panel, Viewport};
 
+pub(super) fn thumb(track: Rect, v: &Viewport) -> (i32, i32) {
+    let height = (track.h() * v.rows / (v.rows + v.last)).max(18);
+    let y = (track.h() - height) as i64 * v.top as i64 / v.last.max(1) as i64;
+    (track.y + y as i32, height)
+}
+
 fn label_size(theme: &Value) -> i32 {
     match theme.num("LabelSize", 14) {
         n @ 10..=20 => n,
@@ -105,13 +111,16 @@ impl App {
         true
     }
     pub(super) fn reset_search(&mut self) {
+        let changed = self.full_search() || self.letter != 0 || !self.query.is_empty();
         self.composing = false;
         self.scope = None;
         self.letter = 0;
         self.query.clear();
         set_text(self.controls[0], "");
         self.set_search_visible(false);
-        self.filter();
+        if changed {
+            self.filter();
+        }
         self.search_focus();
     }
     fn toolbar(&self, c: &Canvas, hits: &mut Hits, p: &Panel, v: &Viewport, accent: u32) {
@@ -124,21 +133,53 @@ impl App {
             c.glyph(r, glyph, size, 0x24314a);
             hits.push((r, action));
         }
+        if v.last > 0 {
+            let pager = rect(c.w - 1 - p.status_end - 132, c.h - 39, 132, 32);
+            c.tint(pager, 11, 0xf9fbff, 239);
+            let number = if v.pages < 1000 {
+                format!("{} / {}", v.page, v.pages)
+            } else {
+                format!("{}/{}", v.page, v.pages)
+            };
+            c.center(rect(pager.x + 28, pager.y, 76, 32), &number, 13, 0x24314a);
+            for (x, g, a, on) in [
+                (pager.x, 0xe76b, A::Turn(-1), v.top > 0),
+                (pager.right - 34, 0xe76c, A::Turn(1), v.top < v.last),
+            ] {
+                let button = rect(x, pager.y, 34, 32);
+                if on {
+                    if self.hover[PANEL] == a {
+                        c.fill(button.inset(3), 8, 0xe1eaf8);
+                    }
+                    hits.push((button, a));
+                }
+                c.glyph(button, g, 14, if on { accent } else { 0x98a3b7 });
+            }
+        }
         if !self.searching {
+            let find = rect(5, 3, 40, 40);
+            let bg = if self.hover[PANEL] == A::Find { 0xffffff } else { 0xf8faff };
+            c.box_at(find.inset(7), 13, bg, 0xb7c4d5);
+            c.glyph(find, 0xe721, 14, 0x24314a);
+            hits.push((find, A::Find));
             return;
         }
         let b = self.search_frame(p);
         let full = self.full_search();
         c.box_at(b, 13, 0xf9fbff, if self.browsing { 0xd5dfef } else { accent });
         c.glyph(rect(b.x + 10, b.y, 24, b.h()), 0xe721, 15, 0x637998);
-        if self.glass_opacity().is_some() {
+        let draw_edit = self.glass_opacity().is_some();
+        #[cfg(native_test)]
+        let draw_edit = draw_edit || check::capturing();
+        if draw_edit {
             c.draw_editor(self.controls[0], self.search_edit());
         }
-        if !self.query.is_empty() {
-            let r = rect(b.right - 38, b.y + 4, 34, 32);
-            c.glyph(r, 0xe711, 11, 0x56627a);
-            hits.push((r, A::Clear));
+        let r = rect(b.right - 38, b.y + 4, 34, 32);
+        if self.hover[PANEL] == A::Clear {
+            c.fill(r.inset(3), 8, 0xe1eaf8);
         }
+        c.glyph(r, 0xe711, 11, 0x56627a);
+        hits.push((r, A::Clear));
         let scope = rect(b.right + 9, b.y, 166, 40);
         c.box_at(scope, 13, 0xf9fbff, 0xd5dfef);
         for (i, text) in ["仅已收纳", "全盘搜索"].into_iter().enumerate() {
@@ -151,26 +192,16 @@ impl App {
             c.center(r, text, 13, if selected { 0xffffff } else { 0x354961 });
             hits.push((r, action));
         }
-        let summary =
-            if self.index.note.is_empty() { format!("{} 项", v.count) } else { self.index.note.into() };
+        let summary = if self.index.note.is_empty() {
+            format!("{} 项", v.count)
+        } else if self.index.note == "未连接" {
+            "未连接".into()
+        } else {
+            "搜索中…".into()
+        };
         let status = rect(15, c.h - 37, 74, 28);
         c.tint(status, 11, 0xf9fbff, 239);
         c.center(status, &summary, 13, 0x24314a);
-        if v.last > 0 {
-            let pager = rect(c.w - 1 - p.status_end - 132, c.h - 39, 132, 32);
-            c.tint(pager, 11, 0xf9fbff, 239);
-            c.center(pager, &format!("{} / {}", v.page, v.pages), 14, 0x24314a);
-            for (x, g, a, on) in [
-                (pager.x, 0xe76b, A::Turn(-1), v.top > 0),
-                (pager.right - 34, 0xe76c, A::Turn(1), v.top < v.last),
-            ] {
-                let button = rect(x, pager.y, 34, 32);
-                if on {
-                    hits.push((button, a));
-                }
-                c.glyph(button, g, 14, if on { accent } else { 0x98a3b7 });
-            }
-        }
     }
     fn alphabet_rail(&self, c: &Canvas, hits: &mut Hits, v: &Viewport, accent: u32) {
         let flags = crate::controls::qige_panel_controls(
@@ -179,10 +210,9 @@ impl App {
             self.searching as i32,
             (self.letter != 0) as i32,
         );
-        if flags & 2 != 0 {
+        if v.last > 0 {
             let track = rect(c.w - 42, 45, 12, c.h - 90);
-            let thumb = (track.h() * v.rows / (v.rows + v.last)).max(18);
-            let y = track.y + (track.h() - thumb) * v.top / v.last;
+            let (y, thumb) = thumb(track, v);
             c.tint(rect(track.x + 5, track.y, 3, track.h()), 1, 0x8c9db4, 68);
             let hot = self.hover[PANEL] == A::Rail || matches!(self.drag, Some((PANEL, A::Rail, _)));
             c.fill(rect(track.x + 3, y, 6, thumb), 3, if hot { accent } else { 0x8a9bb2 });
@@ -395,8 +425,11 @@ impl App {
         };
         self.wall.paint(c, index, custom, theme.num("Fit", 0), bg, opacity);
         let size = label_size(theme);
-        let p = self.panel_layout();
+        let mut p = self.panel_layout();
         let v = self.measure_tiles();
+        if v.last > 0 && p.group_row == 2 {
+            p.group_inset = p.group_inset.max(p.status_end + 140);
+        }
         let tile = |k: i32| {
             let column = k % v.columns;
             let row = k / v.columns;
@@ -451,18 +484,7 @@ impl App {
                 if handle != 0 {
                     c.icon(icon.inset(5), handle);
                 } else {
-                    let r = icon.inset(17);
-                    let glyph = rect(r.x, r.y + 2, 26, 22);
-                    for x in [glyph.x, glyph.right - 2] {
-                        c.fill(rect(x, glyph.y, 2, glyph.h()), 1, accent);
-                    }
-                    for y in [glyph.y, glyph.bottom - 2] {
-                        c.fill(rect(glyph.x, y, glyph.w(), 2), 1, accent);
-                    }
-                    c.fill(rect(r.x, r.y + 8, 26, 2), 0, accent);
-                    for dx in [4, 9] {
-                        c.fill(rect(r.x + dx, r.y + 5, 3, 1), 0, accent);
-                    }
+                    c.tile_placeholder(icon, accent);
                 }
             }
             hits.push((b, A::Entry(id)));

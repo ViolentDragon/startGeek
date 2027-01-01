@@ -87,7 +87,9 @@ impl App {
         if id == NEW || id >= EVENT {
             self.close_bar_calendar();
             if self.widgets.draft.is_some() {
-                self.open_auxiliary(WIDGETS);
+                if self.open_auxiliary(WIDGETS) && self.widgets.mode != CALENDAR {
+                    self.widget_action(CALENDAR);
+                }
                 return;
             }
             if !self.open_auxiliary(WIDGETS) {

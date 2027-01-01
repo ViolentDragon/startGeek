@@ -778,6 +778,10 @@ impl<'a> Canvas<'a> {
         unsafe {
             GdiFlush();
         }
+        self.fill_pixels(b, d, rgb, alpha, skip);
+    }
+    // The caller flushes pending GDI commands once for a batch of CPU fills.
+    fn fill_pixels(&self, b: Rect, d: i32, rgb: u32, alpha: u32, skip: Option<Rect>) {
         let stride = self.width as usize;
         let pixels = unsafe {
             std::slice::from_raw_parts_mut(self.pixels.cast::<u32>(), stride * self.height as usize)
@@ -952,6 +956,26 @@ impl<'a> Canvas<'a> {
             }
         }
     }
+    pub fn tile_placeholder(&self, icon: Rect, accent: u32) {
+        let r = icon.inset(17);
+        let glyph = rect(r.x, r.y + 2, 26, 22);
+        unsafe { GdiFlush(); }
+        for (part, radius) in [
+            (rect(glyph.x, glyph.y, 2, glyph.h()), 1),
+            (rect(glyph.right - 2, glyph.y, 2, glyph.h()), 1),
+            (rect(glyph.x, glyph.y, glyph.w(), 2), 1),
+            (rect(glyph.x, glyph.bottom - 2, glyph.w(), 2), 1),
+            (rect(r.x, r.y + 8, 26, 2), 0),
+            (rect(r.x + 4, r.y + 5, 3, 1), 0),
+            (rect(r.x + 9, r.y + 5, 3, 1), 0),
+        ] {
+            let b = part.scaled(self.dpi);
+            if b.w() > 0 && b.h() > 0 && b.x >= 0 && b.y >= 0 && b.right <= self.width && b.bottom <= self.height {
+                let d = scale(radius * 2, self.dpi).min(b.w()).min(b.h());
+                self.fill_pixels(b, d, accent, 255, None);
+            }
+        }
+    }
     // Main.xaml SelectionRing. Composite the white backing, Accent and
     // diagonal gradient as a single group so the 120 ms fade applies once.
     pub fn selection_ring(&self, b: Rect, accent: u32, opacity: f32) {
@@ -1053,14 +1077,20 @@ impl<'a> Canvas<'a> {
         {
             let hole = rect(inner.x, outer.y + cap, inner.w(), outer.h() - 2 * cap);
             self.solid_runs(outer, d, stroke, 255, Some(hole));
-            self.solid(inner, di, bg, 255);
+            self.fill_pixels(inner, di, bg, 255, None);
             return;
         }
         self.fill(b, r, stroke);
         self.fill(b.inset(1), r - 1, bg);
     }
     pub fn text_width(&self, s: &str, size: i32) -> i32 {
-        let font = self.fonts.get(scale(size, self.dpi), 400);
+        self.label_width(s, size, 400)
+    }
+    pub fn semibold_width(&self, s: &str, size: i32) -> i32 {
+        self.label_width(s, size, 600)
+    }
+    fn label_width(&self, s: &str, size: i32, weight: i32) -> i32 {
+        let font = self.fonts.get(scale(size, self.dpi), weight);
         let mut area = rect(0, 0, 0, 0);
         let units = wide(s);
         unsafe {

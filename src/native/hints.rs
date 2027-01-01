@@ -33,6 +33,7 @@ fn caption(app: &App, i: usize, a: Action) -> Option<&str> {
         (ENTRY, A::None) => app.entry_note()?,
         (PANEL, A::Close) => "最小化到系统托盘",
         (PANEL, A::Settings) => "设置（F5）",
+        (PANEL, A::Find) => "搜索软件（Ctrl + F）",
         (PANEL, A::Turn(n)) if n < 0 => "上一页（Page Up）",
         (PANEL, A::Turn(_)) => "下一页（Page Down）",
         (PANEL, A::Clear) => "清除搜索",

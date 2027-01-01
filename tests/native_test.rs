@@ -53,6 +53,7 @@ extern "system" {
     fn GdipDisposeImage(image: H) -> i32;
 }
 thread_local! {static SHOT:RefCell<Option<PathBuf>>=const{RefCell::new(None)};}
+thread_local! {pub(super) static PANEL_SHOWN:Cell<Option<Instant>>=const{Cell::new(None)};}
 pub(crate) unsafe fn snapshot(bmp: H) {
     let Some(path) = SHOT.with(|slot| slot.borrow_mut().take()) else { return };
     let png = 0x2ef31ef80000739a11d31a04557cf406u128.to_le_bytes();
@@ -245,6 +246,41 @@ unsafe fn suite(base: &Path, total: usize) {
     fs::write(&old, &json).unwrap();
     let original_calendar = base.join("QigeLauncher-Rust/calendar.json");
     fs::write(&original_calendar, b"[]").unwrap();
+    // Isolate an empty first run and already-installed profiles from the
+    // migration fixture. Each sample starts in its own verified child process.
+    if benchmark() {
+        fs::remove_file(&old).unwrap();
+        fs::remove_file(&original_calendar).unwrap();
+        if total != 0 {
+            fs::create_dir(base.join("QigeLauncher")).unwrap();
+            fs::write(base.join("QigeLauncher/library.json"), &json).unwrap();
+        }
+        let start = Instant::now();
+        SetProcessDpiAwarenessContext(-4);
+        assert!(CoInitializeEx(0, 2) >= 0);
+        let (engine, mut app) = App::open(base, 0, true, false).unwrap();
+        let init = start.elapsed();
+        app.present_panel(true);
+        let panel = start.elapsed();
+        assert!(visible(app.windows[PANEL]) && app.root.apps().len() == total);
+        app.start_desktop().unwrap();
+        let ready = start.elapsed();
+        let dock = Instant::now();
+        app.action(DOCK, A::Settings);
+        let show = dock.elapsed();
+        app.paint(PREFS);
+        let settings = dock.elapsed();
+        assert!(visible(app.windows[PREFS]) && !visible(app.windows[PANEL]));
+        log(&format!(
+            "bench n={total} init_us={} panel_us={} ready_us={} show_us={} settings_us={} {} visible_us={}",
+            init.as_micros(), panel.as_micros(), ready.as_micros(), show.as_micros(),
+            settings.as_micros(), memory(), PANEL_SHOWN.get().unwrap().duration_since(start).as_micros()
+        ));
+        drop(app);
+        drop(engine);
+        CoUninitialize();
+        return;
+    }
     let then = Instant::now();
     SetProcessDpiAwarenessContext(-4);
     assert!(CoInitializeEx(0, 2) >= 0);
@@ -258,9 +294,13 @@ unsafe fn suite(base: &Path, total: usize) {
     assert!(app.alphabet[crate::data::initial("测试") as usize]);
     app.present_panel(true);
     let panel = then.elapsed();
-    app.layout_desktop();
+    assert!([PREFS, DOCK, ISLAND].iter().all(|&i| app.windows[i] == 0));
+    app.start_desktop().unwrap();
+    assert!(app.controls.iter().all(|&h| h != 0));
     let desktop_ready = then.elapsed();
     log(&format!("count={total} init={open:?} panel={panel:?} {}", memory()));
+    let shown = PANEL_SHOWN.get().unwrap().duration_since(then);
+    log(&format!("window_show={:?} first_draw={:?}", shown - open, panel - shown));
     log(&format!("desktop_ready={desktop_ready:?}"));
     assert!(app.hits[PANEL].iter().any(|(_, a)| *a == A::Entry(0)));
     assert_eq!(app.root.groups(), vec!["工具"]);
@@ -322,6 +362,33 @@ unsafe fn suite(base: &Path, total: usize) {
     if total > 100 {
         app.finish(false);
         app.show_panel();
+        Worker::check_large_grid(app.windows[PANEL]);
+        capture(&mut app, base, PANEL, "panel-pages");
+        click(&mut app, PANEL, A::Turn(1));
+        let page_offset = app.offset;
+        assert!(page_offset > 0);
+        let order = app.view.as_ptr();
+        click(&mut app, PANEL, A::Find);
+        assert!(app.searching && app.offset == page_offset && app.view.as_ptr() == order);
+        assert!(!app.panel_key(35, 0)); // EDIT owns End while typing.
+        click(&mut app, PANEL, A::Clear);
+        assert_eq!(app.offset, page_offset);
+        assert!(!app.searching && app.panel_key(35, 0));
+        assert_eq!(app.focus, total - 1);
+        assert_eq!(app.measure_tiles().top, app.measure_tiles().last);
+        assert!(app.panel_key(36, 0));
+        assert_eq!((app.offset, app.focus), (0, 0));
+        app.scroll(PANEL, 13);
+        app.paint(PANEL);
+        let rail = app.hits[PANEL].iter().find(|(_, a)| *a == A::Rail).unwrap().0;
+        let (y, _) = panel_view::thumb(rail, &app.measure_tiles());
+        let original = app.offset;
+        for id in [0x201, 0x202] {
+            let p = Point { x: rail.x + 4, y: y + 2 };
+            assert!(app.panel_rail(&Msg { id, ..Default::default() }, p));
+            assert_eq!(app.offset, original);
+        }
+        log("PASS 200-icon cache, expiry, Home/End, pager and stable thumb grab");
         set_text(app.controls[0], "测试软件");
         app.drain();
         app.paint(PANEL);
@@ -429,6 +496,23 @@ unsafe fn suite(base: &Path, total: usize) {
         app.action(PREFS, A::Select("DisplayCategory", 0));
         assert_eq!(app.root.default_group(&app.groups), 0);
         app.dock_editor_check(base);
+        for page in 1..=4 {
+            app.settings(page);
+            let mut last = -1;
+            for section in 0..4 {
+                click(&mut app, PREFS, A::Section(section));
+                assert!(app.sections.y > last, "section {section} on page {page}");
+                last = app.sections.y;
+            }
+            app.paint(PREFS);
+            app.pref_focus = A::Section(3);
+            assert!(app.preference_key(39));
+            assert_eq!(app.sections.y, 0);
+            assert!(app.preference_key(37));
+            assert_eq!(app.sections.y, last);
+        }
+        app.settings(0);
+        log("PASS distinct section shortcuts and keyboard navigation on four settings pages");
         app.tray_check(base);
         app.quick_check(base);
         log("PASS library editing, groups, icon round trips, Dock pins, quick settings and tray");
@@ -560,6 +644,13 @@ unsafe fn suite(base: &Path, total: usize) {
         capture(&mut app, base, ENTRY, "entry-small-screen");
         assert!(app.hits[ENTRY].iter().any(|(b, a)| *a == A::Submit && b.h() > 0));
         assert!(!visible(app.entry_fields()[0]));
+        let track = app.hits[ENTRY].iter().find(|(_, a)| *a == A::Rail).unwrap().0;
+        for (id, y) in [(0x201, track.bottom - 5), (0x200, track.y), (0x202, track.y)] {
+            let l = (scale(y, app.dpi) << 16) | scale(track.x + 4, app.dpi);
+            app.dispatch(Msg { hwnd: window, id, l: l as H, ..Default::default() });
+        }
+        assert!(visible(app.entry_fields()[0]) && app.drag.is_none());
+        app.entry_wheel(false);
         for _ in 0..10 {
             app.entry_wheel(true);
         }
@@ -651,6 +742,7 @@ unsafe fn suite(base: &Path, total: usize) {
         app.root.options().remove_key("TabMode");
         assert!(app.panel_key(70, 2));
         assert!(app.searching);
+        capture(&mut app, base, PANEL, "panel-search");
         click(&mut app, PANEL, A::SearchScope(true));
         assert!(app.full_search());
         app.paint(PANEL);
@@ -888,7 +980,7 @@ unsafe fn suite(base: &Path, total: usize) {
         // Dispatch a normal close through the real message pump and then exit.
         assert_ne!(PostMessageW(app.windows[PANEL], 0x10, 0, 0), 0);
         assert_ne!(PostMessageW(0, 0x12, 0, 0), 0);
-        app.pump(false);
+        app.pump(false).unwrap();
         assert!(!app.running);
         assert!(!visible(app.windows[PANEL]));
     }
@@ -933,6 +1025,9 @@ unsafe fn suite(base: &Path, total: usize) {
     log("PASS isolated Rust UI and data");
 }
 
+fn benchmark() -> bool {
+    env::var_os("QIGE_NATIVE_BENCH").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
 pub fn run() -> i32 {
     unsafe {
         SetErrorMode(0x8003);
@@ -963,6 +1058,7 @@ pub fn run() -> i32 {
                 return 3;
             }
             let total = match args[2].as_str() {
+                "0" if benchmark() => 0,
                 "20" => 20,
                 "10000" => 10000,
                 _ => return 4,
@@ -989,7 +1085,8 @@ pub fn run() -> i32 {
         startup.size = mem::size_of::<Startup>() as u32;
         startup.desktop = desktop_name.as_ptr();
         let mut exit = 0;
-        for count in [20, 10000] {
+        let sizes: &[usize] = if benchmark() { &[0, 20, 10000] } else { &[20, 10000] };
+        for &count in sizes {
             let mut pi = ProcessInfo::default();
             let mut command = wide(&format!("\"{}\" {name} {count}", exe.display()));
             if CreateProcessW(ptr::null(), command.as_mut_ptr(), 0, 0, 0, 0x08000000, 0, 0, &startup, &mut pi)

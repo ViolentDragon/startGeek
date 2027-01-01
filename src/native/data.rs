@@ -180,11 +180,25 @@ impl Value {
         }
     }
     pub fn remove_key(&mut self, k: &str) -> bool {
-        self.unpack_for_edit();
+        let packed = if let Self::Record(keys, values) = self {
+            // Most launches have no IsNew flag. A missing key must leave
+            // the shared record intact. An explicit null still counts as a key.
+            if !unpack(*keys, values).any(|(name, _)| name == k) {
+                return false;
+            }
+            self.unpack_for_edit();
+            true
+        } else {
+            false
+        };
         let Self::Obj(fields) = self else { return false };
         let n = fields.len();
         fields.retain(|(name, _)| name != k);
-        n != fields.len()
+        let removed = n != fields.len();
+        if packed {
+            self.compact();
+        }
+        removed
     }
     pub fn list(v: Vec<Self>) -> Self {
         Self::Array(Arc::new(v))
@@ -221,6 +235,23 @@ impl Value {
         &mut fields[i].1
     }
     pub fn set(&mut self, k: &str, v: impl Into<Self>) {
+        // Batch category edits and launch history touch many parsed entries.
+        // Keep each row in file order and share untouched rows with the draft.
+        if let Self::Record(keys, values) = self {
+            if let Some(id) = key_id(k) {
+                let i = (0..values.len()).find(|&i| (*keys >> (4 * i)) & 15 == id);
+                if let Some(i) = i {
+                    Arc::make_mut(values)[i] = v.into();
+                    return;
+                }
+                if values.len() < KEYS.len() {
+                    let next = values.iter().cloned().chain(std::iter::once(v.into())).collect();
+                    *keys |= id << (4 * values.len());
+                    *values = next;
+                    return;
+                }
+            }
+        }
         *self.field(k) = v.into();
     }
     pub fn array(&self) -> &[Value] {
@@ -473,7 +504,7 @@ pub fn same_group(a: &str, b: &str) -> bool {
         || ((!a.is_ascii() || !b.is_ascii())
             && a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase)))
 }
-fn append_lower(out: &mut String, text: &str) {
+pub(crate) fn append_lower(out: &mut String, text: &str) {
     if text.is_ascii()
         || text.chars().all(|c| c.is_ascii() || matches!(c,'\u{3400}'..='\u{9fff}'|'\u{3000}'..='\u{303f}'))
     {
@@ -581,8 +612,29 @@ pub fn check_search() {
     row.compact();
     assert_eq!(row, original);
     let draft = row.clone();
+    row.set("Category", "办公");
+    assert_eq!(draft.text("Category"), "测试");
+    let Value::Record(_, fields) = &row else { panic!("expanded row on category edit") };
+    let unique = fields.as_ptr();
+    row.set("Category", "测试");
+    assert!(matches!(&row, Value::Record(_, fields) if fields.as_ptr() == unique));
+    assert_eq!(row, draft);
     assert!(row.remove_key("IsNew"));
+    let snapshot = row.clone();
+    assert!(!row.remove_key("IsNew"));
+    assert!(!row.remove_key("CustomField"));
+    assert!(matches!((&row, &snapshot), (Value::Record(_, a), Value::Record(_, b)) if Arc::ptr_eq(a, b)));
+    row.set("IsNew", Value::Nil);
+    let mut expected = original.clone();
+    expected.remove_key("IsNew");
+    expected.set("IsNew", Value::Nil);
+    assert_eq!(row, expected);
+    assert!(matches!(&row, Value::Record(_, a) if a.len() == KEYS.len()));
+    assert!(row.remove_key("IsNew"));
+    assert_eq!(row, snapshot);
     row.set("CustomField", "✨");
+    row.set("LastOpenedUtcTicks", 456);
+    assert_eq!(draft.get("LastOpenedUtcTicks"), &Value::Int(123));
     assert!(draft.flag("IsNew") && !row.flag("IsNew"));
     assert_eq!(row.text("CustomField"), "✨");
     assert_eq!(row.get("IconPng"), original.get("IconPng"));

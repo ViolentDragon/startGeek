@@ -65,9 +65,9 @@ fn paint_icon(
             return;
         }
     }
-    let handle = if path.starts_with("pid:") { 0 } else { w.icon(path) };
+    let (handle, light) = if path.starts_with("pid:") { (0, false) } else { w.icon_info(path) };
     if handle != 0 {
-        c.icon(plate(w.light(path)), handle);
+        c.icon(plate(light), handle);
     } else if let Some((tint, color)) = mark {
         if tint != 0 {
             c.fill(b, 8, tint);

@@ -38,7 +38,7 @@ impl App {
             self.reset_widget();
         }
         let h = 58 + self.island_widget_height() + self.island_notice_height();
-        self.island_layout(self.screen, 372, h + self.media_height() + self.drive_height());
+        self.island_layout(self.screen, h + self.media_height() + self.drive_height());
     }
     pub(super) fn island_widget_height(&self) -> i32 {
         if self.island_editing() {
@@ -97,10 +97,11 @@ impl App {
             }
             hits.push((b, A::Media(0)));
             let drives = self.drive_count();
-            if drives > 0 {
-                c.center(
+            if drives > 0 && header.w() >= 346 {
+                let label = if drives == 1 { "U 盘".into() } else { format!("U 盘 ×{drives}") };
+                c.semibold(
                     rect(if pinned { header.x + 65 } else { header.right - 109 }, header.y + 12, 44, 24),
-                    &format!("U盘 {drives}"),
+                    &label,
                     11,
                     AQUA,
                 );

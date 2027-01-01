@@ -246,14 +246,14 @@ impl App {
                 - style.status
                 - count * 32;
             let extra = if style.weather > 0 {
-                let target = (c.text_width(&weather, 13) + 38).clamp(style.weather, 196);
+                let target = (c.semibold_width(&weather, 13) + 38).clamp(style.weather, 196);
                 (available - style.news).clamp(0, target - style.weather)
             } else {
                 0
             };
             style.weather += extra;
             if style.news > 0 {
-                let target = (c.text_width(self.top_headline(), 13) + 38).clamp(style.news, 370);
+                let target = (c.semibold_width(self.top_headline(), 13) + 38).clamp(style.news, 370);
                 style.news = (available - extra).clamp(style.news, target);
             }
         }
@@ -310,7 +310,7 @@ impl App {
                 let r = rect(b.x + 31, b.y, b.w() - 34, b.h());
                 let size = 13;
                 if clear {
-                    c.text(shifted(r), label, size, 0x1e2c40);
+                    c.semibold(shifted(r), label, size, 0x1e2c40);
                 }
                 c.semibold(r, label, size, fg);
             }

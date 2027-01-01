@@ -132,6 +132,7 @@ pub(crate) enum Action {
     CaptureShortcut,
     StartIndex,
     Instance,
+    Find,
     SearchScope(bool),
     ScrollGroups(i32),
     SearchResult(usize),
@@ -434,23 +435,21 @@ impl App {
             if RegisterClassW(&def) == 0 {
                 return Err("无法注册窗口类".into());
             }
-            for (i, title) in TITLES.iter().enumerate() {
-                if matches!(
-                    i,
-                    PHONE
-                        | INBOX
-                        | WIDGETS
-                        | BAR
-                        | PET
-                        | STATUS
-                        | TOOLS
-                        | PREVIEW
-                        | WIFI_LIST
-                        | ENTRY
-                        | CARDS
-                ) {
-                    continue;
-                }
+        }
+        Self::create_windows(windows, controls, &[PANEL], 0..1)?;
+        Ok((engine, logo))
+    }
+    fn create_windows(
+        windows: &mut [H; WINDOW_COUNT],
+        controls: &mut [H; 4],
+        surfaces: &[usize],
+        edits: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            let class = wide("Qige.Rust.Desktop");
+            for &i in surfaces {
+                let title = TITLES[i];
                 windows[i] = CreateWindowExW(
                     if i == DOCK {
                         0x08080088
@@ -478,7 +477,8 @@ impl App {
                     DragAcceptFiles(windows[i], 1);
                 }
             }
-            for (i, h) in controls.iter_mut().enumerate() {
+            for i in edits {
+                let h = &mut controls[i];
                 *h = CreateWindowExW(
                     0,
                     wide("EDIT").as_ptr(),
@@ -504,7 +504,18 @@ impl App {
                 SendMessageW(*h, 0x1501, 1, hint.as_ptr() as H);
             }
         }
-        Ok((engine, logo))
+        Ok(())
+    }
+    // Prepare the other windows on the UI thread after presenting the grid,
+    // but before any Dock click or queued message can reach the settings UI.
+    fn start_desktop(&mut self) -> Result<(), String> {
+        if self.windows[PREFS] == 0 {
+            Self::create_windows(&mut self.windows, &mut self.controls, &[PREFS, DOCK, ISLAND], 1..4)?;
+            self.input_scale.set(0.);
+            self.inputs();
+        }
+        self.layout_desktop();
+        Ok(())
     }
     fn layout_dpi(area: Rect) -> f32 {
         (unsafe { GetDpiForSystem() } as f32 / 96.)
@@ -677,7 +688,7 @@ impl App {
         // monitor enumeration and composition. Login starts with those surfaces.
         app.layout_primary();
         if startup {
-            app.layout_desktop();
+            app.start_desktop()?;
         }
         if !testing {
             unsafe {
@@ -738,8 +749,16 @@ impl App {
         let h = self.windows[PANEL];
         // Publish the panel in one no-activate position transaction, as for
         // the settings switch. Foreground activation belongs to Launcher.Show.
-        if !visible(h) && unsafe { SetWindowPos(h, 0, 0, 0, 0, 0, 0x53) } == 0 {
+        // There are no previous pixels to preserve on first show. Defer
+        // repainting to the complete frame below instead of copying a blank
+        // surface and processing a separate synchronous background redraw.
+        let flags = 0x53 | if first { 0x108 } else { 0 }; // NOREDRAW | NOCOPYBITS
+        if !visible(h) && unsafe { SetWindowPos(h, 0, 0, 0, 0, 0, flags) } == 0 {
             show(h, false);
+        }
+        #[cfg(native_test)]
+        if first {
+            check::PANEL_SHOWN.set(Some(Instant::now()));
         }
         redraw(h);
         // Commit the launcher before activation can block on another process
@@ -1174,9 +1193,12 @@ impl App {
         }
         let zoom = self.dpi;
         let resized = self.input_scale.replace(zoom) != zoom;
-        let visible = 3
-            | if self.page == 0 || self.dock_editor_search() { 4 } else { 0 }
-            | if !matches!(self.prompt, A::None | A::EditSoftware) { 8 } else { 0 };
+        let visible = if self.controls[1] == 0 {
+            1
+        } else {
+            3 | if self.page == 0 || self.dock_editor_search() { 4 } else { 0 }
+                | if !matches!(self.prompt, A::None | A::EditSoftware) { 8 } else { 0 }
+        };
         let changed = self.input_visible.replace(visible) ^ visible;
         if !resized && changed == 0 {
             return;
@@ -1184,6 +1206,9 @@ impl App {
         let edits = self.input_rects();
         for (i, r) in edits.into_iter().enumerate() {
             let h = self.controls[i];
+            if h == 0 {
+                continue;
+            }
             let b = r.scaled(zoom);
             unsafe {
                 if resized {
@@ -1280,6 +1305,9 @@ impl App {
         self.inputs();
     }
     fn layout_desktop(&mut self) {
+        if self.windows[PREFS] == 0 {
+            return;
+        }
         if self.root.cfg().flag("RustPet") {
             self.ensure_window(PET);
         }
@@ -1709,7 +1737,7 @@ impl App {
             self.pref_focus = A::None;
             redraw(m.hwnd);
         }
-        if i == PREFS && self.section_event(&m, p) {
+        if i == PREFS && (self.library_rail(&m, p) || self.section_event(&m, p)) {
             return;
         }
         if i == PREFS && self.dock_editor_event(&m, p) {
@@ -1719,6 +1747,9 @@ impl App {
             return;
         }
         if i == PANEL && self.panel_rail(&m, p) {
+            return;
+        }
+        if i == ENTRY && self.entry_rail(&m, p) {
             return;
         }
         if i == TOOLS && self.tools_pointer(&m, p) {
@@ -1951,10 +1982,10 @@ impl App {
             self.dispatch(m);
         }
     }
-    fn pump(&mut self, startup: bool) {
+    fn pump(&mut self, startup: bool) -> Result<(), String> {
         if !startup {
             self.present_panel(true);
-            self.layout_desktop();
+            self.start_desktop()?;
         }
         let mut m = Msg::default();
         let mut hints = hints::Hints::default();
@@ -2007,12 +2038,23 @@ impl App {
                 self.drain();
                 continue;
             }
+            // Typing while browsing results transfers focus back to EDIT.
+            // TranslateMessage would post the first character to the old grid.
+            if m.id == 0x100 && m.hwnd == self.windows[PANEL] && self.searching && !self.browsing {
+                extern "system" {
+                    fn GetFocus() -> H;
+                }
+                if unsafe { GetFocus() } == self.controls[0] {
+                    m.hwnd = self.controls[0];
+                }
+            }
             unsafe {
                 TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
             self.drain();
         }
+        Ok(())
     }
 }
 // Cache the small, frequent ASCII and CJK initials on the stack. Collisions
@@ -2133,8 +2175,7 @@ pub(crate) fn run() -> i32 {
         let result = (|| {
             let base = std::env::var_os("LOCALAPPDATA").ok_or("缺少本地应用数据目录")?;
             let (_graphics, mut app) = App::open(Path::new(&base), wake as H, false, startup)?;
-            app.pump(startup);
-            Ok::<(), String>(())
+            app.pump(startup)
         })();
         if let Err(e) = &result {
             tip(0, e);

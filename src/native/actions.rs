@@ -346,6 +346,15 @@ impl App {
             }
             A::Instance => self.prompt(A::Instance, &self.root.cfg().text("EverythingInstance").to_owned()),
             A::StartIndex => self.open_index(),
+            A::Find => {
+                self.set_search_visible(true);
+                // Empty local search already has the correct sort and position.
+                if self.full_search() {
+                    self.letter = 0;
+                    self.filter();
+                }
+                self.search_focus();
+            }
             A::SearchScope(full) => {
                 self.scope = Some(full);
                 self.letter = 0;
@@ -838,16 +847,26 @@ impl App {
     }
     pub(super) fn panel_rail(&mut self, m: &Msg, p: Point) -> bool {
         if m.id == 0x201 && self.hit(PANEL, p) == A::Rail {
-            self.drag = Some((PANEL, A::Rail, p));
+            let v = self.measure_tiles();
+            let Some((track, _)) = self.hits[PANEL].iter().find(|(_, a)| *a == A::Rail) else {
+                return false;
+            };
+            let (top, thumb) = panel_view::thumb(*track, &v);
+            let grab = if (top..top + thumb).contains(&p.y) {
+                Point { x: v.top, y: p.y }
+            } else {
+                Point { x: -1, y: thumb / 2 }
+            };
+            self.drag = Some((PANEL, A::Rail, grab));
             if !self.testing {
                 unsafe {
                     SetCapture(m.hwnd);
                 }
             }
         }
-        if !matches!(self.drag, Some((PANEL, A::Rail, _))) {
+        let Some((PANEL, A::Rail, grab)) = self.drag else {
             return false;
-        }
+        };
         if m.id == 0x215 {
             self.drag = None;
             return false;
@@ -860,8 +879,10 @@ impl App {
             let total = self.view.len().div_ceil(cols);
             let thumb = (b.h() * rows as i32 / total.max(1) as i32).max(18);
             let track = (b.h() - thumb).max(1);
-            let y = (p.y - b.y - thumb / 2).clamp(0, track);
-            let top = (total.saturating_sub(rows) * y as usize + track as usize / 2) / track as usize;
+            let limit = total.saturating_sub(rows) as i64;
+            let y = p.y - grab.y - if grab.x < 0 { b.y } else { 0 };
+            let delta = (limit * y as i64 + track as i64 / 2).div_euclid(track as i64);
+            let top = (grab.x.max(0) as i64 + delta).clamp(0, limit);
             self.scroll(PANEL, top as i32 - (self.offset / cols) as i32);
         }
         if m.id == 0x202 {
@@ -880,7 +901,11 @@ impl App {
         }
         let (cols, rows) = if i == PANEL { self.grid() } else { (1, 5) };
         let max = self.view.len().div_ceil(cols).saturating_sub(rows) * cols;
-        self.offset = self.offset.saturating_add_signed(direction as isize * cols as isize).min(max);
+        let next = self.offset.saturating_add_signed(direction as isize * cols as isize).min(max);
+        if next == self.offset {
+            return;
+        }
+        self.offset = next;
         self.focus = self.offset;
         redraw(self.windows[i]);
     }
@@ -966,6 +991,15 @@ impl App {
     pub(super) fn panel_key(&mut self, key: i32, mods: i32) -> bool {
         let dragging = matches!(self.drag, Some((PANEL, _, _)));
         let ime = self.composing || key == 229;
+        if !dragging && !ime && mods == 0 && matches!(key, 35 | 36)
+            && (self.browsing || !self.searching) && !self.view.is_empty()
+        {
+            let v = self.measure_tiles();
+            self.focus = if key == 36 { 0 } else { self.view.len() - 1 };
+            self.offset = if key == 36 { 0 } else { (v.last * v.columns) as usize };
+            redraw(self.windows[PANEL]);
+            return true;
+        }
         let flags = if self.browsing { 1 } else { 2 }
             | 16 * i32::from(!self.query.is_empty())
             | 32 * i32::from(self.searching)
@@ -1027,9 +1061,7 @@ impl App {
                 if self.searching {
                     self.reset_search()
                 } else {
-                    self.set_search_visible(true);
-                    self.filter();
-                    self.search_focus();
+                    self.action(PANEL, A::Find);
                 }
                 return true;
             }

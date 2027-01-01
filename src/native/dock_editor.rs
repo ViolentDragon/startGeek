@@ -25,6 +25,7 @@ const SIZE: usize = 12;
 const GAP: usize = 13;
 const STRENGTH: usize = 14;
 const LENGTH: usize = 15;
+const LIBRARY_SCROLL: usize = 16;
 const ALIGN: usize = 20;
 const MATERIAL: usize = 23;
 const CELL: usize = 100;
@@ -99,6 +100,7 @@ struct Board {
     snapshot: (usize, usize, usize, usize),
     first: usize,
     offset: usize,
+    scroll_origin: usize,
     selected: Option<usize>,
     confirm: Option<usize>,
     press: Option<Press>,
@@ -138,32 +140,45 @@ fn signature(root: &Value) -> (usize, usize, usize, usize) {
 }
 
 impl Board {
-    fn load(&mut self, root: &Value, initials: &[u8], ordered: Option<&[usize]>) {
-        let mut paths = HashMap::with_capacity(root.apps().len());
-        self.valid = root
-            .apps()
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let p = a.text("Target");
-                if !eligible(p) {
-                    return false;
-                }
-                let row = paths.entry(p.to_lowercase()).or_insert(i);
-                *row == i
-            })
-            .collect();
+    fn index_paths(&mut self, root: &Value) {
+        // Fold path names into one temporary buffer instead of allocating a
+        // String per app on the UI thread. NUL is rejected by eligible(), so
+        // an empty field keeps the original index of each ineligible entry.
+        let apps = root.apps();
+        let mut names = String::with_capacity(apps.len() * 32);
+        let mut count = 0;
+        for app in apps {
+            let path = app.text("Target");
+            if eligible(path) {
+                crate::data::append_lower(&mut names, path);
+                count += 1;
+            }
+            names.push('\0');
+        }
+        let mut paths = HashMap::with_capacity(count);
+        self.valid.clear();
+        self.valid.reserve(apps.len());
+        for (i, path) in names.split_terminator('\0').enumerate() {
+            self.valid.push(!path.is_empty() && *paths.entry(path).or_insert(i) == i);
+        }
+        let mut pin = String::new();
         self.pins = root
             .pins()
             .iter()
             .enumerate()
-            .filter_map(|(raw, p)| paths.remove(&p.string().to_lowercase()).map(|i| (raw, i)))
+            .filter_map(|(raw, p)| {
+                pin.clear();
+                crate::data::append_lower(&mut pin, p.string());
+                paths.remove(pin.as_str()).map(|i| (raw, i))
+            })
             .collect();
+    }
+    fn load(&mut self, root: &Value, initials: &[u8], ordered: Option<&[usize]>) {
+        self.index_paths(root);
         self.snapshot = signature(root);
         self.press = None;
         self.confirm = None;
         self.selected = self.selected.filter(|&i| self.saved(i).is_some());
-        drop(paths);
         self.filter(root, initials, ordered);
     }
     fn filter(&mut self, root: &Value, initials: &[u8], ordered: Option<&[usize]>) {
@@ -182,6 +197,18 @@ impl Board {
     }
     fn last_row(&self) -> usize {
         self.rows.len().div_ceil(COLUMNS).saturating_sub(ROWS) * COLUMNS
+    }
+    fn library_bar(&self, page_y: i32) -> Option<(Rect, Rect)> {
+        let limit = self.last_row() / COLUMNS;
+        if limit == 0 {
+            return None;
+        }
+        // The last partial row occupies a whole row in DockAvailableApps.
+        let track = rect(909, library(page_y).y + 59, 14, 168);
+        let height = (track.h() as usize * ROWS / (limit + ROWS)).max(16);
+        let travel = track.h() as usize - height;
+        let top = (travel * (self.offset / COLUMNS) + limit / 2) / limit;
+        Some((track, rect(track.x, track.y + top as i32, track.w(), height as i32)))
     }
     fn saved(&self, i: usize) -> Option<usize> {
         self.pins.iter().position(|&(_, app)| app == i)
@@ -427,6 +454,9 @@ impl App {
         }
     }
     fn dock_query(&mut self, q: String) {
+        if self.dock_editor.board.as_ref().is_some_and(|b| b.query != q && b.press.is_some()) {
+            self.cancel_dock_drag();
+        }
         let Some(b) = self.dock_editor.board.as_mut() else {
             return;
         };
@@ -652,6 +682,26 @@ impl App {
         match m.id {
             0x201 => {
                 if let A::DockEditor(id) = self.hit(PREFS, p) {
+                    if id == LIBRARY_SCROLL {
+                        let b = self.dock_editor.board.as_mut().unwrap();
+                        let Some((track, thumb)) = b.library_bar(self.sections.y) else { return false };
+                        if b.confirm.is_some() || !track.inside(p) {
+                            return false;
+                        }
+                        if !thumb.inside(p) {
+                            b.offset = if p.y < thumb.y {
+                                b.offset.saturating_sub(SLOTS)
+                            } else {
+                                (b.offset + SLOTS).min(b.last_row())
+                            };
+                            redraw(self.windows[PREFS]);
+                            return true;
+                        }
+                        // The common dispatcher captures and releases the mouse.
+                        b.scroll_origin = b.offset / COLUMNS;
+                        b.press = Some(Press { id, start: p, at: p, moving: false });
+                        return false;
+                    }
                     if matches!(id, SIZE | GAP | STRENGTH | LENGTH) || id >= CELL && item(id).1 != UNPIN {
                         let b = self.dock_editor.board.as_mut().unwrap();
                         b.press = Some(Press { id, start: p, at: p, moving: false });
@@ -666,6 +716,29 @@ impl App {
                     return false;
                 };
                 let released = m.id == 0x202;
+                if drag.id == LIBRARY_SCROLL {
+                    let b = self.dock_editor.board.as_mut().unwrap();
+                    if released {
+                        b.press = None;
+                        self.drag = None;
+                    }
+                    if let Some((track, thumb)) = b.library_bar(self.sections.y) {
+                        // Use the exact starting row. Converting the rounded
+                        // thumb position back to a row would jump on release.
+                        let travel = i64::from(track.h() - thumb.h());
+                        let limit = (b.last_row() / COLUMNS) as i64;
+                        let delta = (i64::from(p.y - drag.start.y) * limit + travel / 2).div_euclid(travel);
+                        let next = (b.scroll_origin as i64 + delta).clamp(0, limit) as usize * COLUMNS;
+                        if next != b.offset {
+                            b.offset = next;
+                            redraw(self.windows[PREFS]);
+                        }
+                    }
+                    if released {
+                        self.hover[PREFS] = self.hit(PREFS, p);
+                    }
+                    return !released;
+                }
                 let slider = matches!(drag.id, SIZE | GAP | STRENGTH | LENGTH);
                 drag.at = p;
                 drag.moving |= slider || (p.x - drag.start.x).abs().max((p.y - drag.start.y).abs()) >= 4;
@@ -863,10 +936,16 @@ impl App {
                 }
                 f.hits.push((r, a));
             }
-            if b.rows.len() > SLOTS {
-                let h = (168 * SLOTS / b.rows.len()).max(16) as i32;
-                let top = y + 59 + (168 - h) * b.offset as i32 / b.last_row() as i32;
-                c.fill(rect(914, top, 4, h), 2, f.s.off);
+            if let Some((track, thumb)) = b.library_bar(offset) {
+                let action = A::DockEditor(LIBRARY_SCROLL);
+                let active = f.hot == action || b.press.is_some_and(|p| p.id == LIBRARY_SCROLL);
+                if active {
+                    c.fill(rect(track.x + 3, track.y, 7, track.h()), 3, f.s.line);
+                }
+                let w = if active { 7 } else { 4 };
+                let mark = rect(thumb.x + (thumb.w() - w) / 2, thumb.y, w, thumb.h());
+                c.fill(mark, w / 2, if active { f.s.highlight } else { f.s.off });
+                f.hits.push((track, action));
             }
             c.text(
                 rect(232, y + 230, 538, 22),
@@ -910,9 +989,84 @@ impl App {
     }
 
     #[cfg(native_test)]
+    fn check_library_bar(&mut self) {
+        let board = self.dock_editor.board.as_mut().unwrap();
+        let rows = std::mem::replace(&mut board.rows, vec![0; SLOTS]);
+        assert!(board.library_bar(0).is_none());
+        board.rows.resize(10_000, 0);
+        board.offset = 13 * COLUMNS;
+        let max = board.last_row();
+        let (track, thumb) = board.library_bar(self.sections.y).unwrap();
+        self.paint(PREFS);
+        let send = |app: &mut App, id, y| {
+            app.dispatch(Msg {
+                hwnd: app.windows[PREFS],
+                id,
+                l: (scale(track.x + 6, app.dpi) | (scale(y, app.dpi) << 16)) as H,
+                ..Msg::default()
+            });
+        };
+        for id in [0x201, 0x202] {
+            send(self, id, thumb.y + 4);
+        }
+        assert_eq!(self.dock_editor.board.as_ref().unwrap().offset, 13 * COLUMNS);
+        send(self, 0x201, thumb.y + 4);
+        send(self, 0x200, track.bottom + 8);
+        assert_eq!(self.dock_editor.board.as_ref().unwrap().offset, max);
+        send(self, 0x202, track.bottom + 8);
+        assert!(self.drag.is_none() && self.dock_editor.board.as_ref().unwrap().press.is_none());
+        for id in [0x201, 0x202] {
+            send(self, id, track.y + 3);
+        }
+        assert_eq!(self.dock_editor.board.as_ref().unwrap().offset, max - SLOTS);
+        send(self, 0x201, track.bottom - 4);
+        send(self, 0x215, track.bottom - 4);
+        let board = self.dock_editor.board.as_mut().unwrap();
+        assert!(self.drag.is_none() && board.press.is_none());
+        assert_eq!(board.offset, max - SLOTS);
+        board.rows = rows;
+        board.offset = 0;
+        self.hover[PREFS] = A::None;
+        self.paint(PREFS);
+    }
+
+    #[cfg(native_test)]
     pub(crate) fn dock_editor_check(&mut self, base: &Path) {
         assert!(self.testing && self.backup.is_some());
         plate::check();
+        let mut sample = Value::Nil;
+        let mut board = Board::default();
+        board.index_paths(&sample);
+        assert!(board.valid.is_empty() && board.pins.is_empty());
+        for path in [
+            "",
+            "A.exe",
+            "a.EXE",
+            "not.an.app",
+            "甲\\工具.LNK",
+            "İ.exe",
+            "ΟΣ\\Test.exe",
+            "bad\0A.exe",
+            "",
+        ] {
+            sample.entries().push(Value::app("Test", path, ""));
+        }
+        sample.options().set(
+            "DockPins",
+            Value::list(vec![
+                "missing.exe".into(),
+                "甲\\工具.lnk".into(),
+                "a.exe".into(),
+                "A.exe".into(),
+                "i\u{307}.exe".into(),
+                "ος\\test.exe".into(),
+            ]),
+        );
+        board.index_paths(&sample);
+        assert_eq!(board.valid, [false, true, false, false, true, true, true, false, false]);
+        assert_eq!(board.pins, [(1, 4), (2, 1), (4, 5), (5, 6)]);
+        board.index_paths(&Value::Nil);
+        assert!(board.valid.is_empty() && board.pins.is_empty());
         let before = self.root.clone();
         let page = self.page;
         let query = self.query.clone();
@@ -929,6 +1083,7 @@ impl App {
         }
         assert!(self.gallery.scenic_ready());
         check::capture(self, base, PREFS, "dock-pins");
+        self.check_library_bar();
         let path = self.root.apps()[2].text("Target").to_owned();
         let q = self.root.apps()[2].text("Name").to_owned();
         self.dock_query(q);

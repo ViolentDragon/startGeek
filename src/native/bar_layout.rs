@@ -247,6 +247,9 @@ impl App {
         }
     }
     pub(super) fn bar_status_bounds(&self) -> Rect {
+        self.bar_card_bounds(316, self.status_height())
+    }
+    pub(super) fn bar_card_bounds(&self, width: i32, height: i32) -> Rect {
         let b = bounds(self.windows[BAR]);
         let anchor = self.status_anchor();
         let find = |action| self.hits[BAR].iter().find(|(_, a)| *a == action).map(|(r, _)| *r);
@@ -257,7 +260,7 @@ impl App {
                 rect(b.x + r.x, b.y + r.y, r.w(), r.h())
             })
             .unwrap_or(b);
-        attach_card(self.screen, self.bar_edge(), target, self.dpi, 316, self.status_height())
+        attach_card(self.screen, self.bar_edge(), target, self.dpi, width, height)
     }
     pub(super) fn bar_overflow(&self) -> Vec<Action> {
         self.bar_layout.hidden.iter().copied().filter(|&a| self.bar_app(a).is_some()).collect()

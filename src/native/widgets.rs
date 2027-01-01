@@ -52,6 +52,9 @@ pub(super) struct Widgets {
     draft: Option<Event>,
     picking: Option<Date>,
     edits: [H; 4],
+    // Weather and calendar share the first edit control. Preserve even
+    // partially typed hours/minutes while another tab owns the controls.
+    paused_fields: Option<Box<[String; 4]>>,
     zoom: f32,
     message: &'static str,
     confirm: bool,
@@ -1025,8 +1028,21 @@ impl App {
         for (h, text) in fields.into_iter().zip(["家人生日", "0", "00", "00"]) {
             set_text(h, text);
         }
+        self.widget_action(CALENDAR);
+        assert!(self.widgets.draft.is_some());
+        set_text(fields[3], "3");
+        self.widget_action(WEATHER);
+        assert_eq!(title(fields[0]), "杭州");
+        self.widget_action(NEWS);
+        self.widget_action(CALENDAR);
+        assert_eq!(fields.map(title), ["家人生日", "0", "00", "3"]);
+        set_text(fields[3], "00");
         self.widget_action(PICK_DATE);
         self.widget_scroll(1);
+        self.widget_action(NEWS);
+        self.widget_action(CALENDAR);
+        assert!(self.widgets.picking.is_some());
+        assert_eq!(self.widgets.date, today.month(1));
         self.widget_action(CANCEL);
         assert_eq!(self.widgets.date, today);
         assert_eq!(title(fields[0]), "家人生日");
@@ -1165,7 +1181,7 @@ fn widget_models() -> (Forecast, Vec<Headline>) {
 
 impl Widgets {
     fn field(&self, i: usize) -> Option<Rect> {
-        if self.picking.is_some() {
+        if self.mode == CALENDAR && self.picking.is_some() {
             return None;
         }
         match (self.mode, self.draft.is_some(), i) {
@@ -1213,12 +1229,14 @@ impl Widgets {
                     }
                     SendMessageW(*field, 0xc5, if i == 0 { 60 } else { 2 }, 0);
                 }
+                if i == 0 && (reset || !visible(*field)) {
+                    let cue = if self.mode == WEATHER { "输入城市名称" } else { "日程名称" };
+                    SendMessageW(*field, 0x1501, 1, wide(cue).as_ptr() as H);
+                }
                 if reset {
-                    if i == 0 {
-                        let cue = if self.draft.is_some() { "日程名称" } else { "输入城市名称" };
-                        SendMessageW(*field, 0x1501, 1, wide(cue).as_ptr() as H);
-                    }
-                    let value = if let Some(e) = &self.draft {
+                    let value = if self.mode == WEATHER {
+                        self.city.clone()
+                    } else if let Some(e) = &self.draft {
                         match i {
                             0 => e.name.clone(),
                             1 => e.ahead.to_string(),
@@ -1226,7 +1244,7 @@ impl Widgets {
                             _ => format!("{:02}", e.minute % 60),
                         }
                     } else {
-                        self.city.clone()
+                        String::new()
                     };
                     set_text(*field, &value);
                 }
@@ -1585,6 +1603,9 @@ impl App {
     }
     pub(super) fn widget_action(&mut self, id: usize) {
         if id == CALENDAR {
+            if self.widgets.mode == CALENDAR && self.widgets.draft.is_some() {
+                return;
+            }
             self.calendar_tick();
         }
         let w = &mut self.widgets;
@@ -1595,11 +1616,12 @@ impl App {
         let mut layout = false;
         match id {
             WEATHER | NEWS | CALENDAR => {
+                if w.mode == CALENDAR && w.draft.is_some() {
+                    w.paused_fields = Some(Box::new(w.edits.map(title)));
+                }
                 w.mode = id;
-                w.draft = None;
-                w.picking = None;
                 layout = true;
-                if id == CALENDAR {
+                if id == CALENDAR && w.draft.is_none() {
                     w.select(w.today)
                 }
                 if id == WEATHER {
@@ -1743,6 +1765,13 @@ impl App {
         }
         if layout {
             self.widgets.layout(self.windows[WIDGETS], self.dpi, &self.fonts, true);
+            if self.widgets.mode == CALENDAR {
+                if let Some(fields) = self.widgets.paused_fields.take() {
+                    for (h, text) in self.widgets.edits.into_iter().zip(fields.iter()) {
+                        set_text(h, text);
+                    }
+                }
+            }
         }
         redraw(self.windows[WIDGETS]);
     }

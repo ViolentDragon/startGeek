@@ -115,17 +115,26 @@ pub(crate) struct Finder {
     at: usize,
     focus: Option<(usize, Instant)>,
 }
-fn norm(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace() && *c != '-').flat_map(char::to_lowercase).collect()
+fn normalized(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars().filter(|c| !c.is_whitespace() && *c != '-').flat_map(char::to_lowercase)
 }
 fn matches(q: &str) -> Vec<usize> {
-    let terms: Vec<_> = q.split_whitespace().map(norm).collect();
+    let terms: Vec<String> = q.split_whitespace().map(|s| normalized(s).collect()).collect();
+    let exact = terms.concat();
     let mut rows = Vec::new();
+    let mut full = String::new();
     for (id, &(page, _, title, extra, _)) in ITEMS.iter().enumerate() {
-        let label = norm(title);
-        let full = norm(&format!("{} {title} {extra}", PAGES[page].0));
+        // Reuse one string for all candidates in this keystroke. The title
+        // slice keeps exact and title-only matches ahead of keyword matches.
+        full.clear();
+        full.extend(normalized(PAGES[page].0));
+        let start = full.len();
+        full.extend(normalized(title));
+        let end = full.len();
+        full.extend(normalized(extra));
+        let label = &full[start..end];
         if terms.iter().all(|v| full.contains(v)) {
-            let score = if label == norm(q) {
+            let score = if label == exact {
                 0
             } else if terms.iter().all(|v| label.contains(v)) {
                 1
@@ -383,16 +392,10 @@ impl App {
         }
     }
     pub(crate) fn finder_letters(&self, c: &Canvas, hits: &mut Hits, ink: u32, muted: u32, accent: u32) {
-        let mut enabled = self.alphabet;
-        if self.group != 0 || !self.query.is_empty() || self.letter != 0 {
-            enabled.fill(false);
-            for &index in &self.view {
-                if let Some(&n) = self.initials.get(index) {
-                    enabled[n as usize] = true;
-                }
-            }
-        }
-        for (i, &available) in enabled.iter().enumerate().skip(1).take(26) {
+        // filter() already updates the alphabet for the group and query.
+        // Only the optional single-letter restriction is applied afterwards.
+        for (i, &present) in self.alphabet.iter().enumerate().skip(1).take(26) {
+            let available = present && (self.letter == 0 || self.letter == i as i32);
             let text = (64 + i as u8) as char;
             let n = i as i32 - 1;
             let b = rect(897 + n % 2 * 24, 288 + n / 2 * 20, 24, 20);
@@ -420,6 +423,8 @@ impl App {
     }
     #[cfg(native_test)]
     pub(crate) fn finder_check(&mut self, base: &Path) {
+        assert_eq!(matches("顶栏 CPU"), matches(" 顶栏   c-pU "));
+        assert_eq!(ITEMS[matches("显示 设置齿轮")[0]].2, "显示设置齿轮");
         assert_eq!([949, 950, 1150, 1350].map(|ms| ring_alpha(ms, false)), [255, 255, 127, 0]);
         assert_eq!(ring_alpha(950, true), 0);
         assert!(self.testing && self.backup.is_some());
@@ -555,6 +560,25 @@ impl App {
             }
         }
         self.finder_clear();
+        let previous = (self.query.clone(), self.group, self.letter);
+        for (query, group, letter) in [
+            ("测试", 0, 0),
+            ("", 1, 0),
+            ("", 0, crate::data::initial("测试")),
+            ("没有匹配 xyz", 0, 0),
+        ] {
+            self.query = query.into();
+            self.group = group;
+            self.letter = letter;
+            self.filter();
+            self.paint(PREFS);
+            for n in 1..=26 {
+                let enabled = self.hits[PREFS].iter().any(|(_, a)| *a == A::SearchResult(LETTER + n));
+                assert_eq!(enabled, self.view.iter().any(|&id| self.initials[id] as usize == n));
+            }
+        }
+        (self.query, self.group, self.letter) = previous;
+        self.filter();
         // A caption match alone used to pass when its control was clipped or
         // linked to the old page. Inspect the live hit map after navigation.
         let draft = self.root.clone();

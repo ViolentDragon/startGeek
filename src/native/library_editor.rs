@@ -53,11 +53,44 @@ pub(crate) struct Editor {
     groups: bool,
     group: usize,
     scroll: usize,
+    rail_origin: usize,
     resume: Option<usize>,
     palette: Option<usize>,
     edit: Option<entry_edit::EntryEdit>,
     previews: Vec<Option<(Vec<u8>, Picture)>>,
     pending: Option<Pending>,
+}
+// Keep the full gutter clickable. The software list has an alphabet rail
+// immediately after its gutter, while group rows use the full card width.
+fn rail_geometry(groups: bool, offset: usize, len: usize) -> Option<(Rect, Rect)> {
+    if len <= ROWS {
+        return None;
+    }
+    let track = rect(if groups { 937 } else { 883 }, 290, 14, 254);
+    let height = (track.h() as usize * ROWS / len).max(18);
+    let travel = track.h() as usize - height;
+    let limit = len - ROWS;
+    let y = (travel * offset.min(limit) + limit / 2) / limit;
+    Some((track, rect(track.x, track.y + y as i32, track.w(), height as i32)))
+}
+fn list_destination(key: i32, current: usize, len: usize, offset: &mut usize) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    let next = match key {
+        33 => {
+            *offset = offset.saturating_sub(ROWS);
+            current.saturating_sub(ROWS)
+        }
+        34 => {
+            *offset = (*offset + ROWS).min(len.saturating_sub(ROWS));
+            current + ROWS
+        }
+        35 => last,
+        36 => 0,
+        38 => current.saturating_sub(1),
+        40 => current + 1,
+        _ => return None,
+    };
+    Some(next.min(last))
 }
 impl Editor {
     fn group_at(&mut self, at: usize, len: usize) {
@@ -92,6 +125,7 @@ impl App {
         if self.editor.edit.is_some() {
             return;
         }
+        self.end_library_rail(true);
         let pending = if self.backup.is_some() { self.editor.pending.take() } else { None };
         let resume = self.editor.resume.take();
         // Assigning categories keeps entry indices intact. Reuse the
@@ -145,6 +179,10 @@ impl App {
     }
     fn select_with(&mut self, id: usize, ctrl: bool, shift: bool) {
         let Some(position) = self.view.iter().position(|&i| i == id) else { return };
+        self.select_position(position, ctrl, shift);
+    }
+    fn select_position(&mut self, position: usize, ctrl: bool, shift: bool) {
+        let Some(&id) = self.view.get(position) else { return };
         if id >= self.root.apps().len() {
             return;
         }
@@ -214,12 +252,99 @@ impl App {
             self.editor.palette.is_some()
         }
     }
+    fn end_library_rail(&mut self, release: bool) {
+        if matches!(self.drag, Some((PREFS, A::Rail, _))) {
+            self.drag = None;
+            if release && !self.testing {
+                unsafe {
+                    ReleaseCapture();
+                }
+            }
+            redraw(self.windows[PREFS]);
+        }
+    }
+    pub(crate) fn library_rail(&mut self, m: &Msg, p: Point) -> bool {
+        let drag = self.drag.filter(|(i, a, _)| *i == PREFS && *a == A::Rail);
+        if m.id == 0x215 && drag.is_some() {
+            self.end_library_rail(false);
+            return true;
+        }
+        if self.page != 0 || self.backup.is_none() || self.prompt != A::None || self.editor.palette.is_some() {
+            self.end_library_rail(true);
+            return false;
+        }
+        if m.id != 0x201 && !(drag.is_some() && matches!(m.id, 0x200 | 0x202 | 0x20a)) {
+            return false;
+        }
+        let groups = self.editor.groups;
+        let (offset, count) = if groups {
+            (self.editor.scroll, self.groups.len())
+        } else {
+            (self.offset, self.view.len())
+        };
+        let Some((track, thumb)) = rail_geometry(groups, offset, count) else {
+            self.end_library_rail(true);
+            return false;
+        };
+        let next = if let Some((_, _, start)) = drag {
+            if m.id == 0x20a {
+                return true;
+            }
+            // Calculate from the original row, not from a rounded thumb
+            // position. Even a 10k-row list must stay put on click/release.
+            let travel = (track.h() - thumb.h()) as i64;
+            let limit = (count - ROWS) as i64;
+            let delta = ((p.y - start.y) as i64 * limit + travel / 2).div_euclid(travel);
+            if m.id == 0x202 {
+                self.end_library_rail(true);
+                self.hover[PREFS] = self.hit(PREFS, p);
+            }
+            (self.editor.rail_origin as i64 + delta).clamp(0, limit) as usize
+        } else {
+            if !track.inside(p) || self.hit(PREFS, p) != A::Rail {
+                return false;
+            }
+            if !self.testing {
+                unsafe {
+                    SetFocus(m.hwnd);
+                }
+            }
+            if thumb.inside(p) {
+                self.editor.rail_origin = offset;
+                self.drag = Some((PREFS, A::Rail, p));
+                if !self.testing {
+                    unsafe {
+                        SetCapture(m.hwnd);
+                    }
+                }
+                redraw(m.hwnd);
+                return true;
+            }
+            if p.y < thumb.y { offset.saturating_sub(ROWS) } else { (offset + ROWS).min(count - ROWS) }
+        };
+        if next != offset {
+            if groups {
+                self.editor.scroll = next;
+            } else {
+                self.offset = next;
+                self.focus = next;
+            }
+            redraw(m.hwnd);
+        }
+        true
+    }
     pub(crate) fn library_key(&mut self, i: usize, key: i32) -> bool {
         if i != PREFS || self.page != 0 || self.prompt != A::None {
             return false;
         }
         if !self.testing && unsafe { GetForegroundWindow() } != self.windows[PREFS] {
             return false;
+        }
+        if matches!(self.drag, Some((PREFS, A::Rail, _))) {
+            if key == 27 {
+                self.end_library_rail(true);
+            }
+            return true;
         }
         if key == 27 && (self.editor.groups || self.editor.palette.is_some()) {
             self.library_action(BACK);
@@ -239,12 +364,12 @@ impl App {
         }
         if self.editor.groups {
             let n = self.groups.len();
+            if let Some(next) = list_destination(key, self.editor.group, n, &mut self.editor.scroll) {
+                self.editor.group_at(next, n);
+                redraw(self.windows[PREFS]);
+                return true;
+            }
             match key {
-                38 | 40 if n > 0 => {
-                    let next = self.editor.group.saturating_add_signed(if key == 38 { -1 } else { 1 });
-                    self.editor.group_at(next, n);
-                    redraw(self.windows[PREFS]);
-                }
                 113 => self.library_action(RENAME),
                 46 => self.library_action(DELETE),
                 _ => return false,
@@ -253,19 +378,17 @@ impl App {
         }
         let ctrl = !self.testing && unsafe { GetKeyState(17) } < 0;
         let shift = !self.testing && unsafe { GetKeyState(16) } < 0;
+        let current = if self.selected.is_some() { self.focus } else { self.offset };
+        if let Some(next) = list_destination(key, current, self.view.len(), &mut self.offset) {
+            let at = if self.selected.is_none() && matches!(key, 38 | 40) { self.offset } else { next };
+            self.select_position(at, ctrl && shift, shift);
+            return true;
+        }
         match key {
             65 if ctrl => self.library_action(ALL),
             27 if self.chosen_len() > 1 => self.library_action(CLEAR),
             46 if self.chosen_len() > 0 => self.library_action(REMOVE),
             113 if self.chosen_len() == 1 => self.action(PREFS, A::EditName),
-            38 | 40 if !self.view.is_empty() => {
-                let at = if self.selected.is_some() {
-                    self.focus.saturating_add_signed(if key == 38 { -1 } else { 1 })
-                } else {
-                    self.offset
-                };
-                self.select_with(self.view[at.min(self.view.len() - 1)], ctrl && shift, shift);
-            }
             _ => return false,
         }
         true

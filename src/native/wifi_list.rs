@@ -135,6 +135,10 @@ pub(super) struct List {
     offset: usize,
 }
 impl List {
+    fn range_label(&self) -> String {
+        let count = self.rows.len();
+        format!("{}–{}/{}", self.offset + 1, (self.offset + LIMIT).min(count), count)
+    }
     fn start(&mut self, kind: Kind, target: Option<Row>, testing: bool) {
         self.confirm = None;
         self.selected = None;
@@ -197,22 +201,15 @@ impl List {
 }
 impl App {
     pub(super) fn network_open(&mut self) {
-        let b = self.bar_status_bounds();
+        // The network rows have a 13 DIP gutter on both sides. Clamp this
+        // flyout directly at the bar anchor, including on vertical bars.
+        let b = self.bar_card_bounds(330, 474);
         self.close_status();
         if !self.ensure_window(WIFI_LIST) {
             return;
         }
         let h = self.windows[WIFI_LIST];
-        let a = self.screen;
-        let height = scale(474, self.dpi);
-        let y = match self.bar_edge() {
-            0 | 2 => b.y + (b.h() - height) / 2,
-            3 => b.bottom - height,
-            _ => b.y,
-        };
-        let gap = scale(6, self.dpi);
-        let y = y.clamp(a.y + gap, (a.bottom - gap - height).max(a.y + gap));
-        position(h, rect(b.x, y, b.w(), height), scale(16, self.dpi), true);
+        position(h, b, scale(16, self.dpi), true);
         let mut list = Box::<List>::default();
         list.start(Kind::List, None, self.testing);
         self.indicators.wifi = Some(list);
@@ -388,14 +385,19 @@ impl App {
         if list.job.is_none() {
             button(hits, rect(13, 426, 142, 33), WINDOW, "Windows 网络面板", 0x304965);
             if list.rows.len() > LIMIT {
-                button(hits, rect(160, 426, 38, 33), PREV, "↑", 0x304965);
-                c.center(
-                    rect(201, 426, 76, 33),
-                    &format!("{}/{}", list.offset + 1, list.rows.len()),
-                    12,
-                    0xc8dfff,
-                );
-                button(hits, rect(279, 426, 38, 33), NEXT, "↓", 0x304965);
+                c.center(rect(201, 426, 76, 33), &list.range_label(), 12, 0xc8dfff);
+                for (x, id, label, enabled) in [
+                    (160, PREV, "↑", list.offset > 0),
+                    (279, NEXT, "↓", list.offset + LIMIT < list.rows.len()),
+                ] {
+                    let r = rect(x, 426, 38, 33);
+                    if enabled {
+                        button(hits, r, id, label, 0x304965);
+                    } else {
+                        c.fill(r, 9, 0x283c54);
+                        c.center(r, label, 13, 0x889cb4);
+                    }
+                }
             }
         }
         if let Some(r) = &list.confirm {
@@ -448,6 +450,11 @@ impl App {
         list.note = "";
         self.network_action(ROW + 1);
         check::capture(self, base, WIFI_LIST, "wifi-list");
+        let b = bounds(self.windows[WIFI_LIST]);
+        assert_eq!(b.w(), scale(330, self.dpi));
+        assert_eq!(self.indicators.wifi.as_ref().unwrap().range_label(), "1–6/9");
+        assert!(!self.hits[WIFI_LIST].iter().any(|(_, a)| *a == A::Network(PREV)));
+        assert!(self.hits[WIFI_LIST].iter().all(|(r, _)| r.right <= 318));
         self.network_action(CONFIRM);
         self.network_action(FORGET);
         check::capture(self, base, WIFI_LIST, "wifi-confirm");
@@ -467,6 +474,12 @@ impl App {
         assert!(self.indicators.wifi.as_ref().unwrap().rows[3].connected);
         self.network_action(NEXT);
         assert_eq!(self.indicators.wifi.as_ref().unwrap().offset, 1);
+        self.network_action(NEXT);
+        self.network_action(NEXT);
+        self.paint(WIFI_LIST);
+        assert_eq!(self.indicators.wifi.as_ref().unwrap().range_label(), "4–9/9");
+        assert!(!self.hits[WIFI_LIST].iter().any(|(_, a)| *a == A::Network(NEXT)));
+        assert!(self.hits[WIFI_LIST].iter().any(|(_, a)| *a == A::Network(PREV)));
         self.network_close();
         assert!(self.indicators.wifi.is_none() && !visible(self.windows[WIFI_LIST]));
     }

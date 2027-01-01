@@ -2,13 +2,18 @@
 //! row position, so scrolling and sorted results share the same actions.
 use super::*;
 
-fn scroll_mark(f: &Form, offset: usize, len: usize) {
-    if len <= ROWS {
-        return;
+fn scroll_mark(f: &mut Form, groups: bool, offset: usize, len: usize, enabled: bool) {
+    let Some((track, thumb)) = rail_geometry(groups, offset, len) else { return };
+    let active = enabled && (f.hot == A::Rail || f.pressed == A::Rail);
+    if active {
+        f.c.fill(rect(track.x + 3, track.y, 7, track.h()), 3, f.s.line);
     }
-    let height = (254 * ROWS / len).max(18);
-    let y = 290 + (254 - height) * offset.min(len - ROWS) / (len - ROWS);
-    f.c.fill(rect(887, y as i32, 5, height as i32), 3, f.s.muted);
+    let w = if active { 7 } else { 5 };
+    let bar = rect(thumb.x + (thumb.w() - w) / 2, thumb.y, w, thumb.h());
+    f.c.fill(bar, 3, if active { f.s.highlight } else { f.s.muted });
+    if enabled {
+        f.hits.push((track, A::Rail));
+    }
 }
 fn header_button(f: &mut Form, b: Rect, id: usize, label: &str) {
     let a = A::Library(id);
@@ -87,26 +92,21 @@ impl App {
             f.hits.push((rect(b.x, b.y, 48, b.h()), toggle));
             f.hits.push((rect(b.x + 48, b.y, b.w() - 48, b.h()), A::Entry(i)));
         }
-        scroll_mark(f, self.offset, self.view.len());
+        scroll_mark(f, false, self.offset, self.view.len(), self.prompt == A::None);
         if self.view.is_empty() {
-            let empty = self.query.is_empty();
+            let (title, hint, button) = if !self.query.trim().is_empty() || self.letter != 0 {
+                ("未找到匹配的软件", "换个关键词，或清除筛选后查看全部软件", Some("清除筛选"))
+            } else if self.group != 0 {
+                ("这个分组还没有软件", "在全部收纳中选中软件，再点击「移动到分组」", Some("查看全部收纳"))
+            } else {
+                ("还没有收纳软件", "将软件拖到这里，或从上方选择添加方式", None)
+            };
             c.glyph(rect(559, 371, 50, 37), 0xe8b7, 32, f.s.highlight);
-            c.center_bold(
-                rect(221, 417, 724, 25),
-                if empty { "还没有收纳软件" } else { "未找到匹配的软件" },
-                16,
-                f.s.text,
-            );
-            c.center(
-                rect(221, 444, 724, 22),
-                if empty {
-                    "将软件拖到这里，或从上方选择添加方式"
-                } else {
-                    "换个关键词，或按 Esc 清空搜索"
-                },
-                12,
-                f.s.muted,
-            );
+            c.center_bold(rect(221, 417, 724, 25), title, 16, f.s.text);
+            c.center(rect(221, 444, 724, 22), hint, 12, f.s.muted);
+            if let Some(label) = button.filter(|_| self.prompt == A::None) {
+                f.button(rect(523, 476, 120, 34), A::Clear, label, false);
+            }
         }
         if !matches!(self.prompt, A::None | A::EditSoftware) {
             return;
@@ -182,7 +182,7 @@ impl App {
             }
             f.hits.push((b, action));
         }
-        scroll_mark(f, self.editor.scroll, count);
+        scroll_mark(f, true, self.editor.scroll, count, self.prompt == A::None);
         if !matches!(self.prompt, A::None | A::EditSoftware) {
             return;
         }

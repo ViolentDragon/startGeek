@@ -29,6 +29,18 @@ pub(super) struct EntryEdit {
     status: String,
 }
 impl EntryEdit {
+    fn rail(&self) -> Option<(Rect, Rect)> {
+        if self.overflow <= 0 || self.dropdown.is_some() {
+            return None;
+        }
+        let track = rect(466, 78, 13, 369 - self.overflow);
+        let height = (track.h() * track.h() / 369).max(16);
+        if height >= track.h() {
+            return None;
+        }
+        let top = track.y + (track.h() - height) * self.scroll / self.overflow;
+        Some((track, rect(track.x, top, track.w(), height)))
+    }
     fn detail(path: &str) -> &str {
         if path.get(..17).is_some_and(|v| v.eq_ignore_ascii_case("shell:AppsFolder\\")) {
             "开始菜单"
@@ -193,7 +205,7 @@ impl App {
             focus: A::None,
             dropdown: None,
             offset: 0,
-            scroll: 0,
+            scroll: -1,
             overflow,
             note_height,
             path: item.text("Target").to_owned(),
@@ -202,6 +214,7 @@ impl App {
             message: String::new(),
             status: std::mem::take(&mut self.status),
         };
+        edit.scroll_to(0, dpi);
         if let Value::Image(bytes) = item.get("IconPng") {
             edit.replace(Some(bytes.clone()));
         }
@@ -308,7 +321,8 @@ impl App {
                 if next < 5 {
                     edit.scroll_to(
                         match next {
-                            0 | 1 => 0,
+                            0 => (edit.overflow - 303).max(0),
+                            1 => (edit.overflow - 231).max(0),
                             4 => edit.overflow,
                             _ => (edit.overflow - 155).max(0),
                         },
@@ -353,6 +367,38 @@ impl App {
             }
             _ => return false,
         }
+        true
+    }
+    pub(crate) fn entry_rail(&mut self, m: &Msg, p: Point) -> bool {
+        let Some(edit) = self.editor.edit.as_mut() else { return false };
+        let Some((track, thumb)) = edit.rail() else { return false };
+        let next = match m.id {
+            0x201 if track.inside(p) => {
+                if thumb.inside(p) {
+                    self.drag = Some((ENTRY, A::Rail, Point { x: edit.scroll, y: p.y }));
+                    if !self.testing {
+                        unsafe { SetCapture(m.hwnd); }
+                    }
+                    edit.scroll
+                } else {
+                    edit.scroll + if p.y < thumb.y { -track.h() } else { track.h() }
+                }
+            }
+            0x200 | 0x202 => {
+                let Some((ENTRY, A::Rail, start)) = self.drag else { return false };
+                if m.id == 0x202 {
+                    self.drag = None;
+                    if !self.testing {
+                        unsafe { ReleaseCapture(); }
+                    }
+                }
+                let travel = track.h() - thumb.h();
+                start.x + ((p.y - start.y) * edit.overflow + travel / 2).div_euclid(travel)
+            }
+            _ => return false,
+        };
+        edit.scroll_to(next, self.dpi);
+        redraw(m.hwnd);
         true
     }
     pub(crate) fn entry_wheel(&mut self, up: bool) {
@@ -568,9 +614,13 @@ impl App {
             c.fill(rect(40, 69, 426, 9), 0, s.card);
             c.fill(rect(40, bottom - 10, 426, 9), 0, s.card);
             c.outline(rect(22, 68, 462, bottom - 68), 15, 1, s.line, 255);
-            let track = bottom - 88;
-            let thumb = (track * track / 369).max(16);
-            c.fill(rect(470, 78 + (track - thumb) * scroll / edit.overflow, 4, thumb), 2, s.muted);
+            if let Some((track, thumb)) = edit.rail() {
+                let active = f.hot == A::Rail || matches!(self.drag, Some((ENTRY, A::Rail, _)));
+                let width = if active { 7 } else { 5 };
+                let b = rect(thumb.x + (thumb.w() - width) / 2, thumb.y, width, thumb.h());
+                c.fill(b, 3, if active { s.accent } else { s.muted });
+                f.hits.push((track, A::Rail));
+            }
         }
         c.fill(rect(22, 18, 36, 36), 10, 0xe6efff);
         c.glyph(rect(22, 18, 36, 36), 0xe70f, 19, s.accent);

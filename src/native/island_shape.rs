@@ -170,7 +170,7 @@ impl Frame {
                 (260, 6)
             }
         } else if !open {
-            (260, 48)
+            (width, 48)
         } else {
             // With all cards disabled, the title alone is shorter than a
             // vertical edge tab. Keep both ends of the old target covered.
@@ -551,7 +551,12 @@ impl App {
         }
         area
     }
-    pub(crate) fn island_layout(&mut self, area: Rect, width: i32, height: i32) {
+    fn island_width(expanded: bool, usb: bool) -> i32 {
+        // Island.xaml widens the pinned header for the 44 DIP USB badge.
+        // Keep it outside the centered 128 DIP clock/notification target.
+        if expanded { 372 } else if usb { 346 } else { 260 }
+    }
+    pub(crate) fn island_layout(&mut self, area: Rect, height: i32) {
         let h = self.windows[ISLAND];
         if h == 0 {
             return;
@@ -577,6 +582,7 @@ impl App {
         if !pinned && anchor.side < 0 && !cfg.flag("ShowTopBar") && !self.alongside {
             area = desktop();
         }
+        let width = Self::island_width(self.expanded, self.drive_count() > 0);
         let frame = Frame::new(area, anchor, pinned, self.expanded, self.dpi, width, height);
         let shown = visible(h);
         let animated = shown
@@ -840,8 +846,15 @@ pub(super) fn check() {
             }
         }
     }
-    let floating = Frame::new(area, Anchor::default(), true, false, 1., 420, 222);
+    let compact = App::island_width(false, false);
+    let floating = Frame::new(area, Anchor::default(), true, false, 1., compact, 222);
     assert_eq!(floating.rect, rect(-1090, 48, 260, 48));
+    for expanded in [false, true] {
+        let width = App::island_width(expanded, true);
+        assert!(65 + 44 <= (width - 128) / 2);
+        let frame = Frame::new(area, Anchor::default(), true, expanded, 1., width, 222);
+        assert_eq!(frame.rect.w(), if expanded { 372 } else { 346 });
+    }
     assert_eq!(Anchor::read(&Anchor { side: 1, along: 1.2 }.write(String::new())), Anchor::default());
     assert!((angle(0.12) - 12.).abs() < 0.001 && (angle(0.25) + 6.).abs() < 0.001 && angle(0.38) == 0.);
 }

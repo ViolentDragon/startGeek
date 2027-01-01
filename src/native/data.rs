@@ -90,6 +90,34 @@ impl Inline {
         unsafe { std::str::from_utf8_unchecked(data) }
     }
 }
+
+// Neighbouring short entries share a single allocation. Keep the offset
+// beside the Arc so a draft still clones a row with one reference increment.
+#[derive(Clone, Debug)]
+pub struct Fields {
+    page: Arc<[Value]>,
+    start: u16,
+    len: u16,
+}
+impl Fields {
+    fn single(page: Arc<[Value]>) -> Self {
+        debug_assert!(page.len() <= KEYS.len());
+        Self { start: 0, len: page.len() as u16, page }
+    }
+    fn edit(&mut self) -> &mut [Value] {
+        if self.len as usize != self.page.len() {
+            *self = Self::single(Arc::from(&self[..]));
+        }
+        Arc::make_mut(&mut self.page)
+    }
+}
+impl std::ops::Deref for Fields {
+    type Target = [Value];
+    fn deref(&self) -> &[Value] {
+        let start = self.start as usize;
+        &self.page[start..start + self.len as usize]
+    }
+}
 #[derive(Clone, Default, Debug)]
 pub enum Value {
     #[default]
@@ -99,7 +127,7 @@ pub enum Value {
     Real(String),
     Text(String),
     Short(Inline),
-    Record(u32, Arc<[Value]>),
+    Record(u32, Fields),
     Image(Arc<[u8]>),
     Obj(Vec<(Cow<'static, str>, Value)>),
     Array(Arc<Vec<Value>>),
@@ -124,7 +152,7 @@ impl PartialEq for Value {
             (Array(a), Array(b)) => a == b,
             (Obj(a), Obj(b)) => a == b,
             (Image(a), Image(b)) => a == b,
-            (Record(k, a), Record(l, b)) => k == l && a == b,
+            (Record(k, a), Record(l, b)) => k == l && a[..] == b[..],
             (Record(k, a), Obj(b)) | (Obj(b), Record(k, a)) => {
                 a.len() == b.len()
                     && unpack(*k, a).zip(b).all(|((key, a), (name, b))| key == name.as_ref() && a == b)
@@ -201,7 +229,7 @@ impl Value {
                     _ => items.collect(),
                 }
             };
-            let record = Self::Record(keys, values);
+            let record = Self::Record(keys, Fields::single(values));
             if fields.capacity() <= KEYS.len() {
                 SCRATCH.with(|s| {
                     s.replace(std::mem::take(fields));
@@ -279,13 +307,13 @@ impl Value {
             if let Some(id) = key_id(k) {
                 let i = (0..values.len()).find(|&i| (*keys >> (4 * i)) & 15 == id);
                 if let Some(i) = i {
-                    Arc::make_mut(values)[i] = v.into();
+                    values.edit()[i] = v.into();
                     return;
                 }
                 if values.len() < KEYS.len() {
                     let next = values.iter().cloned().chain(std::iter::once(v.into())).collect();
                     *keys |= id << (4 * values.len());
-                    *values = next;
+                    *values = Fields::single(next);
                     return;
                 }
             }
@@ -486,8 +514,11 @@ impl Value {
     }
     fn write(&self, k: &str, w: &mut profile::Writer) -> bool {
         use Value::*;
-        let key: Vec<_> = k.encode_utf16().collect();
-        let mut text = Vec::new();
+        // A large library repeats the same short keys and path fragments.
+        // The writer borrows each scalar only until qige_json_value returns.
+        let mut local_key = [0u16; 32];
+        let mut local_text = [0u16; 96];
+        let key = utf16(k, &mut local_key);
         let (kind, n) = match self {
             Nil => (6, 0),
             Obj(_) | Record(..) => (1, 0),
@@ -495,14 +526,12 @@ impl Value {
             Flag(t) => (5, *t as i64),
             Int(n) => (4, *n),
             Image(_) => (8, 0),
-            Short(..) => {
-                text.extend(self.string().encode_utf16());
-                (3, 0)
-            }
-            Text(s) | Real(s) => {
-                text.extend(s.encode_utf16());
-                (if matches!(self, Text(_)) { 3 } else { 7 }, 0)
-            }
+            Short(..) | Text(_) => (3, 0),
+            Real(_) => (7, 0),
+        };
+        let text = match self {
+            Real(s) => utf16(s, &mut local_text),
+            _ => utf16(self.string(), &mut local_text),
         };
         let (ptr, len) = match self {
             Image(bytes) => (bytes.as_ptr().cast(), bytes.len()),
@@ -538,15 +567,37 @@ impl Value {
         unsafe { profile::qige_json_value(w, std::ptr::null(), 0, 0, std::ptr::null(), 0, 0) != 0 }
     }
 }
+fn utf16<'a>(s: &str, local: &'a mut [u16]) -> Cow<'a, [u16]> {
+    if s.len() > local.len() {
+        return Cow::Owned(s.encode_utf16().collect());
+    }
+    let mut n = 0;
+    for unit in s.encode_utf16() {
+        local[n] = unit;
+        n += 1;
+    }
+    Cow::Borrowed(&local[..n])
+}
 pub fn same_group(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
-        || ((!a.is_ascii() || !b.is_ascii())
-            && a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase)))
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return false;
+    }
+    // groups_with_counts uses whole-string lowercase. A Greek capital
+    // sigma in final position differs from char::to_lowercase.
+    if a.contains('Σ') || b.contains('Σ') {
+        return a.to_lowercase() == b.to_lowercase();
+    }
+    a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
+}
+pub(crate) fn ascii_fold_only(text: &str) -> bool {
+    text.is_ascii()
+        || text.chars().all(|c| c.is_ascii() || matches!(c,'\u{3400}'..='\u{9fff}'|'\u{3000}'..='\u{303f}'))
 }
 pub(crate) fn append_lower(out: &mut String, text: &str) {
-    if text.is_ascii()
-        || text.chars().all(|c| c.is_ascii() || matches!(c,'\u{3400}'..='\u{9fff}'|'\u{3000}'..='\u{303f}'))
-    {
+    if ascii_fold_only(text) {
         let start = out.len();
         out.push_str(text);
         out[start..].make_ascii_lowercase();
@@ -566,6 +617,13 @@ fn field_contains(app: &Value, key: &str, term: &str, buffer: &mut String, ready
 }
 #[cfg(native_test)]
 pub fn check_search() {
+    check_paged_rows();
+    assert!(same_group("ΟΔΟΣ", "οδος"));
+    assert!(!same_group("ΟΔΟΣ", "οδοσ"));
+    for text in ["", "测试𐐀", &"名".repeat(40)] {
+        let mut short = [0; 16];
+        assert_eq!(utf16(text, &mut short).as_ref(), text.encode_utf16().collect::<Vec<_>>());
+    }
     let mut root = Value::Nil;
     let mut rows = vec![
         Value::app("ALPHA", "C:\\Tools\\alpha.exe", "开发"),
@@ -688,7 +746,7 @@ pub fn check_search() {
     let snapshot = row.clone();
     assert!(!row.remove_key("IsNew"));
     assert!(!row.remove_key("CustomField"));
-    assert!(matches!((&row, &snapshot), (Value::Record(_, a), Value::Record(_, b)) if Arc::ptr_eq(a, b)));
+    assert!(matches!((&row, &snapshot), (Value::Record(_, a), Value::Record(_, b)) if Arc::ptr_eq(&a.page, &b.page)));
     row.set("IsNew", Value::Nil);
     let mut expected = original.clone();
     expected.remove_key("IsNew");
@@ -721,6 +779,40 @@ pub fn check_search() {
     library.options().remove_key("DisplayCategory");
     assert_eq!(library.default_group(&groups), 0);
 }
+#[cfg(native_test)]
+fn check_paged_rows() {
+    assert_eq!(std::mem::size_of::<Value>(), 32);
+    let mut rows: Vec<_> = (0..68).map(|i| {
+        format!(r#"{{"Name":"测试 {i}","Target":"app{i}","Category":"工具"}}"#)
+    }).collect();
+    rows[33] = r#"{"Name":"image","Target":"app33","IconPng":"AQID"}"#.into();
+    rows[34] = r#"{"Name":"custom","Target":"app34","extra":{"flag":true}}"#.into();
+    rows[35] = r#"{"Name":"long","Target":"app35","Category":"0123456789012345678901234567890123"}"#.into();
+    let json = format!(r#"{{"Entries":[{}]}}"#, rows.join(","));
+    let root = parse(json.as_bytes()).unwrap();
+    let page = |i: usize| {
+        let Value::Record(_, f) = &root.apps()[i] else { panic!("row {i}") };
+        f.page.clone()
+    };
+    assert!(Arc::ptr_eq(&page(0), &page(31)));
+    assert!(!Arc::ptr_eq(&page(31), &page(32)));
+    assert!(!Arc::ptr_eq(&page(32), &page(33)));
+    assert!(Arc::ptr_eq(&page(36), &page(67)));
+    assert_eq!(root.apps()[33].get("IconPng"), &Value::Image(Arc::from([1, 2, 3])));
+    assert!(root.apps()[34].get("extra").flag("flag"));
+    for (i, line) in rows.iter().enumerate() {
+        assert_eq!(root.apps()[i], parse(line.as_bytes()).unwrap());
+    }
+    let mut draft = root.clone();
+    draft.entries()[5].set("Name", "changed");
+    draft.entries()[6].set("IsNew", true);
+    assert!(draft.entries()[7].remove_key("Category"));
+    assert_eq!(draft.apps()[5].text("Name"), "changed");
+    assert_eq!(root.apps()[5].text("Name"), "测试 5");
+    assert!(!root.apps()[6].flag("IsNew") && draft.apps()[6].flag("IsNew"));
+    assert_eq!(root.apps()[7].text("Category"), "工具");
+    assert_eq!(draft.apps()[8], root.apps()[8]);
+}
 pub fn initial(name: &str) -> i32 {
     let Some(ch) = name.trim().chars().next() else { return 27 };
     if ch.is_ascii_alphabetic() {
@@ -733,7 +825,77 @@ pub fn initial(name: &str) -> i32 {
         27
     }
 }
-thread_local! {static STACK:RefCell<Vec<(Cow<'static, str>,Value)>>=const {RefCell::new(vec![])};}
+// Pages only hold inline scalars, never images, nested objects or separately
+// allocated strings. Removing one large icon must immediately release it.
+#[derive(Default)]
+struct RowPage {
+    keys: Vec<(u32, u16)>,
+    values: Vec<Value>,
+}
+impl RowPage {
+    fn take_row(&mut self, row: &mut Value) -> bool {
+        let Value::Obj(fields) = row else { return false };
+        if !(1..=KEYS.len()).contains(&fields.len()) {
+            return false;
+        }
+        let mut keys = 0;
+        for (i, (name, value)) in fields.iter().enumerate() {
+            if !matches!(value, Value::Short(_) | Value::Int(_) | Value::Flag(_) | Value::Nil) {
+                return false;
+            }
+            let Some(id) = key_id(name) else { return false };
+            keys |= id << (4 * i);
+        }
+        self.keys.push((keys, fields.len() as u16));
+        self.values.extend(fields.drain(..).map(|(_, v)| v));
+        if fields.capacity() <= KEYS.len() {
+            SCRATCH.with(|s| { s.replace(std::mem::take(fields)); });
+        }
+        true
+    }
+    fn flush(&mut self, rows: &mut Vec<Value>) {
+        if self.keys.is_empty() {
+            return;
+        }
+        let page: Arc<[Value]> = self.values.drain(..).collect();
+        let mut start = 0;
+        rows.reserve(self.keys.len());
+        for (keys, len) in self.keys.drain(..) {
+            rows.push(Value::Record(keys, Fields { page: page.clone(), start, len }));
+            start += len;
+        }
+    }
+}
+enum ParseFrame {
+    Object(Vec<(Cow<'static, str>, Value)>),
+    Array(Vec<Value>, Option<Box<RowPage>>),
+    Root(Value),
+}
+impl ParseFrame {
+    fn finish(self) -> Value {
+        match self {
+            Self::Array(mut rows, page) => {
+                if let Some(mut page) = page {
+                    page.flush(&mut rows);
+                }
+                rows.shrink_to_fit();
+                Value::list(rows)
+            }
+            Self::Object(fields) => Value::Obj(fields),
+            Self::Root(v) => v,
+        }
+    }
+}
+thread_local! {static STACK:RefCell<Vec<(Cow<'static, str>,ParseFrame)>>=const {RefCell::new(vec![])};}
+fn take_parsed() -> Option<Value> {
+    STACK.with(|s| {
+        let mut frames = std::mem::take(&mut *s.borrow_mut());
+        match frames.pop()? {
+            (_, ParseFrame::Root(value)) if frames.is_empty() => Some(value),
+            _ => None,
+        }
+    })
+}
 extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, len: i32, num: i64) -> i32 {
     // The streaming parser supplies negative codes for the common library
     // keys. Only unknown keys need storage beyond the lifetime of this call.
@@ -757,24 +919,21 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
     };
     STACK.with(|s| {
         let mut stack = s.borrow_mut();
-        let (name, val) = if kind == 0 {
-            let Some(mut x) = stack.pop() else { return 0 };
-            // Parsed entries are read-mostly. Release the unused growth
-            // capacity of each object instead of retaining it for the session.
-            match &mut x.1 {
-                Value::Obj(_) => x.1.compact(),
-                Value::Array(items) => {
-                    if let Some(items) = Arc::get_mut(items) {
-                        items.shrink_to_fit();
-                    }
-                }
-                _ => {}
-            }
-            x
+        if kind == 1 || kind == 2 {
+            let frame = if kind == 1 {
+                ParseFrame::Object(SCRATCH.with(RefCell::take))
+            } else {
+                let page = (name == "Entries").then(Box::default);
+                ParseFrame::Array(Vec::new(), page)
+            };
+            stack.push((name, frame));
+            return 1;
+        }
+        let (name, mut val) = if kind == 0 {
+            let Some((key, frame)) = stack.pop() else { return 0 };
+            (key, frame.finish())
         } else {
             let value = match kind {
-                1 => Value::Obj(SCRATCH.with(RefCell::take)),
-                2 => Value::list(vec![]),
                 // parse_in_place validates each decoded UTF-8 slice, including
                 // escaped surrogate pairs, before invoking this callback.
                 3 => Value::from(unsafe {
@@ -791,14 +950,23 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             };
             (name, value)
         };
-        if kind == 1 || kind == 2 || stack.is_empty() {
-            stack.push((name, val));
-        } else {
-            match &mut stack.last_mut().unwrap().1 {
-                Value::Obj(fields) => fields.push((name, val)),
-                Value::Array(items) => Arc::make_mut(items).push(val),
-                _ => return 0,
+        if let Some((_, ParseFrame::Array(rows, Some(page)))) = stack.last_mut() {
+            if page.take_row(&mut val) {
+                if page.keys.len() == 32 {
+                    page.flush(rows);
+                }
+                return 1;
             }
+            page.flush(rows);
+        }
+        if kind == 0 {
+            val.compact();
+        }
+        match stack.last_mut() {
+            Some((_, ParseFrame::Object(fields))) => fields.push((name, val)),
+            Some((_, ParseFrame::Array(rows, _))) => rows.push(val),
+            None => stack.push((name, ParseFrame::Root(val))),
+            _ => return 0,
         }
         1
     })
@@ -809,9 +977,9 @@ pub fn parse(bytes: &[u8]) -> io::Result<Value> {
     }
     STACK.with(|s| s.borrow_mut().clear());
     let ok = profile::parse_in_place(&mut bytes.to_vec(), read_token, true);
-    let parsed = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()).pop());
+    let parsed = take_parsed();
     match (ok, parsed) {
-        (1, Some((_, value))) => Ok(value),
+        (1, Some(value)) => Ok(value),
         _ => Err(io::Error::new(io::ErrorKind::InvalidData, "无法解析 JSON")),
     }
 }
@@ -829,9 +997,9 @@ fn read_library(file: &File) -> io::Result<Value> {
     }
     let ok = unsafe { profile::read_profile(file.as_raw_handle() as usize, size, read_token, true) }
         .ok_or_else(|| io::Error::other("读取收纳库失败，请重试。"))?;
-    let parsed = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()).pop());
+    let parsed = take_parsed();
     if ok == 1 {
-        if let Some((_, v)) = parsed {
+        if let Some(v) = parsed {
             if matches!(v.get("Entries"), Value::Array(_))
                 && v.apps().iter().all(|a| {
                     let target = a.text("Target");

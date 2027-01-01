@@ -194,6 +194,55 @@ fn check_withdraw(app: &mut App, cycle: usize, log: &impl Fn(&str)) {
     assert_eq!(app.worker.cached().2, 0);
     log(&format!("withdraw cycle={cycle} elapsed={elapsed:?} delta={change} KiB"));
 }
+// Measure a real, already-running instance after the library and its icon
+// decoder have gone idle. A fresh process on a new desktop is a different test.
+fn resident(app: &mut App, total: usize, log: &impl Fn(&str)) {
+    let Some(seconds) = env::var("QIGE_NATIVE_IDLE_SECONDS").ok()
+        .and_then(|s| s.parse::<u64>().ok()).filter(|&s| (1..=120).contains(&s)) else { return };
+    let order = app.view.as_ptr();
+    let panel = app.windows[PANEL];
+    let prefs = app.windows[PREFS];
+    app.finish(false);
+    for scenario in ["panel", "dock"] {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < deadline {
+            flush(app);
+            app.release_idle_panel(Instant::now());
+            thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(200)));
+        }
+        assert!(!visible(panel) && !visible(prefs));
+        log(&format!("resident n={total} hidden {scenario} {}", memory()));
+        let start = Instant::now();
+        if scenario == "panel" {
+            app.toggle_panel();
+            let presented = start.elapsed();
+            assert!(visible(panel) && !app.hits[PANEL].is_empty());
+            let prepared = PANEL_PREPARED.get().unwrap().duration_since(start);
+            let visible_at = PANEL_SHOWN.get().unwrap().duration_since(start);
+            log(&format!("resident panel n={total} idle={seconds}s total={presented:?} draw={prepared:?} show={:?}", visible_at - prepared));
+            app.hide_panel();
+        } else {
+            app.action(DOCK, A::Settings);
+            let presented = start.elapsed();
+            assert!(visible(prefs) && !app.hits[PREFS].is_empty());
+            log(&format!("resident settings n={total} idle={seconds}s total={presented:?}"));
+            app.finish(false);
+        }
+        assert_eq!(app.view.as_ptr(), order);
+        assert_eq!(app.view.len(), total);
+    }
+    // The gear on the Dock tray opens the Dock editor directly. Exercise
+    // the real action as well as the default settings command above.
+    let start = Instant::now();
+    app.action(TOOLS, A::Page(3));
+    let elapsed = start.elapsed();
+    assert_eq!(app.page, 3);
+    assert!(visible(prefs) && app.hits[PREFS].iter().any(|(_, a)| *a == A::Toggle("HideDock")));
+    assert_eq!(app.view.as_ptr(), order);
+    log(&format!("resident Dock editor n={total} total={elapsed:?}"));
+    app.settings(0);
+    log("PASS resident wake and Dock settings after real idle");
+}
 fn check_frame(app: &mut App, base: &Path) {
     app.show_panel();
     app.paint(PANEL);
@@ -359,6 +408,9 @@ unsafe fn suite(base: &Path, total: usize) {
             settings.as_micros(), memory(), PANEL_SHOWN.get().unwrap().duration_since(start).as_micros(),
             PANEL_PREPARED.get().unwrap().duration_since(start).as_micros()
         ));
+        if total != 0 {
+            resident(&mut app, total, &log);
+        }
         drop(app);
         drop(engine);
         return;
@@ -406,7 +458,7 @@ unsafe fn suite(base: &Path, total: usize) {
         let mut settings = Vec::new();
         for cycle in 1..=60 {
             app.show_panel();
-            app.paint(PANEL);
+            assert!(!app.hits[PANEL].is_empty());
             if cycle % 10 == 0 {
                 wait_wall(&mut app);
             }
@@ -1206,7 +1258,11 @@ pub fn run() -> i32 {
                 break;
             }
             CloseHandle(pi.thread);
-            let wait = WaitForSingleObject(pi.process, 60000);
+            let wait = WaitForSingleObject(pi.process, if env::var_os("QIGE_NATIVE_IDLE_SECONDS").is_some() {
+                300000
+            } else {
+                60000
+            });
             let mut code = 1;
             GetExitCodeProcess(pi.process, &mut code);
             CloseHandle(pi.process);

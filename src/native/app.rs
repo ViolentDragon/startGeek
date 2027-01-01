@@ -817,13 +817,13 @@ impl App {
         self.idle.cancel();
         self.configure_panel_layer();
         let h = self.windows[PANEL];
-        // Use the same first-frame path for a direct launch and for the
-        // first hotkey after login. Build in the normal DIB while hidden.
-        // This keeps first-use font and bitmap work out of the visible gap.
-        let first = !self.idle.presented && !visible(h);
+        // Hiding releases the backing surface and hit map. Rebuild them
+        // before *every* reveal, including a resident hotkey after idle.
+        // Otherwise WM_PAINT has to wait behind queued shell/icon events.
+        let reveal = !visible(h);
         let fonts = self.fonts.clone();
         let buffer = self.first_buffer.take();
-        let mut frame = if first { Canvas::with_buffer(h, self.dpi, &fonts, false, buffer) } else { None };
+        let mut frame = if reveal { Canvas::hidden(h, self.dpi, &fonts, buffer) } else { None };
         if let Some(c) = frame.as_mut() {
             let mut hits = std::mem::take(&mut self.hits[PANEL]);
             hits.clear();
@@ -832,7 +832,7 @@ impl App {
             c.finish_hidden_frame();
         }
         #[cfg(native_test)]
-        if first {
+        if reveal {
             check::PANEL_PREPARED.set(Some(Instant::now()));
         }
         // At creation USER has already placed the panel. Keep its size and
@@ -847,11 +847,11 @@ impl App {
         } else {
             REVEAL // A hotkey may need to raise a login-started window.
         };
-        if !visible(h) && unsafe { SetWindowPos(h, 0, 0, 0, 0, 0, flags) } == 0 {
+        if reveal && unsafe { SetWindowPos(h, 0, 0, 0, 0, 0, flags) } == 0 {
             show(h, false);
         }
         #[cfg(native_test)]
-        if first {
+        if reveal {
             check::PANEL_SHOWN.set(Some(Instant::now()));
         }
         self.idle.presented = visible(h);
@@ -1064,8 +1064,8 @@ impl App {
         // the previous view is still intact. Do not retain a screenshot
         // of the library or block its first paint on foreground activation.
         let fonts = self.fonts.clone();
-        let mut frame = if page == 0 && !visible(prefs) {
-            Canvas::create(prefs, self.dpi, &fonts, false)
+        let mut frame = if matches!(page, 0 | 3) && !visible(prefs) {
+            Canvas::hidden(prefs, self.dpi, &fonts, None)
         } else {
             None
         };

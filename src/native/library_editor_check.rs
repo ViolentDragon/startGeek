@@ -92,6 +92,21 @@ impl App {
         self.group = 0;
         self.letter = 0;
         self.rebuild();
+        // No result pump between scrolls: stale rows must lose their pending
+        // tickets, while images shared by a desktop surface remain live.
+        self.worker.clear_images();
+        let shared = Arc::from(icons::preset(0).unwrap());
+        self.worker.image("pid:shared", &shared);
+        for offset in [0, 1, 3, 2, 0] {
+            self.offset = offset;
+            self.paint(PREFS);
+            assert_eq!(self.worker.cached().2, ROWS + 1);
+        }
+        self.library_action(MANAGE);
+        self.paint(PREFS);
+        assert_eq!(self.worker.cached().2, 1);
+        assert_eq!(Arc::weak_count(&shared), 1);
+        self.library_action(BACK);
         self.paint(PREFS);
         assert!(self.hits[PREFS].iter().any(|(_, a)| *a == A::Library(MANAGE)));
         self.check_list_rail();
@@ -257,7 +272,7 @@ impl App {
         self.library_select(0);
         self.library_action(ITEM + 1);
         self.library_action(PIN);
-        self.remove_selected(&[0, 1]);
+        self.remove_selected(&mut [1, 0]);
         assert!(self.root.pins().is_empty());
         assert_eq!(self.root.apps().len(), 6);
         assert_eq!(self.root.apps()[0].text("Target"), "pid:fixture-2");

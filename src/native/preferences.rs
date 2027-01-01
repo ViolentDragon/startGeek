@@ -335,6 +335,11 @@ impl App {
     }
     pub(super) fn preferences(&mut self, c: &Canvas, hits: &mut Hits) {
         let s = Style::new(self.dark_mode());
+        if self.page == 0 {
+            // Avoid repeatedly growing a cold hit list when the software
+            // library is first opened from the Dock after idle reclamation.
+            hits.reserve(40);
+        }
         c.background(None, s.bg);
         c.fill(rect(194, 0, 1, c.h), 0, s.line);
         c.icon(rect(16, 12, 35, 35), self.logo);
@@ -343,9 +348,13 @@ impl App {
         c.glyph(rect(16, 60, 26, 36), 0xe721, 14, s.muted);
         c.fill(rect(12, 590, 170, 1), 0, s.stroke);
         let pressed = self.pressed_action(PREFS);
+        let searching = self.finder_active();
         for (i, &(text, g)) in
             PAGES[..7].iter().chain([("隐藏面板", 0xed1a), ("退出启格", 0xe7e8)].iter()).enumerate()
         {
+            if searching && i < PAGES.len() {
+                continue;
+            }
             let a = match i {
                 7 => A::Hide,
                 8 => A::Quit,
@@ -384,7 +393,9 @@ impl App {
             }
             hits.push((r, a));
         }
-        c.fill(rect(18, 374, 158, 1), 0, s.stroke);
+        if !searching {
+            c.fill(rect(18, 374, 158, 1), 0, s.stroke);
+        }
         c.bold(rect(217, 8, 365, 44), PAGES[self.page].0, 22, s.text);
         let mut f = Form { c, s, hot: self.hover[PREFS], pressed, hits };
         let page = self.page;

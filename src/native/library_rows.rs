@@ -31,12 +31,17 @@ impl App {
         let c = f.c;
         c.box_at(rect(217, 248, 735, 306), 14, f.s.card, f.s.stroke);
         c.fill(rect(218, 249, 733, 35), 7, f.s.soft);
-        if self.editor.groups {
-            self.library_groups(f);
-            return;
-        }
-        if let Some(id) = self.editor.palette {
-            self.icon_palette(f, id);
+        // The library owns the same viewport as the hidden launcher. Retire
+        // pending requests for rows scrolled out of view, but keep unscoped
+        // requests shared by the Dock, top bar and other windows.
+        if self.editor.groups || self.editor.palette.is_some() {
+            self.worker.begin_grid(0, std::iter::empty());
+            self.worker.end_grid();
+            if let Some(id) = self.editor.palette {
+                self.icon_palette(f, id);
+            } else {
+                self.library_groups(f);
+            }
             return;
         }
         let n = self.chosen_len();
@@ -46,7 +51,12 @@ impl App {
             self.finder_letters(c, f.hits, f.s.body, f.s.muted, f.s.accent);
         }
         let apps = self.root.apps();
-        for (row, &i) in self.view.iter().skip(self.offset).take(ROWS).enumerate() {
+        let rows = self.view.iter().copied().skip(self.offset).take(ROWS);
+        self.worker.begin_grid(
+            rows.len(),
+            rows.clone().filter_map(|id| apps.get(id).map(|a| a.text("Target"))),
+        );
+        for (row, i) in rows.enumerate() {
             let Some(entry) = apps.get(i) else { continue };
             let b = rect(223, 290 + row as i32 * 51, 660, 50);
             let toggle = A::Library(ITEM + i);
@@ -92,6 +102,7 @@ impl App {
             f.hits.push((rect(b.x, b.y, 48, b.h()), toggle));
             f.hits.push((rect(b.x + 48, b.y, b.w() - 48, b.h()), A::Entry(i)));
         }
+        self.worker.end_grid();
         scroll_mark(f, false, self.offset, self.view.len(), self.prompt == A::None);
         if self.view.is_empty() {
             let (title, hint, button) = if !self.query.trim().is_empty() || self.letter != 0 {

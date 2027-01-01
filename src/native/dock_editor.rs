@@ -139,38 +139,44 @@ fn signature(root: &Value) -> (usize, usize, usize, usize) {
     (apps.as_ptr() as usize, apps.len(), pins.as_ptr() as usize, pins.len())
 }
 
+// Borrow the profile strings during this one pass. The common ASCII path
+// needs only a stack scratch buffer, even with 10,000 different targets.
+#[derive(Eq)]
+struct Target<'a>(&'a str);
+impl PartialEq for Target<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        crate::data::same_group(self.0, other.0)
+    }
+}
+impl std::hash::Hash for Target<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let mut short = [0u8; 128];
+        if self.0.len() <= short.len() && crate::data::ascii_fold_only(self.0) {
+            let key = &mut short[..self.0.len()];
+            key.copy_from_slice(self.0.as_bytes());
+            key.make_ascii_lowercase();
+            state.write(key);
+        } else {
+            state.write(self.0.to_lowercase().as_bytes());
+        }
+    }
+}
+
 impl Board {
     fn index_paths(&mut self, root: &Value) {
-        // Fold path names into one temporary buffer instead of allocating a
-        // String per app on the UI thread. NUL is rejected by eligible(), so
-        // an empty field keeps the original index of each ineligible entry.
         let apps = root.apps();
-        let mut names = String::with_capacity(apps.len() * 32);
-        let mut count = 0;
-        for app in apps {
-            let path = app.text("Target");
-            if eligible(path) {
-                crate::data::append_lower(&mut names, path);
-                count += 1;
-            }
-            names.push('\0');
-        }
-        let mut paths = HashMap::with_capacity(count);
+        let mut paths = HashMap::with_capacity(apps.len());
         self.valid.clear();
         self.valid.reserve(apps.len());
-        for (i, path) in names.split_terminator('\0').enumerate() {
-            self.valid.push(!path.is_empty() && *paths.entry(path).or_insert(i) == i);
+        for (i, app) in apps.iter().enumerate() {
+            let path = app.text("Target");
+            self.valid.push(eligible(path) && *paths.entry(Target(path)).or_insert(i) == i);
         }
-        let mut pin = String::new();
         self.pins = root
             .pins()
             .iter()
             .enumerate()
-            .filter_map(|(raw, p)| {
-                pin.clear();
-                crate::data::append_lower(&mut pin, p.string());
-                paths.remove(pin.as_str()).map(|i| (raw, i))
-            })
+            .filter_map(|(raw, p)| paths.remove(&Target(p.string())).map(|i| (raw, i)))
             .collect();
     }
     fn load(&mut self, root: &Value, initials: &[u8], ordered: Option<&[usize]>) {
@@ -1088,6 +1094,14 @@ impl App {
         board.index_paths(&sample);
         assert_eq!(board.valid, [false, true, false, false, true, true, true, false, false]);
         assert_eq!(board.pins, [(1, 4), (2, 1), (4, 5), (5, 6)]);
+        let long = format!("{}\\Long.exe", "应用".repeat(30));
+        sample.entries().push(Value::app("Long", &long, ""));
+        sample.entries().push(Value::app("Kelvin", "K.exe", ""));
+        sample.entries().push(Value::app("Duplicate", "K.EXE", ""));
+        sample.options().set("DockPins", Value::list(vec![long.to_lowercase().into(), "k.exe".into()]));
+        board.index_paths(&sample);
+        assert_eq!(&board.valid[9..], &[true, true, false]);
+        assert_eq!(board.pins, [(0, 9), (1, 10)]);
         board.index_paths(&Value::Nil);
         assert!(board.valid.is_empty() && board.pins.is_empty());
         let before = self.root.clone();

@@ -327,6 +327,7 @@ impl App {
         unsafe {
             RestoreDC(c.dc, state);
         }
+        c.invalidate_text_font();
         if banner.target.is_some() && banner.progress > 0.45 {
             hits.push((slot, A::Inbox(self.inbox.generation + OPEN)));
         }

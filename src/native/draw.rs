@@ -623,6 +623,9 @@ pub struct Canvas<'a> {
     graphics: std::cell::OnceCell<(H, H)>,
     layered: std::cell::Cell<bool>,
     opacity: std::cell::Cell<u8>,
+    // This memory DC belongs to just one frame. Keep the last font selected
+    // across adjacent labels instead of selecting the stock font every time.
+    text_font: std::cell::Cell<H>,
     pixels: *mut u8,
     prefilled: bool,
     transparent: bool,
@@ -637,30 +640,29 @@ pub struct Canvas<'a> {
     fonts: &'a Fonts,
 }
 impl<'a> Canvas<'a> {
-    // The window DC obtained before SWP_SHOWWINDOW has an empty visible
-    // region. Keep just the same back buffer across the visibility change,
-    // and acquire a fresh destination DC for the final copy.
-    pub fn finish_hidden_frame(&mut self) {
-        unsafe {
-            GdiFlush();
-            ReleaseDC(self.window, self.screen);
-        }
-        self.screen = 0;
+    // A hidden HWND has no visible destination. Render into a display
+    // compatible memory DC and acquire the window DC only at presentation.
+    pub fn hidden(window: H, dpi: f32, fonts: &'a Fonts, first: Option<FirstBuffer>) -> Option<Self> {
+        Self::with_buffer(window, dpi, fonts, false, first, true)
+    }
+    pub fn finish_hidden_frame(&self) {
+        debug_assert_eq!(self.screen, 0);
+        unsafe { GdiFlush(); }
     }
 
     pub fn create(window: H, dpi: f32, fonts: &'a Fonts, transparent: bool) -> Option<Self> {
-        Self::with_buffer(window, dpi, fonts, transparent, None)
+        Self::with_buffer(window, dpi, fonts, transparent, None, false)
     }
-    pub fn with_buffer(
-        window: H, dpi: f32, fonts: &'a Fonts, transparent: bool, first: Option<FirstBuffer>,
+    fn with_buffer(
+        window: H, dpi: f32, fonts: &'a Fonts, transparent: bool, first: Option<FirstBuffer>, hidden: bool,
     ) -> Option<Self> {
         let b = client(window);
         if b.w() <= 0 || b.h() <= 0 {
             return None;
         }
         unsafe {
-            let screen = GetDC(window);
-            if screen == 0 {
+            let screen = if hidden { 0 } else { GetDC(window) };
+            if !hidden && screen == 0 {
                 return None;
             }
             let dc = CreateCompatibleDC(screen);
@@ -680,7 +682,7 @@ impl<'a> Canvas<'a> {
                 if bmp != 0 {
                     DeleteObject(bmp);
                 }
-                ReleaseDC(window, screen);
+                if screen != 0 { ReleaseDC(window, screen); }
                 return None;
             }
             let old = SelectObject(dc, bmp);
@@ -688,7 +690,7 @@ impl<'a> Canvas<'a> {
                 SelectObject(dc, old);
                 DeleteObject(bmp);
                 DeleteDC(dc);
-                ReleaseDC(window, screen);
+                if screen != 0 { ReleaseDC(window, screen); }
                 return None;
             }
             if transparent {
@@ -701,6 +703,7 @@ impl<'a> Canvas<'a> {
                 graphics: Default::default(),
                 layered: std::cell::Cell::new(transparent),
                 opacity: std::cell::Cell::new(255),
+                text_font: std::cell::Cell::new(0),
                 pixels,
                 prefilled,
                 transparent,
@@ -1182,8 +1185,17 @@ impl<'a> Canvas<'a> {
     pub fn semibold_width(&self, s: &str, size: i32) -> i32 {
         self.label_width(s, size, 600)
     }
-    fn label_width(&self, s: &str, size: i32, weight: i32) -> i32 {
+    pub fn invalidate_text_font(&self) {
+        self.text_font.set(0);
+    }
+    fn select_font(&self, size: i32, weight: i32) {
         let font = self.fonts.get(scale(size, self.dpi), weight);
+        if font != self.text_font.get() && unsafe { SelectObject(self.dc, font) } != 0 {
+            self.text_font.set(font);
+        }
+    }
+    fn label_width(&self, s: &str, size: i32, weight: i32) -> i32 {
+        self.select_font(size, weight);
         let mut area = rect(0, 0, 0, 0);
         // Use the stack for short labels, just as when drawing them. Keep
         // the terminating NUL here because this call measures with -1.
@@ -1199,9 +1211,7 @@ impl<'a> Canvas<'a> {
             long.as_slice()
         };
         unsafe {
-            let prev = SelectObject(self.dc, font);
             DrawTextW(self.dc, units.as_ptr(), -1, &mut area, 0x800 | 0x400 | 0x20);
-            SelectObject(self.dc, prev);
         }
         (area.w() as f32 / self.dpi).ceil() as i32
     }
@@ -1209,7 +1219,7 @@ impl<'a> Canvas<'a> {
         if s.is_empty() || r.w() <= 0 || r.bottom <= 0 || r.y >= self.h || r.right <= 0 || r.x >= self.w {
             return;
         }
-        let font = self.fonts.get(scale(size, self.dpi), weight);
+        self.select_font(size, weight);
         let mut area = r.scaled(self.dpi);
         // DrawTextW accepts an explicit UTF-16 length. Short labels and
         // glyphs need no heap allocation.
@@ -1227,7 +1237,6 @@ impl<'a> Canvas<'a> {
             &long
         };
         unsafe {
-            let prev = SelectObject(self.dc, font);
             SetTextColor(self.dc, bgr(rgb));
             // Common single-line labels need neither DrawText's line breaking
             // nor trimming. Measure in the selected font and clip to the same
@@ -1264,7 +1273,6 @@ impl<'a> Canvas<'a> {
             {
                 DrawTextW(self.dc, units.as_ptr(), units.len() as i32, &mut area, 0x800 | 0x8000 | align);
             }
-            SelectObject(self.dc, prev);
         }
     }
     pub fn text(&self, b: Rect, s: &str, size: i32, rgb: u32) {

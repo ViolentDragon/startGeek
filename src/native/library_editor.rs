@@ -18,7 +18,7 @@ mod rows;
 mod tests;
 
 const CREATE: usize = 0;
-const MANAGE: usize = 1;
+pub(crate) const MANAGE: usize = 1;
 const BACK: usize = 2;
 const RENAME: usize = 3;
 const UP: usize = 4;
@@ -217,6 +217,10 @@ impl App {
             if let Some(current) = self.selected {
                 edit.selection.insert(current);
             }
+        } else if !shift && edit.selection.capacity() > 64 {
+            // A click after Select All should not keep a full-library
+            // hash table around for the rest of the settings session.
+            edit.selection = HashSet::new();
         } else {
             edit.selection.clear();
         }
@@ -476,16 +480,19 @@ impl App {
             self.root.set("CategoryOrder", Value::list(order));
         }
     }
-    fn remove_selected(&mut self, ids: &[usize]) {
+    fn remove_selected(&mut self, ids: &mut [usize]) {
         if ids.is_empty() {
             return;
         }
         self.preserve_group_filter();
         self.unpin_ids(ids);
-        let ids: HashSet<_> = ids.iter().copied().collect();
+        // chosen_ids is unique but in display order. Reuse the list for
+        // an in-order pass instead of building a second selection table.
+        ids.sort_unstable();
+        let mut remaining = ids.iter().copied().peekable();
         let mut pos = 0;
         self.root.entries().retain(|_| {
-            let keep = !ids.contains(&pos);
+            let keep = remaining.next_if_eq(&pos).is_none();
             pos += 1;
             keep
         });
@@ -499,7 +506,11 @@ impl App {
             return false;
         }
         let count = ids.len();
-        self.editor.selection.extend(ids.iter().copied());
+        // Multi-select already owns the IDs. A single selected item may
+        // have been selected programmatically without touching the set.
+        if let [id] = ids.as_slice() {
+            self.editor.selection.insert(*id);
+        }
         self.editor.keep_selection = true;
         self.preserve_group_filter();
         let entries = self.root.entries();
@@ -709,7 +720,7 @@ impl App {
             self.settings(0);
         }
         self.editor.back();
-        self.editor.selection.clear();
+        self.editor.selection = HashSet::new();
         self.editor.anchor = Some(id);
         self.selected = Some(id);
         self.editor.palette = Some(id);
@@ -854,10 +865,10 @@ impl App {
                 UNPIN => self.selected_pin(false),
                 MOVE => self.library_move_menu(),
                 REMOVE => {
-                    let ids = self.chosen_ids();
+                    let mut ids = self.chosen_ids();
                     let msg = format!("从收纳库移出 {} 项软件？原文件将保留。", ids.len());
                     if !ids.is_empty() && !self.testing && confirm(self.windows[PREFS], &msg) {
-                        self.remove_selected(&ids);
+                        self.remove_selected(&mut ids);
                     }
                 }
                 ICON if self.chosen_len() == 1 => {

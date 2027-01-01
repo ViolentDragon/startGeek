@@ -157,6 +157,9 @@ fn ring_alpha(ms: u128, reduced: bool) -> u32 {
     }
 }
 impl App {
+    pub(super) fn finder_active(&self) -> bool {
+        self.finder.active
+    }
     pub(crate) fn finder_clear(&mut self) {
         if self.finder.focus.is_some() {
             unsafe {
@@ -167,10 +170,7 @@ impl App {
     }
     pub(crate) fn find_setting(&mut self, q: &str) {
         self.finder_clear();
-        if q.trim().is_empty() {
-            self.finder.active = false;
-            self.finder.rows.clear();
-        } else {
+        if !q.trim().is_empty() {
             self.finder = Finder { active: true, rows: matches(q), ..Default::default() };
         }
         redraw(self.windows[PREFS]);
@@ -274,15 +274,20 @@ impl App {
         }
         self.finder_clear();
         set_text(self.controls[1], "");
-        if let Some(&(page, tab, _, _, _)) = ITEMS.get(id) {
+        if let Some(&(page, tab, _, _, target)) = ITEMS.get(id) {
             self.settings(page);
-            self.reveal_setting(ITEMS[id].4);
+            self.reveal_setting(target);
             if page == 2 {
                 self.island_tab = tab;
             }
 
             if page == 0 {
                 self.library_reset();
+                // The New Group button only exists in the group manager.
+                // Expose it without opening a dialog or changing the draft.
+                if target == A::EditGroup {
+                    self.library_action(preferences::library_editor::MANAGE);
+                }
             }
             self.finder.focus = Some((id, Instant::now()));
             if !self.testing {
@@ -299,11 +304,14 @@ impl App {
         redraw(self.windows[PREFS]);
     }
     pub(crate) fn finder_view(&self, c: &Canvas, hits: &mut Hits) {
+        if !self.finder.active && self.finder.focus.is_none() {
+            return;
+        }
         let dark = self.dark_mode();
-        let (bg, ink, soft, accent, muted) = if dark {
-            (0x121a27, 0xf1f5fb, 0x263d5a, 0x8cbeff, 0xa9bbd3)
+        let (ink, soft, accent, muted) = if dark {
+            (0xf1f5fb, 0x263d5a, 0x8cbeff, 0xa9bbd3)
         } else {
-            (0xf3f6fb, 0x162c49, 0xeaf2ff, 0x1d5fd2, 0x526983)
+            (0x162c49, 0xeaf2ff, 0x1d5fd2, 0x526983)
         };
         if let Some((id, t)) = self.finder.focus {
             let (page, tab, _, _, target) = ITEMS[id];
@@ -335,7 +343,7 @@ impl App {
                 }
                 let b = bounds
                     .unwrap_or_else(|| match target {
-                        A::None if page == 0 => rect(217, 201, 311, 36),
+                        A::None if page == 0 => rect(217, 200, 470, 36),
                         _ if page == 0 => rect(217, 248, 735, 306),
                         _ => rect(217, 8, 210, 44),
                     })
@@ -347,8 +355,6 @@ impl App {
         if !f.active {
             return;
         }
-        hits.retain(|(b, _)| b.x >= 193 || b.y < 96 || b.y >= 590);
-        c.fill(rect(0, 97, 193, 491), 0, bg);
         let total = f.rows.len();
         let start = f.at / COUNT * COUNT;
         c.text(rect(15, 99, 108, 30), &format!("找到 {total} 项"), 12, muted);
@@ -451,6 +457,7 @@ impl App {
         if old != 0 {
             unsafe { SelectObject(c.dc, old); }
         }
+        c.invalidate_text_font();
     }
     #[cfg(native_test)]
     pub(crate) fn finder_check(&mut self, base: &Path) {
@@ -556,6 +563,14 @@ impl App {
         }
         let page = self.page;
         let tab = self.island_tab;
+        self.find_setting("新建分组");
+        self.paint(PREFS);
+        assert!(!self.hits[PREFS].iter().any(|(_, a)| matches!(a, A::Page(_))));
+        self.finder_key(13);
+        self.paint(PREFS);
+        assert_eq!(self.prompt, A::None);
+        assert!(self.hits[PREFS].iter().any(|(_, a)| *a == A::EditGroup));
+        self.library_reset();
         self.find_setting("顶栏");
         assert!(self.finder.rows.len() > COUNT);
         self.finder_key(34);

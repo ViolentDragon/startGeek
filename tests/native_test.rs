@@ -55,6 +55,7 @@ extern "system" {
 thread_local! {static SHOT:RefCell<Option<PathBuf>>=const{RefCell::new(None)};}
 thread_local! {pub(super) static PANEL_SHOWN:Cell<Option<Instant>>=const{Cell::new(None)};}
 thread_local! {pub(super) static PANEL_PREPARED:Cell<Option<Instant>>=const{Cell::new(None)};}
+thread_local! {pub(super) static PREFS_SHOWN:Cell<Option<Instant>>=const{Cell::new(None)};}
 pub(crate) unsafe fn snapshot(bmp: H) {
     let Some(path) = SHOT.with(|slot| slot.borrow_mut().take()) else { return };
     let png = 0x2ef31ef80000739a11d31a04557cf406u128.to_le_bytes();
@@ -117,6 +118,32 @@ fn memory() -> String {
     format!("working_set={} KiB private_commit={} KiB GDI={}", v[2] / 1024, v[9] / 1024, unsafe {
         GetGuiResources(-1, 0)
     })
+}
+// An anonymous event models a second shortcut launch; it cannot signal an
+// installed instance. A queued marker makes a lost signal fail without hanging.
+unsafe fn check_wake() {
+    extern "system" {
+        fn CreateEventW(attr: H, manual: i32, initial: i32, name: H) -> H;
+        fn SetEvent(event: H) -> i32;
+    }
+    let event = CreateEventW(0, 0, 0, 0);
+    assert_ne!(event, 0);
+    let mut msg = Msg::default();
+    for n in 1..=32 {
+        assert_ne!(PostMessageW(0, 0x8160, n, 0), 0);
+        assert_ne!(SetEvent(event), 0);
+        assert!(matches!(next_input(event, &mut msg).unwrap(), Input::Wake));
+        assert_eq!(WaitForSingleObject(event, 0), 258);
+        loop {
+            assert!(matches!(next_input(event, &mut msg).unwrap(), Input::Message));
+            if msg.hwnd == 0 && msg.id == 0x8160 {
+                assert_eq!(msg.w, n);
+                break;
+            }
+            DispatchMessageW(&msg);
+        }
+    }
+    CloseHandle(event);
 }
 fn check_tile_queue(app: &mut App) {
     use std::sync::Arc;
@@ -296,8 +323,11 @@ unsafe fn suite(base: &Path, total: usize) {
         }
         let start = Instant::now();
         SetProcessDpiAwarenessContext(-4);
-        assert!(CoInitializeEx(0, 2) >= 0);
         let (engine, mut app) = App::open(base, 0, true, login).unwrap();
+        assert!(engine._apartment.0);
+        if login {
+            assert!(app.first_buffer.is_none());
+        }
         if glass {
             app.root.options().field("Appearance").set("DesktopTransparency", 38);
         }
@@ -309,6 +339,7 @@ unsafe fn suite(base: &Path, total: usize) {
             app.present_panel(true);
         }
         let panel = start.elapsed();
+        assert!(app.first_buffer.is_none());
         assert!(app.idle.presented && visible(app.windows[PANEL]) && app.root.apps().len() == total);
         assert!(!app.hits[PANEL].is_empty());
         assert_eq!(app.glass_opacity().is_some(), glass);
@@ -318,9 +349,9 @@ unsafe fn suite(base: &Path, total: usize) {
         let ready = start.elapsed();
         let dock = Instant::now();
         app.action(DOCK, A::Settings);
-        let show = dock.elapsed();
-        app.paint(PREFS);
         let settings = dock.elapsed();
+        let show = PREFS_SHOWN.get().unwrap().duration_since(dock);
+        assert!(!app.hits[PREFS].is_empty());
         assert!(visible(app.windows[PREFS]) && !visible(app.windows[PANEL]));
         log(&format!(
             "bench n={total} init_us={} panel_us={} ready_us={} show_us={} settings_us={} {} visible_us={} prepared_us={} login={login} glass={glass}",
@@ -330,21 +361,22 @@ unsafe fn suite(base: &Path, total: usize) {
         ));
         drop(app);
         drop(engine);
-        CoUninitialize();
         return;
     }
     let then = Instant::now();
     SetProcessDpiAwarenessContext(-4);
-    assert!(CoInitializeEx(0, 2) >= 0);
     let (engine, mut app) = App::open(base, 0, true, false).unwrap();
+    assert!(engine._apartment.0);
     assert_eq!(fs::read(app.store.directory().join("calendar.json")).unwrap(), b"[]");
     let open = then.elapsed();
+    assert!(app.first_buffer.is_some());
     assert!(app.tile_surface.is_some());
     assert_eq!(app.root.apps().len(), total);
     assert!([INBOX, PHONE, WIDGETS, BAR, PET].iter().all(|&i| app.windows[i] == 0));
     assert_eq!(app.initials.len(), total);
     assert!(app.alphabet[crate::data::initial("测试") as usize]);
     app.present_panel(true);
+    assert!(app.first_buffer.is_none());
     let panel = then.elapsed();
     assert!([PREFS, DOCK, ISLAND].iter().all(|&i| app.windows[i] == 0));
     app.start_desktop().unwrap();
@@ -359,8 +391,8 @@ unsafe fn suite(base: &Path, total: usize) {
     assert_eq!(app.root.groups(), vec!["工具"]);
     let settings_start = Instant::now();
     app.action(DOCK, A::Settings);
-    let settings_visible = settings_start.elapsed();
-    app.paint(PREFS);
+    let settings_visible = PREFS_SHOWN.get().unwrap().duration_since(settings_start);
+    assert!(!app.hits[PREFS].is_empty());
     log(&format!("dock_settings={:?} {}", settings_start.elapsed(), memory()));
     log(&format!("dock_show={settings_visible:?}"));
     assert_eq!(fs::read_to_string(app.store.directory().join("library.json")).unwrap(), json);
@@ -381,8 +413,8 @@ unsafe fn suite(base: &Path, total: usize) {
             app.paint(DOCK);
             let start = Instant::now();
             app.action(DOCK, A::Settings);
-            app.paint(PREFS);
             settings.push(start.elapsed());
+            assert!(PREFS_SHOWN.get().unwrap() >= start && !app.hits[PREFS].is_empty());
             assert!(visible(app.windows[PREFS]));
             app.expand(true);
             app.paint(ISLAND);
@@ -416,6 +448,8 @@ unsafe fn suite(base: &Path, total: usize) {
         app.finish(false);
         app.show_panel();
         Worker::check_large_grid(app.windows[PANEL]);
+        check_wake();
+        log("PASS 32 immediate shortcut wakes interleaved with queued input");
         capture(&mut app, base, PANEL, "panel-pages");
         click(&mut app, PANEL, A::Turn(1));
         let page_offset = app.offset;
@@ -502,8 +536,8 @@ unsafe fn suite(base: &Path, total: usize) {
             assert_eq!(tiles, 0);
             assert!(pending + cached <= app.root.pins().len() + app.tasks.len());
             log(&format!("hidden idle {}", memory()));
-            // Advance the monotonic clock only after the real idle sample,
-            // keeping comparisons with earlier builds independent of paging.
+            // Compare private commit before and after the actual heap
+            // reclamation. Never manufacture a low result by paging out UI.
             let due = app.idle.release_at.unwrap();
             app.expanded = true;
             app.release_idle_panel(due);
@@ -524,6 +558,20 @@ unsafe fn suite(base: &Path, total: usize) {
             let trim = app.idle.trim_at.unwrap();
             app.release_idle_panel(trim);
             assert_eq!(app.idle.last_trim, Some(trim));
+            log(&format!("heap reclaim {}", memory()));
+            assert!(app.worker.icons_sleeping() || app.worker.cached().0 != 0);
+            for cycle in 1..=5 {
+                app.show_panel();
+                app.paint(PANEL);
+                assert!(!app.hits[PANEL].is_empty());
+                app.action(DOCK, A::Settings);
+                assert!(!app.hits[PREFS].is_empty());
+                assert!(visible(app.windows[PREFS]));
+                app.finish(false);
+                flush(&mut app);
+                assert!(app.worker.cached().2 == 0 && !app.wall.ready());
+                log(&format!("reopen after reclaim cycle={cycle} {}", memory()));
+            }
             app.idle.arm(trim);
             app.release_idle_panel(trim + Duration::from_secs(30));
             assert!(app.idle.trim_at.is_none());
@@ -1053,7 +1101,6 @@ unsafe fn suite(base: &Path, total: usize) {
     drop(app);
     assert_eq!(fs::read(original_calendar).unwrap(), b"[]");
     drop(engine);
-    CoUninitialize();
     if let Some(path) = env::var_os("QIGE_VERIFY_IMPORT") {
         let imported = crate::data::read(Path::new(&path)).unwrap();
         log(&format!("read-only import: {} items, {} pins", imported.apps().len(), imported.pins().len()));

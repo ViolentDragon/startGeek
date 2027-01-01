@@ -144,6 +144,9 @@ impl App {
                         self.offset = pos.min(self.view.len().saturating_sub(ROWS));
                     }
                     count += 1;
+                    if count == selected.len() {
+                        break;
+                    }
                 }
             }
             if count == selected.len() {
@@ -175,10 +178,33 @@ impl App {
     }
     fn chosen_ids(&self) -> Vec<usize> {
         // Restrict all bulk actions to the current results, in visual order.
-        self.view.iter().copied().filter(|&i| i < self.root.apps().len() && self.chosen(i)).collect()
+        let count = self.chosen_len();
+        if count == 0 {
+            return Vec::new();
+        }
+        let len = self.root.apps().len();
+        let mut ids = Vec::with_capacity(count.min(self.view.len()));
+        for &id in &self.view {
+            if id < len && self.chosen(id) {
+                ids.push(id);
+                if ids.len() == count {
+                    break;
+                }
+            }
+        }
+        ids
     }
     fn select_with(&mut self, id: usize, ctrl: bool, shift: bool) {
-        let Some(position) = self.view.iter().position(|&i| i == id) else { return };
+        // A pointer hit is normally in the five visible rows, including
+        // when the user has scrolled to the end of a large library.
+        let position = self.view
+            .iter()
+            .skip(self.offset)
+            .take(ROWS)
+            .position(|&i| i == id)
+            .map(|row| self.offset + row)
+            .or_else(|| self.view.iter().position(|&i| i == id));
+        let Some(position) = position else { return };
         self.select_position(position, ctrl, shift);
     }
     fn select_position(&mut self, position: usize, ctrl: bool, shift: bool) {
@@ -527,8 +553,16 @@ impl App {
         if from >= self.groups.len() {
             return;
         }
-        let mut order = self.groups.clone();
-        order.swap(from, to);
+        // Imported profiles may omit some groups or contain duplicates. Only
+        // materialize a complete order if it is not already synchronized.
+        let order = self.root.get("CategoryOrder").array();
+        if order.len() != self.groups.len() || !order.iter().zip(&self.groups).all(|(a, b)| a.string() == b) {
+            let labels = self.groups.iter().map(|s| Value::from(s.as_str())).collect();
+            self.root.set("CategoryOrder", Value::list(labels));
+        }
+        self.root.field("CategoryOrder").edit().swap(from, to);
+        self.groups.swap(from, to);
+        self.group_counts.swap(from, to);
         self.group = if self.group == from + 1 {
             to + 1
         } else if self.group == to + 1 {
@@ -536,12 +570,9 @@ impl App {
         } else {
             self.group
         };
-        self.order_groups(&order);
-        // The current group and all entries are unchanged. Resorting the
-        // entire library for each press of Up or Down would stall large lists.
-        self.groups = order;
+        // The visible entries and desktop layout are unchanged. The caller
+        // redraws the settings list, and the panel reads this order on show.
         self.editor.group_at(to, self.groups.len());
-        self.layout();
     }
     fn edit_group(&mut self, new: Option<&str>) -> bool {
         let at = self.editor.group;
@@ -555,7 +586,7 @@ impl App {
         let mut order = self.groups.clone();
         let mut changed = 0;
         let same = |entry: &Value| !entry.flag("AllOnly") && same_group(entry.text("Category"), &old);
-        if self.root.apps().iter().any(&same) {
+        if self.group_counts[at] != 0 {
             for entry in self.root.entries().iter_mut().filter(|e| same(e)) {
                 entry.set("Category", new.unwrap_or(""));
                 changed += 1;
@@ -782,12 +813,7 @@ impl App {
                     let Some(old) = self.groups.get(self.editor.group).filter(|s| !s.is_empty()) else {
                         return;
                     };
-                    let count = self
-                        .root
-                        .apps()
-                        .iter()
-                        .filter(|e| !e.flag("AllOnly") && same_group(e.text("Category"), old))
-                        .count();
+                    let count = self.group_counts[self.editor.group];
                     let msg = if count == 0 {
                         format!("删除空分组「{old}」？")
                     } else {

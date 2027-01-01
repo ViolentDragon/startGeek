@@ -274,12 +274,69 @@ impl PanelIdle {
     }
     fn arm(&mut self, now: Instant) {
         self.cancel();
-        self.release_at = Some(now + std::time::Duration::from_secs(30));
+        self.release_at = Some(now + std::time::Duration::from_secs(2));
+    }
+}
+// Initializing the UI apartment may load several DLLs. Do it on the owning
+// thread while the independent library reader is already working. The field
+// order keeps COM available through GDI+ shutdown, including error paths.
+pub(crate) struct UiResources {
+    _graphics: Engine,
+    _apartment: UiApartment,
+}
+struct UiApartment(bool, std::marker::PhantomData<Rc<()>>);
+impl Drop for UiApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize(); }
+        }
+    }
+}
+
+// A second launch signals an auto-reset event. Wait for it in the same
+// queue as ordinary messages instead of sampling it after each timer tick.
+enum Input {
+    Wake,
+    Message,
+    Quit,
+}
+fn next_input(wake: H, msg: &mut Msg) -> Result<Input, String> {
+    extern "system" {
+        fn MsgWaitForMultipleObjectsEx(n: u32, handles: *const H, ms: u32, mask: u32, flags: u32) -> u32;
+        fn PeekMessageW(msg: &mut Msg, hwnd: H, first: u32, last: u32, remove: u32) -> i32;
+    }
+    unsafe {
+        if wake == 0 {
+            return match GetMessageW(msg, 0, 0, 0) {
+                0 => Ok(Input::Quit),
+                -1 => Err(std::io::Error::last_os_error().to_string()),
+                _ => Ok(Input::Message),
+            };
+        }
+        loop {
+            // MWMO_INPUTAVAILABLE can return a queued paint before a signal
+            // already present at entry. Give the shortcut priority even
+            // during sustained mouse motion and animated Dock redraws.
+            if WaitForSingleObject(wake, 0) == 0 {
+                return Ok(Input::Wake);
+            }
+            if PeekMessageW(msg, 0, 0, 0, 1) != 0 {
+                return Ok(if msg.id == 0x12 { Input::Quit } else { Input::Message });
+            }
+            // QS_ALLINPUT | MWMO_INPUTAVAILABLE. A sent message can be
+            // dispatched inside PeekMessage without returning a queued MSG.
+            match MsgWaitForMultipleObjectsEx(1, &wake, u32::MAX, 0x04ff, 4) {
+                0 => return Ok(Input::Wake),
+                1 => continue,
+                _ => return Err(std::io::Error::last_os_error().to_string()),
+            }
+        }
     }
 }
 pub(crate) struct App {
     frame: panel_frame::Frame,
     tile_surface: Option<TileSurface>,
+    first_buffer: Option<FirstBuffer>,
     pref_focus: Action,
     idle: PanelIdle,
     pub(crate) windows: [H; WINDOW_COUNT],
@@ -414,8 +471,12 @@ impl App {
     fn prepare_windows(
         windows: &mut [H; WINDOW_COUNT],
         controls: &mut [H; 4],
-    ) -> Result<(Engine, H), String> {
-        let engine = Engine::new().ok_or("无法初始化绘图引擎")?;
+    ) -> Result<(UiResources, H), String> {
+        let apartment = UiApartment(unsafe { CoInitializeEx(0, 2) } >= 0, std::marker::PhantomData);
+        let engine = UiResources {
+            _graphics: Engine::new().ok_or("无法初始化绘图引擎")?,
+            _apartment: apartment,
+        };
         let logo;
         unsafe {
             let module = GetModuleHandleW(std::ptr::null());
@@ -524,15 +585,20 @@ impl App {
             .min((area.h() - 16) as f32 / 690.)
             .max(0.45)
     }
-    pub(crate) fn open(base: &Path, wake: H, testing: bool, startup: bool) -> Result<(Engine, Self), String> {
+    pub(crate) fn open(base: &Path, wake: H, testing: bool, startup: bool) -> Result<(UiResources, Self), String> {
         let (mut windows, mut controls) = ([0; WINDOW_COUNT], [0; 4]);
         // Let whichever side finishes first precompute the shared icon plate.
         // A tray-only startup should allocate nothing for the hidden grid.
         let plate = std::sync::OnceLock::new();
-        let scale = (!startup).then(|| Self::layout_dpi(workarea()));
-        let warm = || {
-            if let Some(dpi) = scale {
-                plate.get_or_init(|| TileSurface::new(dpi));
+        let first = std::sync::OnceLock::new();
+        let area = (!startup).then(workarea);
+        let scale = area.map(Self::layout_dpi);
+        let warm = |tiles| {
+            if let (Some(area), Some(dpi)) = (area, scale) {
+                if tiles {
+                    plate.get_or_init(|| TileSurface::new(dpi));
+                }
+                first.get_or_init(|| FirstBuffer::prepare(panel_frame::initial_size(area, dpi)));
             }
         };
         // Build the initial view while USER32 creates the windows. No HWND,
@@ -564,9 +630,7 @@ impl App {
                     };
                     (visible, Some(all))
                 };
-                if !view.is_empty() {
-                    warm();
-                }
+                warm(!view.is_empty());
                 Ok::<_, String>((store, root, groups, counts, initials, group, view, reserve))
             };
             if let Ok(worker) =
@@ -574,7 +638,7 @@ impl App {
             {
                 let ui = Self::prepare_windows(&mut windows, &mut controls);
                 if !worker.is_finished() {
-                    warm();
+                    warm(true);
                 }
                 let library = worker.join().map_err(|_| "无法读取收纳库")??;
                 return Ok::<_, String>((ui?, library));
@@ -594,6 +658,7 @@ impl App {
         let mut app = App {
             frame: Default::default(),
             tile_surface: if view.is_empty() { None } else { plate.into_inner() },
+            first_buffer: first.into_inner().flatten(),
             pref_focus: A::None,
             windows,
             controls,
@@ -757,7 +822,8 @@ impl App {
         // This keeps first-use font and bitmap work out of the visible gap.
         let first = !self.idle.presented && !visible(h);
         let fonts = self.fonts.clone();
-        let mut frame = if first { Canvas::create(h, self.dpi, &fonts, false) } else { None };
+        let buffer = self.first_buffer.take();
+        let mut frame = if first { Canvas::with_buffer(h, self.dpi, &fonts, false, buffer) } else { None };
         if let Some(c) = frame.as_mut() {
             let mut hits = std::mem::take(&mut self.hits[PANEL]);
             hits.clear();
@@ -816,7 +882,8 @@ impl App {
         use std::time::Duration;
         extern "system" {
             fn GetCapture() -> H;
-            fn K32EmptyWorkingSet(process: H) -> i32;
+            fn GetProcessHeap() -> H;
+            fn HeapSetInformation(heap: H, class: u32, data: *mut u32, len: usize) -> i32;
         }
         let release = self.idle.release_at.is_some_and(|due| now >= due);
         if !release && !self.idle.trim_at.is_some_and(|due| now >= due) {
@@ -843,17 +910,22 @@ impl App {
             || [DOCK, BAR, ISLAND].iter().any(|&i| self.hover[i] != A::None);
         self.idle.cancel();
         if busy {
-            if release {
-                self.idle.arm(now);
-            }
+            self.idle.arm(now);
             return;
         }
         if release {
             self.wall.clear();
             self.gallery.clear();
             self.release_list_icons();
+            self.worker.release_idle();
             for i in [PANEL, PREFS, ENTRY] {
                 self.hits[i] = Vec::new();
+            }
+            if self.query.is_empty() {
+                self.query = String::new();
+            }
+            if self.status.is_empty() {
+                self.status = String::new();
             }
             if self.index.items.is_empty() {
                 self.index.items = Vec::new();
@@ -861,26 +933,40 @@ impl App {
             if self
                 .idle
                 .last_trim
-                .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(300))
+                .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(60))
             {
                 self.idle.trim_at = Some(now + Duration::from_millis(1200));
             }
         } else {
-            // Current process only. Never page out a busy window or trim on
-            // every tick. A new show cancels both stages.
+            // Release empty heap segments only, keeping DLLs, mapped images
+            // and hot UI pages resident for the next Dock or hotkey request.
+            // HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: 1, Flags: 0 }.
             self.idle.last_trim = Some(now);
+            self.worker.release_idle();
+            let mut info = [1u32, 0];
             unsafe {
-                K32EmptyWorkingSet(-1);
+                HeapSetInformation(GetProcessHeap(), 3, info.as_mut_ptr(), std::mem::size_of_val(&info));
             }
         }
     }
     fn release_list_icons(&mut self) {
         self.worker.clear_images();
-        let pins = self.root.pins();
-        let tasks = &self.tasks;
-        self.worker.retain_icons(|path| {
-            pins.iter().any(|p| p.string() == path) || tasks.iter().any(|t| t.path == path)
-        });
+        Self::retain_desktop_icons(&mut self.worker, &self.root, &self.tasks, &[]);
+    }
+    fn retain_desktop_icons(worker: &mut Worker, root: &Value, tasks: &[Task], rows: &[Option<&str>]) {
+        let pins = root.pins();
+        if pins.len() + tasks.len() > 24 && worker.icon_count() > 12 {
+            let keep: HashSet<_> = pins.iter().map(Value::string)
+                .chain(tasks.iter().map(|t| t.path.as_str()))
+                .chain(rows.iter().flatten().copied())
+                .collect();
+            worker.retain_icons(|path| keep.contains(path));
+        } else {
+            worker.retain_icons(|path| {
+                rows.contains(&Some(path)) || pins.iter().any(|p| p.string() == path)
+                    || tasks.iter().any(|t| t.path == path)
+            });
+        }
     }
     fn reset_panel_view(&mut self) {
         self.end_frame_drag();
@@ -945,14 +1031,8 @@ impl App {
                 }
                 self.view.get(row).and_then(|&id| apps.get(id)).map(|app| app.text("Target"))
             });
-            let kept = |path: &str| rows.contains(&Some(path));
-            self.worker.retain_images(kept);
-            let pins = self.root.pins();
-            self.worker.retain_icons(|path| {
-                kept(path)
-                    || pins.iter().any(|p| p.string() == path)
-                    || self.tasks.iter().any(|t| t.path == path)
-            });
+            self.worker.retain_images(|path| rows.contains(&Some(path)));
+            Self::retain_desktop_icons(&mut self.worker, &self.root, &self.tasks, &rows);
         }
         if self.page == 2 && page != 2 {
             self.discard_pet_preview();
@@ -980,20 +1060,45 @@ impl App {
         self.inputs();
         let prefs = self.windows[PREFS];
         let panel = self.windows[PANEL];
+        // Build the default page in its normal single-use buffer while
+        // the previous view is still intact. Do not retain a screenshot
+        // of the library or block its first paint on foreground activation.
+        let fonts = self.fonts.clone();
+        let mut frame = if page == 0 && !visible(prefs) {
+            Canvas::create(prefs, self.dpi, &fonts, false)
+        } else {
+            None
+        };
+        if let Some(c) = frame.as_mut() {
+            let mut hits = std::mem::take(&mut self.hits[PREFS]);
+            hits.clear();
+            self.preferences(c, &mut hits);
+            self.hits[PREFS] = hits;
+            c.finish_hidden_frame();
+        }
         // Hiding the sole visible app window first can block in USER32 for
         // hundreds of milliseconds. Publish both visibility changes together.
-        if replace_panel && swap_windows(panel, prefs) {
-            if !self.testing {
-                unsafe {
-                    SetForegroundWindow(prefs);
-                    SetFocus(prefs);
-                }
+        if !replace_panel || !swap_windows(panel, prefs) {
+            const SHOW: u32 = 0x01 | 0x02 | 0x10 | 0x40 | 0x100 | 0x400 | 0x2000;
+            if frame.is_none() || unsafe { SetWindowPos(prefs, 0, 0, 0, 0, 0, SHOW) } == 0 {
+                show(prefs, false);
             }
-            redraw(prefs);
-        } else {
-            show(prefs, !self.testing);
             if replace_panel && visible(prefs) {
                 withdraw(panel);
+            }
+        }
+        #[cfg(native_test)]
+        check::PREFS_SHOWN.set(Some(Instant::now()));
+        if frame.is_some() && visible(prefs) {
+            unsafe { ValidateRect(prefs, 0); }
+            drop(frame);
+        } else {
+            redraw(prefs);
+        }
+        if !self.testing {
+            unsafe {
+                SetForegroundWindow(prefs);
+                SetFocus(prefs);
             }
         }
     }
@@ -1646,9 +1751,6 @@ impl App {
         if self.wall.finished() {
             redraw(self.windows[PANEL]);
         }
-        if self.wake != 0 && unsafe { WaitForSingleObject(self.wake, 0) } == 0 {
-            self.toggle_panel();
-        }
         let p = cursor();
         for (i, &h) in self.windows.iter().enumerate() {
             if !matches!(i, TOOLS | CARDS) && self.hover[i] != A::None && !bounds(h).inside(p) {
@@ -2017,7 +2119,16 @@ impl App {
         self.start_events()?;
         let mut m = Msg::default();
         let mut hints = hints::Hints::default();
-        while self.running && unsafe { GetMessageW(&mut m, 0, 0, 0) } > 0 {
+        while self.running {
+            match next_input(self.wake, &mut m)? {
+                Input::Quit => break,
+                Input::Wake => {
+                    self.toggle_panel();
+                    self.drain();
+                    continue;
+                }
+                Input::Message => {}
+            }
             if self.prompt == A::EditSoftware && m.id == 0x20a {
                 self.entry_wheel((m.w >> 16) as i16 > 0);
                 continue;
@@ -2199,7 +2310,6 @@ pub(crate) fn run() -> i32 {
             1 => {}
             _ => return 1,
         }
-        let com = CoInitializeEx(0, 2) >= 0;
         let result = (|| {
             let base = std::env::var_os("LOCALAPPDATA").ok_or("缺少本地应用数据目录")?;
             let (_graphics, mut app) = App::open(Path::new(&base), wake as H, false, startup)?;
@@ -2207,9 +2317,6 @@ pub(crate) fn run() -> i32 {
         })();
         if let Err(e) = &result {
             tip(0, e);
-        }
-        if com {
-            CoUninitialize();
         }
         CloseHandle(wake as H);
         result.is_err() as i32

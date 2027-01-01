@@ -133,6 +133,13 @@ impl Picture {
     pub fn tile_check() {
         tile_pixels::check();
         backdrop::check();
+        assert_eq!(Canvas::solid_ink(0x000000, 0), 0xffffff);
+        assert_eq!(Canvas::solid_ink(0xffffff, 0), 0);
+        assert_eq!(Canvas::solid_ink(0x757575, 0), 0xffffff);
+        assert_eq!(Canvas::solid_ink(0x767676, 0), 0);
+        assert_eq!(Canvas::solid_ink(0, 100), Canvas::solid_ink(0xffffff, 100));
+        assert_eq!(Canvas::backdrop_pixel(0x123456, 255), 0xff123456);
+        assert_eq!(Canvas::backdrop_pixel(0x123456, 127), 0x7f091a2b);
         let tile = Self::tile(WALLS[0].2).unwrap();
         assert_eq!(tile.w.max(tile.h), 160);
         assert_eq!(tile.stream, 0);
@@ -285,7 +292,7 @@ impl Backdrop {
         }
         true
     }
-    pub fn paint(
+    pub fn frame_for(
         &mut self,
         c: &Canvas,
         id: usize,
@@ -293,20 +300,15 @@ impl Backdrop {
         fit: i32,
         bg: u32,
         opacity: i32,
-    ) {
+    ) -> Option<&[u8]> {
         let (w, h) = (c.width, c.height);
         if self.size != (w, h) {
             self.clear();
             self.size = (w, h);
         }
         self.finished();
-        if let Some(frame) = &self.frame {
-            c.background(Some(frame), bg);
-            return;
-        }
-        c.background(None, bg);
-        if opacity == 0 || self.job.is_some() || !self.stale {
-            return;
+        if self.frame.is_some() || opacity == 0 || self.job.is_some() || !self.stale {
+            return self.frame.as_deref();
         }
         self.stale = false;
         // Present text and icons before competing with WIC for CPU and disk.
@@ -315,6 +317,7 @@ impl Backdrop {
         unsafe {
             PostMessageW(c.window, crate::work::READY, 0, 0);
         }
+        None
     }
     pub fn start_pending(&mut self) {
         let Some((window, id, custom, fit, bg, opacity)) = self.pending.take() else {
@@ -573,6 +576,47 @@ impl TileSurface {
         Self { dpi, side, normal, empty }
     }
 }
+pub const PANEL_BASE: u32 = 0xdfebfa;
+
+// A process-owned DIB, never selected into a DC until the UI thread
+// consumes it. Joining the reader publishes all writes to these pixels.
+pub struct FirstBuffer {
+    size: (i32, i32),
+    bitmap: H,
+    pixels: *mut u8,
+}
+// The pointer is private and only accessible by taking sole ownership.
+unsafe impl Send for FirstBuffer {}
+unsafe impl Sync for FirstBuffer {}
+impl FirstBuffer {
+    pub fn prepare(size: (i32, i32)) -> Option<Self> {
+        let (w, h) = size;
+        if w <= 0 || h <= 0 || w as i64 * h as i64 > 8_388_608 {
+            return None;
+        }
+        let (bitmap, pixels) = dib(0, w, h);
+        let buffer = Self { size, bitmap, pixels };
+        if bitmap == 0 || pixels.is_null() {
+            return None;
+        }
+        unsafe { std::slice::from_raw_parts_mut(pixels.cast::<u32>(), (w * h) as usize) }.fill(PANEL_BASE);
+        Some(buffer)
+    }
+}
+impl Drop for FirstBuffer {
+    fn drop(&mut self) {
+        if self.bitmap != 0 {
+            unsafe { DeleteObject(self.bitmap); }
+        }
+    }
+}
+fn dib(dc: H, w: i32, h: i32) -> (H, *mut u8) {
+    let mut pixels = std::ptr::null_mut();
+    let header = [40, w, -h, 1 | (32 << 16), 0, 0, 0, 0, 0, 0];
+    let bmp = unsafe { CreateDIBSection(dc, header.as_ptr(), 0, &mut pixels, 0, 0) };
+    (bmp, pixels)
+}
+
 pub struct Canvas<'a> {
     window: H,
     pub dc: H,
@@ -580,6 +624,7 @@ pub struct Canvas<'a> {
     layered: std::cell::Cell<bool>,
     opacity: std::cell::Cell<u8>,
     pixels: *mut u8,
+    prefilled: bool,
     transparent: bool,
     screen: H,
     bmp: H,
@@ -604,6 +649,11 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn create(window: H, dpi: f32, fonts: &'a Fonts, transparent: bool) -> Option<Self> {
+        Self::with_buffer(window, dpi, fonts, transparent, None)
+    }
+    pub fn with_buffer(
+        window: H, dpi: f32, fonts: &'a Fonts, transparent: bool, first: Option<FirstBuffer>,
+    ) -> Option<Self> {
         let b = client(window);
         if b.w() <= 0 || b.h() <= 0 {
             return None;
@@ -614,11 +664,15 @@ impl<'a> Canvas<'a> {
                 return None;
             }
             let dc = CreateCompatibleDC(screen);
-            let mut pixels = std::ptr::null_mut();
             // GDI text and antialiased GDI+ shapes share a top-down bitmap.
-            // Avoid a device bitmap readback for every translucent icon tile.
-            let header = [40, b.w(), -b.h(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0];
-            let bmp = CreateDIBSection(screen, header.as_ptr(), 0, &mut pixels, 0, 0);
+            // Reserving the top bar may have changed the predicted size.
+            let first = first.filter(|v| !transparent && v.size == (b.w(), b.h()));
+            let prefilled = first.is_some();
+            let (bmp, pixels) = if let Some(mut prepared) = first {
+                (std::mem::take(&mut prepared.bitmap), prepared.pixels)
+            } else {
+                dib(screen, b.w(), b.h())
+            };
             if dc == 0 || bmp == 0 {
                 if dc != 0 {
                     DeleteDC(dc);
@@ -648,6 +702,7 @@ impl<'a> Canvas<'a> {
                 layered: std::cell::Cell::new(transparent),
                 opacity: std::cell::Cell::new(255),
                 pixels,
+                prefilled,
                 transparent,
                 screen,
                 bmp,
@@ -703,12 +758,30 @@ impl<'a> Canvas<'a> {
             dst.fill(rgb & 0xffffff);
         }
     }
+    fn backdrop_pixel(p: u32, a: u32) -> u32 {
+        let scale = |mask| (((p & mask) * (a + 1)) >> 8) & mask;
+        scale(0xff00ff) | scale(0xff00) | (a << 24)
+    }
+    fn backdrop_alpha(&self, transparency: i32, fade: u8) -> u32 {
+        self.layered.set(true);
+        self.opacity.set(fade);
+        ((100 - transparency.clamp(0, 100)) * 255 / 100).max(1) as u32
+    }
+    // The untextured first frame can tag the entire surface in one fill.
+    pub fn solid_background(&self, bg: u32, transparency: i32, fade: Option<u8>) {
+        debug_assert!(!self.transparent);
+        let bg = bg & 0xffffff;
+        let p = fade.map_or(bg, |f| Self::backdrop_pixel(bg, self.backdrop_alpha(transparency, f)));
+        if self.prefilled && p == PANEL_BASE {
+            return;
+        }
+        let len = self.width as usize * self.height as usize;
+        unsafe { std::slice::from_raw_parts_mut(self.pixels.cast::<u32>(), len) }.fill(p);
+    }
     // Tag only the background. Text, tiles and the edit control are painted
     // afterwards and stay opaque. No desktop capture or extra full-size bitmap.
     pub fn mark_backdrop(&self, transparency: i32, fade: u8) {
-        self.layered.set(true);
-        self.opacity.set(fade);
-        let a = ((100 - transparency.clamp(0, 100)) * 255 / 100).max(1) as u32;
+        let a = self.backdrop_alpha(transparency, fade);
         let pixels = unsafe {
             std::slice::from_raw_parts_mut(
                 self.pixels.cast::<u32>(),
@@ -716,13 +789,12 @@ impl<'a> Canvas<'a> {
             )
         };
         for p in pixels {
-            let scale = |mask| (((*p & mask) * (a + 1)) >> 8) & mask;
-            *p = scale(0xff00ff) | scale(0xff00) | (a << 24);
+            *p = Self::backdrop_pixel(*p, a);
         }
     }
     // LabelContrast.At: sample the original 6-DIP grid directly from the
     // first layer before painting tiles, without a second full screen bitmap.
-    pub fn ink(&self, b: Rect, transparency: i32) -> u32 {
+    fn luminance(transparency: i32) -> impl Fn(u32) -> f64 {
         static LINEAR: std::sync::LazyLock<[f64; 256]> = std::sync::LazyLock::new(|| {
             std::array::from_fn(|i| {
                 if i <= 10 {
@@ -734,6 +806,17 @@ impl<'a> Canvas<'a> {
         });
         let alpha = (100 - transparency.clamp(0, 100)) as usize * 255 / 100;
         let grey = (255 - alpha) / 2;
+        let linear = &*LINEAR;
+        move |p| {
+            let value = |s: u32| linear[((p >> s) & 255) as usize * alpha / 255 + grey];
+            0.2126 * value(16) + 0.7152 * value(8) + 0.0722 * value(0)
+        }
+    }
+    pub fn solid_ink(bg: u32, transparency: i32) -> u32 {
+        if Self::luminance(transparency)(bg) < 0.17913 { 0xffffff } else { 0 }
+    }
+    pub fn ink(&self, b: Rect, transparency: i32) -> u32 {
+        let luminance = Self::luminance(transparency);
         let mut light = 0.;
         let mut count = 0;
         for y in (b.y.max(0) / 6)..((b.bottom + 5) / 6) {
@@ -743,8 +826,7 @@ impl<'a> Canvas<'a> {
                 let p = unsafe {
                     *self.pixels.cast::<u32>().add(sy as usize * self.width as usize + sx as usize)
                 };
-                let value = |s: u32| LINEAR[((p >> s) & 255) as usize * alpha / 255 + grey];
-                light += 0.2126 * value(16) + 0.7152 * value(8) + 0.0722 * value(0);
+                light += luminance(p);
                 count += 1;
             }
         }
@@ -1103,7 +1185,19 @@ impl<'a> Canvas<'a> {
     fn label_width(&self, s: &str, size: i32, weight: i32) -> i32 {
         let font = self.fonts.get(scale(size, self.dpi), weight);
         let mut area = rect(0, 0, 0, 0);
-        let units = wide(s);
+        // Use the stack for short labels, just as when drawing them. Keep
+        // the terminating NUL here because this call measures with -1.
+        let mut local = [0u16; 96];
+        let long;
+        let units = if s.len() < local.len() {
+            for (dest, ch) in local.iter_mut().zip(s.encode_utf16()) {
+                *dest = ch;
+            }
+            local.as_slice()
+        } else {
+            long = wide(s);
+            long.as_slice()
+        };
         unsafe {
             let prev = SelectObject(self.dc, font);
             DrawTextW(self.dc, units.as_ptr(), -1, &mut area, 0x800 | 0x400 | 0x20);

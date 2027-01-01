@@ -499,7 +499,9 @@ impl App {
         } else {
             format!("{} 项  ·  已选 {} 项", self.view.len(), selected)
         };
-        let badge = rect(317, 19, (count.chars().count() as i32 * 8 + 18).min(148), 22);
+        // The selected count may contain two five- or six-digit numbers.
+        // Use the available header space before the Add button.
+        let badge = rect(317, 19, (count.chars().count() as i32 * 8 + 18).min(380), 22);
         c.fill(badge, 7, f.s.soft);
         c.center(badge, &count, 12, f.s.body);
         f.icon_button(rect(717, 12, 103, 36), A::Add, 0xe710, "添加软件", false);

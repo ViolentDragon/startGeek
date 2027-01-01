@@ -105,6 +105,7 @@ pub struct Worker {
     tx: Sender<ResultItem>,
     request: mpsc::SyncSender<()>,
     initial_requests: Option<Receiver<()>>,
+    parked: Arc<std::sync::atomic::AtomicBool>,
     queue: Arc<Mutex<VecDeque<Weak<str>>>>,
     launches: Arc<()>,
     panel: H,
@@ -136,6 +137,7 @@ impl Worker {
             rx,
             request,
             initial_requests: Some(requests),
+            parked: Default::default(),
             queue: Default::default(),
             launches: Arc::new(()),
             panel,
@@ -159,6 +161,7 @@ impl Worker {
         }
         let Some(requests) = self.initial_requests.take() else { return };
         let queue = self.queue.clone();
+        let parked = self.parked.clone();
         let sender = self.tx.clone();
         let panel = self.panel;
         thread::spawn(move || unsafe {
@@ -169,7 +172,10 @@ impl Worker {
             loop {
                 let job = queue.lock().unwrap().pop_front();
                 let Some(job) = job else {
-                    if requests.recv().is_err() {
+                    parked.store(true, std::sync::atomic::Ordering::Release);
+                    let signal = requests.recv();
+                    parked.store(false, std::sync::atomic::Ordering::Release);
+                    if signal.is_err() {
                         break;
                     }
                     continue;
@@ -245,6 +251,9 @@ impl Worker {
             // drops. Prune immediately even if the Shell thread is blocked.
             self.queue.lock().unwrap().retain(|job| job.strong_count() != 0);
         }
+    }
+    pub fn icon_count(&self) -> usize {
+        self.cache.len() + self.pending.len()
     }
     pub fn retain_icons(&mut self, keep: impl Fn(&str) -> bool) {
         self.retain_pending(|path, _| keep(path));
@@ -532,6 +541,27 @@ impl Worker {
     pub fn clear_images(&mut self) {
         self.images = HashMap::new();
         self.tile_queued = false;
+    }
+    pub fn release_idle(&mut self) {
+        // Retire only a waiting decoder. Never join a Shell call or leave
+        // a blocked network lookup behind on each hide/reopen cycle.
+        if self.pending.is_empty() {
+            self.pending = HashMap::new();
+            if self.initial_requests.is_none()
+                && self.parked.load(std::sync::atomic::Ordering::Acquire)
+            {
+                let (tx, rx) = mpsc::sync_channel(1);
+                self.queue = Default::default();
+                self.parked = Default::default();
+                self.initial_requests = Some(rx);
+                self.request = tx; // disconnect the old waiting receiver
+            }
+        }
+        self.cache.shrink_to_fit();
+    }
+    #[cfg(native_test)]
+    pub fn icons_sleeping(&self) -> bool {
+        self.initial_requests.is_some()
     }
     pub fn launching(&self) -> bool {
         Arc::strong_count(&self.launches) > 1

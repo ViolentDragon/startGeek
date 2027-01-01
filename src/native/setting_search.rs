@@ -394,9 +394,33 @@ impl App {
     pub(crate) fn finder_letters(&self, c: &Canvas, hits: &mut Hits, ink: u32, muted: u32, accent: u32) {
         // filter() already updates the alphabet for the group and query.
         // Only the optional single-letter restriction is applied afterwards.
+        // Measure the two columns with one GDI call. A repaint used to
+        // select/restore the very same font and query metrics 26 times.
+        extern "system" {
+            fn GetTextExtentExPointW(
+                dc: H, text: *const u16, count: i32, max: i32,
+                fit: *mut i32, widths: *mut i32, size: &mut Point,
+            ) -> i32;
+            fn ExtTextOutW(
+                dc: H, x: i32, y: i32, options: u32, clip: *const Rect,
+                text: *const u16, count: u32, dx: *const i32,
+            ) -> i32;
+        }
+        let font = self.fonts.get(scale(11, c.dpi), 400);
+        let old = unsafe { SelectObject(c.dc, font) };
+        let letters: [u16; 26] = std::array::from_fn(|i| 65 + i as u16);
+        let mut widths = [0; 27];
+        let mut extent = Point::default();
+        let mut fit = 0;
+        let measured = old != 0 && unsafe {
+            GetTextExtentExPointW(
+                c.dc, letters.as_ptr(), 26, i32::MAX, &mut fit,
+                widths[1..].as_mut_ptr(), &mut extent,
+            ) != 0
+        } && fit == 26;
+        let mut color = None;
         for (i, &present) in self.alphabet.iter().enumerate().skip(1).take(26) {
             let available = present && (self.letter == 0 || self.letter == i as i32);
-            let text = (64 + i as u8) as char;
             let n = i as i32 - 1;
             let b = rect(897 + n % 2 * 24, 288 + n / 2 * 20, 24, 20);
             let action = A::SearchResult(LETTER + i);
@@ -404,21 +428,28 @@ impl App {
             if hover {
                 c.fill(b.inset(1), 6, accent);
             }
-            c.center(
-                b,
-                text.encode_utf8(&mut [0; 4]),
-                11,
-                if hover {
-                    0xffffff
-                } else if available {
-                    ink
-                } else {
-                    muted
-                },
-            );
+            let fg = if hover { 0xffffff } else if available { ink } else { muted };
+            let area = b.scaled(c.dpi);
+            let w = widths[i] - widths[i - 1];
+            let drawn = measured && unsafe {
+                if color != Some(fg) {
+                    SetTextColor(c.dc, bgr(fg));
+                    color = Some(fg);
+                }
+                ExtTextOutW(
+                    c.dc, area.x + (area.w() - w) / 2, area.y + (area.h() - extent.y) / 2,
+                    4, &area, &letters[i - 1], 1, std::ptr::null(),
+                ) != 0
+            };
+            if !drawn {
+                c.center(b, ((64 + i as u8) as char).encode_utf8(&mut [0; 4]), 11, fg);
+            }
             if available {
                 hits.push((b, action));
             }
+        }
+        if old != 0 {
+            unsafe { SelectObject(c.dc, old); }
         }
     }
     #[cfg(native_test)]

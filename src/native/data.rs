@@ -37,6 +37,44 @@ thread_local! {
     static SCRATCH: RefCell<Vec<(Cow<'static, str>, Value)>> = const {RefCell::new(Vec::new())};
 }
 const SHORT: usize = 30;
+// Keep one compact key per displayed row. A normal profile is bounded to
+// 256 MiB. A much larger unsaved library still gets the same comparison.
+struct SortKey {
+    start: u32,
+    end: u32,
+    index: u32,
+    initial: u8,
+}
+
+fn sort_rows(rows: &mut [usize], apps: &[Value], initials: &[u8]) {
+    if rows.len() < 2 {
+        return;
+    }
+    let mut names = String::with_capacity(rows.len().saturating_mul(18));
+    let mut keys = Vec::with_capacity(rows.len());
+    for &i in rows.iter() {
+        let start = names.len();
+        append_lower(&mut names, apps[i].text("Name"));
+        let (Ok(end), Ok(index)) = (u32::try_from(names.len()), u32::try_from(i)) else {
+            drop(names);
+            drop(keys);
+            rows.sort_by_cached_key(|&j| {
+                (initials.get(j).copied().unwrap_or(27), apps[j].text("Name").to_lowercase())
+            });
+            return;
+        };
+        let initial = initials.get(i).copied().unwrap_or(27);
+        keys.push(SortKey { start: start as u32, end, index, initial });
+    }
+    let bytes = names.as_bytes();
+    let text = |k: &SortKey| &bytes[k.start as usize..k.end as usize];
+    keys.sort_unstable_by(|a, b| {
+        a.initial.cmp(&b.initial).then_with(|| text(a).cmp(text(b))).then_with(|| a.index.cmp(&b.index))
+    });
+    for (row, key) in rows.iter_mut().zip(keys) {
+        *row = key.index as usize;
+    }
+}
 // Only the two UTF-8 constructors below can create an inline string.
 // Keep the length and payload private so reads never need to revalidate it.
 #[derive(Clone, Debug)]
@@ -384,29 +422,30 @@ impl Value {
         if query.is_empty() {
             let mut list: Vec<usize> =
                 if all { (0..apps.len()).collect() } else { candidates.map(|(i, _)| i).collect() };
-            if !self.cfg().flag("CustomTileOrder") {
-                let mut names = String::with_capacity(list.len().saturating_mul(16));
-                let mut keys = Vec::with_capacity(list.len());
-                for &i in &list {
-                    let start = names.len();
-                    append_lower(&mut names, apps[i].text("Name"));
-                    keys.push((initials.get(i).copied().unwrap_or(27), start..names.len(), i));
-                }
-                let names = names.as_bytes();
-                keys.sort_unstable_by(|(a, x, i), (b, y, j)| {
-                    a.cmp(b).then_with(|| names[x.clone()].cmp(&names[y.clone()])).then_with(|| i.cmp(j))
-                });
-                for (i, (_, _, idx)) in list.iter_mut().zip(keys) {
-                    *i = idx;
+            // Candidates are still in file order. Partition new entries
+            // before sorting, so even a full import needs no name keys.
+            let mut promoted = 0;
+            if group.is_none() {
+                if let Some(first) = list.iter().position(|&i| apps[i].flag("IsNew")) {
+                    let mut recent = vec![list[first]];
+                    let mut kept = first;
+                    for j in first + 1..list.len() {
+                        let i = list[j];
+                        if apps[i].flag("IsNew") {
+                            recent.push(i);
+                        } else {
+                            list[kept] = i;
+                            kept += 1;
+                        }
+                    }
+                    promoted = recent.len();
+                    list.copy_within(..kept, promoted);
+                    recent.reverse();
+                    list[..promoted].copy_from_slice(&recent);
                 }
             }
-            // The original "全部" view places newly collected entries first,
-            // newest first, regardless of the sort mode of the remaining rows.
-            if group.is_none() && list.iter().any(|&i| apps[i].flag("IsNew")) {
-                let mut recent: Vec<_> = list.iter().copied().filter(|&i| apps[i].flag("IsNew")).collect();
-                recent.sort_unstable_by(|a, b| b.cmp(a));
-                recent.extend(list.into_iter().filter(|&i| !apps[i].flag("IsNew")));
-                return recent;
+            if !self.cfg().flag("CustomTileOrder") {
+                sort_rows(&mut list[promoted..], apps, initials);
             }
             return list;
         }
@@ -588,6 +627,32 @@ pub fn check_search() {
                         );
                     }
                 }
+            }
+        }
+    }
+    // Exhaust all combinations of old and new rows, including equal folded
+    // names, filtered views and rows intentionally excluded from groups.
+    assert_eq!(std::mem::size_of::<SortKey>(), 16);
+    let initials = [1, 1, 17, 27, 1, 27, 1];
+    for mask in 0..1usize << initials.len() {
+        for (i, row) in root.entries().iter_mut().enumerate() {
+            row.set("IsNew", mask & (1 << i) != 0);
+        }
+        for custom in [false, true] {
+            root.options().set("CustomTileOrder", custom);
+            for (group, letter) in [(None, 0), (None, 1), (Some("游戏"), 0)] {
+                let mut expected: Vec<_> = (0..initials.len()).filter(|&i| {
+                    let row = &root.apps()[i];
+                    (letter == 0 || initials[i] == letter as u8)
+                        && group.is_none_or(|g| !row.flag("AllOnly") && row.text("Category") == g)
+                }).collect();
+                expected.sort_by_key(|&i| {
+                    let row = &root.apps()[i];
+                    let new = group.is_none() && row.flag("IsNew");
+                    let name = if custom || new { String::new() } else { row.text("Name").to_lowercase() };
+                    (!new, if new { usize::MAX - i } else { 0 }, if custom { 0 } else { initials[i] }, name)
+                });
+                assert_eq!(root.matches("", group, letter, &initials), expected);
             }
         }
     }

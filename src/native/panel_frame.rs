@@ -31,12 +31,16 @@ fn cursor_id(edges: u8) -> usize {
     }
 }
 
+pub(super) fn initial_size(area: Rect, dpi: f32) -> (i32, i32) {
+    let px = |n| scale(n, dpi);
+    (px(1180).min((area.w() - px(36)).max(px(720))), px(686).min((area.h() - px(36)).max(px(510))))
+}
+
 impl App {
     pub(super) fn layout_frame(&mut self) {
         let a = self.screen;
         let px = |n| scale(n, self.dpi);
-        let w = px(1180).min((a.w() - px(36)).max(px(720)));
-        let h = px(686).min((a.h() - px(36)).max(px(510)));
+        let (w, h) = initial_size(a, self.dpi);
         let mut b =
             self.frame.normal.unwrap_or_else(|| rect(a.x + (a.w() - w) / 2, a.y + (a.h() - h) / 2, w, h));
         // Keep an accessible caption when the display configuration changes.

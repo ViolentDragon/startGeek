@@ -229,7 +229,7 @@ impl App {
             }
             let scale = 1. + 0.55 * self.letter_progress(n, now);
             let font = (if active { 14. } else { 12. } * scale).round() as i32;
-            c.center(b, &((64 + n as u8) as char).to_string(), font, color);
+            c.center(b, char::from(64 + n as u8).encode_utf8(&mut [0; 4]), font, color);
             if active || self.hover[PANEL] == A::Letter(n) {
                 c.fill(rect(b.x + 6, b.bottom - 3, 10, 1), 0, color);
             }
@@ -347,7 +347,7 @@ impl App {
                     if y + 16 > count_box.y {
                         break;
                     }
-                    c.center(rect(b.x, y, b.w(), 16), &ch.to_string(), 13, color);
+                    c.center(rect(b.x, y, b.w(), 16), ch.encode_utf8(&mut [0; 4]), 13, color);
                     y += 16;
                 }
             } else {
@@ -407,18 +407,30 @@ impl App {
         self.observe_selection(frame_time);
         let cfg = self.root.cfg();
         let theme = cfg.get("Appearance");
-        let index = WALLS.iter().position(|w| w.1 == theme.text("WallpaperId")).unwrap_or(0);
+        let wallpaper = theme.text("WallpaperId");
+        let index = WALLS.iter().position(|w| w.1 == wallpaper).unwrap_or(0);
         let opacity = theme.num("Opacity", 32).clamp(0, 100);
         let color =
             |s: &str| u32::from_str_radix(s.trim_start_matches('#'), 16).ok().map(|rgb| rgb & 0xffffff);
-        let bg = color(theme.text("BackgroundColor")).unwrap_or(0xdfebfa);
+        let bg = color(theme.text("BackgroundColor")).unwrap_or(PANEL_BASE);
         let fixed = color(theme.text("LabelColor"));
         let accent = color(theme.text("AccentColor")).unwrap_or(0x514b9e);
         let custom = match theme.get("BackgroundPng") {
-            Value::Image(data) if theme.text("WallpaperId").is_empty() => Some(data.clone()),
+            Value::Image(data) if wallpaper.is_empty() => Some(data.clone()),
             _ => None,
         };
-        self.wall.paint(c, index, custom, theme.num("Fit", 0), bg, opacity);
+        let transparency = theme.num("DesktopTransparency", 0);
+        let fade = self.glass_opacity();
+        let frame = self.wall.frame_for(c, index, custom, theme.num("Fit", 0), bg, opacity);
+        let (fixed, mark) = if let Some(frame) = frame {
+            c.background(Some(frame), bg);
+            (fixed, fade)
+        } else {
+            // All tiles share one label contrast on the untextured first
+            // frame. Premultiply the uniform background in the same fill.
+            c.solid_background(bg, transparency, fade);
+            (Some(fixed.unwrap_or_else(|| Canvas::solid_ink(bg, transparency))), None)
+        };
         let size = label_size(theme);
         let mut p = self.panel_layout();
         let v = self.measure_tiles();
@@ -440,10 +452,10 @@ impl App {
         let inks: Vec<u32> = if fixed.is_some() {
             Vec::new()
         } else {
-            (0..v.visible).map(|k| c.ink(tile(k).2, theme.num("DesktopTransparency", 0))).collect()
+            (0..v.visible).map(|k| c.ink(tile(k).2, transparency)).collect()
         };
-        if let Some(fade) = self.glass_opacity() {
-            c.mark_backdrop(theme.num("DesktopTransparency", 0), fade);
+        if let Some(fade) = mark {
+            c.mark_backdrop(transparency, fade);
         }
         self.toolbar(c, hits, &p, &v, accent);
         self.alphabet_rail(c, hits, &v, accent);

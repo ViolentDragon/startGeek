@@ -12,7 +12,14 @@ use std::{
     thread,
 };
 
+#[cfg(packed_cursors)]
+include!(env!("QIGE_CURSOR_INDEX"));
+#[cfg(not(packed_cursors))]
 static ARCHIVE: &[u8] = include_bytes!("../CursorThemes.zip");
+#[cfg(not(packed_cursors))]
+fn packaged_name(name: &str) -> &str {
+    name
+}
 const ROLES: [&str; 17] = [
     "Arrow",
     "Help",
@@ -171,7 +178,8 @@ impl Theme {
         }
         for ext in ["cur", "ani"] {
             let name = format!("{}.{ext}", ROLES[role]);
-            let Some(entry) = deflate::entry(ARCHIVE, &format!("{}/{name}", self.id)) else { continue };
+            let key = format!("{}/{name}", self.id);
+            let Some(entry) = deflate::entry(ARCHIVE, packaged_name(&key)) else { continue };
             let bytes = entry.unpack(LIMIT, cancel).ok_or(BAD_FILE)?;
             if !signature(ext, &bytes) {
                 return Err(BAD_FILE);
@@ -206,7 +214,7 @@ impl Theme {
     }
 }
 fn catalog(base: &Path) -> Answer<Vec<Theme>> {
-    let bytes = deflate::entry(ARCHIVE, "catalog.tsv")
+    let bytes = deflate::entry(ARCHIVE, packaged_name("catalog.tsv"))
         .and_then(|e| e.unpack(65536, &AtomicBool::new(false)))
         .ok_or(BAD_FILE)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| BAD_FILE)?.trim_start_matches('\u{feff}');

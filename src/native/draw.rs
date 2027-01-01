@@ -592,6 +592,17 @@ pub struct Canvas<'a> {
     fonts: &'a Fonts,
 }
 impl<'a> Canvas<'a> {
+    // The window DC obtained before SWP_SHOWWINDOW has an empty visible
+    // region. Keep just the same back buffer across the visibility change,
+    // and acquire a fresh destination DC for the final copy.
+    pub fn finish_hidden_frame(&mut self) {
+        unsafe {
+            GdiFlush();
+            ReleaseDC(self.window, self.screen);
+        }
+        self.screen = 0;
+    }
+
     pub fn create(window: H, dpi: f32, fonts: &'a Fonts, transparent: bool) -> Option<Self> {
         let b = client(window);
         if b.w() <= 0 || b.h() <= 0 {
@@ -927,10 +938,10 @@ impl<'a> Canvas<'a> {
             }
         }
     }
-    pub fn tile_surface(&self, icon: Rect, surface: &TileSurface, empty: bool) {
+    pub fn tile_surface(&self, icon: Rect, surface: &TileSurface, placeholder: Option<u32>) {
         let x = scale(icon.x - 10, self.dpi);
         let y = scale(icon.y - 10, self.dpi);
-        let src = if empty { &surface.empty } else { &surface.normal };
+        let src = if placeholder.is_some() { &surface.empty } else { &surface.normal };
         let start = (-x).max(0) as usize;
         let end = ((self.width - x).max(0) as usize).min(surface.side);
         if start >= end {
@@ -955,11 +966,11 @@ impl<'a> Canvas<'a> {
                 }
             }
         }
-    }
-    pub fn tile_placeholder(&self, icon: Rect, accent: u32) {
+        // Both parts write directly to the DIB. No GDI work is submitted
+        // between them, so the plate and fallback glyph need only one flush.
+        let Some(accent) = placeholder else { return };
         let r = icon.inset(17);
         let glyph = rect(r.x, r.y + 2, 26, 22);
-        unsafe { GdiFlush(); }
         for (part, radius) in [
             (rect(glyph.x, glyph.y, 2, glyph.h()), 1),
             (rect(glyph.right - 2, glyph.y, 2, glyph.h()), 1),
@@ -1270,14 +1281,26 @@ impl Drop for Canvas<'_> {
                 assert_ne!(ok, 0);
                 let _ = ok;
             } else {
-                BitBlt(self.screen, 0, 0, self.width, self.height, self.dc, 0, 0, 0xcc0020);
+                let first = self.screen == 0;
+                if first {
+                    self.screen = GetDC(self.window);
+                }
+                let copied = self.screen != 0
+                    && BitBlt(self.screen, 0, 0, self.width, self.height, self.dc, 0, 0, 0xcc0020) != 0;
+                if first && !copied {
+                    redraw(self.window);
+                }
+                #[cfg(native_test)]
+                assert!(!first || copied, "first frame must reach the visible panel");
             }
             SelectObject(self.dc, self.old);
             #[cfg(native_test)]
             crate::app::check::snapshot(self.bmp);
             DeleteObject(self.bmp);
             DeleteDC(self.dc);
-            ReleaseDC(self.window, self.screen);
+            if self.screen != 0 {
+                ReleaseDC(self.window, self.screen);
+            }
         }
     }
 }

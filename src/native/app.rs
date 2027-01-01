@@ -262,6 +262,7 @@ unsafe extern "system" fn procedure(hwnd: H, id: u32, w: usize, l: H) -> H {
 
 #[derive(Default)]
 struct PanelIdle {
+    presented: bool,
     release_at: Option<Instant>,
     trim_at: Option<Instant>,
     last_trim: Option<Instant>,
@@ -690,19 +691,23 @@ impl App {
         if startup {
             app.start_desktop()?;
         }
-        if !testing {
-            unsafe {
-                let event = RegisterWindowMessageW(wide("SHELLHOOK").as_ptr());
-                if event != 0 && RegisterShellHookWindow(windows[0]) != 0 {
-                    SHELL.set(event);
-                }
-                app.hotkey();
-                if SetTimer(windows[0], 1, 200, 0) == 0 {
-                    return Err("无法启动窗口计时器".into());
-                }
+        Ok((engine, app))
+    }
+    fn start_events(&mut self) -> Result<(), String> {
+        if self.testing {
+            return Ok(());
+        }
+        unsafe {
+            let event = RegisterWindowMessageW(wide("SHELLHOOK").as_ptr());
+            if event != 0 && RegisterShellHookWindow(self.windows[PANEL]) != 0 {
+                SHELL.set(event);
+            }
+            self.hotkey();
+            if SetTimer(self.windows[PANEL], 1, 200, 0) == 0 {
+                return Err("无法启动窗口计时器".into());
             }
         }
-        Ok((engine, app))
+        Ok(())
     }
     fn hotkey(&mut self) -> bool {
         let key = launch_options::shortcut(self.root.cfg());
@@ -733,7 +738,7 @@ impl App {
     fn show_panel(&mut self) {
         self.present_panel(false);
     }
-    fn present_panel(&mut self, first: bool) {
+    fn present_panel(&mut self, just_laid_out: bool) {
         if self.entry_modal() {
             return;
         }
@@ -741,18 +746,41 @@ impl App {
             show(self.windows[PREFS], !self.testing);
             return;
         }
-        if workarea() != self.screen {
+        if !just_laid_out && workarea() != self.screen {
             self.layout();
         }
         self.idle.cancel();
         self.configure_panel_layer();
         let h = self.windows[PANEL];
-        // Publish the panel in one no-activate position transaction, as for
-        // the settings switch. Foreground activation belongs to Launcher.Show.
-        // There are no previous pixels to preserve on first show. Defer
-        // repainting to the complete frame below instead of copying a blank
-        // surface and processing a separate synchronous background redraw.
-        let flags = 0x53 | if first { 0x108 } else { 0 }; // NOREDRAW | NOCOPYBITS
+        // Use the same first-frame path for a direct launch and for the
+        // first hotkey after login. Build in the normal DIB while hidden.
+        // This keeps first-use font and bitmap work out of the visible gap.
+        let first = !self.idle.presented && !visible(h);
+        let fonts = self.fonts.clone();
+        let mut frame = if first { Canvas::create(h, self.dpi, &fonts, false) } else { None };
+        if let Some(c) = frame.as_mut() {
+            let mut hits = std::mem::take(&mut self.hits[PANEL]);
+            hits.clear();
+            self.panel(c, &mut hits);
+            self.hits[PANEL] = hits;
+            c.finish_hidden_frame();
+        }
+        #[cfg(native_test)]
+        if first {
+            check::PANEL_PREPARED.set(Some(Instant::now()));
+        }
+        // At creation USER has already placed the panel. Keep its size and
+        // Z order, skip WM_WINDOWPOSCHANGING and avoid synchronous repaints of
+        // other windows. Request foreground only after the frame is committed.
+        const SHOW: u32 = 0x01 | 0x02 | 0x10 | 0x40;
+        const REVEAL: u32 = SHOW | 0x08 | 0x100 | 0x400 | 0x2000;
+        let flags = if frame.is_none() {
+            SHOW
+        } else if just_laid_out {
+            REVEAL | 0x04 // SWP_NOZORDER
+        } else {
+            REVEAL // A hotkey may need to raise a login-started window.
+        };
         if !visible(h) && unsafe { SetWindowPos(h, 0, 0, 0, 0, 0, flags) } == 0 {
             show(h, false);
         }
@@ -760,15 +788,14 @@ impl App {
         if first {
             check::PANEL_SHOWN.set(Some(Instant::now()));
         }
-        redraw(h);
-        // Commit the launcher before activation can block on another process
-        // or secondary surfaces start painting. Leave subsequent invalidations
-        // to the normal paint queue.
-        if first && visible(h) {
+        self.idle.presented = visible(h);
+        if frame.is_some() && self.idle.presented {
             unsafe {
                 ValidateRect(h, 0);
             }
-            self.paint(PANEL);
+            drop(frame);
+        } else {
+            redraw(h);
         }
         if !self.testing {
             unsafe {
@@ -1426,9 +1453,6 @@ impl App {
                     if self.worker.accept_tiles(done) {
                         icons = true;
                         list_icons = true;
-                        if visible(self.windows[TOOLS]) {
-                            redraw(self.windows[TOOLS]);
-                        }
                     }
                 }
                 ResultItem::Loaded(path, icon, link) => {
@@ -1479,6 +1503,9 @@ impl App {
             self.layout();
         }
         if icons {
+            if visible(self.windows[TOOLS]) && self.tools_need_icons() {
+                redraw(self.windows[TOOLS]);
+            }
             if self.prompt == A::EditSoftware {
                 redraw(self.windows[ENTRY]);
             }
@@ -1987,6 +2014,7 @@ impl App {
             self.present_panel(true);
             self.start_desktop()?;
         }
+        self.start_events()?;
         let mut m = Msg::default();
         let mut hints = hints::Hints::default();
         while self.running && unsafe { GetMessageW(&mut m, 0, 0, 0) } > 0 {

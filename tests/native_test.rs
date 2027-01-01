@@ -54,6 +54,7 @@ extern "system" {
 }
 thread_local! {static SHOT:RefCell<Option<PathBuf>>=const{RefCell::new(None)};}
 thread_local! {pub(super) static PANEL_SHOWN:Cell<Option<Instant>>=const{Cell::new(None)};}
+thread_local! {pub(super) static PANEL_PREPARED:Cell<Option<Instant>>=const{Cell::new(None)};}
 pub(crate) unsafe fn snapshot(bmp: H) {
     let Some(path) = SHOT.with(|slot| slot.borrow_mut().take()) else { return };
     let png = 0x2ef31ef80000739a11d31a04557cf406u128.to_le_bytes();
@@ -208,6 +209,42 @@ fn check_frame(app: &mut App, base: &Path) {
     assert_eq!(bounds(h), b);
     app.hide_panel();
 }
+fn check_direct_search(app: &mut App, base: &Path) {
+    // Use only the private test window's edit control, never global input
+    // or the clipboard. Check the EN_CHANGE event and the grid together.
+    let edit = app.controls[0];
+    let previous_scope = app.full_search();
+    app.root.options().set("SearchEntireIndex", false);
+    let typing = |app: &mut App, ch: char| {
+        unsafe { SendMessageW(edit, 0x102, ch as usize, 1); }
+        app.drain();
+    };
+    app.paint(PANEL);
+    assert!(!app.searching && app.search_edit().right <= 0);
+    assert_eq!(app.hit(PANEL, Point { x: 24, y: 20 }), A::None);
+    assert!(!app.panel_key(229, 0));
+    assert!(app.searching);
+    typing(app, '测');
+    typing(app, '试');
+    assert_eq!(app.query, "测试");
+    assert!(!app.view.is_empty());
+    assert!(app.panel_key(40, 0) && app.browsing);
+    assert!(!app.panel_key(49, 0));
+    assert!(!app.browsing);
+    typing(app, '1');
+    assert_eq!(app.query, "测试1");
+    capture(app, base, PANEL, "panel-keyboard");
+    assert!(app.panel_key(27, 0));
+    assert!(!app.searching && app.query.is_empty());
+    assert!(!app.panel_key(65, 0));
+    typing(app, 'a');
+    assert!(app.searching && app.query == "a");
+    typing(app, '\u{8}');
+    assert!(!app.searching && app.query.is_empty());
+    assert!(!app.panel_key(86, 2) && app.searching);
+    app.reset_search();
+    app.root.options().set("SearchEntireIndex", previous_scope);
+}
 unsafe fn suite(base: &Path, total: usize) {
     for dll in [
         "clr.dll",
@@ -249,6 +286,8 @@ unsafe fn suite(base: &Path, total: usize) {
     // Isolate an empty first run and already-installed profiles from the
     // migration fixture. Each sample starts in its own verified child process.
     if benchmark() {
+        let login = env::var_os("QIGE_NATIVE_LOGIN").is_some();
+        let glass = env::var_os("QIGE_NATIVE_GLASS").is_some();
         fs::remove_file(&old).unwrap();
         fs::remove_file(&original_calendar).unwrap();
         if total != 0 {
@@ -258,12 +297,24 @@ unsafe fn suite(base: &Path, total: usize) {
         let start = Instant::now();
         SetProcessDpiAwarenessContext(-4);
         assert!(CoInitializeEx(0, 2) >= 0);
-        let (engine, mut app) = App::open(base, 0, true, false).unwrap();
+        let (engine, mut app) = App::open(base, 0, true, login).unwrap();
+        if glass {
+            app.root.options().field("Appearance").set("DesktopTransparency", 38);
+        }
+        assert!(!visible(app.windows[PANEL]) && !app.idle.presented);
         let init = start.elapsed();
-        app.present_panel(true);
+        if login {
+            app.show_panel();
+        } else {
+            app.present_panel(true);
+        }
         let panel = start.elapsed();
-        assert!(visible(app.windows[PANEL]) && app.root.apps().len() == total);
-        app.start_desktop().unwrap();
+        assert!(app.idle.presented && visible(app.windows[PANEL]) && app.root.apps().len() == total);
+        assert!(!app.hits[PANEL].is_empty());
+        assert_eq!(app.glass_opacity().is_some(), glass);
+        if !login {
+            app.start_desktop().unwrap();
+        }
         let ready = start.elapsed();
         let dock = Instant::now();
         app.action(DOCK, A::Settings);
@@ -272,9 +323,10 @@ unsafe fn suite(base: &Path, total: usize) {
         let settings = dock.elapsed();
         assert!(visible(app.windows[PREFS]) && !visible(app.windows[PANEL]));
         log(&format!(
-            "bench n={total} init_us={} panel_us={} ready_us={} show_us={} settings_us={} {} visible_us={}",
+            "bench n={total} init_us={} panel_us={} ready_us={} show_us={} settings_us={} {} visible_us={} prepared_us={} login={login} glass={glass}",
             init.as_micros(), panel.as_micros(), ready.as_micros(), show.as_micros(),
-            settings.as_micros(), memory(), PANEL_SHOWN.get().unwrap().duration_since(start).as_micros()
+            settings.as_micros(), memory(), PANEL_SHOWN.get().unwrap().duration_since(start).as_micros(),
+            PANEL_PREPARED.get().unwrap().duration_since(start).as_micros()
         ));
         drop(app);
         drop(engine);
@@ -300,7 +352,8 @@ unsafe fn suite(base: &Path, total: usize) {
     let desktop_ready = then.elapsed();
     log(&format!("count={total} init={open:?} panel={panel:?} {}", memory()));
     let shown = PANEL_SHOWN.get().unwrap().duration_since(then);
-    log(&format!("window_show={:?} first_draw={:?}", shown - open, panel - shown));
+    let prepared = PANEL_PREPARED.get().unwrap().duration_since(then);
+    log(&format!("first_draw={:?} window_show={:?} present={:?}", prepared - open, shown - prepared, panel - shown));
     log(&format!("desktop_ready={desktop_ready:?}"));
     assert!(app.hits[PANEL].iter().any(|(_, a)| *a == A::Entry(0)));
     assert_eq!(app.root.groups(), vec!["工具"]);
@@ -368,7 +421,8 @@ unsafe fn suite(base: &Path, total: usize) {
         let page_offset = app.offset;
         assert!(page_offset > 0);
         let order = app.view.as_ptr();
-        click(&mut app, PANEL, A::Find);
+        assert!(!app.hits[PANEL].iter().any(|(_, a)| *a == A::Find));
+        assert!(app.panel_key(70, 2)); // Ctrl+F stays available without a toolbar button.
         assert!(app.searching && app.offset == page_offset && app.view.as_ptr() == order);
         assert!(!app.panel_key(35, 0)); // EDIT owns End while typing.
         click(&mut app, PANEL, A::Clear);
@@ -740,6 +794,8 @@ unsafe fn suite(base: &Path, total: usize) {
             }
         }
         app.root.options().remove_key("TabMode");
+        check_direct_search(&mut app, base);
+        log("PASS direct typing, composed characters, resume from results, backspace, Escape and Ctrl+V routing");
         assert!(app.panel_key(70, 2));
         assert!(app.searching);
         capture(&mut app, base, PANEL, "panel-search");
@@ -1048,7 +1104,7 @@ pub fn run() -> i32 {
                 }
             };
         }
-        if args.len() == 3 {
+        if args.len() == 4 {
             let (mut name, mut n) = ([0u16; 256], 0);
             let desktop = GetThreadDesktop(GetCurrentThreadId());
             if GetUserObjectInformationW(desktop, 2, name.as_mut_ptr(), 512, &mut n) == 0
@@ -1063,7 +1119,10 @@ pub fn run() -> i32 {
                 "10000" => 10000,
                 _ => return 4,
             };
-            let base = exe.parent().unwrap().join(format!("case-{}-{total}", std::process::id()));
+            let Ok(id) = args[3].parse::<u128>() else {
+                return 3;
+            };
+            let base = exe.parent().unwrap().join(format!("case-{id}-{total}"));
             fs::create_dir(&base).unwrap();
             let report = base.join("results.txt");
             std::panic::set_hook(Box::new(move |info| {
@@ -1074,6 +1133,9 @@ pub fn run() -> i32 {
             suite(&base, total);
             return 0;
         }
+        // PIDs are quickly reused on Windows. Never read a prior run's report
+        // or open an old library when repeating the isolated startup tests.
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let name = format!("QigePrivateTest-{}", std::process::id());
         let desktop_name = wide(&name);
         let desk = CreateDesktopW(desktop_name.as_ptr(), 0, 0, 0, 0x000f01ff, 0);
@@ -1088,7 +1150,7 @@ pub fn run() -> i32 {
         let sizes: &[usize] = if benchmark() { &[0, 20, 10000] } else { &[20, 10000] };
         for &count in sizes {
             let mut pi = ProcessInfo::default();
-            let mut command = wide(&format!("\"{}\" {name} {count}", exe.display()));
+            let mut command = wide(&format!("\"{}\" {name} {count} {id}", exe.display()));
             if CreateProcessW(ptr::null(), command.as_mut_ptr(), 0, 0, 0, 0x08000000, 0, 0, &startup, &mut pi)
                 == 0
             {
@@ -1101,7 +1163,7 @@ pub fn run() -> i32 {
             let mut code = 1;
             GetExitCodeProcess(pi.process, &mut code);
             CloseHandle(pi.process);
-            let report = exe.parent().unwrap().join(format!("case-{}-{count}/results.txt", pi.pid));
+            let report = exe.parent().unwrap().join(format!("case-{id}-{count}/results.txt"));
             println!("{report:?} exit={code:#x}\n{}", fs::read_to_string(&report).unwrap_or_default());
             if wait != 0 || code != 0 {
                 exit = 7;

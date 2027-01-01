@@ -17,6 +17,17 @@ const AQUA: u32 = 0x84e9c2;
 const HOT: u32 = 0x273950;
 const ROWS: usize = 4;
 
+fn todo_thumb(track: Rect, first: usize, len: usize) -> Option<Rect> {
+    if len <= ROWS || track.h() <= 0 {
+        return None;
+    }
+    let height = track.h() as usize;
+    let size = (height * ROWS / len).max(4).min(height);
+    let last = len - ROWS;
+    let offset = (height - size) * first.min(last) / last;
+    Some(rect(track.right + 4, track.y + offset as i32, 3, size as i32))
+}
+
 impl App {
     pub(super) fn default_widget(&self) -> i32 {
         self.root.cfg().num("IslandWidgetMode", 0).clamp(0, 3)
@@ -154,7 +165,8 @@ impl App {
                 let todos = self.root.cfg().get("IslandTodos").array();
                 let count = todos.iter().filter(|t| !t.flag("Done")).count();
                 c.bold(rect(card.x, y + 7, 95, 25), "待办", 14, LIGHT);
-                c.text(rect(card.right - 100, y + 7, 100, 25), &format!("{count} 项未完成"), 12, MUTED);
+                let summary = if todos.is_empty() { "暂无待办".into() } else { format!("{count} 项待完成") };
+                c.text(rect(card.right - 100, y + 7, 100, 25), &summary, 12, MUTED);
                 let input = rect(card.x, slot.bottom - 45, card.w() - 62, 34);
                 c.fill(input, 10, 0x162132);
                 c.text(input.inset(6), "输入待办，回车添加", 13, MUTED);
@@ -188,10 +200,8 @@ impl App {
                         hits.push((x, delete));
                     }
                 }
-                if todos.len() > ROWS {
-                    let h = card.h() * ROWS as i32 / todos.len() as i32;
-                    let top = (card.h() - h) * self.island.start as i32 / (todos.len() - ROWS) as i32;
-                    c.fill(rect(card.right + 4, card.y + top, 3, h.max(4)), 2, 0x697c93);
+                if let Some(thumb) = todo_thumb(card, self.island.start, todos.len()) {
+                    c.fill(thumb, 2, 0x697c93);
                 }
             }
         }
@@ -202,7 +212,7 @@ impl App {
             || self.has_inline_notices() && self.island_mode() != 1
         {
             self.island_inbox_scroll(step);
-        } else if self.island_mode() == 1 {
+        } else if self.island_mode() == 1 && !self.island_editing() {
             let len = self.root.cfg().get("IslandTodos").array().len();
             self.island.start =
                 self.island.start.saturating_add_signed(step as isize).min(len.saturating_sub(ROWS));
@@ -290,7 +300,10 @@ impl App {
             SendMessageW(edit, 0x30, self.fonts.get(scale(15, self.dpi), 400) as usize, 0);
             self.island.editor = edit;
         }
-        self.island_todos();
+        // Opening the editor should not reset the list beneath it. Only a
+        // successful insertion moves the viewport back to the newest task.
+        self.island.inbox = false;
+        self.island.content = Some(1);
         self.arrange_island();
     }
     fn draw_todo_input(&self, c: &Canvas, hits: &mut Hits, slot: Rect) {
@@ -352,6 +365,7 @@ impl App {
             return;
         }
         self.todo_start = 0;
+        self.island.start = 0;
         self.cancel_island_editor();
         self.arrange_island();
         redraw(self.windows[PREFS]);
@@ -372,6 +386,10 @@ impl App {
             unsafe {
                 TranslateMessage(m);
                 DispatchMessageW(m);
+            }
+            if self.island.invalid && !title(self.island.editor).trim().is_empty() {
+                self.island.invalid = false;
+                redraw(self.windows[ISLAND]);
             }
         }
         true
@@ -403,6 +421,8 @@ impl App {
         assert!(self.island_key(&Msg { hwnd: e, id: 0x100, w: 13, ..Msg::default() }));
         assert!(self.island.invalid);
         set_text(e, "  隔离测试  ");
+        self.island_key(&Msg { hwnd: e, id: 0, ..Msg::default() });
+        assert!(!self.island.invalid);
         self.island_key(&Msg { hwnd: e, id: 0x100, w: 13, ..Msg::default() });
         assert!(!self.island_editing());
         assert_eq!(self.root.cfg().get("IslandTodos").array()[0].text("Text"), "隔离测试");
@@ -417,9 +437,20 @@ impl App {
         self.action(ISLAND, A::Todo(4));
         self.action(ISLAND, A::Island(101));
         check::capture(self, base, ISLAND, "island-bottom");
+        let track = rect(10, 25, 230, 142);
+        assert!(todo_thumb(track, 0, ROWS).is_none());
+        assert_eq!(todo_thumb(track, 0, 10000).unwrap().y, track.y);
+        assert_eq!(todo_thumb(track, 10000 - ROWS, 10000).unwrap().bottom, track.bottom);
+        assert_eq!(self.island.start, 1);
         self.action(ISLAND, A::NewTodo);
+        self.island_scroll(1);
         self.island_key(&Msg { hwnd: self.island.editor, id: 0x100, w: 27, ..Msg::default() });
         assert!(!self.island_editing());
+        assert_eq!(self.island.start, 1);
+        self.action(ISLAND, A::NewTodo);
+        set_text(self.island.editor, "新待办");
+        self.action(ISLAND, A::Island(7));
+        assert_eq!(self.island.start, 0);
         self.action(ISLAND, A::Island(5));
         assert!(self.island.inbox);
         self.inline_inbox_check(base);

@@ -8,13 +8,13 @@ use crate::{
     windows,
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     env, fs,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         mpsc::{self, Receiver, Sender},
-        Arc, Weak,
+        Arc, Mutex, Weak,
     },
     thread,
 };
@@ -27,13 +27,15 @@ struct CachedIcon {
     used: u64,
 }
 pub struct Ticket {
+    path: Arc<str>,
     bytes: Weak<[u8]>,
 }
 struct Image {
-    path: String,
     ticket: Arc<Ticket>,
     pending: bool,
     tile: Option<TilePicture>,
+    used: u64,
+    grid: Option<u64>,
 }
 impl Drop for Icon {
     fn drop(&mut self) {
@@ -101,17 +103,22 @@ impl WindowKey {
 pub struct Worker {
     pub rx: Receiver<ResultItem>,
     tx: Sender<ResultItem>,
-    request: Sender<Weak<str>>,
-    initial_requests: Option<Receiver<Weak<str>>>,
+    request: mpsc::SyncSender<()>,
+    initial_requests: Option<Receiver<()>>,
+    queue: Arc<Mutex<VecDeque<Weak<str>>>>,
     launches: Arc<()>,
     panel: H,
-    pending: HashSet<Arc<str>>,
+    // Some(epoch) is requested only by the grid. None also serves another
+    // visible surface, e.g. a pinned shortcut in the Dock.
+    pending: HashMap<Arc<str>, Option<u64>>,
+    grid: Option<u64>,
     cache: HashMap<Arc<str>, CachedIcon>,
     icon_limit: usize,
     clock: u64,
-    images: VecDeque<Image>,
+    images: HashMap<Arc<str>, Image>,
     decoding: bool,
-    tile_limit: usize,
+    tile_queued: bool,
+    grid_size: usize,
 }
 fn deliver(panel: H, tx: &Sender<ResultItem>, result: ResultItem) {
     if tx.send(result).is_ok() {
@@ -123,21 +130,24 @@ fn deliver(panel: H, tx: &Sender<ResultItem>, result: ResultItem) {
 impl Worker {
     pub fn new(panel: H) -> Self {
         let (tx, rx) = mpsc::channel();
-        let (request, requests) = mpsc::channel::<Weak<str>>();
+        let (request, requests) = mpsc::sync_channel(1);
         Self {
             tx,
             rx,
             request,
             initial_requests: Some(requests),
+            queue: Default::default(),
             launches: Arc::new(()),
             panel,
-            pending: HashSet::new(),
+            pending: HashMap::new(),
+            grid: None,
             cache: HashMap::new(),
             icon_limit: 128,
             clock: 0,
-            images: VecDeque::new(),
+            images: HashMap::new(),
             decoding: false,
-            tile_limit: 48,
+            tile_queued: false,
+            grid_size: 0,
         }
     }
     // Launch after the frame which first requested an icon. A launcher
@@ -148,14 +158,22 @@ impl Worker {
             return;
         }
         let Some(requests) = self.initial_requests.take() else { return };
+        let queue = self.queue.clone();
         let sender = self.tx.clone();
         let panel = self.panel;
         thread::spawn(move || unsafe {
             background_priority();
             let init = CoInitializeEx(0, 2) >= 0;
-            // A hidden panel drops pending keys. Skip the obsolete backlog
-            // before entering Shell, especially for unavailable network paths.
-            for job in requests {
+            // The channel carries one wake-up, never a backlog of paths.
+            // Drop the lock before any potentially slow Shell or COM call.
+            loop {
+                let job = queue.lock().unwrap().pop_front();
+                let Some(job) = job else {
+                    if requests.recv().is_err() {
+                        break;
+                    }
+                    continue;
+                };
                 let Some(path) = job.upgrade() else {
                     continue;
                 };
@@ -169,6 +187,9 @@ impl Worker {
                     {
                         link = Some(string(&buf));
                     }
+                }
+                if Arc::strong_count(&path) == 1 {
+                    continue;
                 }
                 let mut icon = if let Some(target) = &link {
                     icons::qige_icon_read(wide(target).as_ptr(), 0, 0)
@@ -186,8 +207,9 @@ impl Worker {
                 {
                     icon = icons::qige_icon_read(name.as_ptr(), 0, 2);
                 }
-                let icon = Icon(icon as H, light_icon(icon as H), std::time::Instant::now());
+                let mut icon = Icon(icon as H, false, std::time::Instant::now());
                 if Arc::strong_count(&path) > 1 {
+                    icon.1 = light_icon(icon.0);
                     deliver(panel, &sender, ResultItem::Loaded(path, icon, link));
                 }
             }
@@ -197,7 +219,7 @@ impl Worker {
         });
     }
     pub fn accept(&mut self, path: Arc<str>, icon: Icon, link: Option<String>) -> bool {
-        if !self.pending.get(&path).is_some_and(|current| Arc::ptr_eq(current, &path)) {
+        if !self.pending.get_key_value(&path).is_some_and(|(current, _)| Arc::ptr_eq(current, &path)) {
             return false;
         }
         self.pending.remove(&path);
@@ -215,8 +237,20 @@ impl Worker {
             self.cache.remove(&stale);
         }
     }
+    fn retain_pending(&mut self, keep: impl Fn(&str, Option<u64>) -> bool) {
+        let before = self.pending.len();
+        self.pending.retain(|path, scope| keep(path, *scope));
+        if self.pending.len() < before {
+            // Weak<str> still owns its allocation until the last weak copy
+            // drops. Prune immediately even if the Shell thread is blocked.
+            self.queue.lock().unwrap().retain(|job| job.strong_count() != 0);
+        }
+    }
     pub fn retain_icons(&mut self, keep: impl Fn(&str) -> bool) {
-        self.pending.retain(|path| keep(path));
+        self.retain_pending(|path, _| keep(path));
+        for scope in self.pending.values_mut() {
+            *scope = None;
+        }
         self.cache.retain(|path, _| keep(path));
         self.tile_limit(0);
         if self.cache.capacity() > 256 {
@@ -230,7 +264,7 @@ impl Worker {
         self.icon_info(path).0
     }
     pub fn icon_info(&mut self, path: &str) -> (H, bool) {
-        if self.images.iter().any(|im| im.pending && im.path == path) {
+        if self.images.get(path).is_some_and(|im| im.pending) {
             return (0, false);
         }
         if let Some(item) = self.cache.get_mut(path) {
@@ -242,48 +276,103 @@ impl Worker {
             // The shortcut target expires with its negative cache entry.
             self.cache.remove(path);
         }
-        if self.pending.len() < 96 && !self.pending.contains(path) {
+        if let Some(scope) = self.pending.get_mut(path) {
+            if self.grid.is_none() {
+                *scope = None;
+            }
+        } else if self.pending.len() < 96 {
             let key: Arc<str> = Arc::from(path);
-            if self.request.send(Arc::downgrade(&key)).is_ok() {
-                self.pending.insert(key);
-                if self.initial_requests.is_some() && self.pending.len() == 1 {
-                    if unsafe { PostMessageW(self.panel, READY, 0, 0) } == 0 {
-                        self.start_icons();
-                    }
+            self.queue.lock().unwrap().push_back(Arc::downgrade(&key));
+            self.pending.insert(key, self.grid);
+            let _ = self.request.try_send(());
+            if self.initial_requests.is_some() && self.pending.len() == 1 {
+                if unsafe { PostMessageW(self.panel, READY, 0, 0) } == 0 {
+                    self.start_icons();
                 }
             }
         }
         (0, false)
     }
-    pub fn tile_limit(&mut self, visible: usize) {
+    pub fn begin_grid<'a>(&mut self, visible: usize, targets: impl Iterator<Item = &'a str>) {
+        self.clock += 1;
+        self.grid = Some(self.clock);
+        if !self.pending.is_empty() || self.decoding || self.tile_queued {
+            // Mark overlapping rows before dropping outdated work. This frees
+            // slots for a new page even when all 96 requests were occupied.
+            let epoch = self.grid;
+            for path in targets {
+                if let Some(stamp @ Some(_)) = self.pending.get_mut(path) {
+                    *stamp = epoch;
+                }
+                if let Some(im) = self.images.get_mut(path) {
+                    if im.grid.is_some() {
+                        im.grid = epoch;
+                    }
+                }
+            }
+            self.retain_pending(|_, scope| scope.is_none() || scope == epoch);
+            self.images.retain(|_, im| !im.pending || im.grid.is_none() || im.grid == epoch);
+        }
+        self.tile_limit(visible);
+    }
+    pub fn end_grid(&mut self) {
+        self.grid = None;
+        self.trim_images();
+    }
+    fn tile_limit(&mut self, visible: usize) {
         // Leave room for Dock and top bar icons even on a maximized grid.
         // A smaller cache than a single page causes endless load/paint cycles.
         self.icon_limit = (visible + 64).max(128);
         self.trim_icons();
-        self.tile_limit = (visible + 12).max(48);
-        while self.images.len() > self.tile_limit {
-            self.images.pop_front();
+        self.grid_size = visible;
+    }
+    fn trim_images(&mut self) {
+        let baseline = (self.grid_size + 12).max(48);
+        if self.images.len() <= baseline {
+            return;
         }
+        // More than twelve custom Dock pins must not repeatedly displace
+        // visible grid tiles. Grow only for actual shared images, not paths.
+        let shared = self.images.values().filter(|im| im.grid.is_none()).take(64).count();
+        let limit = baseline.max(self.grid_size + shared);
+        if self.images.len() <= limit {
+            return;
+        }
+        // Trim once after drawing all visible rows. Scrolling backwards
+        // must not evict an overlapping row before its first cache hit.
+        let mut ages: Vec<_> = self.images.values().map(|im| im.used).collect();
+        let stale = self.images.len() - limit;
+        let cutoff = *ages.select_nth_unstable(stale).1;
+        self.images.retain(|_, im| im.used >= cutoff);
     }
     pub fn image(&mut self, path: &str, bytes: &Arc<[u8]>) -> Option<&TilePicture> {
-        if let Some(i) = self.images.iter().position(|im| im.path == path) {
-            let im = self.images.remove(i).unwrap();
-            if im.ticket.bytes.ptr_eq(&Arc::downgrade(bytes)) {
-                self.images.push_back(im);
-                return self.images.back()?.tile.as_ref();
+        self.clock += 1;
+        if let Some(im) = self.images.get_mut(path) {
+            if std::ptr::eq(im.ticket.bytes.as_ptr(), Arc::as_ptr(bytes)) {
+                im.used = self.clock;
+                if self.grid.is_none() {
+                    im.grid = None;
+                }
+                return self.images.get(path)?.tile.as_ref();
             }
         }
-        if self.images.len() >= self.tile_limit {
-            self.images.pop_front();
+        let path: Arc<str> = Arc::from(path);
+        self.images.insert(
+            path.clone(),
+            Image {
+                ticket: Arc::new(Ticket { path, bytes: Arc::downgrade(bytes) }),
+                pending: true,
+                tile: None,
+                used: self.clock,
+                grid: self.grid,
+            },
+        );
+        if self.grid.is_none() {
+            self.trim_images();
         }
-        self.images.push_back(Image {
-            path: path.into(),
-            ticket: Arc::new(Ticket { bytes: Arc::downgrade(bytes) }),
-            pending: true,
-            tile: None,
-        });
         // Post once, so the first frame finishes before decoding begins.
-        if !self.decoding && self.images.iter().filter(|im| im.pending).take(2).count() == 1 {
+        if !self.decoding && !self.tile_queued {
+            self.tile_queued = true;
             if unsafe { PostMessageW(self.panel, READY, 0, 0) } == 0 {
                 self.start_tiles();
             }
@@ -291,19 +380,19 @@ impl Worker {
         None
     }
     fn start_tiles(&mut self) {
-        if self.decoding || self.images.is_empty() {
+        if self.decoding || !std::mem::take(&mut self.tile_queued) || self.images.is_empty() {
             return;
         }
-        let jobs: Vec<_> = self
-            .images
-            .iter()
-            .filter(|im| im.pending)
-            .take(12)
-            .map(|im| Arc::downgrade(&im.ticket))
-            .collect();
-        if jobs.is_empty() {
+        let mut waiting: Vec<_> = self.images.values().filter(|im| im.pending).collect();
+        if waiting.is_empty() {
             return;
         }
+        if waiting.len() > 12 {
+            waiting.select_nth_unstable_by_key(12, |im| im.used);
+            waiting.truncate(12);
+        }
+        waiting.sort_unstable_by_key(|im| im.used);
+        let jobs: Vec<_> = waiting.into_iter().map(|im| Arc::downgrade(&im.ticket)).collect();
         let sender = self.tx.clone();
         let panel = self.panel;
         // Never serialize custom images behind an offline Shell path. This
@@ -334,7 +423,7 @@ impl Worker {
             })
             .is_ok();
         if !self.decoding {
-            for im in &mut self.images {
+            for im in self.images.values_mut() {
                 im.pending = false;
             }
             redraw(self.panel);
@@ -345,18 +434,19 @@ impl Worker {
         let mut changed = false;
         for (key, pixels) in done {
             let Some(job) = key.upgrade() else { continue };
-            if let Some(im) = self.images.iter_mut().find(|im| Arc::ptr_eq(&im.ticket, &job)) {
+            if let Some(im) = self.images.get_mut(&job.path).filter(|im| Arc::ptr_eq(&im.ticket, &job)) {
                 im.pending = false;
                 im.tile = pixels.and_then(TilePixels::attach);
                 changed = true;
             }
         }
+        self.tile_queued = true;
         self.start_tiles();
         changed
     }
     #[cfg(native_test)]
     pub fn decoding(&self) -> bool {
-        self.decoding || self.images.iter().any(|im| im.pending)
+        self.decoding || self.images.values().any(|im| im.pending)
     }
     #[cfg(native_test)]
     pub fn cached(&self) -> (usize, usize, usize) {
@@ -368,7 +458,7 @@ impl Worker {
         w.tile_limit(200);
         let paths: Vec<Arc<str>> = (0..200).map(|i| Arc::from(format!("test-{i}.lnk"))).collect();
         for key in &paths {
-            w.pending.insert(key.clone());
+            w.pending.insert(key.clone(), None);
             assert!(w.accept(key.clone(), Icon(0, false, std::time::Instant::now()), Some("app.exe".into())));
         }
         for _ in 0..3 {
@@ -386,15 +476,71 @@ impl Worker {
         assert_eq!(w.cached(), (0, 1, 0));
         assert_eq!(w.icon_limit, 128);
         assert!(!w.accept(paths[0].clone(), Icon(0, false, std::time::Instant::now()), None));
+
+        // Leave the worker stopped to model an unavailable shell extension.
+        // A full queue must still admit newly visible rows immediately.
+        let mut w = Worker::new(panel);
+        let page = |first| paths[first..first + 96].iter().map(|key| key.as_ref());
+        w.begin_grid(96, page(0));
+        for key in page(0) {
+            w.icon(key);
+        }
+        w.end_grid();
+        w.icon(&paths[0]); // shared with a Dock pin
+        let queued = |w: &Worker, i: usize| Arc::downgrade(w.pending.get_key_value(&paths[i]).unwrap().0);
+        let old = queued(&w, 1);
+        let overlap = queued(&w, 95);
+        for first in [90, 0, 90, 0, 90] {
+            w.begin_grid(96, page(first));
+            for key in page(first) {
+                w.icon(key);
+            }
+            w.end_grid();
+            assert_eq!(w.pending.len(), 96);
+            assert_eq!(w.queue.lock().unwrap().len(), 96);
+            assert!(w.pending.contains_key(&paths[0]));
+            assert!(w.pending.contains_key(&paths[first + 40]));
+            assert!(overlap.ptr_eq(&queued(&w, 95)));
+            assert!(old.upgrade().is_none());
+        }
+        w.retain_icons(|_| false);
+        assert!(w.queue.lock().unwrap().is_empty());
+
+        // A grid with many pinned custom icons must settle without
+        // alternating evictions. An obsolete job must not keep its bytes.
+        let bytes: Arc<[u8]> = Arc::from([1, 2, 3]);
+        for key in &paths[160..180] {
+            w.image(key, &bytes);
+        }
+        w.begin_grid(96, page(0));
+        for key in page(0) {
+            w.image(key, &bytes);
+            w.icon(key);
+        }
+        w.end_grid();
+        assert_eq!(w.cached(), (0, 0, 116));
+        let stale = Arc::downgrade(&w.images[&paths[1]].ticket);
+        let kept = Arc::downgrade(&w.images[&paths[95]].ticket);
+        w.begin_grid(96, page(50));
+        w.end_grid();
+        assert_eq!(w.images.len(), 46 + 20);
+        assert!(stale.upgrade().is_none() && kept.upgrade().is_some());
+        w.clear_images();
+        assert_eq!(Arc::weak_count(&bytes), 0);
+        assert!(kept.upgrade().is_none() && !w.decoding());
     }
     pub fn clear_images(&mut self) {
-        self.images = VecDeque::new();
+        self.images = HashMap::new();
+        self.tile_queued = false;
     }
     pub fn launching(&self) -> bool {
         Arc::strong_count(&self.launches) > 1
     }
     pub fn retain_images(&mut self, keep: impl Fn(&str) -> bool) {
-        self.images.retain(|im| keep(&im.path));
+        self.images.retain(|path, _| keep(path));
+        if self.images.capacity() > 128 {
+            self.images.shrink_to_fit();
+        }
     }
     pub fn scan(&self, id: u64, paths: Vec<PathBuf>, group: String, start: bool) {
         let (panel, tx) = (self.panel, self.tx.clone());

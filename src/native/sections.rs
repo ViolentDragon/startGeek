@@ -43,6 +43,9 @@ impl App {
         if !matches!(self.page, 1..=4) || self.prompt != A::None || self.backup.is_none() {
             return false;
         }
+        if self.page == 3 && self.dock_editor_confirming() {
+            return m.id == 0x20a;
+        }
         let limit = self.section_layout().2 - HEIGHT;
         let ht = HEIGHT * HEIGHT / (HEIGHT + limit);
         let track = HEIGHT - ht;

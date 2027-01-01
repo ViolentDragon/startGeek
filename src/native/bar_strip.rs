@@ -383,7 +383,7 @@ impl App {
             let image = rect(center.x - 11, center.y - 11, 22, 22);
             if action == A::More {
                 if h {
-                    c.tint(b.inset(1), 8, WHITE, 46);
+                    c.tint(b.inset(1), 8, fg, 46);
                 }
                 c.glyph(b, 0xe712, 17, fg);
                 if self
@@ -411,7 +411,7 @@ impl App {
                     self.tasks[i].windows.contains(&foreground) && unsafe { IsIconic(foreground) == 0 }
                 });
             if h || active {
-                c.tint(b.inset(1), 8, WHITE, if h { 53 } else { 33 });
+                c.tint(b.inset(1), 8, fg, if h { 53 } else { 33 });
             }
             surfaces::icon(c, &mut self.worker, image, path, None);
             if Some(action) == moving {
@@ -432,7 +432,7 @@ impl App {
                 } else {
                     rect(center.x - w / 2, if self.bar_edge() == BOTTOM { 2 } else { b.bottom - 4 }, w, 2)
                 };
-                c.fill(r, 1, if active { 0x87dcff } else { WHITE });
+                c.fill(r, 1, if active && colors.is_none() { 0x87dcff } else { fg });
             }
             hits.push((b, action));
         }

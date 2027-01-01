@@ -18,11 +18,18 @@ impl BarLayout {
             return None;
         }
         let mut far = pos >= axis.len / 2;
-        if split && self.packed {
+        if self.packed {
             // A long group can spill past the midpoint. Use the actual
             // visible neighbour for an in-group reorder in that case.
             if let Some(t) = self.slots.iter().find(|t| tile(t.action) && t.rect.inside(p)) {
-                far = t.right;
+                // A slight drag inside the same icon must not send the last
+                // item across the group boundary or into the overflow menu.
+                if t.action == from {
+                    return None;
+                }
+                if split {
+                    far = t.right;
+                }
             }
         }
         if split && far != matches!(from, A::Pin(_)) {
@@ -39,11 +46,7 @@ impl BarLayout {
                 continue;
             }
             if pos < (start + end) / 2 || t.action == A::More {
-                before = if t.action == A::More {
-                    self.hidden.iter().copied().find(|&a| !split || matches!(a, A::Pin(_)) == far)
-                } else {
-                    Some(t.action)
-                };
+                before = (t.action != A::More).then_some(t.action);
                 if self.packed && !split {
                     far = t.right;
                 }
@@ -54,6 +57,11 @@ impl BarLayout {
             if self.packed && !split && t.right {
                 far = true;
             }
+        }
+        // The single More button may belong to the other group. The gap
+        // after our last visible item is still before our first hidden one.
+        if before.is_none() {
+            before = self.hidden.iter().copied().find(|&a| !split || matches!(a, A::Pin(_)) == far);
         }
         Some(Insertion { far, before, at: gap.clamp(1, (axis.len - 2).max(1)) })
     }
@@ -83,8 +91,13 @@ impl App {
             return false;
         }
         let split = self.split_bar();
-        // Programmatic drops can precede the first paint, without a slot map.
+        // A drop over the original slot cancels the gesture. Releases beyond
+        // a physical end of the strip still use that end's manual group, even
+        // when an earlier layout left a nonempty slot map.
         let drop = self.bar_layout.insertion(from, p, split).or_else(|| {
+            if self.bar_layout.slots.iter().any(|t| t.action == from && t.rect.inside(p)) {
+                return None;
+            }
             let b = client(self.windows[BAR]);
             let axis = Axis::new(
                 vertical(self.bar_edge()),
@@ -178,7 +191,7 @@ impl App {
             c.tint(r.inset(-3), 8, 0x294866, 236);
             surfaces::icon(c, &mut self.worker, r, &target, None);
         }
-        c.fill(mark, 1, WHITE);
+        c.fill(mark, 1, self.animation.bar_colors.map_or(WHITE, |(_, ink)| ink));
     }
     fn bar_target(&self, p: Point) -> Option<i32> {
         let b = bounds(self.windows[BAR]);

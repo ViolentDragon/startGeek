@@ -105,7 +105,7 @@ struct Board {
     confirm: Option<usize>,
     press: Option<Press>,
     display_label: String,
-    samples: [Option<Picture>; 3],
+    samples: Option<[Option<Picture>; 3]>,
     sample_x: i32,
     sample_frame: Option<Instant>,
     poses: [Sample; 3],
@@ -341,10 +341,20 @@ impl App {
         redraw(self.windows[PREFS]);
     }
     pub(crate) fn dock_editor_search(&self) -> bool {
-        self.page == 3 && self.prompt == A::None && self.dock_editor.board.is_some() && self.sections.y <= 155
+        self.page == 3
+            && self.prompt == A::None
+            && self.dock_editor.board.as_ref().is_some_and(|b| b.confirm.is_none())
+            && self.sections.y <= 155
+    }
+    pub(super) fn dock_editor_confirming(&self) -> bool {
+        self.dock_editor.board.as_ref().is_some_and(|b| b.confirm.is_some())
     }
     pub(super) fn dock_scroll_changed(&self) {
-        self.input_scale.set(0.);
+        // Once the search field has scrolled out, only the visibility mask
+        // can change. Do not reposition all four child windows on every tick.
+        if self.dock_editor_search() {
+            self.input_scale.set(0.);
+        }
         self.inputs();
     }
     pub(super) fn dock_inner_scroll(&mut self, m: &Msg, p: Point) -> bool {
@@ -386,7 +396,6 @@ impl App {
         let mut board = Box::<Board>::default();
         board.load(&self.root, &self.initials, self.unfiltered.then_some(self.view.as_slice()));
         board.sample_x = 110;
-        board.samples = [3, 4, 8].map(library_editor::preview_icon);
         let selected = self.root.cfg().get("Dock").text("Monitor");
         board.display_label = if selected.is_empty() {
             "主显示器".into()
@@ -428,7 +437,11 @@ impl App {
                         != self.root.apps()[i].text("Target").to_lowercase()
             })
         {
+            let confirming = b.confirm.is_some();
             b.load(&self.root, &self.initials, self.unfiltered.then_some(self.view.as_slice()));
+            if confirming {
+                self.inputs();
+            }
         }
     }
     fn refresh_pins(&mut self, changed: bool) {
@@ -462,7 +475,11 @@ impl App {
         };
         if b.query != q {
             b.query = q;
+            let confirming = b.confirm.is_some();
             b.filter(&self.root, &self.initials, self.unfiltered.then_some(self.view.as_slice()));
+            if confirming {
+                self.inputs();
+            }
             self.hover[PREFS] = A::None;
             redraw(self.windows[PREFS]);
         }
@@ -492,6 +509,7 @@ impl App {
             return;
         };
         b.press = None;
+        let confirming = b.confirm.is_some();
         if !matches!(id, REMOVE | CANCEL) {
             b.confirm = None;
         }
@@ -598,6 +616,11 @@ impl App {
                 self.refresh_pins(changed);
             }
             _ => return,
+        }
+        // The native search EDIT is a child HWND above the painted dialog.
+        // Keep it out of both paint and keyboard navigation while confirming.
+        if confirming != self.dock_editor_confirming() {
+            self.inputs();
         }
         redraw(self.windows[PREFS]);
     }
@@ -1082,6 +1105,7 @@ impl App {
             self.paint(PREFS);
         }
         assert!(self.gallery.scenic_ready());
+        assert!(self.dock_editor.board.as_ref().unwrap().samples.is_none());
         check::capture(self, base, PREFS, "dock-pins");
         self.check_library_bar();
         let path = self.root.apps()[2].text("Target").to_owned();
@@ -1124,13 +1148,20 @@ impl App {
         self.dock_editor_action(CELL + 2 * 3 + APP);
         self.dock_editor_action(CELL + 2 * 3 + APP);
         assert_eq!(self.dock_editor.board.as_ref().unwrap().confirm, Some(2));
+        assert!(!visible(self.controls[2]));
+        assert!(self.section_event(&Msg { id: 0x20a, w: 0xff88 << 16, ..Default::default() }, Point::default()));
+        assert_eq!(self.sections.y, 0);
         self.dock_editor_action(CANCEL);
+        assert!(visible(self.controls[2]));
         assert!(self.pin(&path));
         self.dock_editor_action(CELL + 2 * 3 + APP);
         self.dock_editor_action(REMOVE);
+        assert!(visible(self.controls[2]));
         assert!(!self.pin(&path));
         self.dock_editor_action(STYLE);
         assert!(!self.dock_editor_search());
+        self.paint(PREFS);
+        assert!(self.dock_editor.board.as_ref().unwrap().samples.is_some());
         self.dock_adjust(SIZE, track(SIZE).x);
         assert_eq!(self.dock_scale(), 65);
         self.dock_adjust(SIZE, track(SIZE).right);
@@ -1220,11 +1251,14 @@ fn style_view(f: &mut Form, b: &mut Board, d: &Value, scale: i32, motion: &str, 
         c.fill(rect(236, y + 363, 680, 1), 0, f.s.line);
         c.bold(rect(236, y + 378, 160, 31), "图标倒影", 14, f.s.text);
         f.switch(875, y + 382, A::DockEditor(REFLECT), reflect);
+        // Rasterization and PNG encoding are only needed when this section
+        // first becomes visible. Reuse its three images throughout the page.
+        let samples = b.samples.get_or_insert_with(|| [3, 4, 8].map(library_editor::preview_icon));
         for (i, pose) in b.poses.iter_mut().enumerate() {
             if b.sample_frame.is_none() {
                 pose.step(d, i, b.sample_x, 0.);
             }
-            let Some(pic) = b.samples[i].as_ref() else {
+            let Some(pic) = samples[i].as_ref() else {
                 continue;
             };
             let size = (40. * pose.zoom.value).round() as i32;

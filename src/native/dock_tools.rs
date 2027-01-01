@@ -222,11 +222,28 @@ impl Reveal {
     }
 }
 #[derive(Default)]
+struct RunningGrid {
+    apps: Vec<usize>,
+    columns: usize,
+    rows: usize,
+    visible: usize,
+    cell: i32,
+}
+#[derive(Clone, Copy)]
+struct ScrollBar {
+    track: Rect,
+    thumb: Rect,
+    page: usize,
+    limit: usize,
+}
+#[derive(Default)]
 pub(super) struct Tools {
     mode: Action,
     session: Option<Session>,
     names: Option<Vec<String>>,
     offset: usize,
+    grid: RunningGrid,
+    bar: Option<ScrollBar>,
     opened: Option<Instant>,
     hover: Option<Instant>,
     leave: Option<Instant>,
@@ -236,6 +253,9 @@ pub(super) struct Tools {
     layered: bool,
 }
 impl App {
+    pub(super) fn tools_need_icons(&self) -> bool {
+        matches!(self.tools.mode, A::DockRunning | A::DockTray)
+    }
     pub(super) fn running_layer(&self) -> bool {
         self.tools.layered
     }
@@ -302,17 +322,17 @@ impl App {
         self.tools.zoom.iter().find(|z| z.action == a).map_or(1., |z| 1. + amount * z.value(Instant::now()))
     }
     // DockRunningGrid.Render uses the anchor monitor and the current Dock scale.
-    fn running_grid(&self, count: usize) -> (usize, usize, usize, i32) {
-        let area = self.dock_workarea(self.screen);
-        let dock = bounds(self.windows[DOCK]);
-        let cell = scale(56, self.dock_scale() as f32 / 100.);
-        let fit = ((scale(area.w(), 1. / self.dpi) - scale(64, self.dock_scale() as f32 / 100.)) / cell)
-            .clamp(1, 9) as usize;
+    fn running_grid(&self, area: Rect, dock: Rect) -> RunningGrid {
+        let apps = self.running_apps();
+        let count = apps.len();
+        let factor = self.dock_scale() as f32 / 100.;
+        let cell = scale(56, factor);
+        let fit = ((scale(area.w(), 1. / self.dpi) - scale(64, factor)) / cell).clamp(1, 9) as usize;
         let rows = count.div_ceil(fit).max(1);
         let columns = count.div_ceil(rows).max(1);
-        let top = scale(dock.y - area.y, 1. / self.dpi) + scale(23, self.dock_scale() as f32 / 100.);
-        let visible = ((top - scale(24, self.dock_scale() as f32 / 100.)) / cell).clamp(1, 4) as usize;
-        (columns, rows, visible, cell)
+        let top = scale(dock.y - area.y, 1. / self.dpi) + scale(23, factor);
+        let visible = ((top - scale(24, factor)) / cell).clamp(1, 4) as usize;
+        RunningGrid { apps, columns, rows, visible, cell }
     }
     pub(super) fn running_hover(&mut self, a: Action) {
         if a == A::DockRunning && self.tools.mode == A::None {
@@ -367,6 +387,7 @@ impl App {
         if self.tools.mode == A::DockQuick {
             self.quick_close();
         }
+        self.end_tool_scroll(true);
         if !self.testing {
             unsafe {
                 KillTimer(self.windows[TOOLS], 1);
@@ -402,14 +423,19 @@ impl App {
         }
         let dock = bounds(self.windows[DOCK]);
         let area = self.dock_workarea(self.screen);
+        self.tools.bar = None;
         let px = |n| scale(n, self.dpi);
         let center = self.hits[DOCK]
             .iter()
             .find(|(_, a)| *a == self.tools.mode)
             .map_or(dock.right, |(r, _)| dock.x + px(r.x + r.w() / 2));
         if self.tools.mode == A::DockRunning {
-            let count = self.running_apps().len();
-            let (columns, rows, visible, cell) = self.running_grid(count);
+            // Task, pin, shortcut-resolution and monitor changes all trigger
+            // layout. Avoid re-enumerating monitors and matching every pin
+            // against every task on each spring/hover frame.
+            self.tools.grid = self.running_grid(area, dock);
+            let RunningGrid { ref apps, columns, rows, visible, cell } = self.tools.grid;
+            let count = apps.len();
             self.tools.offset = self.tools.offset.min(rows.saturating_sub(visible));
             let factor = self.dock_scale() as f32 / 100.;
             let unit = |n| scale(n, factor);
@@ -444,6 +470,7 @@ impl App {
         }
         if self.tools.mode == A::DockTray {
             let count = self.tools.names.as_ref().map_or(0, Vec::len);
+            self.tools.offset = self.tools.offset.min(count.div_ceil(5).saturating_sub(4));
             let w = px(294);
             let h = px(75 + if count == 0 { 40 } else { count.div_ceil(5).min(4) as i32 * 52 });
             let x = (center - w / 2).clamp(area.x, (area.right - w).max(area.x));
@@ -521,35 +548,102 @@ impl App {
             }
         }
     }
+    fn draw_tool_bar(&mut self, c: &Canvas, hits: &mut Hits, track: Rect, rows: usize, page: usize) {
+        if rows <= page || track.h() < 2 {
+            self.tools.bar = None;
+            return;
+        }
+        let limit = rows - page;
+        let min = if self.tools.mode == A::DockTray { 18 } else { 12 };
+        let height = (track.h() * page as i32 / rows as i32).max(min).min(track.h() - 1);
+        let top = ((track.h() - height) as usize * self.tools.offset + limit / 2) / limit;
+        let thumb = rect(track.x, track.y + top as i32, track.w(), height);
+        let held = matches!(self.drag, Some((TOOLS, A::Rail, _)));
+        let active = held || self.hover[TOOLS] == A::Rail;
+        let w = if active { track.w() / 2 } else { (track.w() * 4 + 7) / 14 }.max(2);
+        let mark = rect(thumb.x + (thumb.w() - w) / 2, thumb.y, w, thumb.h());
+        if active {
+            c.tint(rect(mark.x, track.y, w, track.h()), w / 2, 0x10233e, 85);
+        }
+        c.fill(mark, w / 2, if held { 0x84e9c2 } else if active { 0xecf5ff } else { 0x98aecc });
+        self.tools.bar = Some(ScrollBar { track, thumb, page, limit });
+        hits.push((track, A::Rail));
+    }
+    fn end_tool_scroll(&mut self, release: bool) {
+        if matches!(self.drag, Some((TOOLS, A::Rail, _))) {
+            self.drag = None;
+            if release && !self.testing && unsafe { GetCapture() } == self.windows[TOOLS] {
+                unsafe {
+                    ReleaseCapture();
+                }
+            }
+            redraw(self.windows[TOOLS]);
+        }
+    }
     pub(super) fn tools_pointer(&mut self, m: &Msg, p: Point) -> bool {
         if self.tools.mode == A::DockQuick {
             return self.quick_pointer(m, p);
         }
-        if m.id != 0x20a {
-            return false;
-        }
-        if self.tools.mode == A::DockRunning {
-            let (_, rows, visible, _) = self.running_grid(self.running_apps().len());
-            self.preview_close();
-            self.tools.zoom.clear();
-            self.hover[TOOLS] = A::None;
-            self.tools.offset = self
-                .tools
-                .offset
-                .saturating_add_signed(if (m.w >> 16) as i16 > 0 { -1 } else { 1 })
-                .min(rows.saturating_sub(visible));
-            redraw(self.windows[TOOLS]);
+        let grab = self.drag.filter(|&(i, a, _)| i == TOOLS && a == A::Rail);
+        if grab.is_some() && matches!(m.id, 0x215 | 0x1f) {
+            self.end_tool_scroll(m.id != 0x215);
             return true;
         }
-        let count = self.tools.names.as_ref().map_or(0, Vec::len);
-        self.tools.offset = self
-            .tools
-            .offset
-            .saturating_add_signed(if (m.w >> 16) as i16 > 0 { -1 } else { 1 })
-            .min(count.div_ceil(5).saturating_sub(4));
-        self.tools.zoom.clear();
-        self.hover[TOOLS] = A::None;
-        redraw(self.windows[TOOLS]);
+        let Some(bar) = self.tools.bar else {
+            if grab.is_some() && m.id == 0x202 {
+                self.end_tool_scroll(true);
+                return true;
+            }
+            return m.id == 0x20a;
+        };
+        let current = self.tools.offset;
+        let next = match m.id {
+            0x201 if bar.track.inside(p) => {
+                if bar.thumb.inside(p) {
+                    let origin = Point { x: current as i32, y: p.y };
+                    self.drag = Some((TOOLS, A::Rail, origin));
+                    if !self.testing {
+                        unsafe {
+                            SetCapture(m.hwnd);
+                        }
+                    }
+                    redraw(m.hwnd);
+                    return true;
+                }
+                if p.y < bar.thumb.y {
+                    current.saturating_sub(bar.page)
+                } else {
+                    current + bar.page
+                }
+            }
+            0x200 | 0x202 => {
+                let Some((_, _, origin)) = grab else { return false };
+                if m.id == 0x202 {
+                    self.end_tool_scroll(true);
+                    self.hover[TOOLS] = self.hit(TOOLS, p);
+                }
+                // Measure displacement from the original row, so a click
+                // without movement preserves the exact index on long lists.
+                let travel = i64::from(bar.track.h() - bar.thumb.h());
+                let delta = (i64::from(p.y - origin.y) * bar.limit as i64 + travel / 2).div_euclid(travel);
+                (i64::from(origin.x) + delta).max(0) as usize
+            }
+            0x20a if grab.is_some() => return true,
+            0x20a => current.saturating_add_signed(-((m.w >> 16) as i16).signum() as isize),
+            _ => return false,
+        }
+        .min(bar.limit);
+        if next != current {
+            self.preview_close();
+            self.tools.offset = next;
+            self.tools.zoom.clear();
+            self.hover[TOOLS] = A::None;
+            // Suppress stale icon actions until the next WM_PAINT.
+            self.hits[TOOLS].retain(|(_, a)| {
+                !matches!(a, A::Task(_)) && !matches!(a, A::TrayItem(i) if *i != REFRESH)
+            });
+            redraw(self.windows[TOOLS]);
+        }
         true
     }
     pub(super) fn tray_item(&mut self, id: usize) {
@@ -580,8 +674,7 @@ impl App {
     }
     pub(super) fn tools_view(&mut self, c: &Canvas, hits: &mut Hits) {
         if self.tools.mode == A::DockRunning {
-            let apps = self.running_apps();
-            let (cols, rows, visible, cell) = self.running_grid(apps.len());
+            let RunningGrid { ref apps, columns: cols, rows, visible, cell } = self.tools.grid;
             let material = dock_plate::material(self.root.cfg().get("Dock"));
             let s = self.dock_scale() as f32 / 100.;
             let card = self.tools.reveal.card(c.w, c.h, material == 0);
@@ -609,8 +702,9 @@ impl App {
             for (k, &id) in apps.iter().skip(self.tools.offset * cols).take(cols * visible).enumerate() {
                 let r = rect(left + (k % cols) as i32 * cell, top + (k / cols) as i32 * cell, cell, cell);
                 let a = A::Task(id);
-                let path = &self.tasks[id].path;
-                let size = scale(40, self.dock_scale() as f32 / 100. * self.tool_scale(a, 0.20));
+                let Some(task) = self.tasks.get(id) else { continue };
+                let path = &task.path;
+                let size = scale(40, s * self.tool_scale(a, 0.20));
                 let tile = rect(r.x + (cell - size) / 2, r.y + (cell - size) / 2, size, size);
                 let entry = self.effects.icon(self.root.apps(), path);
                 surfaces::dock_icon(c, &mut self.worker, transform(tile), path, entry);
@@ -619,11 +713,8 @@ impl App {
                 }
                 hits.push((transform(r), a));
             }
-            if rows > visible {
-                let h = ((c.h - 2 * top) * visible as i32 / rows as i32).max(12);
-                let y = (c.h - 2 * top - h) * self.tools.offset as i32 / (rows - visible) as i32;
-                c.fill(transform(rect(c.w - scale(17, s), y + top, scale(4, s), h)), 2, 0x98aecc);
-            }
+            let track = rect(c.w - scale(22, s), top, scale(14, s), c.h - 2 * top);
+            self.draw_tool_bar(c, hits, transform(track), rows, visible);
             return;
         }
         if self.tools.mode == A::DockQuick {
@@ -687,12 +778,46 @@ impl App {
             }
             hits.push((b, a));
         }
-        let rows = list.len().div_ceil(5);
-        if rows > 4 {
-            let height = (208 * 4 / rows).max(18);
-            let y = self.tools.offset * (208 - height) / (rows - 4);
-            c.fill(rect(282, 59 + y as i32, 4, height as i32), 2, 0x98aecc);
-        }
+        self.draw_tool_bar(c, hits, rect(277, 59, 14, 208), list.len().div_ceil(5), 4);
+    }
+    #[cfg(native_test)]
+    fn check_tool_bar(&mut self) {
+        assert!(self.testing && self.tools_need_icons() && self.tools.offset == 0);
+        let bar = self.tools.bar.unwrap();
+        let x = bar.track.x + bar.track.w() / 2;
+        let send = |app: &mut App, id, y| {
+            app.dispatch(Msg {
+                hwnd: app.windows[TOOLS],
+                id,
+                l: (scale(x, app.dpi) | (scale(y, app.dpi) << 16)) as H,
+                ..Msg::default()
+            });
+        };
+        let start = bar.thumb.y + 3;
+        send(self, 0x201, start);
+        assert!(matches!(self.drag, Some((TOOLS, A::Rail, _))));
+        send(self, 0x200, bar.track.bottom + 24);
+        assert_eq!(self.tools.offset, bar.limit);
+        self.paint(TOOLS);
+        send(self, 0x202, bar.track.bottom + 24);
+        assert!(self.drag.is_none());
+        let bottom = self.tools.bar.unwrap();
+        assert_eq!(bottom.thumb.bottom, bar.track.bottom);
+        send(self, 0x201, bottom.thumb.y + 2);
+        send(self, 0x215, bottom.thumb.y + 2);
+        assert!(self.drag.is_none());
+        assert_eq!(self.tools.offset, bar.limit);
+        send(self, 0x201, start);
+        send(self, 0x202, start);
+        assert_eq!(self.tools.offset, bar.limit.saturating_sub(bar.page));
+        self.paint(TOOLS);
+        let grab = self.tools.bar.unwrap().thumb.y + 2;
+        send(self, 0x201, grab);
+        send(self, 0x202, bar.track.y - 24);
+        assert_eq!(self.tools.offset, 0);
+        assert!(self.drag.is_none());
+        self.hover[TOOLS] = A::None;
+        self.paint(TOOLS);
     }
     #[cfg(native_test)]
     pub(super) fn tray_check(&mut self, base: &Path) {
@@ -711,6 +836,7 @@ impl App {
             self.hits[TOOLS].iter().filter(|(_, a)| matches!(a,A::TrayItem(id) if *id!=REFRESH)).count(),
             20
         );
+        self.check_tool_bar();
         let start = Instant::now();
         let zoom = HoverZoom { action: A::Task(0), from: 0., to: 1., start };
         assert_eq!(zoom.value(start + Duration::from_millis(65)), 0.75);
@@ -720,6 +846,11 @@ impl App {
         self.tools_pointer(&Msg { id: 0x20a, w: 0xff88usize << 16, ..Msg::default() }, Point::default());
         assert_eq!(self.tools.offset, 1);
         check::capture(self, base, TOOLS, "dock-tray");
+        self.tools.names.as_mut().unwrap().truncate(2);
+        self.place_tools();
+        self.paint(TOOLS);
+        assert_eq!(self.tools.offset, 0);
+        assert!(self.tools.bar.is_none());
         self.action(DOCK, A::DockTray);
         assert!(!visible(self.windows[TOOLS]));
     }
@@ -746,6 +877,15 @@ impl App {
         reveal.step(false, now + Duration::from_secs(1));
         assert_eq!(reveal.ratio(), 0.);
         assert!(reveal.last.is_none());
+        let count = self.tasks.len();
+        self.tasks.extend((0..96).map(|n| Task { path: format!("pid:scroll-{n}"), windows: vec![] }));
+        self.place_tools();
         self.paint(TOOLS);
+        self.check_tool_bar();
+        self.tasks.truncate(count);
+        self.place_tools();
+        self.paint(TOOLS);
+        assert!(self.tools.bar.is_none());
+        assert_eq!(self.tools.grid.apps, [0]);
     }
 }

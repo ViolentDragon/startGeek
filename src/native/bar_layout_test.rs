@@ -118,6 +118,26 @@ pub(super) fn bar_checks() {
         assert!(bar.insertion(A::Task(0), point(699), true).is_none());
         assert!(bar.insertion(A::Pin(0), point(101), true).is_none());
         assert!(bar.insertion(A::Task(1), point(-1), false).is_none());
+
+        // Eight slots fit. Hold four for pins, three for open apps, and one
+        // shared overflow button. A drop after app 2 must keep app 0 visible.
+        let crowded = [(0..12).map(A::Task).collect(), (0..10).map(A::Pin).collect()];
+        let narrow = Axis { len: 408, ..axis };
+        bar.place(narrow, 100, 308, 0, 0, &crowded, true);
+        assert!(bar.packed);
+        assert_eq!(bar.slots.len(), 8);
+        assert_eq!(bar.hidden.first().copied(), Some(A::Task(3)));
+        let last = narrow.end(bar.slots[2].rect);
+        let drop = bar.insertion(A::Task(0), point(last - 1), true).unwrap();
+        assert_eq!(drop.before, Some(A::Task(3)));
+        assert_eq!(drop.at, last);
+        assert!(!drop.far);
+        assert!(bar.insertion(A::Task(2), point(last - 1), true).is_none());
+        let pin_end = narrow.end(bar.slots[6].rect);
+        let drop = bar.insertion(A::Pin(0), point(pin_end - 1), true).unwrap();
+        assert_eq!(drop.before, Some(A::Pin(4)));
+        assert!(drop.far);
+        assert!(bar.insertion(A::Pin(0), point(last - 1), true).is_none());
     }
 
     // Feed the native reservation ABI synthetic shell replies, including

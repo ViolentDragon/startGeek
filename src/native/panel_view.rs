@@ -157,11 +157,6 @@ impl App {
             }
         }
         if !self.searching {
-            let find = rect(5, 3, 40, 40);
-            let bg = if self.hover[PANEL] == A::Find { 0xffffff } else { 0xf8faff };
-            c.box_at(find.inset(7), 13, bg, 0xb7c4d5);
-            c.glyph(find, 0xe721, 14, 0x24314a);
-            hits.push((find, A::Find));
             return;
         }
         let b = self.search_frame(p);
@@ -452,14 +447,19 @@ impl App {
         }
         self.toolbar(c, hits, &p, &v, accent);
         self.alphabet_rail(c, hits, &v, accent);
-        self.worker.tile_limit(v.visible as usize);
+        let apps = self.root.apps();
+        let extra = &self.index.items;
+        let item_at = |id: usize| {
+            if id < apps.len() { &apps[id] } else { &extra[id - apps.len()] }
+        };
+        let visible = self.view.iter().skip(v.first as usize).take(v.visible as usize).copied();
+        self.worker.begin_grid(v.visible as usize, visible.clone().map(|id| item_at(id).text("Target")));
         if self.tile_surface.as_ref().is_some_and(|s| s.dpi != c.dpi) {
             self.tile_surface = None;
         }
-        for (k, &id) in self.view.iter().skip(v.first as usize).take(v.visible as usize).enumerate() {
-            let indexed = id >= self.root.apps().len();
-            let item =
-                if indexed { &self.index.items[id - self.root.apps().len()] } else { &self.root.apps()[id] };
+        for (k, id) in visible.enumerate() {
+            let indexed = id >= apps.len();
+            let item = item_at(id);
             let (b, mut icon, text) = tile(k as i32);
             let opacity = self.animation.tile_opacity(id, frame_time);
             if opacity > 0. {
@@ -473,18 +473,16 @@ impl App {
             let mut drawn = false;
             if let Value::Image(bytes) = item.get("IconPng") {
                 if let Some(pic) = self.worker.image(path, bytes) {
-                    c.tile_surface(icon, plate, false);
+                    c.tile_surface(icon, plate, None);
                     c.picture(icon.inset(5), &pic.pic, 1);
                     drawn = true;
                 }
             }
             if !drawn {
                 let handle = self.worker.icon(path);
-                c.tile_surface(icon, plate, handle == 0);
+                c.tile_surface(icon, plate, (handle == 0).then_some(accent));
                 if handle != 0 {
                     c.icon(icon.inset(5), handle);
-                } else {
-                    c.tile_placeholder(icon, accent);
                 }
             }
             hits.push((b, A::Entry(id)));
@@ -500,6 +498,7 @@ impl App {
             }
             c.app_label(text, item.text("Name"), size, fixed.unwrap_or_else(|| inks[k]));
         }
+        self.worker.end_grid();
         if self.view.is_empty() {
             self.empty_view(c, hits, accent);
         }

@@ -1,6 +1,6 @@
 //! Build-only positioning for the existing fixed 4 MiB update protocol.
 //! Let lld compute all file offsets, RVAs, imports and relocations. Its
-//! first pass tells us how much space is needed before the read-only assets.
+//! first pass tells us how much space is needed around the read-only assets.
 use super::{dword, word};
 use std::{env, fs, path::Path};
 
@@ -9,6 +9,14 @@ use std::{env, fs, path::Path};
 const PHONE: usize = 15_579_924;
 const CURSORS: usize = 26_888_384;
 const STEP: usize = 256 * 1024;
+const PART: usize = 4 * 1024 * 1024;
+
+// Keep changing .rsrc and .reloc data out of the last archive chunk.
+// Skip this optimization if a future archive would need >512 KiB of padding.
+fn tail_padding(end: usize) -> usize {
+    let gap = end.next_multiple_of(PART) - end;
+    if gap <= 512 * 1024 { gap } else { 0 }
+}
 
 fn section(image: &[u8]) -> (usize, usize) {
     let pe = dword(image, 60);
@@ -46,14 +54,19 @@ pub fn prepare(dir: &Path, exe: &Path, verify: bool) {
     // even if a future build shrinks by more than one step.
     let first = (PHONE % STEP + STEP - phone % STEP) % STEP;
     let second = (CURSORS - PHONE).saturating_sub(cursors - phone);
+    let tail = tail_padding(end + first + second);
     if verify {
-        assert_eq!((first, second), (0, 0), "unstable resource placement");
-        println!("Verified .qige at {start}, phone at {phone}, cursors at {cursors}");
+        assert_eq!((first, second, tail), (0, 0, 0), "unstable resource placement");
+        println!("Verified .qige at {start}..{end}, phone at {phone}, cursors at {cursors}");
     } else {
         assert!(first < STEP && second < STEP, "unexpected asset spacing");
         fs::write(
             dir.join("align.s"),
-            format!(".section .qige$00,\"dr\"\n.zero {first}\n.section .qige$30,\"dr\"\n.zero {second}\n"),
+            format!(
+                ".section .qige$00,\"dr\"\n.zero {first}\n\
+                 .section .qige$30,\"dr\"\n.zero {second}\n\
+                 .section .qige$99,\"dr\"\n.zero {tail}\n"
+            ),
         ).unwrap();
     }
 }

@@ -288,8 +288,10 @@ impl App {
         if i == PREFS && a != A::CaptureShortcut {
             self.launch.listening = false;
         }
-        if (i == DOCK && !matches!(a, A::DockQuick | A::DockTray | A::DockRunning)
-            || i == TOOLS && matches!(a, A::Panel | A::Page(_) | A::Settings))
+        // Keep the flyout intact until the destination has a complete first
+        // frame. settings() can switch the two windows in one USER transaction.
+        if (i == DOCK && !matches!(a, A::DockQuick | A::DockTray | A::DockRunning | A::Page(_) | A::Settings)
+            || i == TOOLS && a == A::Panel)
             && visible(self.windows[TOOLS])
         {
             self.tools_close();

@@ -1,7 +1,7 @@
 //! Settings edits only the shared draft. The shelf displays resolvable
 //! entries but keeps the original positions of temporarily missing paths.
 use super::*;
-use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 #[path = "dock_plate.rs"]
 pub(in crate::app) mod plate;
 
@@ -150,6 +150,14 @@ impl PartialEq for Target<'_> {
 }
 impl std::hash::Hash for Target<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        if self.0.len() <= 32 && self.0.is_ascii() {
+            // A fixed block can be folded in place by vector instructions.
+            let mut key = [0u8; 32];
+            key[..self.0.len()].copy_from_slice(self.0.as_bytes());
+            key.make_ascii_lowercase();
+            state.write(&key[..self.0.len()]);
+            return;
+        }
         let mut short = [0u8; 128];
         if self.0.len() <= short.len() && crate::data::ascii_fold_only(self.0) {
             let key = &mut short[..self.0.len()];
@@ -165,19 +173,60 @@ impl std::hash::Hash for Target<'_> {
 impl Board {
     fn index_paths(&mut self, root: &Value) {
         let apps = root.apps();
-        let mut paths = HashMap::with_capacity(apps.len());
+        // Borrow paths by row number. A slot holds a one-based row in its
+        // low bits and a hash fingerprint above it. Leave at least a third
+        // empty so a missing path always terminates the probe.
+        let width = (apps.len() + apps.len() / 2 + 2).next_power_of_two();
+        // Even a 256 MiB profile consisting entirely of one-byte values
+        // leaves ample room for the row number in a 32-bit slot.
+        let mask = u32::try_from(width - 1).expect("profile too large");
+        let mut local = [0u32; 32];
+        let mut heap;
+        let slots = if width <= local.len() {
+            &mut local[..width]
+        } else {
+            heap = vec![0u32; width];
+            &mut heap[..]
+        };
+        let random = RandomState::new();
+        let mut resolve = |path: &str, insert: Option<usize>| {
+            let hash = random.hash_one(Target(path)) as u32;
+            let tag = hash & !mask;
+            let mut pos = hash & mask;
+            loop {
+                let slot = &mut slots[pos as usize];
+                if *slot == 0 {
+                    if let Some(i) = insert {
+                        *slot = tag | (i + 1) as u32;
+                    }
+                    return insert;
+                }
+                // A consumed pin remains a tombstone so collisions farther
+                // down the chain are still reachable. No row can equal mask.
+                if *slot != u32::MAX && *slot & !mask == tag {
+                    let i = (*slot & mask) as usize - 1;
+                    if crate::data::same_group(apps[i].text("Target"), path) {
+                        if insert.is_none() {
+                            *slot = u32::MAX;
+                        }
+                        return Some(i);
+                    }
+                }
+                pos = pos.wrapping_add(1) & mask;
+            }
+        };
         self.valid.clear();
         self.valid.reserve(apps.len());
         for (i, app) in apps.iter().enumerate() {
             let path = app.text("Target");
-            self.valid.push(eligible(path) && *paths.entry(Target(path)).or_insert(i) == i);
+            self.valid.push(eligible(path) && resolve(path, Some(i)) == Some(i));
         }
-        self.pins = root
-            .pins()
-            .iter()
-            .enumerate()
-            .filter_map(|(raw, p)| paths.remove(&Target(p.string())).map(|i| (raw, i)))
-            .collect();
+        self.pins.clear();
+        for (raw, p) in root.pins().iter().enumerate() {
+            if let Some(i) = resolve(p.string(), None) {
+                self.pins.push((raw, i));
+            }
+        }
     }
     fn load(&mut self, root: &Value, initials: &[u8], ordered: Option<&[usize]>) {
         self.index_paths(root);

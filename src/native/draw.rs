@@ -10,9 +10,12 @@ use std::{cell::RefCell, collections::HashMap};
 mod backdrop;
 #[path = "tile_pixels.rs"]
 mod tile_pixels;
+#[path = "tile_surface.rs"]
+mod tile_surface;
 #[path = "../visual.rs"]
 mod visual;
 pub(crate) use tile_pixels::{light_icon, TilePicture, TilePixels};
+pub use tile_surface::TileSurface;
 #[repr(C)]
 struct Startup {
     version: u32,
@@ -533,64 +536,9 @@ impl Drop for FontSet {
         }
     }
 }
-// Main.xaml icon background and Placeholder. Rasterize once per visible grid,
-// irrespective of the number of library entries. Pixels are premultiplied.
-pub struct TileSurface {
-    pub dpi: f32,
-    side: usize,
-    normal: Vec<u32>,
-    empty: Vec<u32>,
-}
-
 fn mix_pixel(src: u32, dst: u32, alpha: u32) -> u32 {
     let mix = |s: u32, d: u32| (((s & 0xff00ff) * alpha + (d & 0xff00ff) * (256 - alpha)) >> 8) & 0xff00ff;
     mix(src, dst) | (mix(src >> 8, dst >> 8) << 8)
-}
-fn over(src: u32, dst: u32) -> u32 {
-    let k = 256 - (src >> 24);
-    let scaled = |p: u32| (((p & 0xff00ff) * k) >> 8) & 0xff00ff;
-    src.saturating_add(scaled(dst) | (scaled(dst >> 8) << 8))
-}
-
-impl TileSurface {
-    pub fn new(dpi: f32) -> Self {
-        let side = scale(80, dpi).max(1) as usize;
-        let mut normal = Vec::with_capacity(side * side);
-        let mut empty = Vec::with_capacity(side * side);
-        let depth = |x: f32, y: f32, half: f32| {
-            let corner = half - 16.;
-            let dx = (x.abs() - corner).max(0.);
-            let dy = (y.abs() - corner).max(0.);
-            16. - (dx * dx + dy * dy).sqrt()
-        };
-        let pixel = |rgb: u32, alpha: f32| {
-            let a = alpha.round().clamp(0., 255.) as u32;
-            let channel = |s: u32| ((((rgb >> s) & 255) * a + 127) / 255) << s;
-            (a << 24) | channel(16) | channel(8) | channel(0)
-        };
-        let border = |distance: f32, bg: u32, a: f32, stroke: f32| {
-            let outer = (distance * dpi + 0.5).clamp(0., 1.);
-            let inner = ((distance - 1.) * dpi + 0.5).clamp(0., 1.);
-            let edge = outer - inner;
-            // The stroke and interior occupy disjoint fractions of a pixel.
-            pixel(0xffffff, stroke * edge) + pixel(bg, a * inner)
-        };
-        let offset = std::f32::consts::SQRT_2; // ShadowDepth 2 at 315 degrees
-        for y in 0..side {
-            let y = (y as f32 + 0.5 - side as f32 * 0.5) / dpi;
-            for x in 0..side {
-                let x = (x as f32 + 0.5 - side as f32 * 0.5) / dpi;
-                // Approximate the Gaussian edge of the 9 DIP drop shadow.
-                let t = (depth(x - offset, y - offset, 29.) / 9.).clamp(-1., 1.);
-                let blur = 0.5 + 0.5 * t * (1.5 - 0.5 * t * t);
-                let shadow = pixel(0x3e527f, 190. * 0.16 * blur);
-                let plate = over(border(depth(x, y, 29.), 0xffffff, 190., 221.), shadow);
-                normal.push(plate);
-                empty.push(over(border(depth(x, y, 30.), 0xe6ebfb, 223., 189.), plate));
-            }
-        }
-        Self { dpi, side, normal, empty }
-    }
 }
 pub const PANEL_BASE: u32 = 0xdfebfa;
 
@@ -604,7 +552,6 @@ pub struct FirstBuffer {
 }
 // The pointer is private and only accessible by taking sole ownership.
 unsafe impl Send for FirstBuffer {}
-unsafe impl Sync for FirstBuffer {}
 impl FirstBuffer {
     pub fn prepare(size: (i32, i32), dpi: f32) -> Option<Self> {
         let (w, h) = size;
@@ -660,6 +607,28 @@ fn dib(dc: H, w: i32, h: i32) -> (H, *mut u8) {
     (bmp, pixels)
 }
 
+// One opaque frame for a resident popup whose redirection surface has
+// been released. The compositor receives pixels before SWP_SHOWWINDOW.
+// No extra HWND, app-owned bitmap or idle redraw loop is needed.
+pub struct RevealLayer(H);
+const WS_EX_LAYERED: i32 = 0x80000;
+extern "system" {
+    fn GetWindowLongW(h: H, index: i32) -> i32;
+    fn SetWindowLongW(h: H, index: i32, value: i32) -> i32;
+}
+impl RevealLayer {
+    pub fn window(&self) -> H { self.0 }
+}
+impl Drop for RevealLayer {
+    fn drop(&mut self) {
+        unsafe {
+            let style = GetWindowLongW(self.0, -20);
+            if style & WS_EX_LAYERED != 0 {
+                SetWindowLongW(self.0, -20, style & !WS_EX_LAYERED);
+            }
+        }
+    }
+}
 pub struct Canvas<'a> {
     window: H,
     pub dc: H,
@@ -671,6 +640,7 @@ pub struct Canvas<'a> {
     text_font: std::cell::Cell<H>,
     pixels: *mut u8,
     prefilled: bool,
+    submitted: bool,
     transparent: bool,
     screen: H,
     bmp: H,
@@ -688,9 +658,37 @@ impl<'a> Canvas<'a> {
     pub fn hidden(window: H, dpi: f32, fonts: &'a Fonts, first: Option<FirstBuffer>) -> Option<Self> {
         Self::with_buffer(window, dpi, fonts, false, first, true)
     }
-    pub fn finish_hidden_frame(&self) {
+    fn finish_graphics(&mut self) {
+        if let Some((g, image)) = self.graphics.take() {
+            unsafe {
+                if g != 0 { GdipDeleteGraphics(g); }
+                if image != 0 { GdipDisposeImage(image); }
+            }
+        }
+    }
+    pub fn finish_hidden_frame(&mut self, cold: bool) -> Option<RevealLayer> {
         debug_assert_eq!(self.screen, 0);
-        unsafe { GdiFlush(); }
+        self.finish_graphics();
+        unsafe {
+            GdiFlush();
+            if !cold || self.layered.get() {
+                return None;
+            }
+            let style = GetWindowLongW(self.window, -20);
+            if style == 0 || style & WS_EX_LAYERED != 0
+                || SetWindowLongW(self.window, -20, style | WS_EX_LAYERED) == 0
+            {
+                return None;
+            }
+            let layer = RevealLayer(self.window);
+            const ULW_OPAQUE: u32 = 4;
+            self.submitted = UpdateLayeredWindow(
+                self.window, 0, 0, &Point { x: self.width, y: self.height },
+                self.dc, &Point::default(), 0, &0, ULW_OPAQUE,
+            ) != 0;
+            // Dropping the guard on failure immediately restores BitBlt.
+            self.submitted.then_some(layer)
+        }
     }
 
     pub fn create(window: H, dpi: f32, fonts: &'a Fonts, transparent: bool) -> Option<Self> {
@@ -749,6 +747,7 @@ impl<'a> Canvas<'a> {
                 text_font: std::cell::Cell::new(0),
                 pixels,
                 prefilled,
+                submitted: false,
                 transparent,
                 screen,
                 bmp,
@@ -1069,12 +1068,6 @@ impl<'a> Canvas<'a> {
     pub fn tile_surface(&self, icon: Rect, surface: &TileSurface, placeholder: Option<u32>) {
         let x = scale(icon.x - 10, self.dpi);
         let y = scale(icon.y - 10, self.dpi);
-        let src = if placeholder.is_some() { &surface.empty } else { &surface.normal };
-        let start = (-x).max(0) as usize;
-        let end = ((self.width - x).max(0) as usize).min(surface.side);
-        if start >= end {
-            return;
-        }
         unsafe {
             GdiFlush();
         }
@@ -1082,18 +1075,7 @@ impl<'a> Canvas<'a> {
         let pixels = unsafe {
             std::slice::from_raw_parts_mut(self.pixels.cast::<u32>(), stride * self.height as usize)
         };
-        for (i, row) in src.chunks_exact(surface.side).enumerate() {
-            let line = y + i as i32;
-            if line < 0 || line >= self.height {
-                continue;
-            }
-            let at = line as usize * stride + (x + start as i32) as usize;
-            for (dst, &s) in pixels[at..at + end - start].iter_mut().zip(&row[start..end]) {
-                if s != 0 {
-                    *dst = over(s, if *dst >> 24 == 0 { *dst | 0xff000000 } else { *dst });
-                }
-            }
-        }
+        surface.blend(pixels, stride, x, y, placeholder.is_some());
         // Both parts write directly to the DIB. No GDI work is submitted
         // between them, so the plate and fallback glyph need only one flush.
         let Some(accent) = placeholder else { return };
@@ -1387,14 +1369,7 @@ impl<'a> Canvas<'a> {
 impl Drop for Canvas<'_> {
     fn drop(&mut self) {
         unsafe {
-            if let Some((g, image)) = self.graphics.take() {
-                if g != 0 {
-                    GdipDeleteGraphics(g);
-                }
-                if image != 0 {
-                    GdipDisposeImage(image);
-                }
-            }
+            self.finish_graphics();
             if self.layered.get() {
                 GdiFlush();
                 // DrawTextW clears alpha on GDI glyphs. A nonzero color
@@ -1425,7 +1400,7 @@ impl Drop for Canvas<'_> {
                 #[cfg(native_test)]
                 assert_ne!(ok, 0);
                 let _ = ok;
-            } else {
+            } else if !self.submitted {
                 let first = self.screen == 0;
                 if first {
                     self.screen = GetDC(self.window);

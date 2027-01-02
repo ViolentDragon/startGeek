@@ -55,6 +55,7 @@ extern "system" {
 thread_local! {static SHOT:RefCell<Option<PathBuf>>=const{RefCell::new(None)};}
 thread_local! {pub(super) static PANEL_SHOWN:Cell<Option<Instant>>=const{Cell::new(None)};}
 thread_local! {pub(super) static PANEL_PREPARED:Cell<Option<Instant>>=const{Cell::new(None)};}
+thread_local! {pub(super) static PREFS_PREPARED:Cell<Option<Instant>>=const{Cell::new(None)};}
 thread_local! {pub(super) static PREFS_SHOWN:Cell<Option<Instant>>=const{Cell::new(None)};}
 pub(crate) unsafe fn snapshot(bmp: H) {
     let Some(path) = SHOT.with(|slot| slot.borrow_mut().take()) else { return };
@@ -210,13 +211,25 @@ fn check_withdraw(app: &mut App, cycle: usize, log: &impl Fn(&str)) {
 // Measure a real, already-running instance after the library and its icon
 // decoder have gone idle. A fresh process on a new desktop is a different test.
 fn resident(app: &mut App, total: usize, log: &impl Fn(&str)) {
+    extern "system" {
+        fn DwmFlush() -> i32;
+    }
     let Some(seconds) = env::var("QIGE_NATIVE_IDLE_SECONDS").ok()
         .and_then(|s| s.parse::<u64>().ok()).filter(|&s| (1..=120).contains(&s)) else { return };
     let order = app.view.as_ptr();
     let panel = app.windows[PANEL];
     let prefs = app.windows[PREFS];
     app.finish(false);
-    for scenario in ["panel", "dock"] {
+    for scenario in ["panel", "settings", "gear"] {
+        let gear = scenario == "gear";
+        if gear {
+            app.paint(DOCK);
+            assert!(app.hits[DOCK].iter().any(|(_, a)| *a == A::DockTray));
+            app.action(DOCK, A::DockTray);
+            app.paint(TOOLS);
+            assert!(visible(app.windows[TOOLS]));
+            assert!(app.hits[TOOLS].iter().any(|(_, a)| *a == A::Page(3)));
+        }
         let deadline = Instant::now() + Duration::from_secs(seconds);
         while Instant::now() < deadline {
             flush(app);
@@ -225,35 +238,57 @@ fn resident(app: &mut App, total: usize, log: &impl Fn(&str)) {
         }
         assert!(!visible(panel) && !visible(prefs));
         log(&format!("resident n={total} hidden {scenario} {}", memory()));
+        assert!(app.reveal.is_none());
         let start = Instant::now();
         if scenario == "panel" {
             app.toggle_panel();
-            let presented = start.elapsed();
-            assert!(visible(panel) && !app.hits[PANEL].is_empty());
-            let prepared = PANEL_PREPARED.get().unwrap().duration_since(start);
-            let visible_at = PANEL_SHOWN.get().unwrap().duration_since(start);
-            log(&format!("resident panel n={total} idle={seconds}s total={presented:?} draw={prepared:?} show={:?}", visible_at - prepared));
-            app.hide_panel();
+        } else if gear {
+            app.action(TOOLS, A::Page(3));
         } else {
             app.action(DOCK, A::Settings);
-            let presented = start.elapsed();
+        }
+        let presented = start.elapsed();
+        // Test-only. Do not make a production event handler wait for vsync.
+        let hr = unsafe { DwmFlush() };
+        let composite = start.elapsed();
+        let target = if scenario == "panel" { PANEL } else { PREFS };
+        let staged = app.reveal.is_some();
+        assert_eq!(staged, seconds >= 10 && (target != PANEL || app.glass_opacity().is_none()));
+        if staged {
+            assert_eq!(app.reveal.as_ref().unwrap().window(), app.windows[target]);
+            app.paint(target);
+            assert!(app.reveal.is_none());
+            unsafe { DwmFlush(); }
+        }
+        let handoff = start.elapsed();
+        let (prepared, shown) = if scenario == "panel" {
+            (PANEL_PREPARED.get(), PANEL_SHOWN.get())
+        } else {
+            (PREFS_PREPARED.get(), PREFS_SHOWN.get())
+        };
+        let draw = prepared.unwrap().checked_duration_since(start).unwrap();
+        let visible_at = shown.unwrap().checked_duration_since(start).unwrap();
+        log(&format!(
+            "resident {scenario} n={total} idle={seconds}s total={presented:?} draw={draw:?} show={:?} submit={:?} flush={:?} composite={composite:?} staged={staged} handoff={handoff:?} hr={hr}",
+            visible_at - draw, presented - visible_at, composite - presented
+        ));
+        if scenario == "panel" {
+            assert!(visible(panel) && !app.hits[PANEL].is_empty());
+            app.hide_panel();
+        } else {
             assert!(visible(prefs) && !app.hits[PREFS].is_empty());
-            log(&format!("resident settings n={total} idle={seconds}s total={presented:?}"));
+            if gear {
+                assert!(!visible(app.windows[TOOLS]) && app.hits[TOOLS].is_empty());
+                assert_eq!(app.page, 3);
+                assert!(app.hits[PREFS].iter().any(|(_, a)| *a == A::Toggle("HideDock")));
+            } else {
+                assert_eq!(app.page, 0);
+            }
             app.finish(false);
         }
         assert_eq!(app.view.as_ptr(), order);
         assert_eq!(app.view.len(), total);
     }
-    // The gear on the Dock tray opens the Dock editor directly. Exercise
-    // the real action as well as the default settings command above.
-    let start = Instant::now();
-    app.action(TOOLS, A::Page(3));
-    let elapsed = start.elapsed();
-    assert_eq!(app.page, 3);
-    assert!(visible(prefs) && app.hits[PREFS].iter().any(|(_, a)| *a == A::Toggle("HideDock")));
-    assert_eq!(app.view.as_ptr(), order);
-    log(&format!("resident Dock editor n={total} total={elapsed:?}"));
-    app.settings(0);
     log("PASS resident wake and Dock settings after real idle");
 }
 fn check_frame(app: &mut App, base: &Path) {
@@ -467,6 +502,46 @@ unsafe fn suite(base: &Path, total: usize) {
     flush(&mut app);
     if env::var_os("QIGE_NATIVE_SOAK").as_deref() == Some(std::ffi::OsStr::new("1")) {
         app.finish(false);
+        // Exercise the resident first frame, immediate hide, direct input,
+        // first repaint and control restoration without sleeping in the soak.
+        for i in 0..12 {
+            app.hidden_at = Some(Instant::now() - Duration::from_secs(51));
+            if i % 2 == 0 {
+                app.toggle_panel();
+                assert!(app.reveal.is_some() && visible(app.windows[PANEL]));
+                if i % 4 == 0 {
+                    app.paint(PANEL);
+                    assert!(app.reveal.is_none() && !app.hits[PANEL].is_empty());
+                }
+                app.hide_panel();
+            } else {
+                if i == 1 {
+                    SHOT.with(|slot| *slot.borrow_mut() = Some(base.join("wake-first.png")));
+                }
+                app.action(DOCK, A::Settings);
+                assert!(app.reveal.is_some() && visible(app.windows[PREFS]));
+                if i % 4 == 1 {
+                    if i == 1 {
+                        capture(&mut app, base, PREFS, "wake-restored");
+                    } else {
+                        app.paint(PREFS);
+                    }
+                    assert!(app.reveal.is_none() && visible(app.controls[1]));
+                    assert!(!app.hits[PREFS].is_empty());
+                }
+                app.finish(false);
+            }
+            assert!(app.reveal.is_none());
+            flush(&mut app);
+        }
+        app.hidden_at = Some(Instant::now() - Duration::from_secs(51));
+        app.toggle_panel();
+        assert!(app.reveal.is_some());
+        app.action(PANEL, A::Settings);
+        assert!(app.reveal.is_none() && visible(app.windows[PREFS]) && !visible(app.windows[PANEL]));
+        app.finish(false);
+        flush(&mut app);
+        log("PASS 12 resident first frames, immediate hide, normal repaint and direct settings switch");
         let mut warm = 0;
         let mut settings = Vec::new();
         for cycle in 1..=60 {
@@ -1272,7 +1347,7 @@ pub fn run() -> i32 {
             }
             CloseHandle(pi.thread);
             let wait = WaitForSingleObject(pi.process, if env::var_os("QIGE_NATIVE_IDLE_SECONDS").is_some() {
-                300000
+                480000
             } else {
                 60000
             });

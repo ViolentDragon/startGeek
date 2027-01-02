@@ -340,6 +340,8 @@ pub(crate) struct App {
     first_buffer: Option<FirstBuffer>,
     pref_focus: Action,
     idle: PanelIdle,
+    hidden_at: Option<Instant>,
+    reveal: Option<RevealLayer>,
     pub(crate) windows: [H; WINDOW_COUNT],
     inbox: inbox::Inbox,
     island: island::Island,
@@ -626,6 +628,7 @@ impl App {
             });
             let read = || {
                 let (store, root) = Store::open(base).map_err(|e| e.to_string())?;
+                let dark = unsafe { settings::qige_dark_apps() != 0 };
                 let mut initials = Vec::new();
                 index_initials(&root, &mut initials);
                 let (groups, counts) = root.groups_with_counts();
@@ -651,7 +654,7 @@ impl App {
                     (visible, Some(all))
                 };
                 warm(!view.is_empty());
-                Ok::<_, String>((store, root, groups, counts, initials, group, view, reserve))
+                Ok::<_, String>((store, root, groups, counts, initials, group, view, reserve, dark))
             };
             let prepared = if let Ok(worker) =
                 std::thread::Builder::new().name("library-load".into()).spawn_scoped(scope, read)
@@ -668,7 +671,7 @@ impl App {
             // A failed preallocation falls back to Canvas's normal DIB.
             (prepared, raster.and_then(|job| job.join().ok().flatten()))
         });
-        let ((engine, logo), (store, root, groups, group_counts, initials, group, view, all_apps)) = prepared
+        let ((engine, logo), (store, root, groups, group_counts, initials, group, view, all_apps, dark)) = prepared
             .map_err(|error| {
                 for &window in windows.iter().rev().filter(|&&h| h != 0) {
                     unsafe {
@@ -690,6 +693,8 @@ impl App {
             wake,
             testing,
             idle: PanelIdle::default(),
+            hidden_at: startup.then(Instant::now),
+            reveal: None,
             tray: 0,
             shell_ready: false,
             running: true,
@@ -700,7 +705,7 @@ impl App {
             logo,
             wall: Backdrop::default(),
             gallery: Gallery::default(),
-            dark: unsafe { settings::qige_dark_apps() != 0 },
+            dark,
             root,
             store,
             write_history: Default::default(),
@@ -775,7 +780,16 @@ impl App {
         app.refresh_panel_letters();
         // A normal launch paints the grid before secondary window placement,
         // monitor enumeration and composition. Login starts with those surfaces.
-        app.layout_primary();
+        // With no top bar there has been no work-area reservation since
+        // preparing the DIB. Reuse the same measurements for the actual HWND.
+        if let Some((screen, dpi)) = area.zip(scale).filter(|_| !app.root.cfg().flag("ShowTopBar")) {
+            app.screen = screen;
+            app.dpi = dpi;
+            app.layout_frame();
+            app.inputs();
+        } else {
+            app.layout_primary();
+        }
         if startup {
             app.start_desktop()?;
         }
@@ -823,6 +837,11 @@ impl App {
             false
         }
     }
+    // Only the first frame after a long idle needs a direct submission.
+    // Normal starts, panel swaps and rapid toggles keep the regular GDI path.
+    fn cold_reveal(&mut self) -> bool {
+        self.hidden_at.take().is_some_and(|t| t.elapsed().as_secs() >= 10)
+    }
     fn show_panel(&mut self) {
         self.present_panel(false);
     }
@@ -852,7 +871,7 @@ impl App {
             hits.clear();
             self.panel(c, &mut hits);
             self.hits[PANEL] = hits;
-            c.finish_hidden_frame();
+            self.reveal = c.finish_hidden_frame(self.cold_reveal());
         }
         #[cfg(native_test)]
         if reveal {
@@ -897,6 +916,8 @@ impl App {
         self.reset_panel_view();
         self.release_list_icons();
         withdraw(self.windows[PANEL]);
+        self.reveal = None;
+        self.hidden_at = Some(Instant::now());
         self.idle.arm(Instant::now());
     }
     // Launcher.ReleasePanel: one release per hide. Keep the message HWND for
@@ -1027,6 +1048,8 @@ impl App {
             return;
         }
         let replace_panel = self.backup.is_none() && visible(self.windows[PANEL]);
+        let tools = self.windows[TOOLS];
+        let replace_tools = tools != 0 && visible(tools);
         self.idle.cancel();
         if self.backup.is_none() {
             // Clear the panel filter once, before building the settings view.
@@ -1087,6 +1110,9 @@ impl App {
         // the previous view is still intact. Do not retain a screenshot
         // of the library or block its first paint on foreground activation.
         let fonts = self.fonts.clone();
+        // Keep any direct panel frame until the panel has actually been
+        // withdrawn, including an immediate Settings click after wake.
+        let panel_frame = if replace_panel { self.reveal.take() } else { None };
         let mut frame = if matches!(page, 0 | 3) && !visible(prefs) {
             Canvas::hidden(prefs, self.dpi, &fonts, None)
         } else {
@@ -1097,11 +1123,24 @@ impl App {
             hits.clear();
             self.preferences(c, &mut hits);
             self.hits[PREFS] = hits;
-            c.finish_hidden_frame();
+            let cold = self.cold_reveal();
+            if cold {
+                // The parent is still hidden, so IsWindowVisible(child) is
+                // always false. Use the current edit layout for this frame.
+                for (n, b) in self.input_rects().into_iter().enumerate().skip(1) {
+                    if self.input_visible.get() & (1 << n) != 0 {
+                        c.draw_editor(self.controls[n], b);
+                    }
+                }
+            }
+            self.reveal = c.finish_hidden_frame(cold);
         }
         // Hiding the sole visible app window first can block in USER32 for
         // hundreds of milliseconds. Publish both visibility changes together.
-        if !replace_panel || !swap_windows(panel, prefs) {
+        #[cfg(native_test)]
+        check::PREFS_PREPARED.set(Some(Instant::now()));
+        let previous = if replace_panel { panel } else if replace_tools { tools } else { 0 };
+        if previous == 0 || !swap_windows(previous, prefs) {
             const SHOW: u32 = 0x01 | 0x02 | 0x10 | 0x40 | 0x100 | 0x400 | 0x2000;
             if frame.is_none() || unsafe { SetWindowPos(prefs, 0, 0, 0, 0, 0, SHOW) } == 0 {
                 show(prefs, false);
@@ -1117,6 +1156,10 @@ impl App {
             drop(frame);
         } else {
             redraw(prefs);
+        }
+        drop(panel_frame);
+        if replace_tools {
+            self.tools_close();
         }
         if !self.testing {
             unsafe {
@@ -1185,6 +1228,8 @@ impl App {
         self.scanning = false;
         self.hotkey();
         withdraw(self.windows[PREFS]);
+        self.reveal = None;
+        self.hidden_at = Some(Instant::now());
         self.cursor_close();
         let filtered = !self.query.is_empty() || self.group != 0 || self.letter != 0;
         self.group = 0;
@@ -1522,7 +1567,19 @@ impl App {
         let layered = matches!(i, PET | ISLAND | DOCK | CARDS)
             || (i == BAR && self.animation.bar_colors.is_none())
             || (i == TOOLS && self.running_layer());
-        let Some(c) = Canvas::create(h, self.dpi, &fonts, layered) else {
+        // Prepare the next complete frame before restoring the normal
+        // window DC. This also restores independent painting of EDIT children.
+        let resume = self.reveal.as_ref().is_some_and(|layer| layer.window() == h);
+        let canvas = if resume {
+            Canvas::hidden(h, self.dpi, &fonts, None)
+        } else {
+            Canvas::create(h, self.dpi, &fonts, layered)
+        };
+        let Some(c) = canvas else {
+            if resume {
+                self.reveal = None;
+                redraw(h);
+            }
             return;
         };
         let mut hits = std::mem::take(&mut self.hits[i]);
@@ -1561,6 +1618,15 @@ impl App {
             }
         }
         self.hits[i] = hits;
+        if resume {
+            self.reveal = None;
+            drop(c);
+            for &edit in &self.controls {
+                if visible(edit) {
+                    redraw(edit);
+                }
+            }
+        }
     }
     fn results(&mut self) {
         self.worker.start_icons();
@@ -1731,6 +1797,15 @@ impl App {
         redraw(self.windows[PREFS]);
     }
     fn timer(&mut self) {
+        // Usually the first icon or input already requested a paint. Otherwise
+        // return the one-shot surface on the existing 200ms UI timer.
+        if let Some(layer) = &self.reveal {
+            if visible(layer.window()) {
+                redraw(layer.window());
+            } else {
+                self.reveal = None;
+            }
+        }
         self.release_idle_panel(Instant::now());
         self.wall.start_pending();
         // Keep Explorer IPC, composition setup and Task Scheduler off the
@@ -2268,7 +2343,7 @@ fn withdraw(h: H) {
         }
     }
 }
-fn swap_windows(panel: H, prefs: H) -> bool {
+fn swap_windows(previous: H, prefs: H) -> bool {
     extern "system" {
         fn BeginDeferWindowPos(n: i32) -> H;
         fn DeferWindowPos(batch: H, window: H, after: H, x: i32, y: i32, w: i32, h: i32, flags: u32) -> H;
@@ -2277,13 +2352,13 @@ fn swap_windows(panel: H, prefs: H) -> bool {
     const STILL: u32 = 0x01 | 0x02 | 0x10; // NOSIZE | NOMOVE | NOACTIVATE
     unsafe {
         let mut batch = BeginDeferWindowPos(2);
-        for (window, flags) in [(prefs, STILL | 0x40), (panel, STILL | 0x04 | 0x80)] {
+        for (window, flags) in [(prefs, STILL | 0x40), (previous, STILL | 0x04 | 0x80)] {
             if batch == 0 {
                 return false;
             }
             batch = DeferWindowPos(batch, window, 0, 0, 0, 0, 0, flags);
         }
-        batch != 0 && EndDeferWindowPos(batch) != 0 && visible(prefs) && !visible(panel)
+        batch != 0 && EndDeferWindowPos(batch) != 0 && visible(prefs) && !visible(previous)
     }
 }
 impl Drop for App {
@@ -2291,6 +2366,7 @@ impl Drop for App {
         if self.prompt == A::EditSoftware {
             self.entry_edit_action(A::Cancel);
         }
+        self.reveal = None;
         self.taskbar.release();
         self.complete_history();
         self.cancel_island_editor();

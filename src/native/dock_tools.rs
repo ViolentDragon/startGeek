@@ -395,7 +395,9 @@ impl App {
             }
         }
         let running = self.tools.mode == A::DockRunning;
-        hide(self.windows[TOOLS]);
+        if visible(self.windows[TOOLS]) {
+            hide(self.windows[TOOLS]);
+        }
         if self.tools.layered {
             let h = self.windows[TOOLS];
             unsafe {

@@ -91,31 +91,34 @@ impl Inline {
     }
 }
 
-// Neighbouring short entries share a single allocation. Keep the offset
-// beside the Arc so a draft still clones a row with one reference increment.
+// Up to 32 rows of eight fields fit in one page. One byte per field lets
+// neighbouring rows refer to the same category or flag without enlarging
+// Value. Keys and slots stay in JSON order even when values are shared.
 #[derive(Clone, Debug)]
 pub struct Fields {
     page: Arc<[Value]>,
-    start: u16,
-    len: u16,
+    slots: [u8; KEYS.len()],
+}
+fn field_count(keys: u32) -> usize {
+    // Every used nibble is nonzero, including explicitly null fields.
+    (u32::BITS - keys.leading_zeros()).div_ceil(4) as usize
 }
 impl Fields {
+    const LINEAR: [u8; KEYS.len()] = [0, 1, 2, 3, 4, 5, 6, 7];
     fn single(page: Arc<[Value]>) -> Self {
         debug_assert!(page.len() <= KEYS.len());
-        Self { start: 0, len: page.len() as u16, page }
+        Self { page, slots: Self::LINEAR }
     }
-    fn edit(&mut self) -> &mut [Value] {
-        if self.len as usize != self.page.len() {
-            *self = Self::single(Arc::from(&self[..]));
+    fn iter(&self, keys: u32) -> impl Iterator<Item = &Value> {
+        self.slots[..field_count(keys)].iter().map(|&slot| &self.page[slot as usize])
+    }
+    fn edit(&mut self, keys: u32) -> &mut [Value] {
+        // Even a uniquely owned page can contain aliases within this row.
+        // Materialize just this record before exposing mutable fields.
+        if field_count(keys) != self.page.len() || self.slots != Self::LINEAR {
+            *self = Self::single(self.iter(keys).cloned().collect());
         }
         Arc::make_mut(&mut self.page)
-    }
-}
-impl std::ops::Deref for Fields {
-    type Target = [Value];
-    fn deref(&self) -> &[Value] {
-        let start = self.start as usize;
-        &self.page[start..start + self.len as usize]
     }
 }
 #[derive(Clone, Default, Debug)]
@@ -133,8 +136,8 @@ pub enum Value {
     Array(Arc<Vec<Value>>),
 }
 static NONE: Value = Value::Nil;
-fn unpack(mut keys: u32, values: &[Value]) -> impl Iterator<Item = (&'static str, &Value)> {
-    values.iter().map(move |v| {
+fn unpack(mut keys: u32, values: &Fields) -> impl Iterator<Item = (&'static str, &Value)> {
+    values.iter(keys).map(move |v| {
         let key = KEYS[((keys & 15) - 1) as usize];
         keys >>= 4;
         (key, v)
@@ -152,9 +155,9 @@ impl PartialEq for Value {
             (Array(a), Array(b)) => a == b,
             (Obj(a), Obj(b)) => a == b,
             (Image(a), Image(b)) => a == b,
-            (Record(k, a), Record(l, b)) => k == l && a[..] == b[..],
+            (Record(k, a), Record(l, b)) => k == l && a.iter(*k).eq(b.iter(*l)),
             (Record(k, a), Obj(b)) | (Obj(b), Record(k, a)) => {
-                a.len() == b.len()
+                field_count(*k) == b.len()
                     && unpack(*k, a).zip(b).all(|((key, a), (name, b))| key == name.as_ref() && a == b)
             }
             _ => false,
@@ -273,11 +276,14 @@ impl Value {
         if let Self::Record(keys, values) = self {
             let Some(id) = key_id(k) else { return &NONE };
             let mut codes = *keys;
-            for value in values.iter() {
+            for &slot in &values.slots {
                 if codes & 15 == id {
-                    return value;
+                    return &values.page[slot as usize];
                 }
                 codes >>= 4;
+                if codes == 0 {
+                    break;
+                }
             }
             return &NONE;
         }
@@ -305,14 +311,15 @@ impl Value {
         // Keep each row in file order and share untouched rows with the draft.
         if let Self::Record(keys, values) = self {
             if let Some(id) = key_id(k) {
-                let i = (0..values.len()).find(|&i| (*keys >> (4 * i)) & 15 == id);
+                let len = field_count(*keys);
+                let i = (0..len).find(|&i| (*keys >> (4 * i)) & 15 == id);
                 if let Some(i) = i {
-                    values.edit()[i] = v.into();
+                    values.edit(*keys)[i] = v.into();
                     return;
                 }
-                if values.len() < KEYS.len() {
-                    let next = values.iter().cloned().chain(std::iter::once(v.into())).collect();
-                    *keys |= id << (4 * values.len());
+                if len < KEYS.len() {
+                    let next = values.iter(*keys).cloned().chain(std::iter::once(v.into())).collect();
+                    *keys |= id << (4 * len);
                     *values = Fields::single(next);
                     return;
                 }
@@ -747,9 +754,9 @@ pub fn check_search() {
     row.set("Category", "办公");
     assert_eq!(draft.text("Category"), "测试");
     let Value::Record(_, fields) = &row else { panic!("expanded row on category edit") };
-    let unique = fields.as_ptr();
+    let unique = fields.page.as_ptr();
     row.set("Category", "测试");
-    assert!(matches!(&row, Value::Record(_, fields) if fields.as_ptr() == unique));
+    assert!(matches!(&row, Value::Record(_, fields) if fields.page.as_ptr() == unique));
     assert_eq!(row, draft);
     assert!(row.remove_key("IsNew"));
     let snapshot = row.clone();
@@ -761,7 +768,7 @@ pub fn check_search() {
     expected.remove_key("IsNew");
     expected.set("IsNew", Value::Nil);
     assert_eq!(row, expected);
-    assert!(matches!(&row, Value::Record(_, a) if a.len() == KEYS.len()));
+    assert!(matches!(&row, Value::Record(keys, _) if field_count(*keys) == KEYS.len()));
     assert!(row.remove_key("IsNew"));
     assert_eq!(row, snapshot);
     row.set("CustomField", "✨");
@@ -832,6 +839,8 @@ fn check_paged_rows() {
         f.page.clone()
     };
     assert!(Arc::ptr_eq(&page(0), &page(31)));
+    assert_eq!(page(0).len(), 2 * PAGE_ROWS + 1);
+    assert!(std::ptr::eq(root.apps()[0].get("Category"), root.apps()[31].get("Category")));
     assert!(!Arc::ptr_eq(&page(31), &page(32)));
     assert!(!Arc::ptr_eq(&page(32), &page(33)));
     assert!(Arc::ptr_eq(&page(36), &page(67)));
@@ -865,6 +874,48 @@ fn check_paged_rows() {
     for (row, line) in library.apps().iter().zip(lines) {
         assert_eq!(*row, parse(line.as_bytes()).unwrap());
     }
+
+    // Editing one flag must not modify another flag sharing its slot, even
+    // if this is the only row and there is no outstanding draft.
+    let mut one = parse(br#"{"Entries":[{"KeepOnPanel":true,"IsNew":true,"AllOnly":false}]}"#).unwrap();
+    let row = &mut one.entries()[0];
+    assert!(std::ptr::eq(row.get("KeepOnPanel"), row.get("IsNew")));
+    row.set("IsNew", false);
+    assert!(row.flag("KeepOnPanel") && !row.flag("IsNew") && !row.flag("AllOnly"));
+
+    // Different spellings with the same cache bucket, empty text and
+    // null must survive mixed key orders and copies of the library.
+    let mut mixed = parse(br#"{"Entries":[
+        {"Category":"A","Target":"a","IsNew":true},
+        {"IsNew":true,"Target":"b","Category":"Q"},
+        {"Target":"c","Category":null},
+        {"Target":"d","Category":""},
+        {"Target":"e","Category":"Q","KeepOnPanel":true}
+    ]}"#).unwrap();
+    let original = mixed.clone();
+    mixed.entries()[1].set("Category", "B");
+    mixed.entries()[4].set("KeepOnPanel", false);
+    assert_eq!(original.apps()[0].text("Category"), "A");
+    assert_eq!(original.apps()[1].text("Category"), "Q");
+    assert_eq!(mixed.apps()[1].text("Category"), "B");
+    assert_eq!(mixed.apps()[2].get("Category"), &Value::Nil);
+    assert_eq!(mixed.apps()[3].get("Category"), &Value::from(""));
+    assert_eq!(mixed.apps()[4].text("Category"), "Q");
+    assert!(original.apps()[4].flag("KeepOnPanel") && mixed.apps()[0].flag("IsNew"));
+
+    // The final slot in a page with no sharing uses all eight index bits.
+    let full = (0..=PAGE_ROWS).map(|row| {
+        let fields = KEYS.iter().enumerate()
+            .map(|(i, key)| format!(r#""{key}":{}"#, row * KEYS.len() + i)).collect::<Vec<_>>();
+        format!("{{{}}}", fields.join(","))
+    }).collect::<Vec<_>>();
+    let json = format!(r#"{{"Entries":[{}]}}"#, full.join(","));
+    let library = parse(json.as_bytes()).unwrap();
+    assert_eq!(library.apps()[PAGE_ROWS - 1].get("LastOpenedUtcTicks"), &Value::Int(255));
+    assert_eq!(library.apps()[PAGE_ROWS].get("Target"), &Value::Int(256));
+    for (row, line) in library.apps().iter().zip(full) {
+        assert_eq!(*row, parse(line.as_bytes()).unwrap());
+    }
 }
 pub fn initial(name: &str) -> i32 {
     let Some(ch) = name.trim().chars().next() else { return 27 };
@@ -881,13 +932,41 @@ pub fn initial(name: &str) -> i32 {
 // Pages only hold inline scalars, never images, nested objects or separately
 // allocated strings. Removing one large icon must immediately release it.
 const PAGE_ROWS: usize = 32;
+const _: () = assert!(PAGE_ROWS * KEYS.len() <= u8::MAX as usize + 1);
 #[derive(Default)]
 struct RowPage {
     keys: [u32; PAGE_ROWS],
+    slots: [[u8; KEYS.len()]; PAGE_ROWS],
+    flags: [Option<u8>; 3],
+    categories: [Option<u8>; 16],
     used: usize,
     values: Vec<Value>,
 }
 impl RowPage {
+    fn push_value(&mut self, name: &str, value: Value) -> u8 {
+        let cached = match &value {
+            Value::Flag(f) => Some(&mut self.flags[*f as usize]),
+            Value::Nil => Some(&mut self.flags[2]),
+            Value::Short(s) if name == "Category" => {
+                // A collision only costs an extra slot. Never fold the
+                // spelling or conflate an empty string with a null value.
+                let last = s.as_str().as_bytes().last().copied().unwrap_or(0);
+                Some(&mut self.categories[(last & 15) as usize])
+            }
+            _ => None,
+        };
+        let next = self.values.len() as u8;
+        if let Some(slot) = cached {
+            if let Some(index) = *slot {
+                if self.values[index as usize] == value {
+                    return index;
+                }
+            }
+            *slot = Some(next);
+        }
+        self.values.push(value);
+        next
+    }
     fn take_row(&mut self, row: &mut Value) -> bool {
         let Value::Obj(fields) = row else { return false };
         if !(1..=KEYS.len()).contains(&fields.len()) {
@@ -901,9 +980,14 @@ impl RowPage {
             let Some(id) = key_id(name) else { return false };
             keys |= id << (4 * i);
         }
+        self.values.reserve(fields.len());
+        let mut slots = Fields::LINEAR;
+        for (i, (name, value)) in fields.drain(..).enumerate() {
+            slots[i] = self.push_value(&name, value);
+        }
         self.keys[self.used] = keys;
+        self.slots[self.used] = slots;
         self.used += 1;
-        self.values.extend(fields.drain(..).map(|(_, v)| v));
         if fields.capacity() <= KEYS.len() {
             SCRATCH.with(|s| { s.replace(std::mem::take(fields)); });
         }
@@ -914,14 +998,12 @@ impl RowPage {
             return;
         }
         let page: Arc<[Value]> = self.values.drain(..).collect();
-        let mut start = 0;
         rows.reserve(self.used);
-        for &keys in &self.keys[..self.used] {
-            // A nonzero nibble identifies each field in source order.
-            let len = (u32::BITS - keys.leading_zeros()).div_ceil(4) as u16;
-            rows.push(Value::Record(keys, Fields { page: page.clone(), start, len }));
-            start += len;
+        for i in 0..self.used {
+            rows.push(Value::Record(self.keys[i], Fields { page: page.clone(), slots: self.slots[i] }));
         }
+        self.flags.fill(None);
+        self.categories.fill(None);
         self.used = 0;
     }
 }

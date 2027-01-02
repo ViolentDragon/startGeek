@@ -20,6 +20,9 @@ static ARCHIVE: &[u8] = include_bytes!("../CursorThemes.zip");
 fn packaged_name(name: &str) -> &str {
     name
 }
+pub(super) fn archive() -> &'static [u8] {
+    ARCHIVE
+}
 const ROLES: [&str; 17] = [
     "Arrow",
     "Help",

@@ -91,12 +91,42 @@ impl Parser<'_> {
         for _ in 0..4 {n=n*16+(self.byte()? as char).to_digit(16)?;}
         Some(n)
     }
+    // Find the next byte requiring JSON processing. Never read beyond the
+    // caller's slice, even on a short or unterminated final string.
+    #[inline]
+    fn plain_len(input:&[u8])->usize {
+        let mut pos=0;
+        #[cfg(target_arch="x86_64")]
+        while let Some(block)=input.get(pos..pos+16) {
+            use core::arch::x86_64::*;
+            // SAFETY: SSE2 is guaranteed on x86-64. The load is unaligned
+            // and the bounds check above guarantees 16 initialized bytes.
+            let mask=unsafe{
+                let s=_mm_loadu_si128(block.as_ptr().cast());
+                let quote=_mm_cmpeq_epi8(s,_mm_set1_epi8(b'"' as i8));
+                let escape=_mm_cmpeq_epi8(s,_mm_set1_epi8(b'\\' as i8));
+                let ctl=_mm_cmpeq_epi8(_mm_min_epu8(s,_mm_set1_epi8(31)),s);
+                _mm_movemask_epi8(_mm_or_si128(ctl,_mm_or_si128(quote,escape)))
+            };
+            if mask!=0 {return pos+mask.trailing_zeros() as usize;}
+            pos+=16;
+        }
+        while matches!(input.get(pos),Some(b) if *b>=32 && *b!=b'"' && *b!=b'\\') {pos+=1;}
+        pos
+    }
     // Only the already consumed prefix may be overwritten.
     fn string(&mut self)->Option<core::ops::Range<usize>>{
         if self.byte()?!=b'"' {return None;}
         let start=self.at;
         let mut dest=start;
         loop {
+            let n=Self::plain_len(&self.bytes[self.at..]);
+            if n!=0 {
+                let end=self.at+n;
+                if dest!=self.at {self.bytes.copy_within(self.at..end,dest);}
+                dest+=n;
+                self.at=end;
+            }
             let mut b=self.byte()?;
             match b {
                 b'"'=>return Some(start..dest),

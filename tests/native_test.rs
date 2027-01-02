@@ -120,6 +120,53 @@ fn memory() -> String {
         GetGuiResources(-1, 0)
     })
 }
+// Attribute mapped resource pages without including the measurement buffer
+// in private commit samples. Querying residency must never read the bytes.
+fn resident_kib(asset: &'static [u8]) -> usize {
+    extern "system" {
+        fn K32QueryWorkingSetEx(process: H, pages: *mut [usize; 2], bytes: u32) -> i32;
+    }
+    let mut query = [[0usize; 2]; 256];
+    let mut pages = asset_pages(asset).step_by(4096);
+    let mut count = 0;
+    while pages.len() != 0 {
+        let len = pages.len().min(query.len());
+        for entry in &mut query[..len] {
+            *entry = [pages.next().unwrap(), 0];
+        }
+        let size = std::mem::size_of_val(&query[..len]) as u32;
+        assert_ne!(unsafe { K32QueryWorkingSetEx(-1, query.as_mut_ptr(), size) }, 0);
+        count += query[..len].iter().filter(|p| p[1] & 1 != 0).count();
+    }
+    count * 4
+}
+fn assets_kib() -> usize {
+    WALLS.iter().map(|w| resident_kib(w.2)).sum::<usize>()
+        + resident_kib(phone::archive()) + resident_kib(cursors::archive())
+}
+fn check_asset_release(app: &mut App, log: &impl Fn(&str)) {
+    // Recreate optional data prefetched after a previous gallery session.
+    // Touch only two wallpapers, never the rest of the ZIPs just to test.
+    let selected = WALLS[1];
+    let unused = WALLS[2].2;
+    let original = app.root.clone();
+    app.root.options().field("Appearance").set("WallpaperId", selected.1);
+    let touch = |asset: &[u8]| asset.iter().step_by(4096).fold(0u8, |sum, byte| sum ^ byte);
+    let checksum = std::hint::black_box(touch(unused));
+    std::hint::black_box(touch(selected.2));
+    let before = resident_kib(unused);
+    let active = resident_kib(selected.2);
+    let start = Instant::now();
+    app.release_cold_assets();
+    let elapsed = start.elapsed();
+    let after = resident_kib(unused);
+    let kept = resident_kib(selected.2);
+    log(&format!("resources KiB unused={before}->{after} selected={active}->{kept} elapsed={elapsed:?}"));
+    assert!(before > 0 && after < before && kept != 0);
+    assert_eq!(checksum, touch(unused));
+    app.root = original;
+    log("PASS cold resource residency, selected wallpaper and read after release");
+}
 // An anonymous event models a second shortcut launch; it cannot signal an
 // installed instance. A queued marker makes a lost signal fail without hanging.
 unsafe fn check_wake(app: &mut App) {
@@ -279,7 +326,7 @@ fn resident(app: &mut App, total: usize, log: &impl Fn(&str)) {
             thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(200)));
         }
         assert!(!visible(panel) && !visible(prefs));
-        log(&format!("resident n={total} hidden {scenario} {}", memory()));
+        log(&format!("resident n={total} hidden {scenario} {} assets_KiB={}", memory(), assets_kib()));
         assert!(app.reveal.is_none());
         let start = Instant::now();
         if scenario == "panel" {
@@ -460,6 +507,10 @@ unsafe fn suite(base: &Path, total: usize) {
             fs::create_dir(base.join("QigeLauncher")).unwrap();
             fs::write(base.join("QigeLauncher/library.json"), &json).unwrap();
         }
+        let measure_assets = env::var_os("QIGE_NATIVE_ASSETS").is_some() && total != 0;
+        if measure_assets {
+            log(&format!("before-open n={total} {} assets_KiB={}", memory(), assets_kib()));
+        }
         let start = Instant::now();
         SetProcessDpiAwarenessContext(-4);
         let (engine, mut app) = App::open(base, 0, true, login).unwrap();
@@ -475,6 +526,9 @@ unsafe fn suite(base: &Path, total: usize) {
         if let Ok(scenario) = env::var("QIGE_NATIVE_FIRST_DOCK") {
             assert!(login);
             if total != 0 {
+                if measure_assets {
+                    log(&format!("login n={total} {} assets_KiB={}", memory(), assets_kib()));
+                }
                 first_dock(&mut app, total, &scenario, &log);
             }
             drop(app);
@@ -508,6 +562,9 @@ unsafe fn suite(base: &Path, total: usize) {
             PANEL_PREPARED.get().unwrap().duration_since(start).as_micros()
         ));
         if total != 0 {
+            if measure_assets {
+                log(&format!("after-settings n={total} {} assets_KiB={}", memory(), assets_kib()));
+            }
             resident(&mut app, total, &log);
         }
         drop(app);
@@ -530,7 +587,11 @@ unsafe fn suite(base: &Path, total: usize) {
     assert!(app.first_buffer.is_none());
     let panel = then.elapsed();
     assert!([PREFS, DOCK, ISLAND].iter().all(|&i| app.windows[i] == 0));
+    let prefetched = assets_kib();
+    let start = Instant::now();
     app.start_desktop().unwrap();
+    let desktop = start.elapsed();
+    log(&format!("startup n={total} assets_KiB={prefetched}->{} desktop={desktop:?}", assets_kib()));
     assert!(app.controls.iter().all(|&h| h != 0));
     let desktop_ready = then.elapsed();
     log(&format!("count={total} init={open:?} panel={panel:?} {}", memory()));
@@ -747,9 +808,10 @@ unsafe fn suite(base: &Path, total: usize) {
             let due = app.idle.release_at.unwrap();
             app.release_idle_panel(due);
             let trim = app.idle.trim_at.unwrap();
+            log(&format!("before reclaim {} assets_KiB={}", memory(), assets_kib()));
             app.release_idle_panel(trim);
             assert_eq!(app.idle.last_trim, Some(trim));
-            log(&format!("heap reclaim {}", memory()));
+            log(&format!("heap reclaim {} assets_KiB={}", memory(), assets_kib()));
             assert!(app.worker.icons_sleeping() || app.worker.cached().0 != 0);
             for cycle in 1..=5 {
                 app.show_panel();
@@ -768,6 +830,7 @@ unsafe fn suite(base: &Path, total: usize) {
             assert!(app.idle.trim_at.is_none());
             assert_eq!(app.root.apps().len(), total);
             log(&format!("PASS idle release, cancellation, cooldown {}", memory()));
+            check_asset_release(&mut app, &log);
         }
     } else {
         capture(&mut app, base, PREFS, "library");
@@ -971,19 +1034,45 @@ unsafe fn suite(base: &Path, total: usize) {
         app.show_panel();
         app.paint(PANEL);
         assert_eq!(app.glass_opacity(), Some(255));
-        app.record_open("X:\\NEW2.exe");
+        // The first write cannot finish until after Dock settings has opened.
+        // A synchronous join in record_open would time out this gate.
         assert!(app.complete_history());
+        let (release, wait) = std::sync::mpsc::channel();
+        let (wrote, writes) = std::sync::mpsc::channel();
+        let mut gate = Some(wait);
+        let store = app.store.clone();
+        *app.write_history.get_mut() = Some(HistoryWrite::start(app.root.clone(), move |snapshot| {
+            if let Some(wait) = gate.take() {
+                wait.recv_timeout(Duration::from_secs(10)).expect("history blocked the UI");
+            }
+            store.save(snapshot)?;
+            wrote.send(()).unwrap();
+            Ok(())
+        }).unwrap());
+        app.record_open("X:\\NEW2.exe");
         assert_eq!(app.view[0], 20);
         assert!(!app.root.apps()[21].flag("IsNew"));
         assert!(matches!(app.root.apps()[21].get("LastOpenedUtcTicks"),Value::Int(n) if *n>0));
-        app.settings(0);
+        app.action(DOCK, A::Settings);
+        assert!(visible(app.windows[PREFS]) && app.page == 0);
         app.root.options().set("DraftOnly", true);
         app.selected = Some(3);
         app.record_open("X:\\New.exe");
         assert_eq!(app.selected, Some(3));
+        assert!(writes.try_recv().is_err());
+        release.send(()).unwrap();
         assert!(app.complete_history());
+        assert_eq!(writes.try_iter().count(), 2);
         let disk = Store::open(base).unwrap().1;
-        assert!(!disk.cfg().flag("DraftOnly") && !disk.apps()[20].flag("IsNew"));
+        assert!(!disk.cfg().flag("DraftOnly"));
+        for i in [20, 21] {
+            assert!(!disk.apps()[i].flag("IsNew"));
+            assert!(matches!(disk.apps()[i].get("LastOpenedUtcTicks"), Value::Int(n) if *n > 0));
+        }
+        app.record_open("X:\\New.exe");
+        assert!(app.complete_history());
+        assert!(!Store::open(base).unwrap().1.cfg().flag("DraftOnly"));
+        log("PASS Dock settings during blocked history write, latest snapshot and draft isolation");
         app.finish(false);
         assert!(!app.root.apps()[20].flag("IsNew"));
         app.root = saved;

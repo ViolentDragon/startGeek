@@ -33,6 +33,9 @@ mod dock_tools;
 mod effects;
 #[path = "hints.rs"]
 mod hints;
+#[path = "history_write.rs"]
+mod history_write;
+use history_write::HistoryWrite;
 #[path = "inbox.rs"]
 mod inbox;
 #[path = "indicators.rs"]
@@ -277,6 +280,13 @@ impl PanelIdle {
         self.release_at = Some(now + std::time::Duration::from_secs(2));
     }
 }
+// Only full, read-only data pages belonging to one packaged asset. An
+// adjacent page can contain a hot wallpaper or the start of another ZIP.
+// Both the native build and the test harness target x86-64 Windows.
+fn asset_pages(data: &'static [u8]) -> std::ops::Range<usize> {
+    let base = data.as_ptr() as usize;
+    base.next_multiple_of(4096)..(base + data.len()) / 4096 * 4096
+}
 // Initializing the UI apartment may load several DLLs. Do it on the owning
 // thread while the independent library reader is already working. The field
 // order keeps COM available through GDI+ shutdown, including error paths.
@@ -376,7 +386,7 @@ pub(crate) struct App {
     dark: bool,
     pub(crate) root: Value,
     store: Store,
-    write_history: RefCell<Option<std::thread::JoinHandle<std::io::Result<()>>>>,
+    write_history: RefCell<Option<HistoryWrite>>,
     backup: Option<Value>,
     worker: Worker,
     pub(crate) hits: [Hits; WINDOW_COUNT],
@@ -590,6 +600,10 @@ impl App {
             self.inputs();
         }
         self.layout_desktop();
+        // After the first panel frame (or a hidden login), before dispatching
+        // input. Do not depend on an idle timer: settings can stay open for
+        // the whole session, and a login may never show the panel at all.
+        self.release_cold_assets();
         Ok(())
     }
     fn layout_dpi(area: Rect) -> f32 {
@@ -934,6 +948,31 @@ impl App {
         self.hidden_at = Some(Instant::now());
         self.idle.arm(Instant::now());
     }
+    // Windows can prefetch previous sessions' optional resources even on
+    // login. Keep mapped code, heap, fonts and the selected background hot.
+    fn release_cold_assets(&self) {
+        extern "system" {
+            fn VirtualUnlock(address: *const u8, len: usize) -> i32;
+        }
+        let release = |asset| {
+            let pages = asset_pages(asset);
+            if !pages.is_empty() {
+                // Unlocked pages are removed with ERROR_NOT_LOCKED. They
+                // stay mapped, so future use needs no reload or allocation.
+                unsafe { VirtualUnlock(pages.start as *const u8, pages.len()); }
+            }
+        };
+        let active = self.root.cfg().get("Appearance").text("WallpaperId");
+        for &(_, id, data) in &WALLS[1..] {
+            if id != active {
+                release(data);
+            }
+        }
+        release(cursors::archive());
+        if !self.phone_active() {
+            release(phone::archive());
+        }
+    }
     // Launcher.ReleasePanel: one release per hide. Keep the message HWND for
     // hotkeys and the tray, but drop the hidden views' disposable storage.
     fn release_idle_panel(&mut self, now: Instant) {
@@ -1001,6 +1040,7 @@ impl App {
             // HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: 1, Flags: 0 }.
             self.idle.last_trim = Some(now);
             self.worker.release_idle();
+            self.release_cold_assets();
             let mut info = [1u32, 0];
             unsafe {
                 HeapSetInformation(GetProcessHeap(), 3, info.as_mut_ptr(), std::mem::size_of_val(&info));
@@ -1279,7 +1319,11 @@ impl App {
         self.idle.arm(Instant::now());
     }
     fn complete_history(&self) -> bool {
-        self.write_history.borrow_mut().take().is_none_or(|job| matches!(job.join(), Ok(Ok(()))))
+        self.write_history.borrow_mut().take().is_none_or(HistoryWrite::finish)
+    }
+    fn history_error(&mut self) {
+        self.status = "无法保存打开记录。".into();
+        redraw(self.windows[PREFS]);
     }
     fn record_open(&mut self, path: &str) {
         let ticks = 621355968000000000i64
@@ -1312,13 +1356,20 @@ impl App {
         if !saved {
             return;
         }
-        // Never let a delayed launch result commit unapproved settings or
-        // overwrite a subsequent synchronous save.
-        self.complete_history();
-        let library = self.backup.as_ref().unwrap_or(&self.root).clone();
+        // Each snapshot contains all previous launches, never the live
+        // preferences draft. Only explicit saves and shutdown need to wait.
+        let mut library = self.backup.as_ref().unwrap_or(&self.root).clone();
+        if let Some(job) = self.write_history.get_mut() {
+            match job.offer(library) {
+                Ok(()) => return,
+                Err(latest) => library = latest,
+            }
+        }
         let store = self.store.clone();
-        *self.write_history.borrow_mut() =
-            std::thread::Builder::new().spawn(move || store.save(&library)).ok();
+        match HistoryWrite::start(library, move |snapshot| store.save(snapshot)) {
+            Ok(job) => *self.write_history.get_mut() = Some(job),
+            Err(_) => self.history_error(),
+        }
     }
     fn persist(&self) -> bool {
         self.complete_history();
@@ -1835,8 +1886,7 @@ impl App {
         }
         let finished = self.write_history.borrow().as_ref().is_some_and(|job| job.is_finished());
         if finished && !self.complete_history() {
-            self.status = "无法保存打开记录。".into();
-            redraw(self.windows[PREFS]);
+            self.history_error();
         }
         self.library_tick();
         self.appearance_tick();

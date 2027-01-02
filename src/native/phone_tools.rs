@@ -11,7 +11,7 @@ use std::{
 
 #[link_section = ".qige$20"]
 static PHONE: [u8; include_bytes!(env!("QIGE_PHONE_ARCHIVE")).len()] = *include_bytes!(env!("QIGE_PHONE_ARCHIVE"));
-static ARCHIVE: &[u8] = &PHONE;
+pub(super) static ARCHIVE: &[u8] = &PHONE;
 pub(super) const PACKAGE: &str = "scrcpy-win64-v5.0.1";
 // Generated from the verified archive. Paths are always taken from this table.
 // No filename from the ZIP is ever passed to a file-system API.

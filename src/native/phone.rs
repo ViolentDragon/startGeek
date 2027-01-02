@@ -9,6 +9,10 @@ mod session;
 mod tools;
 use session::{Event, Job, Mode, Request};
 
+pub(super) fn archive() -> &'static [u8] {
+    tools::ARCHIVE
+}
+
 thread_local! {
     static DARK_PHONE: std::cell::Cell<H> = const { std::cell::Cell::new(0) };
 }

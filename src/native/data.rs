@@ -37,13 +37,11 @@ thread_local! {
     static SCRATCH: RefCell<Vec<(Cow<'static, str>, Value)>> = const {RefCell::new(Vec::new())};
 }
 const SHORT: usize = 30;
-// Keep one compact key per displayed row. A normal profile is bounded to
-// 256 MiB. A much larger unsaved library still gets the same comparison.
+// The previous end marks the start, so the sort needs only eight bytes
+// per displayed row even for filtered groups with gaps in their indices.
 struct SortKey {
-    start: u32,
     end: u32,
     index: u32,
-    initial: u8,
 }
 
 fn sort_rows(rows: &mut [usize], apps: &[Value], initials: &[u8]) {
@@ -51,9 +49,9 @@ fn sort_rows(rows: &mut [usize], apps: &[Value], initials: &[u8]) {
         return;
     }
     let mut names = String::with_capacity(rows.len().saturating_mul(18));
-    let mut keys = Vec::with_capacity(rows.len());
+    let mut keys = Vec::with_capacity(rows.len() + 1);
+    keys.push(SortKey { end: 0, index: 0 });
     for &i in rows.iter() {
-        let start = names.len();
         append_lower(&mut names, apps[i].text("Name"));
         let (Ok(end), Ok(index)) = (u32::try_from(names.len()), u32::try_from(i)) else {
             drop(names);
@@ -63,16 +61,19 @@ fn sort_rows(rows: &mut [usize], apps: &[Value], initials: &[u8]) {
             });
             return;
         };
-        let initial = initials.get(i).copied().unwrap_or(27);
-        keys.push(SortKey { start: start as u32, end, index, initial });
+        keys.push(SortKey { end, index });
     }
+    // Rows arrive in file order. A stable sort exploits already sorted
+    // runs and preserves ties. Reuse the output slice for the permutation.
     let bytes = names.as_bytes();
-    let text = |k: &SortKey| &bytes[k.start as usize..k.end as usize];
-    keys.sort_unstable_by(|a, b| {
-        a.initial.cmp(&b.initial).then_with(|| text(a).cmp(text(b))).then_with(|| a.index.cmp(&b.index))
-    });
-    for (row, key) in rows.iter_mut().zip(keys) {
-        *row = key.index as usize;
+    for (i, row) in rows.iter_mut().enumerate() {
+        *row = i + 1;
+    }
+    let name = |i: usize| &bytes[keys[i - 1].end as usize..keys[i].end as usize];
+    let initial = |i: usize| initials.get(keys[i].index as usize).copied().unwrap_or(27);
+    rows.sort_by(|&a, &b| initial(a).cmp(&initial(b)).then_with(|| name(a).cmp(name(b))));
+    for row in rows {
+        *row = keys[*row].index as usize;
     }
 }
 // Only the two UTF-8 constructors below can create an inline string.
@@ -706,7 +707,7 @@ pub fn check_search() {
     }
     // Exhaust all combinations of old and new rows, including equal folded
     // names, filtered views and rows intentionally excluded from groups.
-    assert_eq!(std::mem::size_of::<SortKey>(), 16);
+    assert_eq!(std::mem::size_of::<SortKey>(), 8);
     let initials = [1, 1, 17, 27, 1, 27, 1];
     for mask in 0..1usize << initials.len() {
         for (i, row) in root.entries().iter_mut().enumerate() {
@@ -733,6 +734,16 @@ pub fn check_search() {
     assert!(parse(b"{\"Name\":\"\xff\"}").is_err());
     assert!(parse(br#"{"Name":"\uD802"}"#).is_err());
     assert_eq!(parse(br#"{"Name":"\u5de5\u5177\uD83D\uDCCD"}"#).unwrap().text("Name"), "工具📍");
+    // Cross every alignment of the JSON scanner, including a short tail
+    // after a long overlapping copy and an unescaped control byte.
+    for n in 0..=32 {
+        let prefix = "a".repeat(n);
+        let tail = "中文📍".repeat(4);
+        let json = format!(r#""{prefix}\\{tail}\"{prefix}\uD83D\uDCCD""#);
+        assert_eq!(parse(json.as_bytes()).unwrap().string(), format!("{prefix}\\{tail}\"{prefix}📍"));
+        assert!(parse(&json.as_bytes()[..json.len() - 1]).is_err());
+        assert!(parse(format!("\"{prefix}\x1f{tail}\"").as_bytes()).is_err());
+    }
     let root = parse(br#"{"Entries":[1,2,3,4,5,6,7,8,9]}"#).unwrap();
     let mut draft = root.clone();
     draft.entries().push(Value::Int(10));

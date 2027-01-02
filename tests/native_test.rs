@@ -57,6 +57,12 @@ thread_local! {pub(super) static PANEL_SHOWN:Cell<Option<Instant>>=const{Cell::n
 thread_local! {pub(super) static PANEL_PREPARED:Cell<Option<Instant>>=const{Cell::new(None)};}
 thread_local! {pub(super) static PREFS_PREPARED:Cell<Option<Instant>>=const{Cell::new(None)};}
 thread_local! {pub(super) static PREFS_SHOWN:Cell<Option<Instant>>=const{Cell::new(None)};}
+// One fresh private-desktop process per sample. These are completion
+// timestamps of overlapping jobs relative to the same scope start.
+static OPEN_US: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub(super) fn open_phase(index: usize, start: Instant) {
+    OPEN_US[index].store(start.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+}
 pub(crate) unsafe fn snapshot(bmp: H) {
     let Some(path) = SHOT.with(|slot| slot.borrow_mut().take()) else { return };
     let png = 0x2ef31ef80000739a11d31a04557cf406u128.to_le_bytes();
@@ -553,13 +559,16 @@ unsafe fn suite(base: &Path, total: usize) {
         app.action(DOCK, A::Settings);
         let settings = dock.elapsed();
         let show = PREFS_SHOWN.get().unwrap().duration_since(dock);
+        let prefs = PREFS_PREPARED.get().unwrap().duration_since(dock);
+        let [library, raster, windows, joined] = OPEN_US.each_ref().map(|v| v.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(prefs <= show && show <= settings && joined >= library.max(raster).max(windows));
         assert!(!app.hits[PREFS].is_empty());
         assert!(visible(app.windows[PREFS]) && !visible(app.windows[PANEL]));
         log(&format!(
-            "bench n={total} init_us={} panel_us={} ready_us={} show_us={} settings_us={} {} visible_us={} prepared_us={} login={login} glass={glass}",
+            "bench n={total} init_us={} panel_us={} ready_us={} show_us={} settings_us={} {} visible_us={} prepared_us={} login={login} glass={glass} library_us={library} raster_us={raster} windows_us={windows} joined_us={joined} prefs_us={}",
             init.as_micros(), panel.as_micros(), ready.as_micros(), show.as_micros(),
             settings.as_micros(), memory(), PANEL_SHOWN.get().unwrap().duration_since(start).as_micros(),
-            PANEL_PREPARED.get().unwrap().duration_since(start).as_micros()
+            PANEL_PREPARED.get().unwrap().duration_since(start).as_micros(), prefs.as_micros()
         ));
         if total != 0 {
             if measure_assets {

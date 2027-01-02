@@ -261,6 +261,13 @@ impl Board {
     fn last_row(&self) -> usize {
         self.rows.len().div_ceil(COLUMNS).saturating_sub(ROWS) * COLUMNS
     }
+    fn visible_cells(&self, page_y: i32) -> impl ExactSizeIterator<Item = (usize, Rect)> + Clone + '_ {
+        let top = library(page_y).y + 59;
+        let clipped = ((101 - top).max(0) / 84) as usize * COLUMNS;
+        self.rows.iter().skip(self.offset).take(SLOTS).enumerate().skip(clipped).map(move |(j, &i)| {
+            (i, rect(232 + (j % COLUMNS) as i32 * 95, top + (j / COLUMNS) as i32 * 84, 95, 84))
+        })
+    }
     fn library_bar(&self, page_y: i32) -> Option<(Rect, Rect)> {
         let limit = self.last_row() / COLUMNS;
         if limit == 0 {
@@ -466,6 +473,8 @@ impl App {
     pub(crate) fn dock_editor_leave(&mut self) {
         if self.dock_editor.board.is_some() {
             self.cancel_dock_drag();
+            self.worker.begin_grid(0, std::iter::empty());
+            self.worker.end_grid();
             self.dock_editor.board = None;
             set_text(self.controls[2], &self.query);
         }
@@ -485,11 +494,11 @@ impl App {
         let Some(b) = self.dock_editor.board.as_mut() else {
             return;
         };
+        let (apps, pins) = (self.root.apps(), self.root.pins());
         if b.snapshot != signature(&self.root)
             || b.pins.iter().any(|&(raw, i)| {
-                self.root.pins()[raw].string() != self.root.apps()[i].text("Target")
-                    && self.root.pins()[raw].string().to_lowercase()
-                        != self.root.apps()[i].text("Target").to_lowercase()
+                let (path, target) = (pins[raw].string(), apps[i].text("Target"));
+                path != target && !crate::data::same_group(path, target)
             })
         {
             let confirming = b.confirm.is_some();
@@ -873,6 +882,7 @@ impl App {
         let scale = self.dock_scale();
         let motion = self.motion_name();
         let cfg = self.root.cfg();
+        let apps = self.root.apps();
         let d = cfg.get("Dock");
         let c = f.c;
         let b = self.dock_editor.board.as_mut().unwrap();
@@ -926,7 +936,7 @@ impl App {
                     c.tint(r.inset(1), 12, 0xffffff, 58);
                 }
                 let tile = preview_icon(j as i32, active);
-                let app = &self.root.apps()[i];
+                let app = &apps[i];
                 surfaces::software_icon(c, &mut self.worker, tile, app, f.s.soft, f.s.highlight);
                 animation::reflection(c, tile, d);
                 f.hits.push((r, a));
@@ -990,12 +1000,12 @@ impl App {
                 };
                 c.center(rect(234, y + 110, 688, 62), message, 13, f.s.muted);
             }
-            for (j, &i) in b.rows.iter().skip(b.offset).take(SLOTS).enumerate() {
-                let r = rect(232 + (j % COLUMNS) as i32 * 95, y + 59 + (j / COLUMNS) as i32 * 84, 95, 84);
-                if r.bottom <= 101 {
-                    continue;
-                }
-                let app = &self.root.apps()[i];
+            // Only picker icons belong to this viewport. Pinned icons and
+            // the drag preview must survive scrolling or filtering the list.
+            let cells = b.visible_cells(offset);
+            self.worker.begin_grid(cells.len(), cells.clone().map(|(i, _)| apps[i].text("Target")));
+            for (i, r) in cells {
+                let app = &apps[i];
                 let saved = b.saved(i).is_some();
                 let a = cell(i, APP);
                 if f.hot == a || b.confirm == Some(i) {
@@ -1014,6 +1024,7 @@ impl App {
                 }
                 f.hits.push((r, a));
             }
+            self.worker.end_grid();
             if let Some((track, thumb)) = b.library_bar(offset) {
                 let action = A::DockEditor(LIBRARY_SCROLL);
                 let active = f.hot == action || b.press.is_some_and(|p| p.id == LIBRARY_SCROLL);
@@ -1033,6 +1044,9 @@ impl App {
             );
             c.glyph(rect(861, y + 230, 18, 22), 0xe73e, 12, f.s.success);
             c.text(rect(882, y + 230, 46, 22), "已固定", 12, f.s.muted);
+        } else {
+            self.worker.begin_grid(0, std::iter::empty());
+            self.worker.end_grid();
         }
         style_view(f, b, d, scale, motion, offset);
         if let Some(i) = b.confirm {
@@ -1042,7 +1056,7 @@ impl App {
             c.bold(rect(391, 266, 380, 30), "从 Dock 移除", 18, f.s.text);
             c.text(
                 rect(391, 308, 386, 31),
-                &format!("是否从 Dock 中移除「{}」？", self.root.apps()[i].text("Name")),
+                &format!("是否从 Dock 中移除「{}」？", apps[i].text("Name")),
                 14,
                 f.s.body,
             );
@@ -1052,7 +1066,7 @@ impl App {
         }
         if let Some(p) = drag {
             let ghost = rect((p.at.x + 12).clamp(220, 768), (p.at.y + 10).clamp(60, 548), 179, 49);
-            let app = &self.root.apps()[item(p.id).0];
+            let app = &apps[item(p.id).0];
             c.box_at(ghost, 12, f.s.card, if removing { 0xe35a4e } else { f.s.highlight });
             surfaces::software_icon(
                 c,
@@ -1069,11 +1083,22 @@ impl App {
     #[cfg(native_test)]
     fn check_library_bar(&mut self) {
         let board = self.dock_editor.board.as_mut().unwrap();
-        let rows = std::mem::replace(&mut board.rows, vec![0; SLOTS]);
+        let rows = std::mem::replace(&mut board.rows, (0..SLOTS).collect());
+        board.offset = 0;
         assert!(board.library_bar(0).is_none());
+        let boundary = library(0).y + 59 + 84 - 101;
+        assert_eq!(board.visible_cells(boundary - 1).len(), SLOTS);
+        let (id, r) = board.visible_cells(boundary).next().unwrap();
+        assert_eq!((id, r.y), (COLUMNS, 101));
+        assert_eq!(board.visible_cells(boundary + 84).len(), 0);
         board.rows.resize(10_000, 0);
         board.offset = 13 * COLUMNS;
         let max = board.last_row();
+        assert_eq!(board.visible_cells(0).len(), SLOTS);
+        board.offset = max;
+        assert_eq!(board.visible_cells(0).len(), 10_000 - max);
+        board.offset = 13 * COLUMNS;
+        board.rows[..SLOTS].fill(0);
         let (track, thumb) = board.library_bar(self.sections.y).unwrap();
         self.paint(PREFS);
         let send = |app: &mut App, id, y| {

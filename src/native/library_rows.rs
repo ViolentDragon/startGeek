@@ -56,6 +56,9 @@ impl App {
             rows.len(),
             rows.clone().filter_map(|id| apps.get(id).map(|a| a.text("Target"))),
         );
+        // The label rectangles don't touch the icons or other rows. Paint
+        // all backgrounds first, then select each text font only once.
+        let mut labels = [None; ROWS];
         for (row, i) in rows.enumerate() {
             let Some(entry) = apps.get(i) else { continue };
             let b = rect(223, 290 + row as i32 * 51, 660, 50);
@@ -83,9 +86,14 @@ impl App {
             let w = (16 + label.chars().count() as i32 * 12).min(124);
             let badge = rect(b.right - w - 10, b.y + 12, w, 25);
             c.fill(badge, 6, f.s.soft);
-            c.center(badge, label, 12, f.s.highlight);
+            labels[row] = Some((entry, b, badge, label));
+            f.hits.push((rect(b.x, b.y, 48, b.h()), toggle));
+            f.hits.push((rect(b.x + 48, b.y, b.w() - 48, b.h()), A::Entry(i)));
+        }
+        self.worker.end_grid();
+        for (entry, b, badge, label) in labels.iter().flatten() {
+            c.center(*badge, label, 12, f.s.highlight);
             let line = badge.x - 286;
-            c.bold(rect(276, b.y + 3, line, 21), entry.text("Name"), 14, f.s.text);
             let target = entry.text("Target");
             let leaf = target.rsplit(['\\', '/']).next().unwrap_or(target);
             let pos = target.len() - leaf.len();
@@ -99,10 +107,10 @@ impl App {
                 c.text(rect(276, b.y + 25, line - tail, 20), prefix, 12, f.s.muted);
                 c.text(rect(276 + line - tail, b.y + 25, tail, 20), leaf, 12, f.s.muted);
             }
-            f.hits.push((rect(b.x, b.y, 48, b.h()), toggle));
-            f.hits.push((rect(b.x + 48, b.y, b.w() - 48, b.h()), A::Entry(i)));
         }
-        self.worker.end_grid();
+        for (entry, b, badge, _) in labels.into_iter().flatten() {
+            c.bold(rect(276, b.y + 3, badge.x - 286, 21), entry.text("Name"), 14, f.s.text);
+        }
         scroll_mark(f, false, self.offset, self.view.len(), self.prompt == A::None);
         if self.view.is_empty() {
             let (title, hint, button) = if !self.query.trim().is_empty() || self.letter != 0 {

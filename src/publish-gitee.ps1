@@ -13,6 +13,10 @@ $url='https://gitee.com/silencedragon/start-geek'
 $env:GIT_TERMINAL_PROMPT='0'
 $env:GCM_INTERACTIVE='Never'
 function Invoke-MirrorGit {
+    if($args[0] -in 'fetch','ls-remote'){
+        $remote=if($args -ccontains 'origin'){'origin'}else{'gitee'}
+        return Invoke-UpdateTransport $root $remote @args
+    }
     $result=& git -C $root @args
     if($LASTEXITCODE){throw "Gitee Git operation failed: $($args[0])"}
     $result
@@ -37,7 +41,7 @@ foreach($asset in $metadata.assets){
 }
 $files['Qige-Upgrade.exe']=Join-Path $cache "download-$Tag-Qige-Upgrade.exe"
 $files['Qige-update.json']=$manifest
-if(!$ArchiveOnly -and (Test-NativeFeed $root $tree)){
+if(!$ArchiveOnly -and (Test-GiteeLegacyFeed $Tag) -and (Test-NativeFeed $root $tree)){
     Add-NativeFeed $files (Join-Path $cache "$tree/bin") (Join-Path $cache "download-$Tag-")
 }
 foreach($name in 'Qige.exe','Qige-Upgrade.exe'){
@@ -108,13 +112,16 @@ function Send-GiteeRequest([string]$method,[string]$path,[hashtable]$fields,[str
 try {
     $release=Send-GiteeRequest GET "/tags/$Tag"
     if(!$ArchiveOnly){
-        # The native client consumes the manifest and verified chunks directly.
+        # Gitee clients consume JSON plus the official release attachment.
         # A retry after an attachment failure reuses the published Git refs.
         $feed=Publish-UpdateFeed $root gitee $Tag $files "$url/raw" (Join-Path $cache "gitee-$Tag-") -MirrorCommit $commit
     }
     $notes="[下载 Qige.exe]($url/releases/download/$Tag/Qige.exe) · [查看源码]($url/tree/$Tag)`n`nSHA-256 $((Get-FileHash $files['Qige.exe']).Hash)"
     $summary = $metadata.changes | Where-Object tag_name -ceq $Tag | Select-Object -First 1
     if ($summary) { $notes = "$($summary.summary)`n`n$notes" }
+    if (!$ArchiveOnly -and [version]$Tag.Substring(1) -ge [version]'3.2.221') {
+        $notes += "`n`n如 3.2.220 及更早版本仅使用 Gitee 且无法检查更新，请改用自动或 GitHub，或下载本页 Qige.exe 覆盖一次。"
+    }
     $details=@{tag_name=$Tag;name="Qige $Tag";body=$notes}
     if(!$release.id){
         $release=Send-GiteeRequest POST '' ($details+@{target_commitish=$commit;prerelease='true'})

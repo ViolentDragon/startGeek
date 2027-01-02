@@ -163,6 +163,19 @@ try {
     Assert-Fixture ((Get-FixtureRefs) -ceq $before) 'a rejected tag also blocks both branches'
     $github=Publish-UpdateFeed $work origin 'v3.2.3' $files 'fixture/origin' 'unused'
     Assert-Fixture ((Invoke-FixtureGit --git-dir $origin show-ref) -ceq "$github refs/heads/qige-updates") 'the GitHub feed remains independent'
+    $bridge=New-FixtureVersion 'v3.2.221'
+    $legacy=Invoke-FixtureMirror 'v3.2.221' $bridge
+    Assert-Fixture ((Invoke-FixtureGit --git-dir $mirror ls-tree --name-only $legacy) -ccontains 'Qige-Native-00.bin') 'last Gitee upgrade for text clients'
+    $next=New-FixtureVersion 'v3.2.222'
+    $files['Qige-from-v3.2.221.delta']=$files['Qige.exe']
+    Invoke-FixtureMirror 'v3.2.222' $next 'single Qige.exe asset'
+    $files.Remove('Qige-from-v3.2.221.delta')
+    $json=Invoke-FixtureMirror 'v3.2.222' $next
+    $names=@(Invoke-FixtureGit --git-dir $mirror ls-tree --name-only $json)
+    Assert-Fixture ($names.Count -eq 2 -and $names -ccontains 'Qige-update.json' -and $names -ccontains 'Qige-Upgrade.exe' -and
+        (Invoke-FixtureGit --git-dir $mirror rev-parse "$json^") -ceq $legacy) 'new Gitee feed omits duplicate binaries and preserves its parent'
+    $gh=Publish-UpdateFeed $work origin 'v3.2.222' $files 'fixture/origin' 'unused'
+    Assert-Fixture ((Invoke-FixtureGit --git-dir $origin ls-tree --name-only $gh) -ccontains 'Qige-Native-00.bin') 'GitHub clients retain the full chunk feed'
 } finally {
     foreach($key in $saved.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key])}
     if((Split-Path -Parent $fixture) -ceq $base -and (Split-Path -Leaf $fixture) -cmatch '^mirror-[a-f0-9]{32}$' -and

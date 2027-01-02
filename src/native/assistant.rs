@@ -1,5 +1,10 @@
 //! Standalone native upgrade assistant. No launcher state is loaded.
 //! With --verify-published it can only validate both mirrors, never install.
+mod data;
+#[path = "../panel.rs"]
+mod panel;
+#[path = "../profile.rs"]
+mod profile;
 #[path = "../system_ui.rs"]
 mod system_ui;
 mod update;

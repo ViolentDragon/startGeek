@@ -349,6 +349,9 @@ impl App {
         c.fill(rect(12, 590, 170, 1), 0, s.stroke);
         let pressed = self.pressed_action(PREFS);
         let searching = self.finder_active();
+        // Icons and labels have disjoint bounds. Draw each font in a batch
+        // instead of selecting the symbol and body fonts for every row.
+        let mut labels = [None; PAGES.len() + 2];
         for (i, &(text, g)) in
             PAGES[..7].iter().chain([("隐藏面板", 0xed1a), ("退出启格", 0xe7e8)].iter()).enumerate()
         {
@@ -383,15 +386,19 @@ impl App {
             }
             let fg = if on || a == pressed { 0xffffff } else { s.body };
             c.glyph(rect(24, y, 17, r.h()), g, 15, fg);
-            if on {
-                c.semibold(rect(51, y, 125, r.h()), text, 14, fg);
+            labels[i] = Some((rect(51, y, 125, r.h()), text, fg));
+            hits.push((r, a));
+        }
+        for (i, label) in labels.into_iter().enumerate() {
+            let Some((r, text, fg)) = label else { continue };
+            if self.page == i {
+                c.semibold(r, text, 14, fg);
             } else {
-                c.text(rect(51, y, 125, r.h()), text, 14, fg);
+                c.text(r, text, 14, fg);
             }
             if i == 6 && self.updates.available() {
-                c.box_at(rect(157, y + 14, 10, 10), 5, 0xff5056, 0xffffff);
+                c.box_at(rect(157, r.y + 14, 10, 10), 5, 0xff5056, 0xffffff);
             }
-            hits.push((r, a));
         }
         if !searching {
             c.fill(rect(18, 374, 158, 1), 0, s.stroke);

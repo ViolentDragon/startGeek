@@ -291,9 +291,18 @@ impl Worker {
             }
         } else if self.pending.len() < 96 {
             let key: Arc<str> = Arc::from(path);
-            self.queue.lock().unwrap().push_back(Arc::downgrade(&key));
+            // A single notification covers a whole batch. The reader
+            // checks the same queue under the same lock before parking.
+            let wake = {
+                let mut queue = self.queue.lock().unwrap();
+                let empty = queue.is_empty();
+                queue.push_back(Arc::downgrade(&key));
+                empty
+            };
             self.pending.insert(key, self.grid);
-            let _ = self.request.try_send(());
+            if wake {
+                let _ = self.request.try_send(());
+            }
             if self.initial_requests.is_some() && self.pending.len() == 1 {
                 if unsafe { PostMessageW(self.panel, READY, 0, 0) } == 0 {
                     self.start_icons();
@@ -305,6 +314,9 @@ impl Worker {
     pub fn begin_grid<'a>(&mut self, visible: usize, targets: impl Iterator<Item = &'a str>) {
         self.clock += 1;
         self.grid = Some(self.clock);
+        if self.pending.is_empty() && self.cache.is_empty() && visible > 8 {
+            self.pending.reserve(visible.min(96));
+        }
         if !self.pending.is_empty() || self.decoding || self.tile_queued {
             // Mark overlapping rows before dropping outdated work. This frees
             // slots for a new page even when all 96 requests were occupied.

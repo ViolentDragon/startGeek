@@ -137,9 +137,12 @@ pub unsafe extern "system" fn qige_color_dialog(owner:H,color:&mut u32)->i32 {
 }
 #[no_mangle]
 pub unsafe extern "system" fn qige_folder_dialog(owner:H,title:*const u16,path:*mut u16,n:i32)->i32 {
+    browse_folder(owner,title,path,n,0x241)
+}
+pub(crate) unsafe fn browse_folder(owner:H,title:*const u16,path:*mut u16,n:i32,flags:u32)->i32 {
     if path.is_null() || n<260 || title.is_null() {return 0;}
     let mut display=[0u16;260];
-    let mut info=Browse{owner,root:0,display:display.as_mut_ptr(),title,flags:0x241,callback:0,param:0,image:0};
+    let mut info=Browse{owner,root:0,display:display.as_mut_ptr(),title,flags,callback:0,param:0,image:0};
     let id=SHBrowseForFolderW(&mut info);
     if id==0 {return 0;}
     let ok=SHGetPathFromIDListW(id,path);

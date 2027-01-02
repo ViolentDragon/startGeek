@@ -584,6 +584,12 @@ impl Fonts {
                     for (font, ch) in [
                         (fonts.get(scale(12, dpi), 0), 0xe711u16),
                         (fonts.get(scale(14, dpi), 400), 0x8f6fu16),
+                        // Shared panel controls and default settings rows.
+                        // Realize these while USER creates the panel, not
+                        // between the Dock click and its first visible frame.
+                        (fonts.get(scale(13, dpi), 400), 0x8bbeu16),
+                        (fonts.get(scale(12, dpi), 400), 0x7f6eu16),
+                        (fonts.get(scale(14, dpi), 700), 0x8f6fu16),
                     ] {
                         if font != 0 && SelectObject(dc, font) != 0 {
                             DrawTextW(dc, &ch, 1, &mut area, 0x820);

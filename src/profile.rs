@@ -9,21 +9,39 @@ extern "system" {
     fn GetProcessHeap()->Handle;
     fn HeapAlloc(heap:Handle,flags:u32,size:usize)->*mut u8;
     fn HeapFree(heap:Handle,flags:u32,ptr:*mut u8)->i32;
+    fn VirtualAlloc(addr:*mut u8,size:usize,flags:u32,protect:u32)->*mut u8;
+    fn VirtualFree(p:*mut u8,len:usize,flags:u32)->i32;
     fn MultiByteToWideChar(cp:u32,flags:u32,src:*const u8,len:i32,dest:*mut u16,size:i32)->i32;
     fn MoveFileW(src:*const u16,dst:*const u16)->i32;
     fn ReplaceFileW(target:*const u16,package:*const u16,backup:*const u16,flags:u32,exclude:usize,reserved:usize)->i32;
     fn GetLastError()->u32;
 }
 
-struct Buffer(*mut u8);
+struct Buffer(*mut u8, bool);
 impl Buffer {
+    fn input(size:usize)->Option<Self> {
+        // Large transient input must not pin a heap segment next to
+        // long-lived rows. Release the complete region after parsing.
+        if size>128*1024 {
+            const RESERVE_COMMIT:u32=0x2000|0x1000;
+            const READ_WRITE:u32=4;
+            let p=unsafe{VirtualAlloc(ptr::null_mut(),size,RESERVE_COMMIT,READ_WRITE)};
+            if !p.is_null() {return Some(Self(p,true));}
+        }
+        Self::alloc(size)
+    }
     fn alloc(size:usize)->Option<Self> {
         let p=unsafe{HeapAlloc(GetProcessHeap(),0,size)};
-        (!p.is_null()).then(||Self(p))
+        (!p.is_null()).then(||Self(p,false))
     }
 }
 impl Drop for Buffer {
-    fn drop(&mut self){unsafe{HeapFree(GetProcessHeap(),0,self.0);}}
+    fn drop(&mut self){
+        unsafe {
+            if self.1 { VirtualFree(self.0,0,0x8000); }
+            else { HeapFree(GetProcessHeap(),0,self.0); }
+        }
+    }
 }
 
 const END:i32=0;
@@ -42,22 +60,44 @@ const B64:&[u8;64]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456
 // contains an unsupported or malformed value, including legacy image strings.
 fn decode(bytes:&mut [u8])->Option<usize> {
     if bytes.len()%4!=0 {return None;}
-    let mut n=0;
-    for pos in (0..bytes.len()).step_by(4) {
-        let mut word=0u32;
-        let mut pad=0;
-        for j in 0..4 {
-            let b=bytes[pos+j];
-            word=word<<6 | match b {
-                b'=' if j>=2 && pos+4==bytes.len()=>{pad+=1;0},
-                _ if pad!=0=>return None,
-                b'A'..=b'Z'=>b-b'A', b'a'..=b'z'=>b-b'a'+26, b'0'..=b'9'=>b-b'0'+52,
-                b'+'=>62,b'/'=>63,_=>return None
-            } as u32;
+    const DECODE:[u8;256]={
+        let mut table=[u8::MAX;256];
+        let mut i=0;
+        while i<B64.len() {
+            table[B64[i] as usize]=i as u8;
+            i+=1;
         }
-        // Non-canonical padding must stay verbatim through the compatibility reader.
-        if (pad==1 && word&0xff!=0) || (pad==2 && word&0xffff!=0) {return None;}
-        for k in 0..3-pad {bytes[n]=(word>>(16-8*k)) as u8;n+=1;}
+        table
+    };
+    if bytes.is_empty(){return Some(0);}
+    let mut n=0;
+    // Validate each quartet before writing. Only the last one may carry
+    // padding, and its unused bits must be zero.
+    let padded=bytes.last()==Some(&b'=');
+    let tail=if padded {bytes.len()-4} else {bytes.len()};
+    for pos in (0..tail).step_by(4) {
+        let a=DECODE[bytes[pos] as usize];
+        let b=DECODE[bytes[pos+1] as usize];
+        let c=DECODE[bytes[pos+2] as usize];
+        let d=DECODE[bytes[pos+3] as usize];
+        if (a|b|c|d)>63 {return None;}
+        bytes[n]=(a<<2)|(b>>4);
+        bytes[n+1]=(b<<4)|(c>>2);
+        bytes[n+2]=(c<<6)|d;
+        n+=3;
+    }
+    if padded {
+        let a=DECODE[bytes[tail] as usize];
+        let b=DECODE[bytes[tail+1] as usize];
+        let one=bytes[tail+2]==b'=';
+        let c=if one {0} else {DECODE[bytes[tail+2] as usize]};
+        if (a|b|c)>63 || (one && b&15!=0) || c&3!=0 {return None;}
+        bytes[n]=(a<<2)|(b>>4);
+        n+=1;
+        if !one {
+            bytes[n]=(b<<4)|(c>>2);
+            n+=1;
+        }
     }
     Some(n)
 }
@@ -65,6 +105,7 @@ fn decode(bytes:&mut [u8])->Option<usize> {
 type Visit=extern "system" fn(*const u8,i32,i32,*const u8,i32,i64)->i32;
 struct Parser<'a> {
     bytes:&'a mut [u8], at:usize, visit:Visit, text:[u16;512], native:bool,
+    hinted:bool,
 }
 fn emit(visit:Visit,key:&[u8],kind:i32,data:*const u8,len:usize,value:i64)->Option<()> {
     // Negative keys intern the hot row members without allocating a managed
@@ -159,43 +200,60 @@ impl Parser<'_> {
         self.at+=token.len();
         Some(())
     }
-    fn value(&mut self,key:&[u8],depth:usize)->Option<()> {
+    // A decoded field name precedes its value. Nested parsing only writes
+    // forward of it, so store the range instead of copying a key per token.
+    fn value(&mut self,key:core::ops::Range<usize>,depth:usize)->Option<()> {
         if depth>=LIMIT {return None;}
         self.skip();
         let visit=self.visit;
-        let plain=|kind,num|emit(visit,key,kind,ptr::null(),0,num);
+        let plain=|input:&[u8],kind,num|emit(visit,&input[key.clone()],kind,ptr::null(),0,num);
         let first=*self.bytes.get(self.at)?;
         match first {
             b'{'|b'['=>{
                 let obj=first==b'{';
                 let close=if obj {b'}'} else {b']'};
-                plain(if obj {OBJECT} else {ARRAY},0)?;
+                // The native callback can reserve its row vector before it
+                // interleaves page allocations. Count braces only as a hint.
+                // Strings and nested fields may contain more, so bound both
+                // the scan and the allocation and do it just once per file.
+                let mut hint=0;
+                if !obj && self.native && depth==1 && !self.hinted
+                    && self.bytes.len()-self.at>=65536 && &self.bytes[key.clone()]==b"Entries" {
+                    self.hinted=true;
+                    let remaining=&self.bytes[self.at..];
+                    let sample=&remaining[..remaining.len().min(2*1024*1024)];
+                    let count=sample.iter().map(|&b|u32::from(b==b'{')).sum::<u32>();
+                    let rows=(count as u64*remaining.len() as u64).div_ceil(sample.len() as u64);
+                    hint=rows.min((sample.len()/32) as u64).min(32768) as i64;
+                }
+                plain(self.bytes,if obj {OBJECT} else {ARRAY},hint)?;
                 self.at+=1;
                 self.skip();
                 if self.bytes.get(self.at)==Some(&close) {self.at+=1;}
                 else {
                     loop {
-                        let mut field=[0u8;96];
-                        let mut n=0;
+                        let mut field=0..0;
                         if obj {
                             self.skip();
                             let name=self.string()?;
-                            n=name.len();
-                            if n==0 || n>field.len() || !self.bytes[name.clone()].is_ascii() {return None;}
-                            field[..n].copy_from_slice(&self.bytes[name]);
+                            let n=name.len();
+                            if n==0 || n>96 || !self.bytes[name.clone()].is_ascii() {return None;}
+                            field=name;
                             self.skip();
                             if self.byte()?!=b':' {return None;}
                         }
-                        self.value(&field[..n],depth+1)?;
+                        self.value(field,depth+1)?;
                         self.skip();
                         match self.byte()? {b','=>{},b if b==close=>break,_=>return None}
                     }
                 }
-                plain(END,0)
+                plain(self.bytes,END,0)
             }
             b'"'=>{
                 let range=self.string()?;
-                let v=&mut self.bytes[range];
+                let (prefix,value)=self.bytes.split_at_mut(range.start);
+                let key=&prefix[key];
+                let v=&mut value[..range.len()];
                 if key==b"BackgroundPng" || key==b"IconPng" {
                     let n=decode(v)?;
                     return emit(visit,key,IMAGE,v.as_ptr(),n,0);
@@ -212,16 +270,16 @@ impl Parser<'_> {
                 if n<=0 && !v.is_empty() {return None;}
                 emit(visit,key,TEXT,dst.cast(),n as usize,0)
             }
-            b't'=>{self.literal(b"true")?;plain(BOOL,1)}
-            b'f'=>{self.literal(b"false")?;plain(BOOL,0)}
-            b'n'=>{self.literal(b"null")?;plain(NIL,0)}
+            b't'=>{self.literal(b"true")?;plain(self.bytes,BOOL,1)}
+            b'f'=>{self.literal(b"false")?;plain(self.bytes,BOOL,0)}
+            b'n'=>{self.literal(b"null")?;plain(self.bytes,NIL,0)}
             b'-'|b'0'..=b'9'=>{
                 let start=self.at;
                 let (n,real)=number(&self.bytes[start..])?;
                 self.at+=n;
                 let s=&self.bytes[start..self.at];
-                if real {emit(visit,key,REAL,s.as_ptr(),s.len(),0)}
-                else {plain(INT,core::str::from_utf8(s).ok()?.parse::<i64>().ok()?)}
+                if real {emit(visit,&self.bytes[key],REAL,s.as_ptr(),s.len(),0)}
+                else {plain(self.bytes,INT,core::str::from_utf8(s).ok()?.parse::<i64>().ok()?)}
             }
             _=>None
         }
@@ -257,7 +315,7 @@ pub const MAX_PROFILE:u64=256*1024*1024;
 pub(crate) unsafe fn read_profile(file:Handle,len:u64,visit:Visit,native:bool)->Option<i32> {
     if len==0 {return Some(0);}
     if len>MAX_PROFILE {return None;}
-    let input=Buffer::alloc(len as usize)?;
+    let input=Buffer::input(len as usize)?;
     let mut read=0;
     if ReadFile(file,input.0,len as u32,&mut read,0)==0 || read!=len as u32 {return None;}
     let bytes=slice::from_raw_parts_mut(input.0,len as usize);
@@ -266,8 +324,8 @@ pub(crate) unsafe fn read_profile(file:Handle,len:u64,visit:Visit,native:bool)->
 
 pub(crate) fn parse_in_place(bytes:&mut [u8],visit:Visit,native:bool)->i32 {
     let at=if bytes.starts_with(&[239,187,191]) {3} else {0};
-    let mut p=Parser{bytes,at,visit,text:[0;512],native};
-    if p.value(&[],0).is_none(){return 0;}
+    let mut p=Parser{bytes,at,visit,text:[0;512],native,hinted:false};
+    if p.value(0..0,0).is_none(){return 0;}
     p.skip();
     (p.at==p.bytes.len()) as i32
 }

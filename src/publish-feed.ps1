@@ -7,7 +7,7 @@ function Receive-UpdateFile([string]$uri,[string]$original,[string]$destination)
             if((Get-FileHash -LiteralPath $destination).Hash -cne $hash){throw "Download mismatch: $uri"}
             return
         } catch {
-            if($attempt -eq 3){throw}
+            if($attempt -eq 3 -or [int]$_.Exception.Response.StatusCode -eq 451){throw}
             Start-Sleep -Seconds (2*$attempt)
         }
     }
@@ -20,9 +20,21 @@ function Invoke-UpdateTransport([string]$repository,[string]$remote){
     if($remote -ceq 'gitee' -and $args[0] -ceq 'push'){
         $pack=@('-c','pack.threads=1','-c','pack.window=64','-c','pack.compression=9')
     }
-    $result=& git -C $repository @pack @args
-    if($LASTEXITCODE){throw "Update branch operation failed: $remote $($args[0])"}
-    $result
+    # Only reads are safe to repeat blindly. A push with a lost response
+    # must go through the normal ref comparison on the next publish.
+    $attempts=if($args[0] -in 'ls-remote','fetch'){3}else{1}
+    for($attempt=1;$attempt -le $attempts;$attempt++){
+        $result=& git -C $repository @pack @args
+        if(!$LASTEXITCODE){return $result}
+        if($attempt -lt $attempts){Start-Sleep -Seconds (2*$attempt)}
+    }
+    throw "Update branch operation failed: $remote $($args[0])"
+}
+
+function Test-GiteeLegacyFeed([string]$tag) {
+    # One last bridge release lets clients pinned to Gitee learn the
+    # JSON protocol. Future mirrors use the release attachment directly.
+    return [version]$tag.Substring(1) -le [version]'3.2.221'
 }
 
 function Publish-UpdateFeed([string]$root,[ValidateSet('origin','gitee')][string]$remote,
@@ -51,7 +63,13 @@ function Publish-UpdateFeed([string]$root,[ValidateSet('origin','gitee')][string
         if([version]$old.tag_name.Substring(1) -gt [version]$tag.Substring(1)){throw "Refusing to downgrade $remote"}
         $parents=@('-p',$parent)
     }
-    $names=@($files.Keys | Where-Object { $_ -cne 'Qige.exe' })
+    $legacy=($remote -cne 'gitee' -or (Test-GiteeLegacyFeed $tag))
+    if([version]$tag.Substring(1) -ge [version]'3.2.221' -and
+       @($files.Keys | Where-Object { $_ -cmatch '\.delta$' }).Count){
+        throw 'The Rust JSON client requires a single Qige.exe asset. Keep deltaVersions at zero.'
+    }
+    $names=@($files.Keys | Where-Object { $_ -cne 'Qige.exe' -and
+        ($legacy -or $_ -cnotmatch '^Qige-Native(?:\.txt|-\d{2}\.bin)$') })
     if($names -cnotcontains 'Qige-update.json' -or $names -cnotcontains 'Qige-Upgrade.exe'){throw 'Incomplete update files'}
     $entries=foreach($name in $names){
         if($name -cnotmatch '^Qige(-from-v\d+\.\d+\.\d+\.delta|-Upgrade\.exe|-update\.json|-Native(?:\.txt|-[0-9]{2}\.bin))$'){throw "Unexpected update file: $name"}
@@ -97,7 +115,22 @@ function Publish-UpdateFeed([string]$root,[ValidateSet('origin','gitee')][string
     }
     if(!$MirrorCommit -and (Invoke-FeedGit ls-remote --refs $remote $branch) -cne "$feed`t$branch"){throw "Unexpected $remote update branch"}
     foreach($name in $names){
-        Receive-UpdateFile "$raw/$feed/$name" $files[$name] "$prefix$name"
+        if($remote -ceq 'gitee' -and $tag -ceq 'v3.2.220' -and $name -ceq 'Qige-Native.txt'){
+            # The immutable v220 tree was already compared above. Its old
+            # text file returns 451. Require the JSON and the signed-off
+            # binary to pass the new public client check before cleanup.
+            Write-Host 'Gitee v3.2.220 legacy text unavailable (451). Checking JSON and release attachment instead.'
+            continue
+        }
+        try {
+            Receive-UpdateFile "$raw/$feed/$name" $files[$name] "$prefix$name"
+        } catch {
+            if($remote -cne 'gitee' -or $tag -cne 'v3.2.221' -or
+               $name -cnotmatch '^Qige-Native(?:\.txt|-\d{2}\.bin)$' -or
+               [int]$_.Exception.Response.StatusCode -ne 451){throw}
+            Write-Warning "Gitee returned 451 for legacy $name. Older clients must use GitHub. The JSON and release download checks are still mandatory."
+            continue
+        }
         Write-Host "Verified $name on $remote update branch"
     }
     return $feed

@@ -42,7 +42,7 @@ const CHECK: &str = r#"(()=>{if(document.readyState!=='complete')return 'loading
 const LOGIN: &str = "document.querySelector('.tr-capsule__ava.is-login')?.click()";
 const REQUEST: &str = "document.querySelector('.DownButtom')?.click()";
 extern "system" {
-    fn CoTaskMemFree(ptr: H);
+    fn CoTaskMemFree(ptr: *mut core::ffi::c_void);
     fn LoadLibraryExW(name: *const u16, file: H, flags: u32) -> H;
     fn GetProcAddress(module: H, name: *const u8) -> H;
     fn PeekMessageW(msg: &mut Msg, h: H, lo: u32, hi: u32, mode: u32) -> i32;
@@ -142,7 +142,7 @@ fn get(o: H, slot: usize) -> Option<String> {
     }
     let result = text(p);
     unsafe {
-        CoTaskMemFree(p);
+        CoTaskMemFree(p as *mut core::ffi::c_void);
     }
     result
 }

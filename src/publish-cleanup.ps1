@@ -2,6 +2,14 @@
 function Confirm-UpdateDownloads([string]$build,[string]$previous,[string]$tag,[string]$hash) {
     $probe=Join-Path $build 'bin\Qige-Upgrade.exe'
     $binary=Join-Path $build 'bin\Qige.exe'
+    if($tag -ceq 'v3.2.220'){
+        # The published v220 probe only understands the retired text
+        # manifest. Keep the immutable build intact and test both public
+        # downloads with the replacement protocol in a separate directory.
+        $checkDir=Join-Path $build 'release-check'
+        & (Join-Path $PSScriptRoot 'build-upgrade-assistant.ps1') -OutDir $checkDir | Out-Host
+        $probe=Join-Path $checkDir 'Qige-Upgrade.exe'
+    }
     if ((Get-FileHash -LiteralPath $binary).Hash -ine $hash -or
         ('v'+(Get-Item -LiteralPath $binary).VersionInfo.ProductVersion) -cne $tag -or
         (Get-Item -LiteralPath $probe).VersionInfo.OriginalFilename -cne 'Qige-Upgrade.exe') {

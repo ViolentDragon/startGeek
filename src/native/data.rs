@@ -734,6 +734,13 @@ pub fn check_search() {
     assert!(parse(b"{\"Name\":\"\xff\"}").is_err());
     assert!(parse(br#"{"Name":"\uD802"}"#).is_err());
     assert_eq!(parse(br#"{"Name":"\u5de5\u5177\uD83D\uDCCD"}"#).unwrap().text("Name"), "工具📍");
+    // A nested value must preserve the key decoded into the input prefix.
+    let root = parse(br#"{"outer\u0041":{"Icon\u0050ng":"AQIDBA==","Name":"ok"},"BackgroundPng":"AQIDBAU="}"#).unwrap();
+    assert_eq!(root.get("outerA").get("IconPng"), &Value::Image(Arc::from([1, 2, 3, 4])));
+    assert_eq!(root.get("BackgroundPng"), &Value::Image(Arc::from([1, 2, 3, 4, 5])));
+    for bad in ["AB==", "ABC=", "AQ=I", "AQ==AAAA", "AQID/B==", "AQIDAB/=", "AQ!D", "AQIDAA"] {
+        assert!(parse(format!(r#"{{"IconPng":"{bad}"}}"#).as_bytes()).is_err());
+    }
     // Cross every alignment of the JSON scanner, including a short tail
     // after a long overlapping copy and an unescaped control byte.
     for n in 0..=32 {
@@ -837,6 +844,15 @@ pub fn check_search() {
 #[cfg(native_test)]
 fn check_paged_rows() {
     assert_eq!(std::mem::size_of::<Value>(), 32);
+    // Braces inside strings and metadata are not rows. The capacity hint
+    // must never replace parsing or change which entries are returned.
+    let braces = "{".repeat(70_000);
+    let large = format!(r#"{{"Entries":[{{"Name":"{braces}","extra":{{}}}},{{"Name":"last"}}]}}"#);
+    let parsed = parse(large.as_bytes()).unwrap();
+    assert_eq!(parsed.apps().len(), 2);
+    assert_eq!(parsed.apps()[0].text("Name"), braces);
+    assert_eq!(parsed.apps()[1].text("Name"), "last");
+    assert!(parse(&large.as_bytes()[..large.len() - 1]).is_err());
     let mut rows: Vec<_> = (0..68).map(|i| {
         format!(r#"{{"Name":"测试 {i}","Target":"app{i}","Category":"工具"}}"#)
     }).collect();
@@ -1094,9 +1110,31 @@ fn take_parsed() -> Option<Value> {
     })
 }
 extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, len: i32, num: i64) -> i32 {
+    let scalar = || match kind {
+        // parse_in_place validates each decoded UTF-8 slice, including
+        // escaped surrogate pairs, before invoking this callback.
+        3 => Value::from(unsafe {
+            std::str::from_utf8_unchecked(slice::from_raw_parts(p, len as usize))
+        }),
+        4 => Value::Int(num),
+        5 => Value::Flag(num != 0),
+        6 => Value::Nil,
+        _ => unreachable!(),
+    };
+    // Only object fields have interned names. The common scalar members
+    // can go straight to their object without preparing an array or root.
+    if n < 0 && matches!(kind, 3..=6) {
+        let Some(&name) = KEYS.get(n.unsigned_abs() as usize - 1) else { return 0 };
+        return STACK.with(|s| {
+            let mut stack = s.borrow_mut();
+            let Some((_, ParseFrame::Object(fields))) = stack.last_mut() else { return 0 };
+            fields.push((Cow::Borrowed(name), scalar()));
+            1
+        });
+    }
     // The streaming parser supplies negative codes for the common library
     // keys. Only unknown keys need storage beyond the lifetime of this call.
-    let name = if kind == 0 {
+    let name = if kind == 0 || n == 0 {
         // Closing a nested value reuses its opening key from the stack.
         Cow::Borrowed("")
     } else if n > 0 {
@@ -1113,18 +1151,8 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             _ => Cow::Owned(key.to_owned()),
         }
     } else {
-        Cow::Borrowed(match n {
-            -8 => "LastOpenedUtcTicks",
-            -7 => "AllOnly",
-            -6 => "IsNew",
-            -5 => "KeepOnPanel",
-            -4 => "IconPng",
-            -3 => "Category",
-            -2 => "Name",
-            -1 => "Target",
-            0 => "",
-            _ => return 0,
-        })
+        let Some(&name) = KEYS.get(n.unsigned_abs() as usize - 1) else { return 0 };
+        Cow::Borrowed(name)
     };
     STACK.with(|s| {
         let mut stack = s.borrow_mut();
@@ -1132,7 +1160,9 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             let frame = if kind == 1 {
                 ParseFrame::Object(SCRATCH.with(RefCell::take))
             } else {
-                ParseFrame::Array(Vec::new(), None)
+                // Native parser provides a bounded capacity hint only for a
+                // large root Entries array. Other arrays start empty.
+                ParseFrame::Array(Vec::with_capacity(num as usize), None)
             };
             stack.push((name, frame));
             return 1;
@@ -1142,14 +1172,7 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             (key, frame.finish())
         } else {
             let value = match kind {
-                // parse_in_place validates each decoded UTF-8 slice, including
-                // escaped surrogate pairs, before invoking this callback.
-                3 => Value::from(unsafe {
-                    std::str::from_utf8_unchecked(slice::from_raw_parts(p, len as usize))
-                }),
-                4 => Value::Int(num),
-                5 => Value::Flag(num != 0),
-                6 => Value::Nil,
+                3..=6 => scalar(),
                 7 => Value::Real(
                     String::from_utf8_lossy(unsafe { slice::from_raw_parts(p, len as usize) }).into_owned(),
                 ),

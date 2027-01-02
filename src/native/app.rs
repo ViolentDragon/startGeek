@@ -484,12 +484,8 @@ impl App {
     fn prepare_windows(
         windows: &mut [H; WINDOW_COUNT],
         controls: &mut [H; 4],
-    ) -> Result<(UiResources, H), String> {
+    ) -> Result<(UiApartment, H), String> {
         let apartment = UiApartment(unsafe { CoInitializeEx(0, 2) } >= 0, std::marker::PhantomData);
-        let engine = UiResources {
-            _graphics: Engine::new().ok_or("无法初始化绘图引擎")?,
-            _apartment: apartment,
-        };
         let logo;
         unsafe {
             let module = GetModuleHandleW(std::ptr::null());
@@ -512,7 +508,7 @@ impl App {
             }
         }
         Self::create_windows(windows, controls, &[PANEL], 0..1)?;
-        Ok((engine, logo))
+        Ok((apartment, logo))
     }
     fn create_windows(
         windows: &mut [H; WINDOW_COUNT],
@@ -634,20 +630,9 @@ impl App {
         };
         // Build the initial view while USER32 creates the windows. No HWND,
         // COM object or partially initialised App crosses the thread boundary.
+        #[cfg(native_test)]
+        let start = Instant::now();
         let (prepared, fonts) = std::thread::scope(|scope| {
-            // Font realization, opening the profile and creating a panel
-            // window can all fault in different system DLLs on first use.
-            // Login creates EDITs and Dock labels too. Realize their fonts
-            // during window creation without allocating a hidden grid. A DPI
-            // change after the initial layout is handled by the font cache.
-            let raster = std::thread::Builder::new()
-                .name("first-frame".into())
-                .stack_size(256 * 1024)
-                .spawn_scoped(scope, move || {
-                    let dpi = scale.unwrap_or_else(|| Self::layout_dpi(workarea()));
-                    Fonts::prepare(dpi)
-                })
-                .ok();
             let read = || {
                 let (store, root) = Store::open(base).map_err(|e| e.to_string())?;
                 let dark = unsafe { settings::qige_dark_apps() != 0 };
@@ -675,23 +660,49 @@ impl App {
                     };
                     (visible, Some(all))
                 };
+                #[cfg(native_test)]
+                check::open_phase(0, start);
                 warm(!view.is_empty());
                 Ok::<_, String>((store, root, groups, counts, initials, group, view, reserve, dark))
             };
-            let prepared = if let Ok(worker) =
-                std::thread::Builder::new().name("library-load".into()).spawn_scoped(scope, read)
-            {
-                let ui = Self::prepare_windows(&mut windows, &mut controls);
-                if !worker.is_finished() {
-                    warm(true);
+            let worker = std::thread::Builder::new().name("library-load".into()).spawn_scoped(scope, read);
+            // GDI+ startup can overlap COM and window creation. Join before
+            // any image is created. UiResources still outlives every image.
+            let raster = std::thread::Builder::new()
+                .name("first-frame".into())
+                .spawn_scoped(scope, || {
+                    let graphics = Engine::new();
+                    let dpi = scale.unwrap_or_else(|| Self::layout_dpi(workarea()));
+                    let fonts = Fonts::prepare(dpi);
+                    #[cfg(native_test)]
+                    check::open_phase(1, start);
+                    warm(false);
+                    (graphics, fonts)
+                });
+            let ui = Self::prepare_windows(&mut windows, &mut controls);
+            #[cfg(native_test)]
+            check::open_phase(2, start);
+            let library = match worker {
+                Ok(job) => {
+                    if !job.is_finished() {
+                        warm(true);
+                    }
+                    job.join().unwrap_or_else(|_| Err("无法读取收纳库".into()))
                 }
-                let library = worker.join().unwrap_or_else(|_| Err("无法读取收纳库".into()));
-                ui.and_then(|ui| library.map(|library| (ui, library)))
-            } else {
-                read().and_then(|library| Self::prepare_windows(&mut windows, &mut controls).map(|ui| (ui, library)))
+                Err(_) => read(),
             };
-            // A failed font warm-up falls back to lazy font creation.
-            (prepared, raster.and_then(|job| job.join().ok()).unwrap_or_default())
+            let (graphics, fonts) = raster.ok().and_then(|job| job.join().ok())
+                .unwrap_or_else(|| (Engine::new(), Fonts::default()));
+            #[cfg(native_test)]
+            check::open_phase(3, start);
+            let prepared = ui.and_then(|(apartment, logo)| {
+                let engine = UiResources {
+                    _graphics: graphics.ok_or("无法初始化绘图引擎")?,
+                    _apartment: apartment,
+                };
+                library.map(|library| ((engine, logo), library))
+            });
+            (prepared, fonts)
         });
         let ((engine, logo), (store, root, groups, group_counts, initials, group, view, all_apps, dark)) = prepared
             .map_err(|error| {

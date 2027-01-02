@@ -15,6 +15,9 @@ if(!(Test-Path $rc)){$rc='rustc.exe'}
 if(!(Test-Path "$cc-clang.exe")){$cc='x86_64-w64-mingw32'}
 $driver=@'
 #![allow(dead_code,clashing_extern_declarations)]
+mod data;
+mod panel;
+mod profile;
 mod upgrade;
 mod update;
 mod win {
@@ -145,6 +148,10 @@ $preview=Join-Path $work 'Qige-Rust.exe'
 [IO.File]::WriteAllText("$work\driver.rs",$driver)
 [IO.File]::WriteAllText("$work\update.rs",[IO.File]::ReadAllText("$root\src\native\update.rs")+$entry)
 Copy-Item -LiteralPath "$root\src\upgrade.rs" -Destination "$work\upgrade.rs"
+Copy-Item -LiteralPath "$root\src\profile.rs" -Destination "$work\profile.rs"
+Copy-Item -LiteralPath "$root\src\panel.rs" -Destination "$work\panel.rs"
+Copy-Item -LiteralPath "$root\src\native\data.rs" -Destination "$work\data.rs"
+Copy-Item -LiteralPath "$root\src\native\gitee_download.rs" -Destination "$work\gitee_download.rs"
 Copy-Item -LiteralPath "$root\src\native\legacy_install.rs" -Destination "$work\legacy_install.rs"
 Copy-Item -LiteralPath "$root\src\native\version.rs" -Destination "$work\version.rs"
 $resource=[IO.File]::ReadAllText("$root\src\native\app.rc") -replace '(?m)^\d+ (?:ICON|24) .*$', ''

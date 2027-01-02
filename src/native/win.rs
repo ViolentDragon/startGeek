@@ -218,9 +218,6 @@ extern "system" {
     pub fn SetDCBrushColor(dc: H, color: u32) -> u32;
     fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> H;
     fn SystemParametersInfoW(action: u32, arg: u32, rect: &mut Rect, flags: u32) -> i32;
-    fn SHBrowseForFolderW(info: *const H) -> H;
-    fn SHGetPathFromIDListW(id: H, path: *mut u16) -> i32;
-    fn CoTaskMemFree(id: H);
 }
 pub fn alongside() -> bool {
     // Query the parallel launcher's event without signalling it.
@@ -244,16 +241,10 @@ pub fn workarea() -> Rect {
 pub fn folder(owner: H) -> Option<String> {
     let mut buf = [0; 260];
     let prompt = wide("选择要扫描的软件文件夹");
-    let info = [owner, 0, buf.as_mut_ptr() as H, prompt.as_ptr() as H, 0x51, 0, 0, 0];
-    unsafe {
-        let id = SHBrowseForFolderW(info.as_ptr());
-        if id == 0 {
-            return None;
-        }
-        let ok = SHGetPathFromIDListW(id, buf.as_mut_ptr());
-        CoTaskMemFree(id);
-        (ok != 0).then(|| string(&buf))
-    }
+    let ok = unsafe {
+        crate::system_ui::browse_folder(owner, prompt.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, 0x51)
+    };
+    (ok != 0).then(|| string(&buf))
 }
 pub fn title(hwnd: H) -> String {
     let mut text = [0; 2048];

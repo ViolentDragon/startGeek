@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 & (Join-Path $PSScriptRoot 'test-publish-cleanup.ps1')
+& (Join-Path $PSScriptRoot 'test-publish-mirror.ps1')
 . (Join-Path $project 'publish.ps1')
 $DeltaWaitSeconds=60 # Allow the small fixture patches to finish on slow runners.
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
@@ -103,6 +104,17 @@ try {
     foreach ($entry in 'main.rs','assistant.rs') {
         [IO.File]::WriteAllText((Join-Path $root "src\native\$entry"),'#[no_mangle] pub extern "C" fn main() -> i32 { 0 }')
     }
+    # The synthetic launcher above has no embedded archives. Produce an
+    # empty alignment object in this fixture only. The real launcher and
+    # NativeTest always validate both archives during the link step.
+    [IO.File]::WriteAllText((Join-Path $root 'src\native\asset_layout.rs'), @'
+use std::path::Path;
+pub fn prepare(dir: &Path, _: &Path, verify: bool) {
+    if !verify {
+        std::fs::write(dir.join("align.s"), ".text\n").unwrap();
+    }
+}
+'@)
     [IO.File]::WriteAllLines((Join-Path $root 'src\native\notes.rs'),[string[]]@('const NOTES: &[(&str, &str)] = &[','];'))
     Invoke-Git add -A
     Invoke-Git commit -m 'Fixture with historical tags'

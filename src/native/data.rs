@@ -383,11 +383,12 @@ impl Value {
     // so that case variants do not trigger a linear search for every row.
     pub fn groups_with_counts(&self) -> (Vec<String>, Vec<usize>) {
         use std::collections::HashMap;
-        let mut labels = Vec::new();
+        let mut labels: Vec<String> = Vec::new();
         let mut counts = Vec::new();
-        let mut spellings = HashMap::new();
-        let mut folded = HashMap::new();
-        let ordered = self.get("CategoryOrder").array().iter().map(|v| (v.string(), 0));
+        let mut lookup = None;
+        let order = self.get("CategoryOrder").array();
+        let small = self.apps().len() + order.len() <= 32;
+        let ordered = order.iter().map(|v| (v.string(), 0));
         let apps = self.apps().iter().filter(|a| !a.flag("AllOnly")).map(|a| (a.text("Category"), 1));
         let mut previous = None;
         for (key, n) in ordered.chain(apps) {
@@ -397,13 +398,21 @@ impl Value {
                     continue;
                 }
             }
-            let index = *spellings.entry(key).or_insert_with(|| {
-                *folded.entry(key.to_lowercase()).or_insert_with(|| {
-                    labels.push(key.to_owned());
-                    counts.push(0);
-                    labels.len() - 1
-                })
-            });
+            // Small profiles can scan their few labels directly. Avoid
+            // seeding two maps on the loader thread and storing duplicate
+            // lowercase names. Keep the indexed path for large profiles.
+            let index = if small {
+                labels.iter().position(|s| same_group(s, key)).unwrap_or(labels.len())
+            } else {
+                let (spellings, folded) = lookup.get_or_insert_with(|| (HashMap::new(), HashMap::new()));
+                *spellings
+                    .entry(key)
+                    .or_insert_with(|| *folded.entry(key.to_lowercase()).or_insert(labels.len()))
+            };
+            if index == labels.len() {
+                labels.push(key.to_owned());
+                counts.push(0);
+            }
             counts[index] += n;
             previous = Some((key, index));
         }
@@ -582,7 +591,7 @@ pub fn same_group(a: &str, b: &str) -> bool {
     if a.eq_ignore_ascii_case(b) {
         return true;
     }
-    if a.is_ascii() && b.is_ascii() {
+    if ascii_fold_only(a) && ascii_fold_only(b) {
         return false;
     }
     // groups_with_counts uses whole-string lowercase. A Greek capital
@@ -778,6 +787,34 @@ pub fn check_search() {
     assert_eq!(library.default_group(&groups), 2);
     library.options().remove_key("DisplayCategory");
     assert_eq!(library.default_group(&groups), 0);
+
+    // The small-list path and the indexed path must both preserve the
+    // earliest spelling, explicit order, empty groups and Unicode folding.
+    let names = ["开发", "Dev", "DEV", "工具A", "工具a", "ΟΔΟΣ", "οδος", "İ", "i\u{307}", ""];
+    for n in [0, 1, 28, 29, 30, 31, 32, 33, 64] {
+        let mut library = Value::Nil;
+        let order = ["空分组", "dev", "开发"];
+        library.set("CategoryOrder", Value::list(order.iter().copied().map(Value::from).collect()));
+        let mut expected = order.map(String::from).to_vec();
+        let mut counts = vec![0; order.len()];
+        for i in 0..n {
+            let key = names[i % names.len()];
+            let mut app = Value::app("app", "app.exe", key);
+            if i % 11 == 0 {
+                app.set("AllOnly", true);
+            } else {
+                let id = expected.iter().position(|v| v.to_lowercase() == key.to_lowercase())
+                    .unwrap_or(expected.len());
+                if id == expected.len() {
+                    expected.push(key.to_owned());
+                    counts.push(0);
+                }
+                counts[id] += 1;
+            }
+            library.entries().push(app);
+        }
+        assert_eq!(library.groups_with_counts(), (expected, counts));
+    }
 }
 #[cfg(native_test)]
 fn check_paged_rows() {
@@ -812,6 +849,22 @@ fn check_paged_rows() {
     assert!(!root.apps()[6].flag("IsNew") && draft.apps()[6].flag("IsNew"));
     assert_eq!(root.apps()[7].text("Category"), "工具");
     assert_eq!(draft.apps()[8], root.apps()[8]);
+
+    // Exercise all packed field widths across a full and a partial page.
+    // Mixed arrays still need to flush the preceding run before a scalar.
+    let mut lines = Vec::new();
+    for i in 0..=PAGE_ROWS {
+        let fields = KEYS[..1 + i % KEYS.len()].iter()
+            .map(|key| format!(r#""{key}":{i}"#)).collect::<Vec<_>>();
+        lines.push(format!("{{{}}}", fields.join(",")));
+    }
+    lines.extend(["false".to_owned(), r#"{"Name":"tail"}"#.to_owned()]);
+    let json = format!(r#"{{"Entries":[{}]}}"#, lines.join(","));
+    let library = parse(json.as_bytes()).unwrap();
+    assert_eq!(library.apps().len(), lines.len());
+    for (row, line) in library.apps().iter().zip(lines) {
+        assert_eq!(*row, parse(line.as_bytes()).unwrap());
+    }
 }
 pub fn initial(name: &str) -> i32 {
     let Some(ch) = name.trim().chars().next() else { return 27 };
@@ -827,9 +880,11 @@ pub fn initial(name: &str) -> i32 {
 }
 // Pages only hold inline scalars, never images, nested objects or separately
 // allocated strings. Removing one large icon must immediately release it.
+const PAGE_ROWS: usize = 32;
 #[derive(Default)]
 struct RowPage {
-    keys: Vec<(u32, u16)>,
+    keys: [u32; PAGE_ROWS],
+    used: usize,
     values: Vec<Value>,
 }
 impl RowPage {
@@ -846,7 +901,8 @@ impl RowPage {
             let Some(id) = key_id(name) else { return false };
             keys |= id << (4 * i);
         }
-        self.keys.push((keys, fields.len() as u16));
+        self.keys[self.used] = keys;
+        self.used += 1;
         self.values.extend(fields.drain(..).map(|(_, v)| v));
         if fields.capacity() <= KEYS.len() {
             SCRATCH.with(|s| { s.replace(std::mem::take(fields)); });
@@ -854,16 +910,19 @@ impl RowPage {
         true
     }
     fn flush(&mut self, rows: &mut Vec<Value>) {
-        if self.keys.is_empty() {
+        if self.used == 0 {
             return;
         }
         let page: Arc<[Value]> = self.values.drain(..).collect();
         let mut start = 0;
-        rows.reserve(self.keys.len());
-        for (keys, len) in self.keys.drain(..) {
+        rows.reserve(self.used);
+        for &keys in &self.keys[..self.used] {
+            // A nonzero nibble identifies each field in source order.
+            let len = (u32::BITS - keys.leading_zeros()).div_ceil(4) as u16;
             rows.push(Value::Record(keys, Fields { page: page.clone(), start, len }));
             start += len;
         }
+        self.used = 0;
     }
 }
 enum ParseFrame {
@@ -899,10 +958,22 @@ fn take_parsed() -> Option<Value> {
 extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, len: i32, num: i64) -> i32 {
     // The streaming parser supplies negative codes for the common library
     // keys. Only unknown keys need storage beyond the lifetime of this call.
-    let name = if n > 0 {
-        Cow::Owned(
-            unsafe { std::str::from_utf8_unchecked(slice::from_raw_parts(key, n as usize)) }.to_owned(),
-        )
+    let name = if kind == 0 {
+        // Closing a nested value reuses its opening key from the stack.
+        Cow::Borrowed("")
+    } else if n > 0 {
+        let key = unsafe { std::str::from_utf8_unchecked(slice::from_raw_parts(key, n as usize)) };
+        match key {
+            "Entries" => Cow::Borrowed("Entries"),
+            "Settings" => Cow::Borrowed("Settings"),
+            "Appearance" => Cow::Borrowed("Appearance"),
+            "DarkSettings" => Cow::Borrowed("DarkSettings"),
+            "DockPins" => Cow::Borrowed("DockPins"),
+            "CategoryOrder" => Cow::Borrowed("CategoryOrder"),
+            "DisplayCategory" => Cow::Borrowed("DisplayCategory"),
+            "CustomTileOrder" => Cow::Borrowed("CustomTileOrder"),
+            _ => Cow::Owned(key.to_owned()),
+        }
     } else {
         Cow::Borrowed(match n {
             -8 => "LastOpenedUtcTicks",
@@ -923,8 +994,7 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             let frame = if kind == 1 {
                 ParseFrame::Object(SCRATCH.with(RefCell::take))
             } else {
-                let page = (name == "Entries").then(Box::default);
-                ParseFrame::Array(Vec::new(), page)
+                ParseFrame::Array(Vec::new(), None)
             };
             stack.push((name, frame));
             return 1;
@@ -950,14 +1020,20 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
             };
             (name, value)
         };
-        if let Some((_, ParseFrame::Array(rows, Some(page)))) = stack.last_mut() {
-            if page.take_row(&mut val) {
-                if page.keys.len() == 32 {
-                    page.flush(rows);
-                }
-                return 1;
+        if let Some((array, ParseFrame::Array(rows, page))) = stack.last_mut() {
+            // Allocate the first page only when an entry actually arrives.
+            if page.is_none() && array == "Entries" && matches!(val, Value::Obj(_)) {
+                *page = Some(Box::default());
             }
-            page.flush(rows);
+            if let Some(page) = page {
+                if page.take_row(&mut val) {
+                    if page.used == PAGE_ROWS {
+                        page.flush(rows);
+                    }
+                    return 1;
+                }
+                page.flush(rows);
+            }
         }
         if kind == 0 {
             val.compact();

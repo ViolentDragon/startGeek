@@ -182,16 +182,25 @@ impl Drop for Picture {
         }
     }
 }
+// Link the bytes themselves, not a relocatable pointer, into an ordered
+// read-only section. Code and translated labels can change independently.
+macro_rules! wallpaper {
+    ($name:literal, $file:literal, $section:literal) => {{
+        #[link_section = $section]
+        static IMAGE: [u8; include_bytes!(concat!("../", $file)).len()] = *include_bytes!(concat!("../", $file));
+        ($name, $file, &IMAGE)
+    }};
+}
 pub const WALLS: [(&str, &str, &[u8]); 9] = [
-    ("星潮", "StarTide.jpg", include_bytes!("../StarTide.jpg")),
-    ("纸灯", "WallpaperLantern.jpg", include_bytes!("../WallpaperLantern.jpg")),
-    ("听雨", "WallpaperRain.png", include_bytes!("../WallpaperRain.png")),
-    ("月门", "WallpaperMoon.png", include_bytes!("../WallpaperMoon.png")),
-    ("疏梅", "WallpaperPlum.png", include_bytes!("../WallpaperPlum.png")),
-    ("雪境", "WallpaperAlpine.jpg", include_bytes!("../WallpaperAlpine.jpg")),
-    ("暮湾", "WallpaperDusk.jpg", include_bytes!("../WallpaperDusk.jpg")),
-    ("松影", "WallpaperPine.jpg", include_bytes!("../WallpaperPine.jpg")),
-    ("远轨", "WallpaperOrbit.jpg", include_bytes!("../WallpaperOrbit.jpg")),
+    wallpaper!("星潮", "StarTide.jpg", ".qige$50"),
+    wallpaper!("纸灯", "WallpaperLantern.jpg", ".qige$11"),
+    wallpaper!("听雨", "WallpaperRain.png", ".qige$12"),
+    wallpaper!("月门", "WallpaperMoon.png", ".qige$13"),
+    wallpaper!("疏梅", "WallpaperPlum.png", ".qige$14"),
+    wallpaper!("雪境", "WallpaperAlpine.jpg", ".qige$15"),
+    wallpaper!("暮湾", "WallpaperDusk.jpg", ".qige$16"),
+    wallpaper!("松影", "WallpaperPine.jpg", ".qige$17"),
+    wallpaper!("远轨", "WallpaperOrbit.jpg", ".qige$18"),
 ];
 pub fn bgr(rgb: u32) -> u32 {
     (rgb & 255) << 16 | (rgb & 0xff00) | ((rgb >> 16) & 255)
@@ -485,10 +494,17 @@ fn placement(width: u32, height: u32, b: Rect, fit: i32) -> Rect {
     rect(b.x + (b.w() - w) / 2, b.y + (b.h() - h) / 2, w, h)
 }
 #[derive(Default)]
-pub struct Fonts(RefCell<HashMap<(i32, i32), H>>);
+struct FontSet(HashMap<(i32, i32), H>);
+#[derive(Default)]
+pub struct Fonts(RefCell<FontSet>);
 impl Fonts {
     pub fn get(&self, size: i32, weight: i32) -> H {
-        *self.0.borrow_mut().entry((size, weight)).or_insert_with(|| unsafe {
+        self.0.borrow_mut().get(size, weight)
+    }
+}
+impl FontSet {
+    fn get(&mut self, size: i32, weight: i32) -> H {
+        *self.0.entry((size, weight)).or_insert_with(|| unsafe {
             CreateFontW(
                 -size,
                 0,
@@ -508,9 +524,9 @@ impl Fonts {
         })
     }
 }
-impl Drop for Fonts {
+impl Drop for FontSet {
     fn drop(&mut self) {
-        for h in self.0.get_mut().values() {
+        for h in self.0.values() {
             unsafe {
                 DeleteObject(*h);
             }
@@ -578,29 +594,56 @@ impl TileSurface {
 }
 pub const PANEL_BASE: u32 = 0xdfebfa;
 
-// A process-owned DIB, never selected into a DC until the UI thread
-// consumes it. Joining the reader publishes all writes to these pixels.
+// A process-owned DIB. No device context crosses the thread boundary.
+// Joining the reader publishes the buffer and its initial font handles.
 pub struct FirstBuffer {
     size: (i32, i32),
     bitmap: H,
     pixels: *mut u8,
+    fonts: FontSet,
 }
 // The pointer is private and only accessible by taking sole ownership.
 unsafe impl Send for FirstBuffer {}
 unsafe impl Sync for FirstBuffer {}
 impl FirstBuffer {
-    pub fn prepare(size: (i32, i32)) -> Option<Self> {
+    pub fn prepare(size: (i32, i32), dpi: f32) -> Option<Self> {
         let (w, h) = size;
         if w <= 0 || h <= 0 || w as i64 * h as i64 > 8_388_608 {
             return None;
         }
         let (bitmap, pixels) = dib(0, w, h);
-        let buffer = Self { size, bitmap, pixels };
+        let mut buffer = Self { size, bitmap, pixels, fonts: FontSet::default() };
         if bitmap == 0 || pixels.is_null() {
             return None;
         }
+        // Realize the toolbar font while USER creates the first HWND.
+        // The first SelectObject alone does not resolve the glyph outlines.
+        // Only touch this private DIB, which is about to be filled anyway.
+        unsafe {
+            let dc = CreateCompatibleDC(0);
+            if dc != 0 {
+                let previous = SelectObject(dc, bitmap);
+                if previous != 0 && previous != -1 {
+                    let mut area = rect(0, 0, w, h);
+                    for (font, ch) in [
+                        (buffer.fonts.get(scale(12, dpi), 0), 0xe711u16),
+                        (buffer.fonts.get(scale(14, dpi), 400), 0x8f6fu16),
+                    ] {
+                        if font != 0 && SelectObject(dc, font) != 0 {
+                            DrawTextW(dc, &ch, 1, &mut area, 0x820);
+                        }
+                    }
+                    GdiFlush();
+                    SelectObject(dc, previous);
+                }
+                DeleteDC(dc);
+            }
+        }
         unsafe { std::slice::from_raw_parts_mut(pixels.cast::<u32>(), (w * h) as usize) }.fill(PANEL_BASE);
         Some(buffer)
+    }
+    pub fn take_fonts(&mut self) -> Fonts {
+        Fonts(RefCell::new(std::mem::take(&mut self.fonts)))
     }
 }
 impl Drop for FirstBuffer {

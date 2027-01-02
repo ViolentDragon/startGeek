@@ -121,7 +121,7 @@ fn memory() -> String {
 }
 // An anonymous event models a second shortcut launch; it cannot signal an
 // installed instance. A queued marker makes a lost signal fail without hanging.
-unsafe fn check_wake() {
+unsafe fn check_wake(app: &mut App) {
     extern "system" {
         fn CreateEventW(attr: H, manual: i32, initial: i32, name: H) -> H;
         fn SetEvent(event: H) -> i32;
@@ -129,13 +129,26 @@ unsafe fn check_wake() {
     let event = CreateEventW(0, 0, 0, 0);
     assert_ne!(event, 0);
     let mut msg = Msg::default();
+    app.drain();
     for n in 1..=32 {
         assert_ne!(PostMessageW(0, 0x8160, n, 0), 0);
+        // A sent notification bypasses the Win32 queue. It must not be
+        // stranded when the auto-reset event wins the same iteration.
+        SendMessageW(app.windows[PANEL], work::READY, 0, 0);
         assert_ne!(SetEvent(event), 0);
         assert!(matches!(next_input(event, &mut msg).unwrap(), Input::Wake));
         assert_eq!(WaitForSingleObject(event, 0), 258);
+        assert!(matches!(next_input(event, &mut msg).unwrap(), Input::Pending));
+        app.drain();
         loop {
-            assert!(matches!(next_input(event, &mut msg).unwrap(), Input::Message));
+            match next_input(event, &mut msg).unwrap() {
+                Input::Pending => {
+                    app.drain();
+                    continue;
+                }
+                Input::Message => {}
+                _ => panic!("lost wake test marker"),
+            }
             if msg.hwnd == 0 && msg.id == 0x8160 {
                 assert_eq!(msg.w, n);
                 break;
@@ -500,8 +513,8 @@ unsafe fn suite(base: &Path, total: usize) {
         app.finish(false);
         app.show_panel();
         Worker::check_large_grid(app.windows[PANEL]);
-        check_wake();
-        log("PASS 32 immediate shortcut wakes interleaved with queued input");
+        check_wake(&mut app);
+        log("PASS 32 immediate shortcut wakes interleaved with sent and queued input");
         capture(&mut app, base, PANEL, "panel-pages");
         click(&mut app, PANEL, A::Turn(1));
         let page_offset = app.offset;

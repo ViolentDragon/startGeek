@@ -49,10 +49,10 @@ if /i "%~2"=="test" (
   set "checks=--cfg native_desktop --cfg native_test --cfg guard_fixture"
 )
 if /i "%~2"=="assistant" goto resources
-"%rc%" native\pack_cursors.rs --edition=2021 --target x86_64-pc-windows-gnu --crate-type=staticlib -C panic=abort -o "%work%\pack.a" || goto failed
+"%rc%" native\pack_cursors.rs --edition=2021 --target x86_64-pc-windows-gnu --crate-type=staticlib -C panic=abort -C opt-level=1 -o "%work%\pack.a" || goto failed
 "%cc%-clang.exe" -mconsole -static -Wl,--gc-sections -s "%work%\pack.a" -ladvapi32 -lbcrypt -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -o "%work%\pack.exe" || goto failed
 "%work%\pack.exe" "%work%" || goto failed
-del /q "%work%\pack.a" "%work%\pack.exe"
+del /q "%work%\pack.a"
 set "QIGE_CURSOR_INDEX=%work%\cursors.rs"
 set "checks=%checks% --cfg packed_cursors"
 :resources
@@ -60,7 +60,19 @@ set "checks=%checks% --cfg packed_cursors"
 "%rc%" "%entry%" --crate-name qige_native --edition=2021 --target x86_64-pc-windows-gnu --crate-type=staticlib %checks% -C opt-level=3 -C panic=abort -C lto=fat -C codegen-units=1 -o "%work%\native.a" || goto failed
 rem The shell guard and ordinary launches need no network or device stack.
 set "delay=-Wl,--delayload=WINHTTP.dll,--delayload=IPHLPAPI.DLL,--delayload=CFGMGR32.dll,--delayload=VERSION.dll,--delayload=WindowsCodecs.dll"
-"%cc%-clang.exe" %flags% %delay% -static -Wl,--no-insert-timestamp,--gc-sections -s "%work%\app.res" "%work%\native.a" -luser32 -lgdi32 -lgdiplus -ldwmapi -lmsimg32 -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -lole32 -loleaut32 -lpowrprof -ladvapi32 -lbcrypt -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -lruntimeobject -liphlpapi -lcfgmgr32 -lwinhttp -lversion -lwindowscodecs -lshcore -lwintrust -lcrypt32 -ldelayimp -o "%dest%\%exe%" || goto failed
+set "libs=-luser32 -lgdi32 -lgdiplus -ldwmapi -lmsimg32 -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -lole32 -loleaut32 -lpowrprof -ladvapi32 -lbcrypt -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -lruntimeobject -liphlpapi -lcfgmgr32 -lwinhttp -lversion -lwindowscodecs -lshcore -lwintrust -lcrypt32 -ldelayimp"
+set "align="
+if /i "%~2"=="assistant" goto link
+"%cc%-clang.exe" %flags% %delay% -static -Wl,--no-insert-timestamp,--gc-sections -s "%work%\app.res" "%work%\native.a" %libs% -o "%work%\layout.exe" || goto failed
+"%work%\pack.exe" "%work%" "%work%\layout.exe" || goto failed
+"%cc%-clang.exe" -c "%work%\align.s" -o "%work%\align.o" || goto failed
+set align="%work%\align.o"
+:link
+"%cc%-clang.exe" %flags% %delay% -static -Wl,--no-insert-timestamp,--gc-sections -s "%work%\app.res" "%work%\native.a" %align% %libs% -o "%dest%\%exe%" || goto failed
+if exist "%work%\pack.exe" (
+  "%work%\pack.exe" "%work%" "%dest%\%exe%" verify || goto failed
+  del /q "%work%\layout.exe" "%work%\align.s" "%work%\align.o" "%work%\pack.exe"
+)
 del /q "%work%\native.a" "%work%\app.res"
 if exist "%work%\cursors.rs" del /q "%work%\cursors.rs" "%work%\cursors.zip"
 rmdir "%work%"

@@ -1,6 +1,7 @@
 //! Build-only compaction of the checked-in, single-disk cursor ZIP. Preserve
 //! each distinct compressed payload verbatim, including its original CRC.
 use std::{collections::btree_map::{BTreeMap, Entry}, env, fmt::Write, fs, path::PathBuf};
+mod asset_layout;
 
 fn word(b: &[u8], p: usize) -> usize {
     u16::from_le_bytes(b[p..p + 2].try_into().unwrap()) as usize
@@ -12,6 +13,10 @@ fn dword(b: &[u8], p: usize) -> usize {
 #[no_mangle]
 pub extern "C" fn main() -> i32 {
     let out = PathBuf::from(env::args_os().nth(1).unwrap());
+    if let Some(exe) = env::args_os().nth(2) {
+        asset_layout::prepare(&out, &PathBuf::from(exe), env::args_os().nth(3).is_some());
+        return 0;
+    }
     let source = fs::read("CursorThemes.zip").unwrap();
     let mut end = source[source.len() - 22..].to_vec();
     assert!(end.starts_with(b"PK\x05\x06") && word(&end, 20) == 0);
@@ -20,7 +25,7 @@ pub extern "C" fn main() -> i32 {
     let mut directory = Vec::new();
     let mut seen = BTreeMap::new();
     let mut index = String::from(
-        "static ARCHIVE: &[u8] = include_bytes!(\"cursors.zip\");\nfn packaged_name(name: &str) -> &str { match name {\n",
+        "#[link_section = \".qige$40\"]\nstatic CURSORS: [u8; include_bytes!(\"cursors.zip\").len()] = *include_bytes!(\"cursors.zip\");\nstatic ARCHIVE: &[u8] = &CURSORS;\nfn packaged_name(name: &str) -> &str { match name {\n",
     );
     for _ in 0..word(&end, 10) {
         let name_end = 46 + word(records, 28);

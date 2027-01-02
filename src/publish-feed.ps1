@@ -13,14 +13,29 @@ function Receive-UpdateFile([string]$uri,[string]$original,[string]$destination)
     }
 }
 
+function Invoke-UpdateTransport([string]$repository,[string]$remote){
+    $result=& git -C $repository @args
+    if($LASTEXITCODE){throw "Update branch operation failed: $remote $($args[0])"}
+    $result
+}
+
 function Publish-UpdateFeed([string]$root,[ValidateSet('origin','gitee')][string]$remote,
-    [string]$tag,$files,[string]$raw,[string]$prefix) {
+    [string]$tag,$files,[string]$raw,[string]$prefix,[string]$MirrorCommit) {
     function Invoke-FeedGit {
+        if($args[0] -in 'ls-remote','fetch','push'){
+            return Invoke-UpdateTransport $root $remote @args
+        }
         $result=& git -C $root @args
         if($LASTEXITCODE){throw "Update branch operation failed: $remote $($args[0])"}
         $result
     }
     $branch='refs/heads/qige-updates'
+    if($MirrorCommit) {
+        if($remote -cne 'gitee' -or $MirrorCommit -cnotmatch '^[0-9a-f]{40}$' -or
+           $tag -cnotmatch '^v\d+\.\d+\.\d+$' -or (Invoke-FeedGit rev-parse --verify "refs/tags/$tag") -cne $MirrorCommit){
+            throw 'Unexpected Gitee source commit or tag'
+        }
+    }
     $parent=Invoke-FeedGit ls-remote --refs $remote $branch
     $parents=@()
     if($parent) {
@@ -58,9 +73,23 @@ function Publish-UpdateFeed([string]$root,[ValidateSet('origin','gitee')][string
     if(!$parent -or (Invoke-FeedGit rev-parse "$parent^{tree}") -ne $tree){
         if($parent -and $old.tag_name -ceq $tag){throw "Existing $remote feed for $tag has different contents"}
         $feed=Invoke-FeedGit commit-tree $tree @parents -m "Verified Qige update files for $tag"
+    }
+    if($MirrorCommit) {
+        # Publish the mirror in a single transaction. A rejected tag or a
+        # non-fast-forward branch must leave the other two refs untouched.
+        $main='refs/heads/main'
+        $tagRef="refs/tags/$tag"
+        $expected=@("$MirrorCommit`t$main","$MirrorCommit`t$tagRef","$feed`t$branch")
+        $refs=@(Invoke-FeedGit ls-remote --refs $remote $main $tagRef $branch)
+        if(Compare-Object $expected $refs -CaseSensitive){
+            Invoke-FeedGit push --atomic $remote "${MirrorCommit}:$main" "${MirrorCommit}:$tagRef" "${feed}:$branch" | Out-Host
+            $refs=@(Invoke-FeedGit ls-remote --refs $remote $main $tagRef $branch)
+            if(Compare-Object $expected $refs -CaseSensitive){throw 'Unexpected Gitee branch or tag after push'}
+        }
+    } elseif($feed -cne $parent) {
         Invoke-FeedGit push $remote "${feed}:$branch" | Out-Host
     }
-    if((Invoke-FeedGit ls-remote --refs $remote $branch) -cne "$feed`t$branch"){throw "Unexpected $remote update branch"}
+    if(!$MirrorCommit -and (Invoke-FeedGit ls-remote --refs $remote $branch) -cne "$feed`t$branch"){throw "Unexpected $remote update branch"}
     foreach($name in $names){
         Receive-UpdateFile "$raw/$feed/$name" $files[$name] "$prefix$name"
         Write-Host "Verified $name on $remote update branch"

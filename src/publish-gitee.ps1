@@ -52,8 +52,6 @@ if($ArchiveOnly){
     Invoke-MirrorGit fetch --no-write-fetch-head --no-tags gitee refs/heads/main:refs/remotes/gitee/main
     Invoke-MirrorGit merge-base --is-ancestor $commit refs/remotes/gitee/main
     Invoke-MirrorGit push gitee "refs/tags/${Tag}:refs/tags/$Tag"
-} else {
-    Invoke-MirrorGit push gitee "${commit}:refs/heads/main" "refs/tags/${Tag}:refs/tags/$Tag"
 }
 
 # Existing historical archives keep their original attachments. New feeds are stored separately.
@@ -109,6 +107,11 @@ function Send-GiteeRequest([string]$method,[string]$path,[hashtable]$fields,[str
 }
 try {
     $release=Send-GiteeRequest GET "/tags/$Tag"
+    if(!$ArchiveOnly){
+        # The native client consumes the manifest and verified chunks directly.
+        # A retry after an attachment failure reuses the published Git refs.
+        $feed=Publish-UpdateFeed $root gitee $Tag $files "$url/raw" (Join-Path $cache "gitee-$Tag-") -MirrorCommit $commit
+    }
     $notes="[下载 Qige.exe]($url/releases/download/$Tag/Qige.exe) · [查看源码]($url/tree/$Tag)`n`nSHA-256 $((Get-FileHash $files['Qige.exe']).Hash)"
     $summary = $metadata.changes | Where-Object tag_name -ceq $Tag | Select-Object -First 1
     if ($summary) { $notes = "$($summary.summary)`n`n$notes" }
@@ -133,7 +136,6 @@ try {
     if($attachments.Count -ne 1 -or $attachments[0].name -cne 'Qige.exe'){throw 'Unexpected Gitee attachments. Existing files were preserved.'}
     Write-Host "Gitee Release: $url/releases/tag/$Tag"
 
-    $feed=Publish-UpdateFeed $root gitee $Tag $files "$url/raw" (Join-Path $cache "gitee-$Tag-")
     $refs=Invoke-MirrorGit ls-remote --refs gitee refs/heads/qige-updates refs/heads/main "refs/tags/$Tag"
     if($refs -cnotcontains "$feed`trefs/heads/qige-updates" -or $refs -cnotcontains "$commit`trefs/heads/main" -or
        $refs -cnotcontains "$commit`trefs/tags/$Tag"){throw 'Gitee branch or tag verification failed'}

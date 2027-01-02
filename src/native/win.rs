@@ -141,7 +141,6 @@ extern "system" {
         param: H,
     ) -> H;
     pub fn DefWindowProcW(hwnd: H, id: u32, w: usize, l: H) -> H;
-    pub fn GetMessageW(msg: &mut Msg, window: H, first: u32, last: u32) -> i32;
     pub fn TranslateMessage(msg: &Msg) -> i32;
     pub fn DispatchMessageW(msg: &Msg) -> H;
     pub fn ShowWindow(hwnd: H, show: i32) -> i32;
@@ -235,11 +234,12 @@ pub fn alongside() -> bool {
     true
 }
 pub fn workarea() -> Rect {
-    let mut r = desktop();
-    unsafe {
-        SystemParametersInfoW(48, 0, &mut r, 0);
+    let mut r = Rect::default();
+    if unsafe { SystemParametersInfoW(48, 0, &mut r, 0) } != 0 && r.w() > 0 && r.h() > 0 {
+        r
+    } else {
+        desktop()
     }
-    r
 }
 pub fn folder(owner: H) -> Option<String> {
     let mut buf = [0; 260];

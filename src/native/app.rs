@@ -297,6 +297,7 @@ impl Drop for UiApartment {
 // queue as ordinary messages instead of sampling it after each timer tick.
 enum Input {
     Wake,
+    Pending,
     Message,
     Quit,
 }
@@ -306,28 +307,28 @@ fn next_input(wake: H, msg: &mut Msg) -> Result<Input, String> {
         fn PeekMessageW(msg: &mut Msg, hwnd: H, first: u32, last: u32, remove: u32) -> i32;
     }
     unsafe {
-        if wake == 0 {
-            return match GetMessageW(msg, 0, 0, 0) {
-                0 => Ok(Input::Quit),
-                -1 => Err(std::io::Error::last_os_error().to_string()),
-                _ => Ok(Input::Message),
-            };
-        }
         loop {
             // MWMO_INPUTAVAILABLE can return a queued paint before a signal
             // already present at entry. Give the shortcut priority even
             // during sustained mouse motion and animated Dock redraws.
-            if WaitForSingleObject(wake, 0) == 0 {
+            if wake != 0 && WaitForSingleObject(wake, 0) == 0 {
                 return Ok(Input::Wake);
+            }
+            if EVENTS.with(|q| !q.borrow().is_empty()) {
+                return Ok(Input::Pending);
             }
             if PeekMessageW(msg, 0, 0, 0, 1) != 0 {
                 return Ok(if msg.id == 0x12 { Input::Quit } else { Input::Message });
             }
-            // QS_ALLINPUT | MWMO_INPUTAVAILABLE. A sent message can be
-            // dispatched inside PeekMessage without returning a queued MSG.
-            match MsgWaitForMultipleObjectsEx(1, &wake, u32::MAX, 0x04ff, 4) {
+            // PeekMessage can dispatch a synchronous message into procedure()
+            // yet return FALSE. Do not park queued work until the next timer.
+            if EVENTS.with(|q| !q.borrow().is_empty()) {
+                return Ok(Input::Pending);
+            }
+            let count = u32::from(wake != 0);
+            match MsgWaitForMultipleObjectsEx(count, &wake, u32::MAX, 0x04ff, 4) {
+                n if n == count => continue,
                 0 => return Ok(Input::Wake),
-                1 => continue,
                 _ => return Err(std::io::Error::last_os_error().to_string()),
             }
         }
@@ -535,6 +536,16 @@ impl App {
                 if windows[i] == 0 {
                     return Err(format!("无法创建窗口 {title}"));
                 }
+                if matches!(i, PANEL | PREFS) {
+                    // Both windows present their own fully drawn frame.
+                    // Avoid waiting for DWM's implicit show/hide effects on
+                    // the first reveal after idle. This is per HWND only.
+                    extern "system" {
+                        fn DwmSetWindowAttribute(hwnd: H, attr: u32, value: &i32, size: u32) -> i32;
+                    }
+                    const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+                    DwmSetWindowAttribute(windows[i], DWMWA_TRANSITIONS_FORCEDISABLED, &1, 4);
+                }
                 if i <= PREFS || i == ISLAND {
                     DragAcceptFiles(windows[i], 1);
                 }
@@ -590,20 +601,29 @@ impl App {
         // Let whichever side finishes first precompute the shared icon plate.
         // A tray-only startup should allocate nothing for the hidden grid.
         let plate = std::sync::OnceLock::new();
-        let first = std::sync::OnceLock::new();
         let area = (!startup).then(workarea);
         let scale = area.map(Self::layout_dpi);
         let warm = |tiles| {
-            if let (Some(area), Some(dpi)) = (area, scale) {
-                if tiles {
-                    plate.get_or_init(|| TileSurface::new(dpi));
-                }
-                first.get_or_init(|| FirstBuffer::prepare(panel_frame::initial_size(area, dpi)));
+            if let Some(dpi) = scale.filter(|_| tiles) {
+                plate.get_or_init(|| TileSurface::new(dpi));
             }
         };
         // Build the initial view while USER32 creates the windows. No HWND,
         // COM object or partially initialised App crosses the thread boundary.
-        let prepared = std::thread::scope(|scope| {
+        let (prepared, mut first_buffer) = std::thread::scope(|scope| {
+            // Font realization, opening the profile and creating an EDIT
+            // window can all fault in different system DLLs on first use.
+            // Keep them independent, especially when the profile must be
+            // created on disk. A tray-only start never starts this job.
+            let raster = area.zip(scale).and_then(|(area, dpi)| {
+                std::thread::Builder::new()
+                    .name("first-frame".into())
+                    .stack_size(256 * 1024)
+                    .spawn_scoped(scope, move || {
+                        FirstBuffer::prepare(panel_frame::initial_size(area, dpi), dpi)
+                    })
+                    .ok()
+            });
             let read = || {
                 let (store, root) = Store::open(base).map_err(|e| e.to_string())?;
                 let mut initials = Vec::new();
@@ -633,18 +653,20 @@ impl App {
                 warm(!view.is_empty());
                 Ok::<_, String>((store, root, groups, counts, initials, group, view, reserve))
             };
-            if let Ok(worker) =
+            let prepared = if let Ok(worker) =
                 std::thread::Builder::new().name("library-load".into()).spawn_scoped(scope, read)
             {
                 let ui = Self::prepare_windows(&mut windows, &mut controls);
                 if !worker.is_finished() {
                     warm(true);
                 }
-                let library = worker.join().map_err(|_| "无法读取收纳库")??;
-                return Ok::<_, String>((ui?, library));
-            }
-            let library = read()?;
-            Ok((Self::prepare_windows(&mut windows, &mut controls)?, library))
+                let library = worker.join().unwrap_or_else(|_| Err("无法读取收纳库".into()));
+                ui.and_then(|ui| library.map(|library| (ui, library)))
+            } else {
+                read().and_then(|library| Self::prepare_windows(&mut windows, &mut controls).map(|ui| (ui, library)))
+            };
+            // A failed preallocation falls back to Canvas's normal DIB.
+            (prepared, raster.and_then(|job| job.join().ok().flatten()))
         });
         let ((engine, logo), (store, root, groups, group_counts, initials, group, view, all_apps)) = prepared
             .map_err(|error| {
@@ -655,10 +677,11 @@ impl App {
                 }
                 error
             })?;
+        let fonts = Rc::new(first_buffer.as_mut().map(FirstBuffer::take_fonts).unwrap_or_default());
         let mut app = App {
             frame: Default::default(),
             tile_surface: if view.is_empty() { None } else { plate.into_inner() },
-            first_buffer: first.into_inner().flatten(),
+            first_buffer,
             pref_focus: A::None,
             windows,
             controls,
@@ -671,7 +694,7 @@ impl App {
             shell_ready: false,
             running: true,
             hot: 0,
-            fonts: Rc::default(),
+            fonts,
             dpi: 1.,
             screen: Rect::default(),
             logo,
@@ -2124,6 +2147,10 @@ impl App {
                 Input::Quit => break,
                 Input::Wake => {
                     self.toggle_panel();
+                    self.drain();
+                    continue;
+                }
+                Input::Pending => {
                     self.drain();
                     continue;
                 }

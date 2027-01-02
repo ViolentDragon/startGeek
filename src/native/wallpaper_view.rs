@@ -11,8 +11,12 @@ use std::{
     rc::Rc,
     sync::atomic::AtomicU32,
 };
-const SDK: &[u8] = include_bytes!(env!("QIGE_WEBVIEW_LOADER"));
-const LICENSE: &[u8] = include_bytes!(env!("QIGE_WEBVIEW_LICENSE"));
+#[link_section = ".qige$51"]
+static LOADER: [u8; include_bytes!(env!("QIGE_WEBVIEW_LOADER")).len()] = *include_bytes!(env!("QIGE_WEBVIEW_LOADER"));
+#[link_section = ".qige$52"]
+static TERMS: [u8; include_bytes!(env!("QIGE_WEBVIEW_LICENSE")).len()] = *include_bytes!(env!("QIGE_WEBVIEW_LICENSE"));
+const SDK: &[u8] = &LOADER;
+const LICENSE: &[u8] = &TERMS;
 const INTERFACES: [Id; 18] = [
     iid(0x4e8a3389c9d84bd2b6b5124fee6cc14d), // ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler
     iid(0x6c4819f3c9b742608127c9f5bde7f68c), // ICoreWebView2CreateCoreWebView2ControllerCompletedHandler

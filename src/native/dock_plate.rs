@@ -64,12 +64,14 @@ fn monitors() -> Vec<Screen> {
     }
     list
 }
+fn display_name(i: usize, d: &Screen) -> String {
+    format!("显示器 {} · {} × {}", i + 1, d.screen.w(), d.screen.h())
+}
 pub(super) fn choices() -> Vec<(String, String)> {
     let mut values = vec![(String::new(), "主显示器".into())];
     for (i, d) in monitors().into_iter().enumerate() {
         if d.flags & 1 == 0 {
-            values
-                .push((string(&d.device), format!("显示器 {} · {} × {}", i + 1, d.screen.w(), d.screen.h())));
+            values.push((string(&d.device), display_name(i, &d)));
         }
     }
     values
@@ -389,15 +391,26 @@ impl App {
             v => v.clamp(65, 135),
         }
     }
-    pub(crate) fn dock_workarea(&self, primary: Rect) -> Rect {
+    fn secondary_display(&self) -> Option<(usize, Screen)> {
         let name = self.root.cfg().get("Dock").text("Monitor");
         if name.is_empty() {
-            return primary;
+            return None;
         }
-        monitors()
-            .into_iter()
-            .find(|d| d.flags & 1 == 0 && string(&d.device).eq_ignore_ascii_case(name))
-            .map_or(primary, |d| d.work)
+        monitors().into_iter().enumerate()
+            .find(|(_, d)| d.flags & 1 == 0 && string(&d.device).eq_ignore_ascii_case(name))
+    }
+    pub(crate) fn dock_workarea(&self, primary: Rect) -> Rect {
+        self.secondary_display().map_or(primary, |(_, d)| d.work)
+    }
+    // Reuse the monitor lookup already needed by layout. WM_DISPLAYCHANGE
+    // also passes through here while the settings page is open.
+    pub(crate) fn layout_dock_workarea(&mut self, primary: Rect) -> Rect {
+        let monitor = self.secondary_display();
+        self.dock_editor.secondary = monitor.as_ref().map(|(i, d)| display_name(*i, d));
+        if let Some(board) = self.dock_editor.board.as_mut() {
+            board.display_label = super::monitor_label(&self.root, self.dock_editor.secondary.as_deref());
+        }
+        monitor.map_or(primary, |(_, d)| d.work)
     }
     pub(crate) fn dock_bounds(&self, area: Rect, w: i32, h: i32) -> Rect {
         locate(area, w, h, self.root.cfg().get("Dock"), self.dpi, self.alongside)

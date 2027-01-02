@@ -208,12 +208,54 @@ fn check_withdraw(app: &mut App, cycle: usize, log: &impl Fn(&str)) {
     assert_eq!(app.worker.cached().2, 0);
     log(&format!("withdraw cycle={cycle} elapsed={elapsed:?} delta={change} KiB"));
 }
-// Measure a real, already-running instance after the library and its icon
-// decoder have gone idle. A fresh process on a new desktop is a different test.
-fn resident(app: &mut App, total: usize, log: &impl Fn(&str)) {
-    extern "system" {
-        fn DwmFlush() -> i32;
+extern "system" {
+    fn DwmFlush() -> i32;
+}
+fn first_dock(app: &mut App, total: usize, scenario: &str, log: &impl Fn(&str)) {
+    // Login directly to the Dock. Do not touch the panel or preferences to
+    // warm up fonts, controls, data or surfaces before the first action.
+    assert!(!visible(app.windows[PANEL]) && !visible(app.windows[PREFS]));
+    let seconds: u64 = env::var("QIGE_NATIVE_IDLE_SECONDS").unwrap().parse().unwrap();
+    assert!((10..=120).contains(&seconds));
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline {
+        flush(app);
+        app.release_idle_panel(Instant::now());
+        thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(200)));
     }
+    assert!(app.hits[PANEL].is_empty() && app.hits[PREFS].is_empty());
+    let start = Instant::now();
+    let prefs = app.windows[PREFS];
+    if scenario == "gear" {
+        click(app, DOCK, A::DockTray);
+        click(app, TOOLS, A::Page(3));
+        assert!(!visible(app.windows[TOOLS]) && app.page == 3);
+    } else {
+        assert_eq!(scenario, "settings");
+        app.action(DOCK, A::Settings);
+        assert_eq!(app.page, 0);
+    }
+    let shown = start.elapsed();
+    assert!(visible(prefs) && !visible(app.windows[PANEL]));
+    assert_eq!(app.reveal.as_ref().unwrap().window(), prefs);
+    let prepared = PREFS_PREPARED.get().unwrap().duration_since(start);
+    let displayed = PREFS_SHOWN.get().unwrap().duration_since(start);
+    // Exercise the real queued WM_PAINT without calling paint() or timer().
+    flush(app);
+    assert!(app.reveal.is_none() && visible(app.controls[1]));
+    assert_eq!(unsafe { DwmFlush() }, 0);
+    let restored = start.elapsed();
+    set_text(app.controls[1], "图标");
+    flush(app);
+    assert_eq!(title(app.controls[1]), "图标");
+    app.finish(false);
+    flush(app);
+    assert!(!visible(prefs) && !visible(app.windows[PANEL]));
+    log(&format!("first-dock {scenario} n={total} idle={seconds}s prepare={prepared:?} show={:?} submit={:?} total={shown:?} restored={restored:?} {}",
+        displayed - prepared, shown - displayed, memory()));
+    log("PASS login directly to Dock, queued repaint and editor input");
+}
+fn resident(app: &mut App, total: usize, log: &impl Fn(&str)) {
     let Some(seconds) = env::var("QIGE_NATIVE_IDLE_SECONDS").ok()
         .and_then(|s| s.parse::<u64>().ok()).filter(|&s| (1..=120).contains(&s)) else { return };
     let order = app.view.as_ptr();
@@ -430,6 +472,15 @@ unsafe fn suite(base: &Path, total: usize) {
         }
         assert!(!visible(app.windows[PANEL]) && !app.idle.presented);
         let init = start.elapsed();
+        if let Ok(scenario) = env::var("QIGE_NATIVE_FIRST_DOCK") {
+            assert!(login);
+            if total != 0 {
+                first_dock(&mut app, total, &scenario, &log);
+            }
+            drop(app);
+            drop(engine);
+            return;
+        }
         if login {
             app.show_panel();
         } else {
@@ -510,7 +561,7 @@ unsafe fn suite(base: &Path, total: usize) {
                 app.toggle_panel();
                 assert!(app.reveal.is_some() && visible(app.windows[PANEL]));
                 if i % 4 == 0 {
-                    app.paint(PANEL);
+                    flush(&mut app);
                     assert!(app.reveal.is_none() && !app.hits[PANEL].is_empty());
                 }
                 app.hide_panel();
@@ -524,7 +575,7 @@ unsafe fn suite(base: &Path, total: usize) {
                     if i == 1 {
                         capture(&mut app, base, PREFS, "wake-restored");
                     } else {
-                        app.paint(PREFS);
+                        flush(&mut app);
                     }
                     assert!(app.reveal.is_none() && visible(app.controls[1]));
                     assert!(!app.hits[PREFS].is_empty());

@@ -605,27 +605,35 @@ impl App {
         let plate = std::sync::OnceLock::new();
         let area = (!startup).then(workarea);
         let scale = area.map(Self::layout_dpi);
+        let buffer = std::sync::Mutex::new(None);
         let warm = |tiles| {
+            // With a small library the reader is usually first. With a large
+            // library USER finishes first. Neither waits on the other here.
+            if let (Some(area), Some(dpi), Ok(mut slot)) = (area, scale, buffer.try_lock()) {
+                if slot.is_none() {
+                    *slot = FirstBuffer::prepare(panel_frame::initial_size(area, dpi));
+                }
+            }
             if let Some(dpi) = scale.filter(|_| tiles) {
                 plate.get_or_init(|| TileSurface::new(dpi));
             }
         };
         // Build the initial view while USER32 creates the windows. No HWND,
         // COM object or partially initialised App crosses the thread boundary.
-        let (prepared, mut first_buffer) = std::thread::scope(|scope| {
-            // Font realization, opening the profile and creating an EDIT
+        let (prepared, fonts) = std::thread::scope(|scope| {
+            // Font realization, opening the profile and creating a panel
             // window can all fault in different system DLLs on first use.
-            // Keep them independent, especially when the profile must be
-            // created on disk. A tray-only start never starts this job.
-            let raster = area.zip(scale).and_then(|(area, dpi)| {
-                std::thread::Builder::new()
-                    .name("first-frame".into())
-                    .stack_size(256 * 1024)
-                    .spawn_scoped(scope, move || {
-                        FirstBuffer::prepare(panel_frame::initial_size(area, dpi), dpi)
-                    })
-                    .ok()
-            });
+            // Login creates EDITs and Dock labels too. Realize their fonts
+            // during window creation without allocating a hidden grid. A DPI
+            // change after the initial layout is handled by the font cache.
+            let raster = std::thread::Builder::new()
+                .name("first-frame".into())
+                .stack_size(256 * 1024)
+                .spawn_scoped(scope, move || {
+                    let dpi = scale.unwrap_or_else(|| Self::layout_dpi(workarea()));
+                    Fonts::prepare(dpi)
+                })
+                .ok();
             let read = || {
                 let (store, root) = Store::open(base).map_err(|e| e.to_string())?;
                 let dark = unsafe { settings::qige_dark_apps() != 0 };
@@ -668,8 +676,8 @@ impl App {
             } else {
                 read().and_then(|library| Self::prepare_windows(&mut windows, &mut controls).map(|ui| (ui, library)))
             };
-            // A failed preallocation falls back to Canvas's normal DIB.
-            (prepared, raster.and_then(|job| job.join().ok().flatten()))
+            // A failed font warm-up falls back to lazy font creation.
+            (prepared, raster.and_then(|job| job.join().ok()).unwrap_or_default())
         });
         let ((engine, logo), (store, root, groups, group_counts, initials, group, view, all_apps, dark)) = prepared
             .map_err(|error| {
@@ -680,7 +688,8 @@ impl App {
                 }
                 error
             })?;
-        let fonts = Rc::new(first_buffer.as_mut().map(FirstBuffer::take_fonts).unwrap_or_default());
+        let fonts = Rc::new(fonts);
+        let first_buffer = buffer.into_inner().unwrap_or_default();
         let mut app = App {
             frame: Default::default(),
             tile_surface: if view.is_empty() { None } else { plate.into_inner() },
@@ -903,6 +912,11 @@ impl App {
             }
             drop(frame);
         } else {
+            redraw(h);
+        }
+        if self.reveal.is_some() {
+            // Queue the normal paint now instead of waiting up to one timer
+            // period for the first independent EDIT repaint.
             redraw(h);
         }
         if !self.testing {
@@ -1158,6 +1172,9 @@ impl App {
             redraw(prefs);
         }
         drop(panel_frame);
+        if self.reveal.is_some() {
+            redraw(prefs);
+        }
         if replace_tools {
             self.tools_close();
         }
@@ -1520,7 +1537,7 @@ impl App {
         position(self.windows[PHONE], center(620, 586), px(16), false);
         position(self.windows[INBOX], center(490, 608), px(20), false);
         position(self.windows[WIDGETS], center(540, 590), px(20), false);
-        let mut dock_area = self.dock_workarea(area);
+        let mut dock_area = self.layout_dock_workarea(area);
         if dock_area == area {
             dock_area = self.bar_avoid(dock_area);
         }

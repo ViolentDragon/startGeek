@@ -79,9 +79,17 @@ fn eligible(path: &str) -> bool {
 }
 #[derive(Default)]
 pub(crate) struct Editor {
+    secondary: Option<String>,
     board: Option<Box<Board>>,
     backdrop: plate::Backdrop,
     bar_backdrop: plate::Backdrop,
+}
+fn monitor_label(root: &Value, secondary: Option<&str>) -> String {
+    if root.cfg().get("Dock").text("Monitor").is_empty() {
+        "主显示器".into()
+    } else {
+        secondary.unwrap_or("已选显示器（未连接）").into()
+    }
 }
 #[derive(Clone, Copy)]
 struct Press {
@@ -451,15 +459,7 @@ impl App {
         let mut board = Box::<Board>::default();
         board.load(&self.root, &self.initials, self.unfiltered.then_some(self.view.as_slice()));
         board.sample_x = 110;
-        let selected = self.root.cfg().get("Dock").text("Monitor");
-        board.display_label = if selected.is_empty() {
-            "主显示器".into()
-        } else {
-            plate::choices()
-                .into_iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(selected))
-                .map_or_else(|| "已选显示器（未连接）".into(), |(_, name)| name)
-        };
+        board.display_label = monitor_label(&self.root, self.dock_editor.secondary.as_deref());
         self.dock_editor.board = Some(board);
         set_text(self.controls[2], "");
     }
@@ -1151,6 +1151,10 @@ impl App {
         board.index_paths(&sample);
         assert_eq!(&board.valid[9..], &[true, true, false]);
         assert_eq!(board.pins, [(0, 9), (1, 10)]);
+        assert_eq!(monitor_label(&sample, None), "主显示器");
+        sample.options().field("Dock").set("Monitor", "test-secondary");
+        assert_eq!(monitor_label(&sample, None), "已选显示器（未连接）");
+        assert_eq!(monitor_label(&sample, Some("显示器 2 · 1920 × 1080")), "显示器 2 · 1920 × 1080");
         board.index_paths(&Value::Nil);
         assert!(board.valid.is_empty() && board.pins.is_empty());
         let before = self.root.clone();

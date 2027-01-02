@@ -543,38 +543,47 @@ fn mix_pixel(src: u32, dst: u32, alpha: u32) -> u32 {
 pub const PANEL_BASE: u32 = 0xdfebfa;
 
 // A process-owned DIB. No device context crosses the thread boundary.
-// Joining the reader publishes the buffer and its initial font handles.
+// Joining the reader publishes the initialized pixels.
 pub struct FirstBuffer {
     size: (i32, i32),
     bitmap: H,
     pixels: *mut u8,
-    fonts: FontSet,
 }
 // The pointer is private and only accessible by taking sole ownership.
 unsafe impl Send for FirstBuffer {}
 impl FirstBuffer {
-    pub fn prepare(size: (i32, i32), dpi: f32) -> Option<Self> {
+    pub fn prepare(size: (i32, i32)) -> Option<Self> {
         let (w, h) = size;
         if w <= 0 || h <= 0 || w as i64 * h as i64 > 8_388_608 {
             return None;
         }
         let (bitmap, pixels) = dib(0, w, h);
-        let mut buffer = Self { size, bitmap, pixels, fonts: FontSet::default() };
+        let buffer = Self { size, bitmap, pixels };
         if bitmap == 0 || pixels.is_null() {
             return None;
         }
-        // Realize the toolbar font while USER creates the first HWND.
-        // The first SelectObject alone does not resolve the glyph outlines.
-        // Only touch this private DIB, which is about to be filled anyway.
+        unsafe { std::slice::from_raw_parts_mut(pixels.cast::<u32>(), (w * h) as usize) }.fill(PANEL_BASE);
+        Some(buffer)
+    }
+}
+impl Fonts {
+    // Realize glyphs independently of allocating and filling the large panel
+    // bitmap. Only the font handles survive this thread, never its memory DC.
+    pub fn prepare(dpi: f32) -> Self {
+        let fonts = Self::default();
+        let (bitmap, _) = dib(0, 48, 48);
+        if bitmap == 0 {
+            return fonts;
+        }
         unsafe {
             let dc = CreateCompatibleDC(0);
             if dc != 0 {
                 let previous = SelectObject(dc, bitmap);
                 if previous != 0 && previous != -1 {
-                    let mut area = rect(0, 0, w, h);
+                    let mut area = rect(0, 0, 48, 48);
                     for (font, ch) in [
-                        (buffer.fonts.get(scale(12, dpi), 0), 0xe711u16),
-                        (buffer.fonts.get(scale(14, dpi), 400), 0x8f6fu16),
+                        (fonts.get(scale(12, dpi), 0), 0xe711u16),
+                        (fonts.get(scale(14, dpi), 400), 0x8f6fu16),
                     ] {
                         if font != 0 && SelectObject(dc, font) != 0 {
                             DrawTextW(dc, &ch, 1, &mut area, 0x820);
@@ -585,12 +594,9 @@ impl FirstBuffer {
                 }
                 DeleteDC(dc);
             }
+            DeleteObject(bitmap);
         }
-        unsafe { std::slice::from_raw_parts_mut(pixels.cast::<u32>(), (w * h) as usize) }.fill(PANEL_BASE);
-        Some(buffer)
-    }
-    pub fn take_fonts(&mut self) -> Fonts {
-        Fonts(RefCell::new(std::mem::take(&mut self.fonts)))
+        fonts
     }
 }
 impl Drop for FirstBuffer {
@@ -669,9 +675,19 @@ impl<'a> Canvas<'a> {
     pub fn finish_hidden_frame(&mut self, cold: bool) -> Option<RevealLayer> {
         debug_assert_eq!(self.screen, 0);
         self.finish_graphics();
+        if self.layered.get() {
+            // An already transparent panel can present directly, without
+            // changing styles. Retry on the visible HWND if USER rejects it.
+            if cold {
+                self.submitted = self.submit_alpha();
+                #[cfg(native_test)]
+                assert!(self.submitted, "cold glass frame should precede show");
+            }
+            return None;
+        }
         unsafe {
             GdiFlush();
-            if !cold || self.layered.get() {
+            if !cold {
                 return None;
             }
             let style = GetWindowLongW(self.window, -20);
@@ -1365,41 +1381,46 @@ impl<'a> Canvas<'a> {
             GdipDrawImageRectI(self.graphics(), p.image, b.x, b.y, b.w(), b.h());
         }
     }
+    fn submit_alpha(&self) -> bool {
+        unsafe {
+            GdiFlush();
+            // DrawTextW clears alpha on GDI glyphs. A nonzero color
+            // with zero alpha is never a valid premultiplied pixel.
+            let pixels = std::slice::from_raw_parts_mut(
+                self.pixels.cast::<u32>(),
+                self.width as usize * self.height as usize,
+            );
+            for p in pixels {
+                if (*p != 0 || !self.transparent) && *p >> 24 == 0 {
+                    *p |= 0xff000000;
+                }
+            }
+            let size = Point { x: self.width, y: self.height };
+            UpdateLayeredWindow(
+                self.window,
+                0,
+                0,
+                &size,
+                self.dc,
+                &Point::default(),
+                0,
+                &(0x01000000 | ((self.opacity.get() as u32) << 16)),
+                2,
+            ) != 0
+        }
+    }
 }
 impl Drop for Canvas<'_> {
     fn drop(&mut self) {
         unsafe {
             self.finish_graphics();
             if self.layered.get() {
-                GdiFlush();
-                // DrawTextW clears alpha on GDI glyphs. A nonzero color
-                // with zero alpha is never a valid premultiplied pixel.
-                let pixels = std::slice::from_raw_parts_mut(
-                    self.pixels.cast::<u32>(),
-                    self.width as usize * self.height as usize,
-                );
-                for p in pixels {
-                    if (*p != 0 || !self.transparent) && *p >> 24 == 0 {
-                        *p |= 0xff000000;
-                    }
+                if !self.submitted {
+                    let ok = self.submit_alpha();
+                    #[cfg(native_test)]
+                    assert!(ok, "alpha presentation failed");
+                    let _ = ok;
                 }
-            }
-            if self.layered.get() {
-                let size = Point { x: self.width, y: self.height };
-                let ok = UpdateLayeredWindow(
-                    self.window,
-                    0,
-                    0,
-                    &size,
-                    self.dc,
-                    &Point::default(),
-                    0,
-                    &(0x01000000 | ((self.opacity.get() as u32) << 16)),
-                    2,
-                );
-                #[cfg(native_test)]
-                assert_ne!(ok, 0);
-                let _ = ok;
             } else if !self.submitted {
                 let first = self.screen == 0;
                 if first {

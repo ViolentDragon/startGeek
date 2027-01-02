@@ -14,7 +14,13 @@ function Receive-UpdateFile([string]$uri,[string]$original,[string]$destination)
 }
 
 function Invoke-UpdateTransport([string]$repository,[string]$remote){
-    $result=& git -C $repository @args
+    # Keep binary deltas together for the mirror. These options apply to a
+    # single push and never change the user's local or global Git settings.
+    $pack=@()
+    if($remote -ceq 'gitee' -and $args[0] -ceq 'push'){
+        $pack=@('-c','pack.threads=1','-c','pack.window=64','-c','pack.compression=9')
+    }
+    $result=& git -C $repository @pack @args
     if($LASTEXITCODE){throw "Update branch operation failed: $remote $($args[0])"}
     $result
 }

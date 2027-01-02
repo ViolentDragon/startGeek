@@ -903,6 +903,28 @@ fn check_paged_rows() {
     assert_eq!(mixed.apps()[4].text("Category"), "Q");
     assert!(original.apps()[4].flag("KeepOnPanel") && mixed.apps()[0].flag("IsNew"));
 
+    // Equal icons in separate rows can share storage, but an equal-length
+    // collision (same middle byte) must never substitute a different icon.
+    let mut icons = parse(br#"{"Entries":[
+        {"Target":"a","IconPng":"AQID"},
+        {"Target":"b","IconPng":"AQID","extra":1},
+        {"Target":"c","IconPng":"AQIE"},
+        {"Target":"d","IconPng":"AQIE"}
+    ]}"#).unwrap();
+    let image = |i: usize| {
+        let Value::Image(bytes) = icons.apps()[i].get("IconPng") else { panic!("icon {i}") };
+        bytes.clone()
+    };
+    assert!(Arc::ptr_eq(&image(0), &image(1)));
+    assert!(Arc::ptr_eq(&image(2), &image(3)));
+    assert_eq!(&*image(0), &[1, 2, 3]);
+    assert_eq!(&*image(2), &[1, 2, 4]);
+    let saved = Arc::downgrade(&image(0));
+    icons.entries()[0].set("IconPng", Value::Image(Arc::from([5, 6])));
+    assert_eq!(icons.apps()[1].get("IconPng"), &Value::Image(Arc::from([1, 2, 3])));
+    assert!(icons.entries()[1].remove_key("IconPng"));
+    assert!(saved.upgrade().is_none());
+
     // The final slot in a page with no sharing uses all eight index bits.
     let full = (0..=PAGE_ROWS).map(|row| {
         let fields = KEYS.iter().enumerate()
@@ -941,8 +963,31 @@ struct RowPage {
     categories: [Option<u8>; 16],
     used: usize,
     values: Vec<Value>,
+    // Exists only while parsing an Entries array with custom icons.
+    // It is dropped with the parser, never copied into a shared row.
+    icons: Option<Box<[Option<Arc<[u8]>>; 32]>>,
 }
 impl RowPage {
+    fn icon(&mut self, bytes: &[u8]) -> Arc<[u8]> {
+        let icons = self.icons.get_or_insert_with(Box::default);
+        let mid = bytes.get(bytes.len() / 2).copied().unwrap_or_default();
+        let first = (bytes.len() ^ mid as usize) % icons.len();
+        // Limit probing even for libraries with thousands of unique icons.
+        let mut replace = first;
+        for i in first..first + 4 {
+            match &icons[i % icons.len()] {
+                Some(icon) if icon.as_ref() == bytes => return icon.clone(),
+                Some(_) => continue,
+                None => {
+                    replace = i % icons.len();
+                    break;
+                }
+            }
+        }
+        let icon = Arc::<[u8]>::from(bytes);
+        icons[replace] = Some(icon.clone());
+        icon
+    }
     fn push_value(&mut self, name: &str, value: Value) -> u8 {
         let cached = match &value {
             Value::Flag(f) => Some(&mut self.flags[*f as usize]),
@@ -1097,7 +1142,18 @@ extern "system" fn read_token(key: *const u8, n: i32, kind: i32, p: *const u8, l
                 7 => Value::Real(
                     String::from_utf8_lossy(unsafe { slice::from_raw_parts(p, len as usize) }).into_owned(),
                 ),
-                8 => Value::Image(Arc::from(unsafe { slice::from_raw_parts(p, len as usize) })),
+                8 => {
+                    let bytes = unsafe { slice::from_raw_parts(p, len as usize) };
+                    let icon = match stack.as_mut_slice() {
+                        [.., (array, ParseFrame::Array(_, page)), (_, ParseFrame::Object(_))]
+                            if name == "IconPng" && array == "Entries" =>
+                        {
+                            page.get_or_insert_with(Box::default).icon(bytes)
+                        }
+                        _ => Arc::from(bytes),
+                    };
+                    Value::Image(icon)
+                }
                 _ => return 0,
             };
             (name, value)
